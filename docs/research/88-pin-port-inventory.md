@@ -180868,7 +180868,7 @@ gaps in those tables, in the newest format only.
 
 **Pin.** `edgeuse_offset`'s `shell_tangent_gap` bridges every wall tangent to an opening, whatever its surface, with a ruled wall (`create_step_wall`); 42 faces, as here.
 
-**Not covered.** A foot round wider than the uprights' (the corner is a patch that meets the opening in one point): refused, `Collapsed`. Smooth (G2) rounds, refused in every shell. Spline copies of the leaning part with geometry promotion off: refused, as with the top open.
+**Not covered.** A foot round wider than the uprights' (PF13178, below). Smooth (G2) rounds, refused in every shell. Spline copies of the leaning part with geometry promotion off: refused, as with the top open.
 
 **Cost.** Upright: 0.3 s against the pin's 3 to 10 s on one loaded host. Leaning, Sample: 30 s against 9 to 32 s, most of it the fold test PF12041 cures. Leaning, Prove: from seconds to 32 minutes on that host, in the sections of the nets the Boolean traces between the body and its cavity, and some are refused there after 15 to 34 minutes (`SsiPair`, `Refuted`) that Sample builds: widening by 2 degrees at a wall of 0.5, narrowing by 2 degrees with a foot of 4. With the top open the wall is written directly and takes seconds.
 
@@ -180975,3 +180975,17 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **Counted work.** Coming to a pair is now paid for (its loops, uses and poles), so these operations tell a little more: 344166 to 352051 and 1758471 to 1798555 on two leaning shells. What is searched without a limit is the same.
 - **Untold work.** An offset that ran out in its gate did not tell what the join before it had taken: up to 86 units on a leaning pocket, at 85 of its 1514 limits. `join::gated` now notes its budget where it ends out of budget or stopped. A way that is refused for another reason still does not tell all it took.
 - Tests: `the_work_it_tells_is_the_work_it_needs` (eight bodies, two of them spline copies), `a_shell_needs_the_work_it_tells`, `a_short_budget_and_a_stop_come_out_as_themselves`. sampled: none new. retries: none. slow-downs: none known.
+
+## PF13178 as built (2026-12-31): a box whose foot round is wider than its upright rounds, shelled open at the foot
+
+**Seen.** A box 60 x 40 x 20, uprights rounded by 3 and the foot by 4, shelled inward with the foot open: refused, `Collapsed`. With the top open it built.
+
+**Cause.** Where the foot's round is wider than an upright's, the corner between two foot rounds is a patch that runs to a point on the opening. That vertex joins four edges and the patch's pole: the opening's two, each a step, and the patch's two with the rounds. `replace::step` closed an end of two or three other edges only as a mitre of two, a split side, or a shell's open ball at a corner of rounds (PF7517), so neither step was made and the pole had no curve to meet.
+
+**Cure.** The ball's corner has the same shape, so `Work::ball_corner` now reads any opening that stays, and a straight step asks it too (`Work::point_corner`). The opening keeps the vertex; the patch's two edges and its pole go to the new one a wall above it (`split_pole`: where the opening has no use of the pole, the pole edge itself moves). The two walls meet along the line between the vertices.
+
+**Checked.** By an integral of what the body's own faces sweep moving in by the wall (`tests/foot_wider_than_uprights.rs`).
+
+**Pin.** Builds it.
+
+**Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
