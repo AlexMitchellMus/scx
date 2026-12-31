@@ -300,10 +300,11 @@ const NEAR_THE_LINE: [f64; 3] = [-0.05, 0.15, 1.0];
 
 /// The corner leaves the face by less than the resolution and comes back into it: at y = 0.29 by at
 /// most 0.0000035, on the first 0.02 of its path. That part of the front is left out, and one piece is
-/// swept. The limit is near y = 0.2831.
+/// swept. The limit is just above y = 0.2831, where it gets out of the plane by a hair less than the
+/// resolution and a little past the face's side with it.
 #[test]
 fn a_box_whose_front_part_stays_within_the_resolution_is_the_slice_truth() {
-    for y in [0.2831, 0.29, 0.295, 0.299, 0.2999] {
+    for y in [0.2835, 0.29, 0.295, 0.299, 0.2999] {
         box_turned([11.0, y, -1.0], [3.0; 3], NEAR_THE_LINE, &[90.0], 1);
     }
 }
@@ -338,6 +339,80 @@ fn a_box_whose_front_part_leaves_by_more_than_the_resolution_keeps_it() {
         ),
         "{said}"
     );
+}
+
+/// A wedge from `x` 10 to 20 and `y` `-h` to 1, its roof falling from 1 to 0, and its reflection across
+/// `y = 0` where `side` is -1: its corners, its faces and the body.
+fn wedge(h: f64, side: f64) -> (Vec<Point3>, Vec<Vec<usize>>, Brep) {
+    let corners: Vec<Point3> = [-h, 1.0]
+        .iter()
+        .flat_map(|&y| {
+            [[10.0, 0.0], [20.0, 0.0], [10.0, 1.0]].map(|[x, z]| Point3::new(x, side * y, z))
+        })
+        .collect();
+    let mut rings = vec![
+        vec![0, 1, 2],
+        vec![3, 5, 4],
+        vec![0, 3, 4, 1],
+        vec![1, 4, 5, 2],
+        vec![2, 5, 3, 0],
+    ];
+    if side < 0.0 {
+        for ring in &mut rings {
+            ring.reverse();
+        }
+    }
+    let body = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    (corners, rings, body)
+}
+
+/// A wedge turned about the upright axis, and its reflection turned the other way. Its roof leads in a
+/// strip `h` wide. At `h = 0.015` that strip stays within the resolution of the roof and is left out. At
+/// 0.04 it is within the resolution of the roof's plane, but its low corner goes 0.00004 past the roof's
+/// end, so it is no part to leave out: the turn is refused, the lens being too thin to decide. At
+/// 0.05 the strip is swept, or the turn is refused.
+#[test]
+fn a_wedge_whose_roof_leads_in_a_strip_is_the_slice_truth_or_refused() {
+    for side in [1.0, -1.0] {
+        for (h, angle, pieces) in [
+            (0.015, 0.003, Some(1)),
+            (0.015, 0.1, Some(1)),
+            (0.04, 0.003, None),
+            (0.04, 0.1, None),
+            (0.05, 0.003, None),
+            (0.05, 0.1, Some(2)),
+        ] {
+            let (corners, rings, body) = wedge(h, side);
+            let got = turn_about(&body, Point3::ORIGIN, Vec3::Z * side, angle);
+            let Some(pieces) = pieces else {
+                let said = got.unwrap_err();
+                assert!(
+                    matches!(
+                        said,
+                        SweepSolidError::Boolean(scx_boolean::BooleanError::Defect(
+                            scx_boolean::BooleanDefect::UndecidedSpan { .. }
+                        ))
+                    ),
+                    "{side} {h} {angle}: {said:?}"
+                );
+                continue;
+            };
+            let got = got.unwrap_or_else(|e| panic!("{side} {h} {angle}: {e}"));
+            assert_eq!(got.route, Route::TurnFaces);
+            assert_eq!(got.pieces, pieces, "{side} {h} {angle}");
+            is_solid(&got.body);
+            // the reflection sweeps the reflected solid
+            let truth = if side > 0.0 {
+                hull_truth(&corners, &rings, angle)
+            } else {
+                let (corners, rings, _) = wedge(h, 1.0);
+                hull_truth(&corners, &rings, angle)
+            };
+            close(volume(&got.body), truth);
+        }
+    }
 }
 
 /// An L, 3 long, its arms 1 thick and 3 long, turned 60 degrees: a body that is not convex, its front

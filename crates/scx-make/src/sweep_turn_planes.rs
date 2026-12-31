@@ -505,31 +505,41 @@ fn joined<'a>(
     Ok(out.into_values().collect())
 }
 
-/// Whether a cut face's front part leaves the face by less than the zone and comes back into it, so
-/// that it sweeps nothing the solid is without. It is left out then, as a face that leads by less
-/// than the zone is ([`front_parts`]): what it sweeps is a lens thinner than the zone, which the
-/// union would refuse as a wall.
+/// Whether a cut face's front part sweeps nothing that is a zone or more from the solid, and comes back
+/// into its face. It is left out then, as a face that leads by less than the zone is ([`front_parts`]):
+/// what it sweeps is a lens thinner than the zone, which the union would refuse as a wall.
 ///
-/// **How far out.** A point `x` stands `sin(t) a - (1 - cos(t)) b` outside the face's plane after a
-/// turn by `t`, where `a = (x - o) . (n x k)` and `b = (x - o) . (n - (n . k) k)`. The most of that
-/// over all `t` is `|(a, b)| - b`. It is convex in `x`, `a` and `b` being affine and a length convex,
-/// so over the part it is greatest at a corner: the corners bound every point. The two points on the
-/// characteristic are corners of the part too: there `a = 0`, and the most is `-2 b` where `b < 0`,
-/// past the point where the axis goes through the plane. A part that gets out by exactly the zone is
-/// kept, and so is one short of that by no more than rounding.
+/// **The path.** Let `a = (x - o) . m`, `m = n x k`, and `b = (x - o) . (n - (n . k) k)`. After a turn by
+/// `t` the point `x` stands `sin(t) a - (1 - cos(t)) b` outside the face's plane, at most
+/// `h = |(a, b)| - b` over all `t`. It is in the plane again at its mirror image `x'` across the
+/// characteristic. On the way it is off the chord from `x` to `x'` in one direction, square to the
+/// chord and to the axis: a step of `1` out of the plane goes with a step `drift` in it, along the
+/// characteristic, which is long where the face is nearly square to the axis. For `b >= 0` the path is
+/// at most half a circle, so it is over the chord all the way. A part with `b < 0` anywhere is kept.
 ///
-/// **Back in.** The point is in the plane again at its mirror image across the characteristic. Where
-/// the mirrored part lies on the face, every path goes into the body there; what it sweeps when it
-/// leaves the body again is swept by the front it leaves across. The mirrored part has one side on the
-/// characteristic, where the face goes on behind it, so it lies on the face unless the rest of the
-/// face's loop runs into it. That is read for a convex part alone. Both are read to a thousandth of the
-/// zone, so a corner in the middle of a straight side, or a side that goes on straight across the
-/// characteristic and so lies on its own mirror image, is not taken for a bend or for a way in.
+/// **The way back.** Every point of the part has to come back into the face. The part is taken where it
+/// is convex and the foot of each of its corners on the characteristic is on it: then all its chords
+/// are in the part and its mirror image. The mirror image has to be on the face: no stretch of the rest
+/// of the loop runs into it, and its middle is inside the loop. A point that has come back is in the
+/// solid; what it sweeps when it leaves again is swept by the front it leaves across.
+///
+/// **How far from the solid.** A point of the path is over a point of the chord, at most `h` out. Where
+/// the chord is at the share `t` of its way from the foot to `x`, the path is out by no more than
+/// `a a / (2 b) (1 - t t)`, and by `drift` times that along the characteristic. There it is over the face
+/// still, or past its side by `past`, and no further from the solid than `|(h, past)|`. For each side and
+/// each `t` this is convex in `x` (a square over a positive affine function is), so it is greatest at a
+/// corner of the part. A part that gets a zone away is kept, and so is one short of that by no more than
+/// rounding.
+///
+/// All of it is read to `slack`, so a corner in the middle of a straight side, or a side that lies on its
+/// own mirror image, is not taken for a bend or for a way in. The points deeper than `slack` within all
+/// sides are on the face for certain, and each point of the part is within `shrunk` of one whose path
+/// stays as near to its own: that is added to the distance.
 ///
 /// Paid as [`joined`] is: a step for each corner, and for each side of the part with each of its corners
 /// and with each stretch of the rest of the loop.
-// perf: the sides of the part times the corners of the face, for a part that stays within the zone alone;
-// any other ends at its first corner outside.
+// perf: the sides of the part times the corners of the face, for a part that stays within the zone of its
+// plane alone; any other ends at its first corner outside.
 fn slips_back(
     front: &Front<'_>,
     k: Vec3,
@@ -545,72 +555,119 @@ fn slips_back(
         stop,
         left: 0,
     };
-    let n = front.n;
-    let stays = |p: Point3| {
-        let d = p - cut.origin;
-        let (lead, inward) = (d.dot(cut.m), d.dot(n) - n.dot(k) * d.dot(k));
-        let most = fmath::hypot(lead, inward);
-        // `most - inward`, without the loss of digits where the lead is small
-        let out = if inward > 0.0 {
-            lead * lead / (most + inward)
-        } else {
-            most - inward
-        };
-        out < zone * (1.0 - 1e-9)
+    let (n, m) = (front.n, cut.m);
+    let (m2, off) = (m.dot(m), n - k * n.dot(k));
+    let within = zone * (1.0 - 1e-9);
+    let lead = |p: Point3| (p - cut.origin).dot(m);
+    // the most a point gets out of the plane, or `None` where it is a zone or its path is no arc
+    // over the chord
+    let lift = |p: Point3| {
+        let (a, b) = (lead(p), (p - cut.origin).dot(off));
+        // `|(a, b)| - b`, without the loss of digits where `a` is small
+        let out = a * a / (fmath::hypot(a, b) + b);
+        (b >= 0.0 && out < within).then_some(out)
     };
-    // the part's corners in the loop's order, and the rest of the loop
+    // the part's corners in the loop's order, each with its lift, and the rest of the loop
     let (mut part, mut rest) = (Vec::new(), Vec::new());
     let next = cut.signs.iter().cycle().skip(1);
     for (u, (&a, &b)) in front.face.uses().zip(cut.signs.iter().zip(next)) {
         walk.step()?;
         let (p, q) = (u.start().point(), u.end().point());
         let x = (a != b).then(|| cut.crossing(p, q));
-        if (a && !stays(p)) || x.is_some_and(|x| !stays(x)) {
-            return Ok(false);
+        for c in a.then_some(p).into_iter().chain(x) {
+            let Some(out) = lift(c) else {
+                return Ok(false);
+            };
+            part.push((c, out));
         }
-        if a {
-            part.push(p);
-        } else {
+        if !a {
             rest.push((p, x.unwrap_or(q)));
-        }
-        if let Some(x) = x {
-            part.push(x);
-            if a {
-                rest.push((x, q));
-            }
+        } else if let Some(x) = x {
+            rest.push((x, q));
         }
     }
-    let m2 = cut.m.dot(cut.m);
-    let mirrored: Vec<Point3> = part
-        .iter()
-        .map(|&p| p - cut.m * (2.0 * (p - cut.origin).dot(cut.m) / m2))
-        .collect();
-    let after = || mirrored.iter().cycle().skip(1);
-    let Some(&first) = mirrored.first() else {
+    let Some(&(first, _)) = part.first() else {
         return Ok(false);
     };
-    let area: f64 = (mirrored.iter().zip(after()))
-        .map(|(&p, &q)| (p - first).cross(q - first).dot(n))
-        .sum();
-    // each side of the mirrored part: a point on it and its unit normal in the plane, inward
-    let mut sides: Vec<(Point3, Vec3)> = Vec::with_capacity(mirrored.len());
-    for (&p, &q) in mirrored.iter().zip(after()) {
+    let after = || part.iter().cycle().skip(1);
+    let (mut area, mut middle) = (0.0, Vec3::ZERO);
+    for (&(p, _), &(q, _)) in part.iter().zip(after()) {
+        walk.step()?;
+        area += (p - first).cross(q - first).dot(n);
+        middle += p - first;
+    }
+    let middle = first + middle * (1.0 / part.len() as f64);
+    // each side of the part: a point on it and its unit normal in the plane, inward
+    let slack = 1e-5 * zone;
+    let mut sides: Vec<(Point3, Vec3)> = Vec::with_capacity(part.len());
+    let (mut room, mut reach) = (f64::INFINITY, 0.0_f64);
+    for (&(p, _), &(q, _)) in part.iter().zip(after()) {
+        walk.step()?;
         let Some(v) = n.cross(q - p).normalized() else {
             return Ok(false);
         };
-        sides.push((p, v.as_vec() * area.signum()));
+        let v = v.as_vec() * area.signum();
+        room = room.min((middle - p).dot(v));
+        reach = reach.max((p - middle).length());
+        sides.push((p, v));
     }
-    let slack = 1e-3 * zone;
-    for &(at, v) in &sides {
-        for &q in &mirrored {
+    if room <= slack {
+        return Ok(false);
+    }
+    // a point of the part, moved to the middle by this share of its way, is `slack` within all sides
+    let shrunk = 2.0 * slack / (room + slack) * reach;
+    let drift = off * (1.0 / m2) - n;
+    let step = drift.length();
+    for &(p, out) in &part {
+        let a = lead(p);
+        let foot = p - m * (a / m2);
+        // the path is no further off the chord than `bow (1 - t t)`, `t` from the foot to the corner
+        let bow = if a == 0.0 {
+            0.0
+        } else {
+            a * a / (2.0 * (p - cut.origin).dot(off))
+        };
+        let mut past = 0.0_f64;
+        for &(at, v) in &sides {
             walk.step()?;
-            if (q - at).dot(v) < -slack {
+            let [here, below] = [p, foot].map(|x| (x - at).dot(v) + slack);
+            if here < 0.0 || below < 0.0 {
                 return Ok(false);
             }
+            // how fast the path nears this side as it goes out
+            let nears = -drift.dot(v);
+            if nears <= 0.0 {
+                continue;
+            }
+            // past the side by `over` square to it at the most, so by more along the characteristic
+            let most = bow * nears;
+            let t = if most > 0.0 {
+                ((below - here) / (2.0 * most)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let over = most * (1.0 - t * t) - below + (below - here) * t;
+            if over > 0.0 {
+                past = past.max(over * step / nears);
+            }
+        }
+        if fmath::hypot(out, past) + shrunk >= within {
+            return Ok(false);
         }
     }
-    // no stretch of the rest of the loop inside the mirrored part
+    // The rest of the loop, mirrored, against the part: no stretch of it `slack` within all sides, and the
+    // middle inside it, by the stretches a ray from there away from the characteristic crosses.
+    let mirrored = |p: Point3| p - m * (2.0 * lead(p) / m2);
+    let across = n.cross(m);
+    let beside = |p: Point3| (p - middle).dot(across);
+    let mut inside = false;
     for (p, q) in rest {
+        walk.step()?;
+        let (p, q) = (mirrored(p), mirrored(q));
+        let (a, b) = (beside(p), beside(q));
+        if (a > 0.0) != (b > 0.0) && (p + (q - p) * (a / (a - b)) - middle).dot(m) > 0.0 {
+            inside = !inside;
+        }
         let (mut from, mut to) = (0.0_f64, 1.0_f64);
         for &(at, v) in &sides {
             walk.step()?;
@@ -629,7 +686,7 @@ fn slips_back(
             return Ok(false);
         }
     }
-    Ok(true)
+    Ok(inside)
 }
 
 /// A part of the front ([`joined`]) as one sheet: each of `fronts` (in order) a face of it, a
@@ -1387,6 +1444,63 @@ mod tests {
         for n in [1, 2, 5, 12] {
             assert!(top_slips(&split(n), &at, k), "{n}");
         }
+    }
+
+    /// On a roof that rises 1 in 10 about the upright axis a point goes ten times as far along the
+    /// characteristic as out of the plane. The corner 20 from the axis and `h` before it goes past the
+    /// roof's side by about `h h / 40`: more than the resolution at `h = 0.04`, though it is less than that
+    /// out of the plane, so the part is kept. The corner 10 from the axis goes twice as far, over the roof all the way.
+    #[test]
+    fn a_leading_part_that_goes_past_the_side_of_its_face_is_kept() {
+        let up = Vec3::new(1.0, 0.0, 10.0).normalized().unwrap().as_vec();
+        let x = Vec3::new(10.0, 0.0, -1.0).normalized().unwrap().as_vec();
+        let run = 101f64.sqrt() / 10.0;
+        let from = Point3::new(0.0, 0.0, 2.0);
+        // the roof as it is, and its reflection across `y = 0` with the turn the other way
+        for (side, k) in [(1.0, Vec3::Z), (-1.0, -Vec3::Z)] {
+            let at = Frame::new(from, up, x).unwrap();
+            let slips = |h: f64| {
+                let mut outline = vec![
+                    [10.0 * run, -h * side],
+                    [20.0 * run, -h * side],
+                    [20.0 * run, side],
+                    [10.0 * run, side],
+                ];
+                if side < 0.0 {
+                    outline.reverse();
+                }
+                top_slips(&outline, &at, k)
+            };
+            for (h, left_out) in [
+                (0.015, true),
+                (0.0195, true),
+                (0.0201, false),
+                (0.04, false),
+            ] {
+                assert_eq!(slips(h), left_out, "{side} {h}");
+            }
+            // out of the plane by more than the resolution
+            assert!(!slips(0.05), "{side}");
+        }
+        // a pointed part goes 0.00003 sideways, but only where the roof is already wide enough under it
+        let at = Frame::new(from, up, x).unwrap();
+        let pointed = |h: f64, wide: f64| {
+            let (tip, wide) = (15.0 * run, wide * run);
+            let outline = [[tip, -h], [tip + wide, 1.0], [tip - wide, 1.0]];
+            top_slips(&outline, &at, Vec3::Z)
+        };
+        assert!(pointed(0.03, 5.0));
+        assert!(!pointed(0.03, 0.0005));
+        // where the side leans in, the foot of the corner on the characteristic is past the part
+        let at = Frame::new(from, up, x).unwrap();
+        let lean = |by: f64| {
+            let end = 20.0 * run;
+            let (from, h) = (10.0 * run, 0.015);
+            let outline = [[from, -h], [end, -h], [end + by, 1.0], [from, 1.0]];
+            top_slips(&outline, &at, Vec3::Z)
+        };
+        assert!(lean(0.001));
+        assert!(!lean(-0.001));
     }
 
     /// Where the axis goes through the face beside the part, a point of the characteristic past it
