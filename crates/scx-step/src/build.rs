@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -141,24 +142,28 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let mut left = None;
     if has_voids(body) {
         let join = allowance_of(*cx.doc, body);
+        let again = repeated_voids(body, work, cx.stop)?;
         let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
         if let Some(keep) = voids.exterior_facets(body)? {
             return exterior(ex, body, keep, cx, work);
         }
-        left = without_flat_voids(body, &mut voids)?;
+        left = without_idle_voids(body, &mut voids, &again)?;
     }
-    let (body, flat) = left
+    let (body, idle) = left
         .as_ref()
-        .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
-    if !flat.is_empty() {
+        .map_or((body, &[][..]), |l| (&l.body, l.notes.as_slice()));
+    let both_ways = left.as_ref().map(|l| &l.both_ways);
+    let repeated = left.as_ref().is_some_and(|l| l.repeated);
+    if !idle.is_empty() {
         // A void left out becomes no face, so its uses do not count.
         uses = uses::count(ex, faces_of(body));
     }
     uses.within(body.entity)?;
     let made = |proofs, cx: &mut Cx<'_>, work: &mut Budget| {
-        let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
+        let (made, spline) = run_under(ex, body, cx, (None, None, both_ways), proofs, work);
         let built = made.and_then(|(body_out, mut parts)| {
-            parts.notes.splice(0..0, flat.iter().copied());
+            parts.notes.splice(0..0, idle.iter().copied());
+            parts.read_since_0_8 |= repeated;
             finished(ex, body, body_out, parts, None, cx, work)
         });
         (built, spline)
@@ -257,33 +262,103 @@ fn exterior(
     finished(ex, &sheets, out, parts, None, cx, work)
 }
 
-/// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
-/// `None` where it has none.
-fn without_flat_voids(
+/// The voids of `body` that list the faces of one before them: the same shell named twice, or its
+/// faces in two shells. Each with that one, by their places among the shells, and whether it has a
+/// face the other way round than that one has. The copies of a void that has faces of its own are
+/// told by their geometry where the body is assembled. By the rules of 0.8.0 there are none: it kept
+/// both.
+fn repeated_voids(
+    body: &ImportedBody,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<usize, (usize, bool)>> {
+    let mut first: BTreeMap<Vec<u64>, (usize, Vec<bool>)> = BTreeMap::new();
+    let mut again = BTreeMap::new();
+    if body.source.is_as_in_0_8() {
+        return Ok(again);
+    }
+    let voids = body.shells.iter().enumerate();
+    for (k, s) in voids.filter(|(_, s)| s.role == ShellRole::Void) {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        work.charge(1 + s.faces.len() as u64)
+            .map_err(BuildError::Exhausted)?;
+        let turned = |f: &FacePlan| s.reversed != f.reversed;
+        let mut faces: Vec<(u64, bool)> = s.faces.iter().map(|f| (f.entity, turned(f))).collect();
+        faces.sort_unstable();
+        let (faces, ways): (Vec<u64>, Vec<bool>) = faces.into_iter().unzip();
+        match first.entry(faces) {
+            Entry::Occupied(of) => {
+                let (of, as_first) = of.get();
+                again.insert(k, (*of, ways != *as_first));
+            }
+            Entry::Vacant(of) => {
+                of.insert((k, ways));
+            }
+        }
+    }
+    Ok(again)
+}
+
+/// A body without some of its voids ([`without_idle_voids`]).
+struct Without {
+    body: ImportedBody,
+    /// A note for each void left out.
+    notes: Vec<Note>,
+    /// The voids kept that were listed again the other way round, by their places in `body`.
+    both_ways: BTreeSet<usize>,
+    /// Whether a void was listed again, which 0.8.0 did not ask
+    /// ([`Assembled::read_since_0_8`]).
+    repeated: bool,
+}
+
+/// `body` without its voids that enclose no volume ([`Voids::flat`]) and those that are `again` one
+/// before them ([`repeated_voids`]); `None` where it has none.
+fn without_idle_voids(
     body: &ImportedBody,
     voids: &mut Voids<'_>,
-) -> Result<Option<(ImportedBody, Vec<Note>)>> {
+    again: &BTreeMap<usize, (usize, bool)>,
+) -> Result<Option<Without>> {
     let flat = voids.flat(body)?;
-    if flat.is_empty() {
+    if flat.is_empty() && again.is_empty() {
         return Ok(None);
     }
-    let notes = flat
-        .iter()
-        .filter_map(|&k| body.shells.get(k))
-        .map(|s| Note::FlatVoidLeftOut { shell: s.entity })
-        .collect();
-    let shells = body
-        .shells
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| !flat.contains(k))
-        .map(|(_, s)| s.clone())
-        .collect();
+    let shell = |k: usize| body.shells.get(k).map(|s| s.entity);
+    let note = |k: usize| {
+        let shell_k = shell(k)?;
+        if flat.contains(&k) {
+            return Some(Note::FlatVoidLeftOut { shell: shell_k });
+        }
+        let &(first, turned) = again.get(&k)?;
+        Some(Note::RepeatedVoidLeftOut {
+            shell: shell_k,
+            first: shell(first)?,
+            turned,
+        })
+    };
+    let notes = (0..body.shells.len()).filter_map(note).collect();
+    let turned = again.values().filter(|(_, turned)| *turned);
+    let turned: BTreeSet<usize> = turned.map(|&(first, _)| first).collect();
+    let mut both_ways = BTreeSet::new();
+    let mut shells = Vec::new();
+    for (k, s) in body.shells.iter().enumerate() {
+        if flat.contains(&k) || again.contains_key(&k) {
+            continue;
+        }
+        if turned.contains(&k) {
+            both_ways.insert(shells.len());
+        }
+        shells.push(s.clone());
+    }
     let kept = ImportedBody {
         shells,
         ..body.clone()
     };
-    Ok(Some((kept, notes)))
+    Ok(Some(Without {
+        body: kept,
+        notes,
+        both_ways,
+        repeated: !again.is_empty(),
+    }))
 }
 
 /// [`build`], and where the file's own topology leaves the body open, closes it through
@@ -302,6 +377,14 @@ fn without_flat_voids(
 /// in [`Built::stitch`]) for a sheet. A sheet whose faces cannot be sewn (a face refused when
 /// built alone) is the sheet as the file wrote it, built first (the pin's `surface_part`,
 /// noted [`Owed::PinRetry`]).
+///
+/// **The voids of a solid so sewn do not get the check of [`build`]**, which asks whether each lies in
+/// the solid and apart from the others and leaves out what takes nothing from it. Of a solid to be
+/// sewn only a void of no volume, and one that lists the faces of another, are left out. The stitch
+/// then places the shells by how they lie in each other, whatever the file calls them: a void in the
+/// solid and in no other is one, but a void outside the solid, or in another void, becomes a solid of
+/// its own and adds its volume. Shells that cross are refused. [`Note::VoidsNotHeld`] says how many
+/// voids were not asked of.
 ///
 /// # Errors
 ///
@@ -362,17 +445,32 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let mut left = None;
     if has_voids(body) {
         let uses = uses::count(ex, faces_of(body));
+        let again = repeated_voids(body, work, cx.stop)?;
         let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
-        left = without_flat_voids(body, &mut voids)?;
+        left = without_idle_voids(body, &mut voids, &again)?;
     }
-    let (body, flat) = left
+    let (body, idle) = left
         .as_ref()
-        .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
+        .map_or((body, &[][..]), |l| (&l.body, l.notes.as_slice()));
     let sheets = exploded(body, |_| true);
     let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work)?;
     let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
-    parts.notes.splice(0..0, flat.iter().copied());
+    parts.notes.splice(0..0, idle.iter().copied());
+    parts.notes.extend(voids_not_held(body));
+    parts.read_since_0_8 |= left.as_ref().is_some_and(|l| l.repeated);
     finished(ex, body, sewn, parts, Some(report), cx, work)
+}
+
+/// That the voids of `body`, a solid closed by its gaps, were not asked whether they are voids of it;
+/// `None` where it has none.
+fn voids_not_held(body: &ImportedBody) -> Option<Note> {
+    if body.kind != SolidOrSheet::Solid {
+        return None;
+    }
+    let of = |role: ShellRole| body.shells.iter().filter(move |s| s.role == role);
+    let voids = of(ShellRole::Void).count();
+    let outer = of(ShellRole::Outer).next()?.entity;
+    (voids > 0).then_some(Note::VoidsNotHeld { outer, voids })
 }
 
 /// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
@@ -1208,7 +1306,7 @@ fn run(
     work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
     uses::bounded(ex, body.entity, faces_of(body))?;
-    run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
+    run_under(ex, body, cx, (join, outer, None), Proofs::Prove, work).0
 }
 
 /// The faces of `faces`, left out of `body` by a rule that came after 0.8.0, that were faces of
@@ -1257,12 +1355,13 @@ fn built_before(
 
 /// [`run`] with the assembly's forked sites under `proofs` ([`Assembler::under`]), and
 /// whether a face of the body is a spline's (where, under Defer and Sample, an edge's gap was
-/// left to its fitted pcurve: `Owed::StepEdgeGap`), refused or not.
+/// left to its fitted pcurve: `Owed::StepEdgeGap`), refused or not. `both_ways` has the voids given
+/// once of those listed again the other way round ([`Assembler::facing_both_ways`]).
 fn run_under(
     ex: &Exchange,
     body: &ImportedBody,
     cx: &mut Cx<'_>,
-    (join, outer): (Option<f64>, Option<Extent3d>),
+    (join, outer, both_ways): (Option<f64>, Option<Extent3d>, Option<&BTreeSet<usize>>),
     proofs: Proofs,
     work: &mut Budget,
 ) -> (Result<(Brep, Assembled)>, bool) {
@@ -1293,7 +1392,8 @@ fn run_under(
                     shells,
                     join,
                 )
-                .under(proofs);
+                .under(proofs)
+                .facing_both_ways(both_ways.cloned().unwrap_or_default());
                 let asm = match outer {
                     Some(o) => asm.within_body(o),
                     None => asm,

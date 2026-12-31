@@ -989,19 +989,29 @@ impl fmt::Display for Apart {
 }
 
 /// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]), or
-/// a solid's void not found to be one ([`Note::VoidNotInside`]).
+/// a solid's void not found to be one ([`Note::VoidNotInside`]), or two of them not to go together
+/// ([`Note::VoidsNotApart`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HollowDoubt {
-    /// It lies in a solid and faces outward, as a solid does.
+    /// It lies in a solid and faces outward, as a solid does; of two voids, in the other, and faces
+    /// the other way, or the file has one of them both ways round
+    /// ([`Note::RepeatedVoidLeftOut`]): it may be meant as material.
     FacesOutward,
     /// It lies in a shell that faces inward itself: which of the two is material is not said.
     AroundFacesInward,
     /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
-    /// too): what it would be rests on what that one is.
+    /// too, and [`Note::VoidNotInside`] a void): what it would be rests on what that one is. Of two
+    /// voids that face the same way, also where what the inner one is rests on a third that faces
+    /// the other way and is round it, crosses it or was not told to be clear of it.
     AroundUntold,
-    /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
+    /// It meets the other shell: it touches the solid's faces from inside, or the two cross. Two
+    /// voids cross, or have faces that lie on each other in part.
     Meets,
+    /// Two voids lie beside each other and touch. Each takes its own space from the solid, so the
+    /// volume is right, but the wall between them has no thickness there. The Full check finds
+    /// the place, unless it is an edge both have, which is made one ([`Note::CopiesJoined`]).
+    Touches,
     /// It lies round the other shell: a void that holds the solid's outer shell.
     Around,
     /// Whether it lies in the other shell, or crosses it, was not settled.
@@ -1536,14 +1546,59 @@ pub enum Note {
         /// [`HollowDoubt::Open`].
         why: HollowDoubt,
     },
-    /// The part of the budget set aside for asking whether the solid's voids lie in it did not
-    /// suffice to place all of them. The rest are kept as the file has them, and one that lies
-    /// outside the solid takes its volume from the solid's: possibly a wrong body. More budget
-    /// can place more.
+    /// The void has the faces of one listed before it: the same void, listed again. It counts once,
+    /// and this one is left out. Where the file has it both ways round, which way it faces is not
+    /// said: no void is left out for lying in it, nor it for lying in another
+    /// ([`HollowDoubt::FacesOutward`]).
+    RepeatedVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+        /// The shell of the first one, the same number where the file lists one shell twice. It
+        /// stands for both: kept, unless a note of its own leaves it out.
+        first: u64,
+        /// Whether this one faces the other way than the first, or a face of it does.
+        turned: bool,
+    },
+    /// The void lies wholly in the space of another void of the solid, facing the way that one does,
+    /// and no void that faces the other way is round it or meets it: that space is empty already, and
+    /// it is left out.
+    VoidInVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+        /// The shell of the void it lies in.
+        around: u64,
+    },
+    /// Two voids of the solid are not apart from each other, or were not told to be. They are kept as
+    /// the file has them, and a space that lies in both is taken from the solid's volume twice: but
+    /// for [`HollowDoubt::Touches`], this is possibly a wrong body.
+    VoidsNotApart {
+        /// The one void's shell, the inner one where one lies in the other.
+        shell: u64,
+        /// The other's.
+        other: u64,
+        /// What is wrong with them: [`HollowDoubt::Touches`], [`HollowDoubt::Meets`],
+        /// [`HollowDoubt::FacesOutward`], [`HollowDoubt::AroundUntold`] or [`HollowDoubt::Open`].
+        why: HollowDoubt,
+    },
+    /// The part of the budget set aside for asking whether the solid's voids lie in it, and apart
+    /// from each other, did not suffice to place all of them. The rest are kept as the file has
+    /// them, and one that lies outside the solid takes its volume from the solid's, a space in two
+    /// of them twice: possibly a wrong body. More budget can place more.
     VoidsNotPlaced {
         /// The solid's outer shell.
         outer: u64,
-        /// How many of its voids were not placed.
+        /// How many of its voids were not placed, to the solid or to another of them.
+        voids: usize,
+    },
+    /// The solid was closed by its gaps ([`build_closing_gaps`](crate::build_closing_gaps)), and
+    /// whether its voids lie in it, and in no other void, was not asked: a solid sewn from its faces
+    /// does not get that check, on any budget. A void in the solid and in no other is one all the
+    /// same. One that lies outside the solid or in another void became a solid of its own, which
+    /// adds its volume: the body then has more than one solid region, and is possibly wrong.
+    VoidsNotHeld {
+        /// The solid's outer shell.
+        outer: u64,
+        /// How many voids it has.
         voids: usize,
     },
     /// The solid's voids are triangles each written twice, and some reach outside its outer
@@ -1699,7 +1754,8 @@ pub struct Built {
     /// Each `VERTEX_POINT` and its vertex, in the order first used.
     pub vertices: Vec<(u64, VertexId)>,
     /// What closing gaps joined, cut and left (SP4); `None` for a body built as the file
-    /// wrote it. A stitched body's [`edges`](Built::edges) and [`vertices`](Built::vertices)
+    /// wrote it. Whether the voids of a solid so closed are voids of it was not asked
+    /// ([`Note::VoidsNotHeld`]). A stitched body's [`edges`](Built::edges) and [`vertices`](Built::vertices)
     /// list each file entity once for every entity of the body that stands for it: each
     /// face was built on its own, so an entity two faces share has one copy per face, and
     /// the stitch merged the copies (the survivor is listed for each file entity it took

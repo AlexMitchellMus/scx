@@ -714,9 +714,12 @@ mod tests {
     /// things in the module's documentation are to be done for its rule.
     fn since(note: &Note) -> Since {
         match note {
-            Note::WideGap { .. } => Since::Again,
-            Note::OutsideVoidLeftOut { .. } => Since::Unused,
-            Note::VoidNotInside { .. } | Note::VoidsNotPlaced { .. } => Since::Told,
+            Note::WideGap { .. } | Note::RepeatedVoidLeftOut { .. } => Since::Again,
+            Note::OutsideVoidLeftOut { .. } | Note::VoidInVoidLeftOut { .. } => Since::Unused,
+            Note::VoidNotInside { .. }
+            | Note::VoidsNotPlaced { .. }
+            | Note::VoidsNotApart { .. }
+            | Note::VoidsNotHeld { .. } => Since::Told,
             Note::LocalRefinementLost { .. }
             | Note::CurveRefinementLost { .. }
             | Note::TurnedFace { .. }
