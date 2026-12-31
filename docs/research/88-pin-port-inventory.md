@@ -180966,3 +180966,11 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **`decode` and `read_text`** have no limit and read what they read before (D205).
 - **Open:** path sweeps, canals, tapered walls, `BlendNet::from_parts` and `finish` take neither yet. Reading the numbers charges nothing.
 - Tests: scx-record `tests/blend.rs`, `tests/offset.rs`, `tests/corrupt.rs`; ours is `a_standing_support_ends_on_a_spent_budget_and_on_a_stop`. sampled: none. retries: none. slow-downs: a list longer than 1,024 is moved as it grows.
+
+## PF12362 as built, part 1 (12-31), PR #4032 (bherbruck), issue #2674: several rims over one foot round in one call
+
+- **Cause.** `Passed::creased` held the first closed rim with the edges its round crosses. A second rim of the same call was not cut in there, and the call was refused, often with a small size named as the largest that fits.
+- **Now** it holds every such rim. `Insert::creased_ring` cuts them in one after the other; `notch_left` finds what the ones before left of an edge, in one part or over the edge's vertex in two. A face that several of the rims lie on is chained once, by the way each rail runs. A rim alone takes the steps it took.
+- **Ours on top.** The rails' pieces are dealt to their rims in one pass, a face's place and whether a blend face is of such a rim are looked up, and each reading of a face's loops is charged before it is made. The test of short grants in `rim_over_foot.rs` read 0 as the work used and so tried only a grant of 0; it reads the work charged now.
+- **Open, neither row is finished by this:** the post's own seam under the round (PF12362 itself, PR #4033); a boss's seam towards the rim, `Proofs::Prove` on a post, sizes just past touching, a block's spline copy (PF12363).
+- Tests: `two_rims_over_foot.rs`. sampled: no new kind. retries: none. slow-downs: none known.
