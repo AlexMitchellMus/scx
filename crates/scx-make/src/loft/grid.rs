@@ -713,14 +713,7 @@ impl Grid<'_> {
                     .skin
                     .restrict(&cell)
                     .map_err(|e| MakeError::from(LoftError::from(e)))?;
-                let mut wall = Wall {
-                    skin,
-                    plane: None,
-                    off: 0.0,
-                    straight: [false; 4],
-                    collapsed: false,
-                    lined: None,
-                };
+                let mut wall = Wall::on(skin);
                 // Whether a wall collapsed on a shared curve is left out, and whether a folded
                 // one keeps the skin.
                 let (zone, solid, keeps_folds) = match self.flat {
@@ -994,7 +987,39 @@ enum Folded {
     Crossed,
 }
 
+/// Whether the wall of `skin` between `lo` and `hi` along the sections is one a solid's grid leaves
+/// out with nothing on it for a column to end at: its sides run along one line, or, where there are
+/// no caps to share its edge (`uncapped`), its rows are one curve.
+pub(super) fn left_out(
+    skin: &NurbsSurface<3>,
+    (lo, hi): (f64, f64),
+    uncapped: bool,
+    zone: f64,
+) -> Result<bool, LoftError> {
+    let dom = skin.domain();
+    let Some(cell) = Extent2d::from_bounds(lo, dom.y_min(), hi, dom.y_max()) else {
+        return Ok(false);
+    };
+    let wall = Wall::on(skin.restrict(&cell)?);
+    if wall.is_collapsed(zone) {
+        return Ok(uncapped);
+    }
+    Ok(wall.on_line(&wall.sides(), zone).is_some())
+}
+
 impl Wall {
+    /// The wall on `skin`, with nothing read of it yet.
+    const fn on(skin: NurbsSurface<3>) -> Self {
+        Self {
+            skin,
+            plane: None,
+            off: 0.0,
+            straight: [false; 4],
+            collapsed: false,
+            lined: None,
+        }
+    }
+
     /// Whether every line of the net across the sections is one point within `zone`
     /// ([`Wall::collapsed`]).
     fn is_collapsed(&self, zone: f64) -> bool {

@@ -95,7 +95,8 @@ use super::crossing::{Necks, Walls, crossing_alone, named};
 use super::draft::DraftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
-    Cap, Cells, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
+    Cap, Cells, Flat, Grid, Points, Tip, cap_face, finish_solid, left_out, mean, met_columns,
+    snapped_met,
 };
 use super::held::HeldSections;
 use super::leave::{self, Drift, Leave, LeaveRule, Leaves, Left, LimitedSwell, Swell};
@@ -2090,7 +2091,8 @@ impl Plan {
         stop: &Stop,
     ) -> Result<Cuts, LoftError> {
         let (creases, owed) = creases(skin, (0.0, self.walls() as f64));
-        let (us, of) = self.parts(&creases, self.joints.as_ref(), budget, stop)?;
+        let joints = self.joints.as_ref().map(|j| (j, Some(skin)));
+        let (us, of) = self.parts(&creases, joints, budget, stop)?;
         Ok(Cuts { us, of, owed })
     }
 
@@ -2103,11 +2105,12 @@ impl Plan {
     }
 
     /// The walls cut at the `creases` in them and at the `joints`, as [`Cuts::us`] and
-    /// [`Cuts::of`].
+    /// [`Cuts::of`]. A wall of the skin beside the joints that is left out of the body
+    /// ([`left_out`]) is not cut at them: nothing would use the edge between its parts.
     fn parts(
         &self,
         creases: &[f64],
-        joints: Option<&Joints>,
+        joints: Option<(&Joints, Option<&NurbsSurface<3>>)>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<f64>, Vec<Part>), LoftError> {
@@ -2121,7 +2124,7 @@ impl Plan {
                 if !(from < t && t <= hi) {
                     continue;
                 }
-                let Some(joints) = joints else {
+                let Some((joints, skin)) = joints else {
                     us.push(t);
                     of.push(Part {
                         wall,
@@ -2134,8 +2137,15 @@ impl Plan {
                     .iter()
                     .map(|s| s.get(wall).cloned().unwrap_or_default())
                     .collect();
+                let mut inside = joints.inside((from, t), meter)?;
+                if let (Some(skin), false) = (skin, inside.is_empty()) {
+                    meter.step(skin.points().points().len())?;
+                    if left_out(skin, (from, t), self.uncapped, self.res)? {
+                        inside.clear();
+                    }
+                }
                 let mut a = from;
-                for b in joints.inside((from, t), meter)?.into_iter().chain([t]) {
+                for b in inside.into_iter().chain([t]) {
                     us.push(b);
                     of.push(Part {
                         wall,
@@ -2152,7 +2162,12 @@ impl Plan {
     /// Where the walls of a loft that creases in none of them are cut into faces.
     pub(super) fn drawn_walls(&self, cx: &mut Cx<'_>) -> Result<Cuts, LoftError> {
         let mut budget = cx.budget();
-        let made = self.parts(&[], self.joints.as_ref(), &mut budget, cx.stop);
+        let made = self.parts(
+            &[],
+            self.joints.as_ref().map(|j| (j, None)),
+            &mut budget,
+            cx.stop,
+        );
         cx.scratch.note_charged(budget.used());
         let (us, of) = made?;
         Ok(Cuts { us, of, owed: None })

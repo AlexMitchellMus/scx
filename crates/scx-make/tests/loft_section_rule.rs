@@ -97,8 +97,8 @@ fn near(got: f64, want: f64) {
     assert!((got - want).abs() <= 1e-9 * want, "{got} is not {want}");
 }
 
-/// Where a circle starts turned the choice between the heights and the chord lengths: 12339.647
-/// started at 37 or 45 degrees, 8805.675 at 0, 30 or 60.
+/// Where a circle starts turned the choice between the wall spaced by the heights and the one along the
+/// curves: 8743.184 started at 35, 45 or 217 degrees, 8805.675 at 0 or 90, on solidcore too.
 #[test]
 fn three_circles_make_one_loft_wherever_they_start() {
     for start in [0.0, 1.0, 22.5, 37.0, 45.0, 60.0, 90.0, 135.0, 217.0] {
@@ -150,14 +150,15 @@ fn curve_by_curve(at: &[f64]) -> Vec<Vec<PatchSide>> {
 }
 
 /// A loft saved before the rule keeps its shape: by `LoftRules::as_saved` the circles drawn from 45
-/// degrees are spaced by their chord lengths still.
+/// degrees do not get the wall by the heights still. 8743.184 is solidcore's volume at the pin
+/// ad0b97bd24, for the wall made again from circle to circle because the first one runs back.
 #[test]
 fn the_rule_of_before_gives_the_lofts_of_before() {
     let doc = Document::default();
     let drawn = Loft::new(NEW).with_rules(LoftRules::as_saved());
     let from = |start: f64| volume_of(&lofted(&three([&[start], &[0.0], &[0.0]]), &drawn));
     near(from(0.0), PI * BY_HEIGHT);
-    near(from(45.0), 12_339.647_425_0);
+    near(from(45.0), 8_743.183_773_759);
     let given = curve_by_curve(&[45.0, 405.0]);
     let cx = &mut PlainCx::new();
     let made = loft_capped(&given, 3, LoftRules::as_saved(), &mut cx.cx(&doc)).unwrap();
@@ -931,5 +932,55 @@ fn two_circles_make_a_cone_by_every_rule() {
                 .all(|f| matches!(f.surface(), Surface::Cone(_))),
             "{rules:?}"
         );
+    }
+}
+
+/// Two sections hinged on a side have no wall there, only the edge where their sides both run. Drawn
+/// in parts that side is the whole one still: no edge is left between two parts of it, and none is
+/// refused for lying past the other section's (0 to 10 in halves, beside 8 to 20).
+#[test]
+fn a_hinged_side_drawn_in_parts_is_the_whole_one() {
+    let square = |degrees: f64, [from, to]: [f64; 2], cuts: &[f64]| {
+        let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+        let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -sin, cos), Vec3::X).unwrap();
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let corners = [p(from, 0.0), p(to, 0.0), p(to, 10.0), p(from, 10.0)];
+        Section::new(frame, cut_polygon(&corners, &[cuts], 0))
+    };
+    let doc = Document::default();
+    for x in [[0.0, 10.0], [1.0, 12.0], [8.0, 20.0], [2.0, 8.0]] {
+        let of = |a: &[f64], b: &[f64], back: bool| {
+            let mut s = [square(0.0, [0.0, 10.0], a), square(90.0, x, b)];
+            if back {
+                s.reverse();
+            }
+            s
+        };
+        for back in [false, true] {
+            let how = Loft::new(NEW);
+            let sheet = |s: &[Section]| {
+                let m = loft_uncapped(s, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+                let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{x:?} {back} {:?}", found.list);
+                let accuracy = RelAccuracy::new(1e-10).unwrap();
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                scx_mass::area(&m.body, accuracy, &mut Scratch::new(), budget, stop)
+                    .unwrap()
+                    .value
+            };
+            let whole = of(&[], &[], back);
+            let (solid, walls) = (volume_of(&lofted(&whole, &how)), sheet(&whole));
+            for (a, b) in [
+                (&[0.5][..], &[][..]),
+                (&[], &[0.5]),
+                (&[0.5], &[0.5]),
+                (&[0.5], &[0.3]),
+                (&[0.2, 0.7], &[0.4]),
+            ] {
+                let parts = of(a, b, back);
+                near(volume_of(&lofted(&parts, &how)), solid);
+                near(sheet(&parts), walls);
+            }
+        }
     }
 }
