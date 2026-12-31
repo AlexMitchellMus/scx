@@ -28,7 +28,8 @@
 //! a curved analytic face is on one side and the two faces' normals are within
 //! [`TANGENT_ANGLE`] all along it (proved by `scx_bodyq::tangent_all_along`; an undecided edge
 //! counts as tangent), naming the curved faces. A NURBS face with no definition is not read as
-//! a round (as `identify` does not read it). Moving a blend with its tangent
+//! a round (as `identify` does not read it), but beside a face that [`move_faces`] offsets a net proved to be a cylinder,
+//! cone, sphere or torus is read as that. Moving a blend with its tangent
 //! neighbours together keeps its tangency (a rigid motion of both, or an offset of both) and
 //! is not refused. The remedy is to remove the fillets first (`LO6`) or to move with reblend
 //! (research 80's entry in `scx-offset`, translate and rotate), which composes remove, move and
@@ -51,9 +52,11 @@
 //! **A round in an inside corner (PF11620).** That is for a round on an outside edge. A round
 //! between a flat face moved straight and a wall that rises from it goes with the face, in and out
 //! ([`foot`]), as the pin's `transform_face` takes it since #37981 and #42585. A turned face still
-//! meets the round where it is, and an offset ([`Motion::Offset`]) of the same face is refused as below.
+//! meets the round where it is. An offset ([`Motion::Offset`]) of flats that all go one way is that translation and
+//! takes such rounds along too, but where a round on an outside edge is beside them, or they go different
+//! ways, it is refused as below (`offset_foot`).
 //!
-//! Anything else (an offset, a moved face that is not a plane, a round that is not an analytic
+//! Anything else (any other offset, a moved face that is not a plane, a round that is not an analytic
 //! cylinder or is a stored blend, a plane that turns off the ruling's direction, one tangent to
 //! the cylinder again) stays [`MoveRefusal::TouchesBlend`].
 //!
@@ -83,6 +86,7 @@ mod at_plate;
 mod cap;
 mod ends;
 mod foot;
+mod offset_foot;
 mod s_foot;
 mod steps_off;
 #[cfg(test)]
@@ -750,13 +754,31 @@ fn moved_by_route(
     // No round is left behind by the whole body moved as one, nor by no move.
     let whole = moved.len() == body.faces().len();
     let asked = |t: &Vec3| sweep.0 == Sweep::Asked && !whole && *t != Vec3::ZERO;
-    let Some(t) = straight.filter(asked) else {
-        return by_passes(body, faces, (by, map), sweep, cx);
+    let offset = match by {
+        Motion::Offset(d) if sweep.0 == Sweep::Asked && !whole && d.mm() != 0.0 => Some(d),
+        _ => None,
     };
+    let straight = straight.filter(asked);
+    if straight.is_none() && offset.is_none() {
+        return by_passes(body, faces, (by, map), sweep, cx);
+    }
     // The reading and the move share one budget: its work is told once, on either way out.
     let since = cx.scratch.unreported();
     let mut budget = cx.budget();
-    let mut made = with_rounds(body, (faces, &moved), t, (by, map), &mut budget, cx);
+    let way = match (straight, offset) {
+        (Some(t), _) => Ok(Some(t)),
+        (None, Some(d)) => offset_foot::one_way(body, &moved, d, &mut budget, cx),
+        (None, None) => Ok(None),
+    };
+    let mut made = way.and_then(|way| match way {
+        Some(t) => with_rounds(body, (faces, &moved), t, (by, map), &mut budget, cx),
+        None => step(
+            &mut budget,
+            cx,
+            |cx| by_passes(body, faces, (by, map), sweep, cx),
+            |done| told(done.as_ref()),
+        ),
+    });
     cx.scratch.take_unreported(since);
     if let Ok(Some(done)) = &mut made {
         done.report.work = budget.used();
@@ -782,7 +804,14 @@ fn with_rounds(
         return Ok(Some(done));
     }
     match foot::foot(body, moved, t, budget, cx)? {
-        Some(foot) => with_foot(body, faces, (by, map), &foot, budget, cx).map(Some),
+        // (an offset beside a round is that translation: [`offset_foot`])
+        Some(foot) => {
+            let rigid = match map {
+                Some(map) => (by, map),
+                None => (Motion::Translate(t), Affine::translation(t)),
+            };
+            with_foot(body, faces, (rigid.0, Some(rigid.1)), &foot, budget, cx).map(Some)
+        }
         None => step(
             budget,
             cx,
@@ -1212,7 +1241,11 @@ fn moved_as_given(
         )));
     }
     let rigid = map.is_some();
-    let torn = touches_blend(body, (&changed, still), (&with, rigid), &mut budget, cx)?;
+    let mut torn = touches_blend(body, (&changed, still), (&with, rigid), &mut budget, cx)?;
+    // perf: a net beside an offset face is read as the round it is (#3891), and the whole body with it
+    if torn.is_empty() && !rigid && sweep == Sweep::Asked {
+        torn = offset_foot::torn_on_nets(body, &changed, &mut budget, cx)?;
+    }
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }

@@ -13,6 +13,7 @@ use crate::sc_b12::{
 };
 use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, FaceId, Origin, RegionId};
+use scx_local::{LocalError, LocalRefusal, MoveRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -496,6 +497,53 @@ fn on_nets(b: &Brep, faces: &[FaceId]) -> Brep {
     })
 }
 
+/// Transform Face with an offset of the lower flat, and with the same move given as a vector: its round goes along, with a wall 1 high
+/// beside it or none, whichever of the two rounds and flats are stored as spline copies (#3891). The upper flat
+/// would leave its round behind, and is refused with it by name in every form.
+#[test]
+fn a_flat_offset_by_transform_face_takes_its_round_along() {
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        for high in [6.0, 7.0] {
+            let s = shape.section(high, 3.0, 3.0);
+            let plain = shape.body(&s);
+            let was = shape.faces(&plain, &s);
+            let forms = [
+                plain.clone(),
+                on_nets(&plain, &was[2..3]),
+                on_nets(&plain, &was[3..4]),
+                on_nets(&plain, &was[2..4]),
+                on_nets(&plain, &was),
+            ];
+            for (form, b) in forms.iter().enumerate() {
+                for d in [-0.4, 0.4] {
+                    let by = scx_local::Motion::Offset(mm(d));
+                    let case = format!("{shape:?} {high} high, form {form}, by {d}");
+                    let level = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
+                    for by in [by, level] {
+                        let made = with_cx(|cx| scx_local::move_faces(b, &[was[0]], by, cx))
+                            .unwrap_or_else(|e| panic!("{case}, {by:?}: {e:?}"));
+                        sound(&case, &made.body);
+                        let want = shape.volume(&s.moved(true, d, 0.0));
+                        assert!(
+                            (vol(&made.body) - want).abs() < 3e-4,
+                            "{case}, {by:?}: {} for {want}",
+                            vol(&made.body)
+                        );
+                    }
+                    let torn = with_cx(|cx| scx_local::move_faces(b, &[was[1]], by, cx));
+                    let LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend {
+                        faces,
+                    })) = torn.map(|m| vol(&m.body)).unwrap_err()
+                    else {
+                        panic!("{case}: refused, but not by name");
+                    };
+                    assert_eq!(faces, [was[3]], "{case}");
+                }
+            }
+        }
+    }
+}
+
 /// The rounds on spline copies of their cylinders and tori, one or both, proved and sampled: the same bodies.
 #[test]
 fn rounds_on_nets_move_as_the_surfaces_do() {
@@ -559,7 +607,7 @@ fn a_picked_round_on_a_net_takes_its_new_radius() {
 /// from that: refused by name, on its surface or a net, with its flat or alone.
 #[test]
 fn a_round_moved_along_its_normal_alone_is_refused() {
-    use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
+    use scx_local::Motion;
     for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
         for (outer, hollow) in [(3.0, 3.0), (5.0, 3.0), (3.0, 5.0)] {
             let s = shape.section(outer + hollow, outer, hollow);
@@ -750,9 +798,8 @@ fn a_round_that_also_rests_on_a_wall_does_not_roll() {
         let direct = with_cx(|cx| scx_offset::direct::move_faces(&b, &[low], by, cx));
         assert!(direct.is_err(), "{case}");
         let made = with_cx(|cx| scx_local::move_faces(&b, &[low], by, cx));
-        let Err(scx_local::LocalError::Refused(scx_local::LocalRefusal::Move(
-            scx_local::MoveRefusal::TouchesBlend { faces },
-        ))) = made
+        let Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend { faces }))) =
+            made
         else {
             panic!("{case}: {made:?}");
         };
@@ -1010,7 +1057,6 @@ fn a_wall_in_doubt_never_ends_in_a_defect() {
 /// changes neither. Asked to go across its axis, it is refused, and not moved by the normal part alone.
 #[test]
 fn a_picked_round_is_not_moved_by_less_than_was_asked() {
-    use scx_local::{LocalError, LocalRefusal, MoveRefusal};
     use scx_num::math::Affine;
     use scx_num::vector3d::Point3;
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 0.7), 0.9).unwrap();

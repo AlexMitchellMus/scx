@@ -180966,3 +180966,24 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **`decode` and `read_text`** have no limit and read what they read before (D205).
 - **Open:** path sweeps, canals, tapered walls, `BlendNet::from_parts` and `finish` take neither yet. Reading the numbers charges nothing.
 - Tests: scx-record `tests/blend.rs`, `tests/offset.rs`, `tests/corrupt.rs`; ours is `a_standing_support_ends_on_a_spent_budget_and_on_a_stop`. sampled: none. retries: none. slow-downs: a list longer than 1,024 is moved as it grows.
+
+## PF13173 as built (12-31): a flat offset by Transform Face, and the round at its foot (#3891)
+
+- **Was:** `scx_local::move_faces` with `Motion::Offset` never looked for the rounds that go with a flat. A cylinder
+  or torus left behind was found by its tangency and the move refused; one stored as a net was not read as a
+  round, and the body came out with the round in its old place.
+- **Now** (`motion/offset_foot.rs`): an offset of flats that all go one way is that translation. Where every round
+  tangent to them stands in an inside corner, the rounds go along as they do for a translation, plain or on nets.
+- **Refused by name** (`TouchesBlend`), plain or on nets: a round on an outside edge beside the flat, and flats that go
+  different ways. A translation steps off a round on an outside edge; an offset does not.
+- **Nets:** the body is read by `scx_boolean::with_rounds`, so a round about an axis counts too. The look for a
+  translation (`motion/foot.rs`) reads them the same way now: beside a wall it took a torus on a net for no round
+  it could show, and refused.
+- A net proved to be none of the known surfaces is no round for an offset where it stands on an outside edge, as before.
+- `TouchesBlend` names the rounds the refusing stage found; it need not list every round beside the flat.
+- **A short grant:** `MoveUnsupported::TangencyUndecided` still names the edge and `CarryExhausted` the turn of parallel
+  ends, but both are of kind `Exhausted`, as `ClipBudget` is: they are made only where the grant ran out. A tangency that is
+  read and stays undecided is another answer (`Tangency::Undecided`).
+- sampled: none. retries: none. slow-downs: beside a net the whole body is read once more for an offset.
+- Tests: `foot_rounds.rs` (ribs with leaning walls, by the profile's area) and `s_step_rounds.rs` (step, boss and pocket,
+  five ways of storing them).
