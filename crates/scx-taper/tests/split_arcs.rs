@@ -14,6 +14,7 @@ use scx_curve::Curve;
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -374,6 +375,43 @@ fn a_hole_whose_joint_meets_the_side_comes_to_an_end() {
             right(&body, want, e.abs(), &format!("{e}"));
         }
     }
+}
+
+/// A taper with too small a grant ends as exhausted, whatever the grant, and one that is stopped
+/// as cancelled; the grant it reports is enough.
+#[test]
+fn a_short_grant_or_a_stop_ends_the_taper() {
+    let doc = Document::default();
+    let region = Region::new(
+        keyhole(2, Off::Joint([5e-10, 0.0])),
+        Vec::new(),
+        doc.resolution(),
+    )
+    .unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let run = |grant: u64, stop: &Stop| {
+        let settings = Settings::new().with_budget(grant);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let span = Span::new(Length::ZERO, Length::from_mm(4.0));
+        let taper = Taper::new(PI / 6.0, Corner::Extend);
+        let made = extrude(&region, &frame, span, taper, &mut cx);
+        (made.map(|_| ()).map_err(|e| e.kind()), cx.charged())
+    };
+    let go = Stop::new();
+    let (made, used) = run(u64::MAX, &go);
+    assert_eq!(made, Ok(()));
+    assert_eq!(run(used, &go), (Ok(()), used));
+    for grant in (0..used).step_by(7).chain([used - 1]) {
+        assert_eq!(
+            run(grant, &go).0,
+            Err(ErrorKind::Exhausted),
+            "{grant} of {used}"
+        );
+    }
+    go.set();
+    assert_eq!(run(used, &go).0, Err(ErrorKind::Cancelled));
 }
 
 /// A joint far out of the resolution is a corner still. The second piece's centre stands a

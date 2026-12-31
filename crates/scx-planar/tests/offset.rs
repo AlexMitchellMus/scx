@@ -14,7 +14,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{
     Above, Corner, Draft, EventKind, Joint, LoopId, Offset, OffsetError, PastError, Region,
-    Segment, SegmentRef, Sense, offset, offset_within,
+    RegionBooleanError, Segment, SegmentRef, Sense, offset, offset_charged, offset_within,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -1009,5 +1009,32 @@ fn a_touch_out_by_a_hair_is_a_touch() {
                 assert!(near(got, want, 1e-5), "{out}, {d}: {got:?} for {want:?}");
             }
         }
+    }
+}
+
+/// Two units a joint, each taken before the joint is read: the grant that is enough, one less,
+/// and a stop.
+#[test]
+fn the_joints_are_paid_for() {
+    for n in [12_u32, 48] {
+        let at = |i: u32| {
+            let t = 2.0 * PI * f64::from(i) / f64::from(n);
+            p(10.0 * fmath::cos(t), 10.0 * fmath::sin(t))
+        };
+        let r = region(polygon(&(0..n).map(at).collect::<Vec<_>>()), vec![]);
+        let run = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let o = offset_charged(&r, draft(5.0), Corner::Extend, 1.0, &mut budget, stop);
+            (o.map(|_| ()), budget.used())
+        };
+        let all = 2 * u64::from(n);
+        let go = Stop::new();
+        assert_eq!(run(u64::MAX, &go), (Ok(()), all));
+        assert_eq!(run(all, &go), (Ok(()), all));
+        let short = run(all - 1, &go).0.unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::Exhausted);
+        go.set();
+        let stopped = PastError::Arrangement(RegionBooleanError::Stopped);
+        assert_eq!(run(all, &go), (Err(stopped), 0));
     }
 }

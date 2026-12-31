@@ -35,7 +35,7 @@
 
 use core::f64::consts::TAU;
 use scx_brep::op::{Cx, Mm, Warning, WarningKind};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stopped};
 use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -52,7 +52,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{
     Corner, Draft, EventKind, Joint, LoopId, Offset, PastError, PieceCarrier, PlanPiece, PlanRef,
-    PlanRing, Region, RegionBooleanError, Segment, SegmentRef, offset_within,
+    PlanRing, Region, RegionBooleanError, Segment, SegmentRef, offset_charged,
 };
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{Closed, Cone, Cylinder, Plane, Surface};
@@ -475,7 +475,16 @@ fn plan(
             continue;
         }
         // Only events up to the span (and its resolution) matter: the search stops there.
-        let off = offset_within(&r, draft, corner, rest + tol);
+        let off = offset_charged(&r, draft, corner, rest + tol, budget, cx.stop).map_err(
+            |why| match why {
+                PastError::Arrangement(RegionBooleanError::Stopped) => TaperError::from(Stopped),
+                why => TaperError::Unsupported(TaperUnsupported::Past {
+                    at: Length::from_mm(h0),
+                    point: place.at(Point2::ORIGIN, h0),
+                    why,
+                }),
+            },
+        )?;
         let met = off.first_event().filter(|e| {
             rest >= e.height - tol && !ended::keeps_cap(&off, e, draft.slope() * rest, rest, tol)
         });

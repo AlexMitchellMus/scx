@@ -44,6 +44,8 @@ use crate::profiles::{Made, Origin, Restored, at, chords, exact_loop_on};
 use scx_num::vector2d::Vec2;
 
 mod conic;
+#[cfg(test)]
+mod wall_work;
 use crate::{
     CrossError, Curve2 as Conic, LoopId, Place, PlanarError, Region, Segment, Which, circle_point,
     crossings,
@@ -3566,7 +3568,9 @@ pub(crate) fn directed_regions(
     let (loops, pinched) = split_at_repeats(loops);
     let built = regions(
         &loops,
-        &one_wall(&kept, single_exits(&kept), zone),
+        &one_wall(&kept, single_exits(&kept), zone, budget, &mut || {
+            stop.check().map_err(|_| RegionBooleanError::Stopped)
+        })?,
         Unplaced::Refuse,
         Touches::Decided,
         res,
@@ -3612,13 +3616,25 @@ pub(crate) fn directed_regions(
 /// circle is further from the other than their centres are apart and their radii differ, and an
 /// arc's ends are as far off its own circle as they are. Arcs further apart stay two segments,
 /// each on its own wall.
-fn one_wall(kept: &[Kept], mut exits: BTreeSet<usize>, zone: f64) -> BTreeSet<usize> {
+///
+/// A unit a piece, taken before any is read; `ask`, the stop, is asked at each.
+fn one_wall(
+    kept: &[Kept],
+    mut exits: BTreeSet<usize>,
+    zone: f64,
+    budget: &mut Budget,
+    ask: &mut impl FnMut() -> Result<(), RegionBooleanError>,
+) -> Result<BTreeSet<usize>, RegionBooleanError> {
+    budget
+        .charge(kept.len() as u64)
+        .map_err(RegionBooleanError::Exhausted)?;
     let into: BTreeMap<usize, &Kept> = kept.iter().map(|k| (k.to.id, k)).collect();
     let off = |k: &Kept, c: Point2, r: f64| {
         let ends = [k.from.at, k.to.at].map(|p| (dist(c, p) - r).abs());
         ends[0].max(ends[1])
     };
     for next in kept {
+        ask()?;
         if let Some(prev) = into.get(&next.from.id)
             && let (Geo::Arc { c, r, .. }, Geo::Arc { c: c2, r: r2, .. }) = (prev.geo, next.geo)
         {
@@ -3628,7 +3644,7 @@ fn one_wall(kept: &[Kept], mut exits: BTreeSet<usize>, zone: f64) -> BTreeSet<us
             }
         }
     }
-    exits
+    Ok(exits)
 }
 
 /// Whether `p` lies on `seg` within `zone`, between its ends.

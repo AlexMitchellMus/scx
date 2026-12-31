@@ -31,11 +31,13 @@
 //! | an angle past 90° is read as the angle's tangent (DOC-5) | [`OffsetError::AngleOutOfRange`] for `|θ| >= 90°` |
 
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 use core::ops::{Add, Mul, Neg, Sub};
 use std::collections::BinaryHeap;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::Verdict;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -43,12 +45,15 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
+use crate::boolean::RegionBooleanError;
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
 use crate::pinch::position;
 use crate::region::{Loop, Region};
 use crate::segment::Segment;
 
+#[cfg(test)]
+mod joint_work;
 mod past;
 
 pub use past::{Above, PastError, PlanRef};
@@ -384,6 +389,45 @@ pub fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset {
 /// [`Offset::section`] and [`Offset::joints_at`] refuse heights there
 /// ([`OffsetError::PastReach`]). A `reach` not more than 0 (or NaN) is read as 0.
 pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) -> Offset {
+    match build(region, draft, corner, reach, &mut || {
+        Ok::<(), Infallible>(())
+    }) {
+        Ok(o) => o,
+        Err(never) => match never {},
+    }
+}
+
+/// The offset of `region` as [`offset_within`], its joints paid for: two units each before it is
+/// read, since the walls it moves on are read here and once more where its seam is written
+/// ([`JointPlan::through`]). `stop` is asked before each. The search for the first event is not
+/// charged.
+///
+/// # Errors
+///
+/// [`PastError::Arrangement`] where the budget or the stop ends the work.
+pub fn offset_charged(
+    region: &Region,
+    draft: Draft,
+    corner: Corner,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Offset, PastError> {
+    build(region, draft, corner, reach, &mut || {
+        stop.check().map_err(|_| RegionBooleanError::Stopped)?;
+        budget.charge(2).map_err(RegionBooleanError::Exhausted)
+    })
+    .map_err(PastError::Arrangement)
+}
+
+/// The offset, with `pay` asked before each joint.
+fn build<E>(
+    region: &Region,
+    draft: Draft,
+    corner: Corner,
+    reach: f64,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Offset, E> {
     let reach = if reach > 0.0 { reach } else { 0.0 };
     let tol = region.resolution().zone().mm();
     let outer = region.outer().segments().to_vec();
@@ -408,18 +452,18 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
         general: general_segment(region),
     };
     if o.general.is_some() {
-        return o;
+        return Ok(o);
     }
     let dir = o.slope.signum();
     for ring in moving_loops(region, o.slope) {
-        o.add_ring(&ring, region.pinches(), corner, dir);
+        o.add_ring(&ring, region.pinches(), corner, dir, pay)?;
     }
     o.outer = outer;
     o.holes = holes;
     if o.slope != 0.0 && o.first.is_none() {
         o.first = o.find_first(64.0 * f64::EPSILON * big.max(1.0));
     }
-    o
+    Ok(o)
 }
 
 /// The loops the draft moves, each segment with the one it is in the region. Where loops meet
@@ -634,15 +678,16 @@ impl Offset {
         }
     }
 
-    fn add_ring(
+    fn add_ring<E>(
         &mut self,
         segs: &[(Segment, SegmentRef)],
         pinches: &[Point2],
         corner: Corner,
         dir: f64,
-    ) {
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(), E> {
         let Some(&(_, SegmentRef { in_loop, .. })) = segs.first() else {
-            return;
+            return Ok(());
         };
         let first = self.pieces.len();
         if let [
@@ -673,9 +718,10 @@ impl Offset {
                 first,
                 len: 1,
             });
-            return;
+            return Ok(());
         }
         for ((a, src), (b, src_b)) in segs.iter().zip(segs.iter().cycle().skip(1)) {
+            pay()?;
             let left = self.pieces.len();
             self.pieces.push(Piece {
                 car: carrier(a),
@@ -808,6 +854,7 @@ impl Offset {
             first,
             len,
         });
+        Ok(())
     }
 
     /// The turn up to which two pieces on `cars` run on smoothly: the one that parts their ends
