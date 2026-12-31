@@ -4,6 +4,19 @@ Start with the [project notes](docs/README.md). Follow the reading order there
 for decisions, status and research. Use the [architecture](docs/01-architecture.md)
 and [testing guide](docs/02-testing.md) for the crates you change.
 
+## Use a frontier model
+
+SCX is complicated CAD geometry. If you work on it with an AI model, only use a frontier
+model of the higher level, such as Claude Opus, Gemini Neon or GPT Astra 6.3. Don't use a
+smaller or faster model, and don't hand part of the work to one through a subagent.
+
+A mistake in this code often gives a solid that looks right and is slightly wrong, with no
+error. A weaker model can write such a change, and pass its own tests with it, without
+noticing.
+
+If you are an agent running on a smaller model, stop before you change anything, and tell
+the person you work for.
+
 ## Ask when something is unclear
 
 If you don't know how something should be implemented, or which of two behaviours
