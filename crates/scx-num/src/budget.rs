@@ -117,7 +117,10 @@ impl Budget {
         self.limit
     }
 
-    /// The work charged so far. Past the limit after the charge that ran out.
+    /// The units used so far: the work charged and recorded, and what was set aside
+    /// ([`hold`](Budget::hold)). Past the limit after the charge that ran out, but not always where
+    /// the payer had less than the limit ([`within`](Budget::within)): such a budget can run out with
+    /// fewer units used than its limit.
     #[must_use]
     pub const fn used(&self) -> u64 {
         self.used
@@ -136,9 +139,10 @@ impl Budget {
         self.limit.saturating_sub(self.used)
     }
 
-    /// Charges `work` units. The work is recorded even when it runs out, so [`used`] is the
-    /// work done (saturating at `u64::MAX`).
+    /// Charges `work` units. The work is recorded even when it runs out, so [`charged`] is the
+    /// work done (saturating at `u64::MAX`), and [`used`] that with what was set aside.
     ///
+    /// [`charged`]: Budget::charged
     /// [`used`]: Budget::used
     ///
     /// # Errors
