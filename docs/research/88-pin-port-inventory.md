@@ -181084,3 +181084,24 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **Not covered by "on the walls":** rails that meet at a section are refused there (`RailsMeet`), also at a corner of a square; two rails that change places evenly on one side (-6 to 6 and back) are `TurnUndecided`, and with a third beside them the prism. Rails about the whole tolerance off the walls (0.001001 for 0.001) can be built or refused as the sections' weights are written, for the same shape.
 - Open: a rail that is sent the short way round without passing another is not asked which way it went. A helix of 225 degrees past a straight rail at 100 is still guided 135 back and built wrong. The full check finds most of these bodies, not all: a helix of 200 degrees past a straight rail that it crosses gave 2145.57 for 6031.86 with a clean check, as in 0.8.0. Rails off the walls that don't pass each other are guided by the outline's parameter as before.
 - Tests: `scx-make/tests/loft_rails_apart.rs`; `loft_rails` `two_rails_passing_on_a_square_loft_are_refused_in_either_order`.
+
+## PF13174 as built (12-31): a flat dragged until a short wall between two rounds is used up (#3892)
+
+- **Was:** the direct move (`scx_offset::direct::move_faces`) of a flat whose round stands under a short wall was refused
+  once the wall was used up. Offset Face lets the two rounds run into each other in an S.
+- **Now** (`scx-offset/src/direct/s_step.rs`): such a drag is the offset of the flat, as it is for an S already.
+  `scx_local::wall_used_up` tells it from the section, before anything is made: less than the resolution is left of the
+  wall, by the bar the S law has for a wall that opens. The round may be picked with its flat or not.
+- **Many picks:** the picked flats are listed once, in their order and by face, a step paid for each before it is read. A wall is
+  asked of that index, so its cost doesn't grow with the other picks.
+- **Round a rounded corner of the plan** (corner 7, outer round 5, hollow round 3): 8 table rows, refused before, now have the
+  corner Offset Face makes. Two of its edges are sampled, with the warning (`TraceAtSeam`), and the volume is 2.4e-5 to
+  1.4e-4 mm3 off. They are not among the 408 rows that are right now.
+- **Nets:** where a wall beside a round of a picked face has another round across it and one of the faces is a net, the body
+  is read by `scx_boolean::with_rounds` and asked again.
+- **Not covered, refused as before:** a leaning wall; both flats moved by different amounts; between one and two resolutions left
+  (`NoEdge`); a wall on a net that is not used up, and some flats on nets beside one; Transform Face (`scx_local::move_faces`, `EdgeVanishes`), whose replacement can't let a wall vanish.
+- sampled: none. retries: none. slow-downs: each other drag looks once more at the picked faces, the
+  rounds beside them and the walls beside those (5 units for a flat of four edges with no round); beside nets with a wall
+  between two rounds it reads the whole body.
+- Tests: `s_step_rounds.rs` (step, boss, pocket; volumes from the section, ids against Offset Face, five sets of faces on nets and all of them).
