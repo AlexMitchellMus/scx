@@ -349,6 +349,7 @@ mod lens_net_top;
 mod line_chamfer;
 mod line_turn_twins;
 mod lobe_edge_roll;
+mod lobed_mouth;
 mod loft_boss_foot_round;
 mod loft_bottom_loop_bevel;
 mod loft_cut_rim;
