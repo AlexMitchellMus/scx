@@ -14,6 +14,7 @@ use std::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Finding, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -309,6 +310,13 @@ fn the_ridges_of_four_chamfers_that_touch_at_a_point_are_said() {
             let said = |w: &scx_brep::op::Warning| matches!(w.kind, WarningKind::Pinched { .. });
             let said = done.report.warnings.iter().filter(|w| said(w)).count();
             assert_eq!(said, 1, "{case}: {:?}", done.report.warnings);
+            // the full check names that vertex and nothing else
+            let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
+            assert!(
+                matches!(report.list[..], [Finding::VertexNotManifold { .. }])
+                    && report.undecided.is_empty(),
+                "{case}: {report:?}"
+            );
         }
     }
 }
