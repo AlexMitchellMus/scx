@@ -1369,6 +1369,8 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         frame: p.frame,
         profile,
         levels: [foot, top],
+        cut_levels: [None; 2],
+        exits: Vec::new(),
         stands: stands.into_iter().collect(),
         supports: [wall(a)?, wall(b)?],
         lids: Vec::new(),
