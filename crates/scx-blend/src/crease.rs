@@ -12461,15 +12461,18 @@ fn corner_piece(
         .body))
 }
 
-/// `slab` with the parts of `r`'s region past its neighbours' walls ([`Gap`]) joined to it.
+/// `slab` with the parts of `r`'s region past its neighbours' walls ([`Gap`]) joined to it, each
+/// ended at `r`'s other end as the slab is: at a slight turn a gap is longer than the edge. Each
+/// Boolean runs on what `budget` has left and is charged to it ([`paid`]).
 fn with_gaps(
     r: &Round,
     slab: Brep,
     cuts: &[Cut; 2],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
-    let mut slab = slab;
-    for c in cuts {
+    let mut wedges = [None, None];
+    for (c, slot) in cuts.iter().zip(&mut wedges) {
         let Some(gap) = c.gap else {
             continue;
         };
@@ -12489,9 +12492,48 @@ fn with_gaps(
         let wedge = polyhedron(&corners, &rings, cx)
             .map_err(CreaseError::Make)?
             .body;
-        slab = boolean(&slab, &wedge, BooleanOp::Union, cx)
-            .map_err(CreaseError::Boolean)?
-            .body;
+        *slot = Some((wedge, corners));
+    }
+    let mut slab = slab;
+    let mut join = |piece: &Brep, budget: &mut Budget, cx: &mut Cx<'_>| {
+        if solids(piece) > 0 {
+            slab = paid(budget, cx, |cx| {
+                boolean(&slab, piece, BooleanOp::Union, cx).map_err(CreaseError::Boolean)
+            })?;
+        }
+        Ok::<(), CreaseError>(())
+    };
+    let mut shortened = 0;
+    for (made, far) in wedges.iter().zip(cuts.iter().rev()) {
+        let Some((wedge, corners)) = made else {
+            continue;
+        };
+        if corners.iter().all(|q| (*q - far.at).dot(far.normal) >= 0.0) {
+            join(wedge, budget, cx)?;
+            continue;
+        }
+        shortened += 1;
+        // perf: a half-space cut more, where a gap may pass the round's other end only
+        let big = 1.0
+            + 2.0
+                * corners
+                    .iter()
+                    .map(|q| (*q - far.at).length())
+                    .fold(0.0, f64::max);
+        let flat = far.normal.any_perp().into();
+        let short = paid(budget, cx, |cx| {
+            half_of(wedge, far.at, far.normal, flat, big, cx)
+        })?;
+        join(&short, budget, cx)?;
+    }
+    // past both walls, what lies in both gaps: one joined whole has it already
+    if let [Some((a, _)), Some((b, _))] = &wedges
+        && shortened == 2
+    {
+        let both = paid(budget, cx, |cx| {
+            boolean(a, b, BooleanOp::Intersect, cx).map_err(CreaseError::Boolean)
+        })?;
+        join(&both, budget, cx)?;
     }
     Ok(Ok(slab))
 }
@@ -12858,7 +12900,7 @@ fn region(
     let slab = polyhedron(&corners, &rings, cx)
         .map_err(CreaseError::Make)?
         .body;
-    let slab = match with_gaps(r, slab, cuts, cx)? {
+    let slab = match with_gaps(r, slab, cuts, budget, cx)? {
         Ok(slab) => slab,
         Err(why) => return Ok(Err(why)),
     };
@@ -16611,6 +16653,115 @@ mod tests {
             landed: <[_; 2]>::default(),
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
+    }
+
+    /// A slab of 2 along x between its two ends, and past each neighbour's wall a wedge longer than
+    /// it, from the plane that leans 0.3 outwards: over the triangle (0, 0), (2, 0), (0, -0.5) of y
+    /// and z the parts end at both planes, over the rest of the slab at 0 and at 2. By hand
+    /// `2 (1.25^2 + 0.125) + 2 * 0.3 / 3`. Each of the six Booleans is on the one balance, and one
+    /// that ends before any of them ends the blend as spent.
+    #[test]
+    fn gaps_cut_at_both_ends_are_on_the_blends_balance() {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let low = Frame::new(
+            Point3::new(0.0, -0.25, -1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let slab = scx_make::block(&low.unwrap(), [mm(2.0), mm(1.25), mm(1.25)], &mut cx)
+            .unwrap()
+            .body;
+        let (r, mut cuts) = chamfer(&slab, 0.0, 0.0, 1.0);
+        cuts[1].at = Point3::new(2.0, 0.0, 0.0);
+        for (c, end) in cuts.iter_mut().zip([1.0, -1.0]) {
+            c.gap = Some(Gap {
+                vertex: r.ends[0],
+                with: r.edge,
+                wedge: [
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 2.0, 0.0),
+                    Vec3::new(0.0, 0.0, -0.5),
+                ],
+                along: Vec3::new(-end, 0.0, 0.0),
+                at: c.at,
+                normal: Vec3::new(end, 0.3, 0.0),
+                reach: 3.0,
+            });
+        }
+        let run = |limit: u64, stop: &Stop| {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let made = with_gaps(&r, slab.clone(), &cuts, &mut budget, &mut cx);
+            (made.map(|b| b.unwrap()), budget.used())
+        };
+        let (made, work) = run(u64::MAX, &stop);
+        let made = made.unwrap();
+        let got = scx_mass::volume(
+            &made,
+            scx_mass::RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &stop,
+        );
+        let by_hand = 2.0 * (1.25 * 1.25 + 0.125) + 0.2;
+        assert!((got.unwrap().value - by_hand).abs() < 1e-9);
+
+        // the work of each step, asked on its own
+        let mut steps = Vec::new();
+        let mut step = |d: Done<NoItems>| {
+            steps.push(d.report.work);
+            d.body
+        };
+        let mut whole = slab.clone();
+        let mut wedges = Vec::new();
+        for (c, far) in cuts.iter().zip(cuts.iter().rev()) {
+            let corners = c.gap.unwrap().corners(c.at).unwrap();
+            let rings = vec![
+                vec![0, 1, 2],
+                vec![3, 4, 5],
+                vec![0, 1, 4, 3],
+                vec![1, 2, 5, 4],
+                vec![2, 0, 3, 5],
+            ];
+            let wedge = polyhedron(&corners, &oriented(&corners, rings), &mut cx);
+            let wedge = wedge.unwrap().body;
+            let size = corners.iter().map(|q| (*q - far.at).length());
+            let big = 1.0 + 2.0 * size.fold(0.0, f64::max);
+            let flat = far.normal.any_perp().into();
+            let short = step(half_of(&wedge, far.at, far.normal, flat, big, &mut cx).unwrap());
+            whole = step(boolean(&whole, &short, BooleanOp::Union, &mut cx).unwrap());
+            wedges.push(wedge);
+        }
+        let both = step(boolean(&wedges[0], &wedges[1], BooleanOp::Intersect, &mut cx).unwrap());
+        step(boolean(&whole, &both, BooleanOp::Union, &mut cx).unwrap());
+        assert_eq!(steps.len(), 6);
+        assert!(steps.iter().all(|w| *w > 0), "{steps:?}");
+        assert_eq!(steps.iter().sum::<u64>(), work, "{steps:?}");
+
+        // spent before each step, between the clips and at the common part too, and in the last
+        let mut before = 0;
+        for limit in steps.iter().map(|w| {
+            before += w;
+            before - w
+        }) {
+            for limit in [limit, limit + 1] {
+                let (short, used) = run(limit, &stop);
+                let kind = short.map(|_| ()).unwrap_err().kind();
+                assert_eq!(kind, ErrorKind::Exhausted, "{limit} of {work}: {steps:?}");
+                assert!(used > limit, "{used} of {limit}");
+            }
+        }
+        let kind = |limit: u64, stop: &Stop| run(limit, stop).0.map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(kind(work - 1, &stop), Err(ErrorKind::Exhausted));
+        assert_eq!(kind(work, &stop), Ok(()));
+        let asked = Stop::new();
+        asked.set();
+        assert_eq!(kind(u64::MAX, &asked), Err(ErrorKind::Cancelled));
     }
 
     /// A cubic from (0, 0) to (3, 0), its controls evenly spaced along x at the ordinates

@@ -21,8 +21,8 @@ seam-torus-sphere 12
 seam-torus-box 38
 seam-vertex-torus-box 42
 coplanar-offset-0 499
-coplanar-offset-0.1c 511
-coplanar-offset-0.5c 511
+coplanar-offset-0.1c 671
+coplanar-offset-0.5c 671
 coplanar-offset-4c 345
 coplanar-offset-10c 341
 crease-0.3c 90
