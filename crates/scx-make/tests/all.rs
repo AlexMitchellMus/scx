@@ -6,6 +6,7 @@ mod axes_spindles;
 mod band_cross;
 mod bar_on_groove;
 mod barrel_touch;
+mod bars_at_the_resolution;
 mod bead_on_bead;
 mod bead_tip;
 mod bend_drill;
