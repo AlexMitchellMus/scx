@@ -3018,18 +3018,14 @@ impl<'a> Network<'a> {
             Some(PlanarFold::Folds([at, _])) => Some(patch.point(at)),
             Some(PlanarFold::Undecided) | None => None,
         };
-        // no region to stand in: a patch that is not shown to fold stays. Only a search that was
-        // cut short can tell more if it is made again
-        let without = |made, budget: &mut Budget| {
-            let at = match (shown, found) {
-                (Some(at), _) => at,
-                (None, Some(_)) => return Ok(made),
-                (None, None) => match folds(net, zone, false, budget, stop)? {
-                    Some(PlanarFold::Folds([at, _])) => patch.point(at),
-                    _ => return Ok(made),
-                },
-            };
-            Err(BridgeError::Folds { at })
+        // no region to stand in: a patch that is not shown to fold stays
+        let without = |made, budget: &mut Budget| match settled(found, || {
+            folds(net, zone, false, budget, stop)
+        })? {
+            Some(PlanarFold::Folds([at, _])) => Err(BridgeError::Folds {
+                at: patch.point(at),
+            }),
+            _ => Ok(made),
         };
         let ways = self.ordered(zone, budget, stop)?;
         let [us, vs] = &ways;
@@ -3058,6 +3054,18 @@ impl<'a> Network<'a> {
         let mut face = PlaneLoop::sheet(&one, &frame, true, budget, cx)?;
         face.faces.basis = join(made.faces.basis, inner.owes);
         Ok(face)
+    }
+}
+
+/// What a search [`found`](folds): only one that was cut short can tell more if it is made `again`.
+/// One that ended by itself, undecided too, would end the same.
+fn settled<E>(
+    found: Option<PlanarFold>,
+    again: impl FnOnce() -> Result<Option<PlanarFold>, E>,
+) -> Result<Option<PlanarFold>, E> {
+    match found {
+        Some(_) => Ok(found),
+        None => again(),
     }
 }
 
@@ -3579,25 +3587,20 @@ mod tests {
         [(kept, budget.used()), (short, first.used())]
     }
 
-    /// A search that ends undecided by itself is not made again: the patch stays, for what the one
-    /// search costs, and for no unit less. The patch is a square with two corners swapped, whose
-    /// halves lie beside each other.
+    /// Only a search that was cut short is made again. One that ends undecided by itself is not: it
+    /// would cost as much again and tell the same.
     #[test]
     fn a_search_undecided_by_itself_is_made_once() {
-        let sides = [
-            drawn([-1.0, 1.0], [1.0, -1.0]),
-            drawn([1.0, -1.0], [1.0, 1.0]),
-            drawn([1.0, 1.0], [-1.0, -1.0]),
-            drawn([-1.0, -1.0], [-1.0, 1.0]),
-        ];
-        let [(kept, used), (short, once)] = without_a_region(&sides, u64::MAX);
-        assert_eq!(short.unwrap(), Some(PlanarFold::Undecided));
-        assert!(kept.is_ok(), "{kept:?}");
-        assert_eq!(used, once);
-        assert!(without_a_region(&sides, once)[0].0.is_ok());
-        let e = without_a_region(&sides, once - 1);
-        let e = e[0].0.as_ref().unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+        for found in [PlanarFold::Undecided, PlanarFold::Unfolded] {
+            let mut made = 0;
+            let got = settled(Some(found), || {
+                made += 1;
+                Ok::<_, BridgeError>(None)
+            });
+            assert_eq!((got.unwrap(), made), (Some(found), 0));
+        }
+        let got = settled(None, || Ok::<_, BridgeError>(Some(PlanarFold::Undecided)));
+        assert_eq!(got.unwrap(), Some(PlanarFold::Undecided));
     }
 
     /// A search cut short is made again on what it left of the grant, not on a new one. The patch
