@@ -1271,3 +1271,117 @@ fn asking_the_rails_by_the_rule_is_paid_for() {
         assert!(many < 4.5 * some, "{out}: {some} {many}");
     }
 }
+
+/// How a rail leaves its wall and comes back to it.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Peak,
+    Plateau,
+    /// A cubic out and one back, square to nothing: smooth where they begin and end.
+    Smooth,
+}
+
+/// A rail up the middle of a side of the square prism, at `side * 8`, that goes `out` from it from `from`
+/// on over `long` and back; `high` is where it ends.
+fn leaves_the_wall(side: f64, way: Way, out: f64, [from, long, high]: [f64; 3]) -> NurbsCurve<3> {
+    let at = |f: f64, out: f64| [side * (8.0 + out), 0.0, from + f * long];
+    let (first, last) = ([side * 8.0, 0.0, 0.0], [side * 8.0, 0.0, high]);
+    let points = match way {
+        Way::Peak => vec![first, at(0.0, 0.0), at(0.5, out), at(1.0, 0.0), last],
+        Way::Plateau => {
+            let flat = [at(0.25, out), at(0.75, out)];
+            vec![first, at(0.0, 0.0), flat[0], flat[1], at(1.0, 0.0), last]
+        }
+        Way::Smooth => {
+            let third = |a: [f64; 3], b: [f64; 3], f: f64| {
+                let z = a[2] + (b[2] - a[2]) * f;
+                [if f < 0.5 { a[0] } else { b[0] }, 0.0, z]
+            };
+            let on = [first, at(0.0, 0.0), at(0.5, out), at(1.0, 0.0), last];
+            let mut points = vec![first];
+            let mut knots = vec![0.0; 4];
+            for (i, w) in on.windows(2).enumerate() {
+                let (f, g) = (third(w[0], w[1], 1.0 / 3.0), third(w[0], w[1], 2.0 / 3.0));
+                points.extend([f, g, w[1]]);
+                knots.extend([(i + 1) as f64; 3]);
+            }
+            knots.push(4.0);
+            return NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        }
+    };
+    polyline(points)
+}
+
+/// Two rails up a prism that leave its walls for less than the distance between two of the places the
+/// rule reads, and are on them at every one: the loft follows them, as one made before does. Between two
+/// sections and between the first two of three, in either order. By hand the walls gain the
+/// rails' own profile on both sides, 16 wide.
+#[test]
+fn rails_that_leave_the_walls_between_two_readings_are_followed() {
+    for (way, share) in [(Way::Peak, 0.5), (Way::Plateau, 0.75), (Way::Smooth, 0.5)] {
+        for out in [0.2, -0.2, 0.002, 7e-4] {
+            for high in [HIGH, 2.0 * HIGH] {
+                // (two of the sixteenths of the first 30)
+                let place = [HIGH / 2.0, HIGH / 16.0, high];
+                let [a, b] = [1.0, -1.0].map(|side| leaves_the_wall(side, way, out, place));
+                let mut sections = squares().to_vec();
+                if high > HIGH {
+                    let last = corners(8.0, 8.0);
+                    sections.push(ring(&last, 0, high, false));
+                }
+                for rails in orders(&a, &b) {
+                    let what = format!("{way:?} {out} {high}");
+                    let made = |rules| {
+                        let (body, _) =
+                            built_by(rules, &sections, &rails, RailFit::Stretch).expect(&what);
+                        full_clean(&body, &what);
+                        body
+                    };
+                    let (new, saved) =
+                        (made(LoftRules::for_new_loft()), made(LoftRules::as_saved()));
+                    let want = 256.0 * high + 2.0 * 16.0 * out * HIGH / 16.0 * share;
+                    // (each rail within the tolerance of its wall, over the span it is guided in)
+                    let near = 2.0 * 16.0 * HIGH * 1e-3;
+                    for body in [&new, &saved] {
+                        let v = volume(body);
+                        assert!((v - want).abs() < near, "{what}: {v}, not {want}");
+                    }
+                    // (0.0007 is within the tolerance of the prism, 0.002 is not)
+                    let [least, most] = across(&new);
+                    let reached = if out < 0.0 {
+                        least.min(8.0)
+                    } else {
+                        most.max(8.0)
+                    };
+                    // (the grid may miss a peak by a twentieth of it)
+                    let off = (reached - 8.0 - out).abs();
+                    assert!(off < 1.001e-3 + 0.05 * out.abs(), "{what}: {reached}");
+                }
+            }
+        }
+    }
+}
+
+/// How far the walls of `body` that face along x reach from the middle of the prism, at least and at
+/// most, read on a grid at half their width.
+fn across(body: &Brep) -> [f64; 2] {
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for face in body.faces() {
+        let Surface::Nurbs(wall) = face.surface() else {
+            continue;
+        };
+        let d = wall.domain();
+        for i in 0..=4 {
+            for j in 0..=960 {
+                let at = |lo: f64, hi: f64, f: f64| lo + (hi - lo) * f;
+                let u = at(d.x_min(), d.x_max(), f64::from(i) / 4.0);
+                let v = at(d.y_min(), d.y_max(), f64::from(j) / 960.0);
+                let p = wall.point([u, v], [Approach::Above; 2]).unwrap();
+                if p[1].abs() < 7.0 {
+                    (least, most) = (least.min(p[0].abs()), most.max(p[0].abs()));
+                }
+            }
+        }
+    }
+    [least, most]
+}

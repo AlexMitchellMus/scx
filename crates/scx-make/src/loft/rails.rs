@@ -4404,6 +4404,108 @@ mod tests {
         }
     }
 
+    /// Whether two rails lie on the plain loft of two rings of many lines is asked on a budget of its own:
+    /// the pieces are walked a block at a time, charged before each and ended by a stop in the middle; the
+    /// whole charge is grant enough, any less is `Exhausted` and never "not on the walls"; and it grows
+    /// with the pieces and with the rails' chords, whether or not the rails lie on it.
+    #[test]
+    fn asking_whether_rails_lie_on_a_loft_is_charged_and_polled() {
+        let at = |a: f64, r: f64| [r * fmath::cos(a), r * fmath::sin(a)];
+        let tau = core::f64::consts::TAU;
+        let ring = |z: f64, sides: u32| {
+            let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).expect("a frame");
+            let corner = |i: u32| {
+                let [x, y] = at(tau * f64::from(i % sides) / f64::from(sides), 5.0);
+                Point2::new(x, y)
+            };
+            let side = |i| Segment::line(corner(i), corner(i + 1));
+            Section::new(frame, (0..sides).map(side).collect())
+        };
+        // straight up a corner; out by `out` within the middle one of `chords`
+        let rail = |a: f64, chords: u32, out: f64| {
+            let points = (0..=chords).map(|i| {
+                let r = if i == chords / 2 { 5.0 + out } else { 5.0 };
+                let [x, y] = at(a, r);
+                [x, y, 10.0 * f64::from(i) / f64::from(chords)]
+            });
+            let mut knots = vec![0.0];
+            knots.extend((0..=chords).map(f64::from));
+            knots.push(f64::from(chords));
+            let knots = scx_nurbs::KnotVector::new(1, knots).expect("knots");
+            NurbsCurve::new(knots, points.collect(), None).expect("a rail")
+        };
+        let tolerance = Accuracy::new(Length::from_mm(1e-3)).expect("a tolerance");
+        let doc = scx_brep::Document::with_resolution(Resolution::default());
+        let cost = |sides: u32, chords: u32, out: f64| {
+            let rails = [rail(0.0, chords, out), rail(tau / 2.0, chords, out)];
+            let crossed = super::crossed(&rails);
+            let holds = Holds {
+                rails: &crossed,
+                within: 1e-3,
+                ..Holds::by(super::LoftRules::for_new_loft())
+            };
+            let sections = [ring(0.0, sides), ring(10.0, sides)];
+            let (free, unlimited) = ([LoftEnd::Free; 2], &mut Budget::unlimited());
+            let plan = Plan::build(&sections, free, holds, doc, unlimited, &Stop::new());
+            let plan = plan.expect("a plan");
+            let ask = |budget: &mut Budget, stop: &Stop| {
+                let fit = RailFit::Scale;
+                super::proved_on(&plan, &rails, &crossed, fit, tolerance, doc, budget, stop)
+                    .map(|on| on.is_some())
+            };
+            let mut all = Budget::new(1 << 40);
+            assert_eq!(ask(&mut all, &Stop::new()).expect("asked"), out == 0.0);
+            let all = all.used();
+            assert!(ask(&mut Budget::new(all), &Stop::new()).is_ok());
+            for grant in (0..=16).map(|i| all * i / 17).chain([all - 1]) {
+                let short = ask(&mut Budget::new(grant), &Stop::new());
+                assert!(matches!(short, Err(LoftError::Exhausted(_))), "{short:?}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let stopped = ask(&mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(LoftError::Stopped(_))));
+            all as f64
+        };
+        for out in [0.0, 1.0] {
+            let one = cost(256, 256, out);
+            let (pieces, chords) = (cost(1024, 256, out), cost(256, 1024, out));
+            assert!(pieces > 1.5 * one && pieces < 5.0 * one, "{one} {pieces}");
+            assert!(chords > 1.5 * one && chords < 5.0 * one, "{one} {chords}");
+        }
+
+        let pieces = 4 * super::READ + 1;
+        let placed = Placed {
+            origin: Point3::ORIGIN,
+            a: Vec3::X,
+            s: Vec3::Y,
+            n: Vec3::Z,
+            pieces: (0..pieces)
+                .map(|i| Piece::Line {
+                    a: Point2::new(i as f64, 0.0),
+                    b: Point2::new(i as f64 + 1.0, 0.0),
+                })
+                .collect(),
+        };
+        let walk = |halt: usize| {
+            let (stop, budget, mut seen) = (Stop::new(), &mut Budget::unlimited(), 0);
+            let far = Point3::new(pieces as f64, 1.0, 0.0);
+            let got = super::on_section_by(&placed, far, |n| {
+                seen += 1;
+                if seen == halt {
+                    stop.set();
+                }
+                super::pay(n, budget, &stop)
+            });
+            (seen, budget.used(), got.map(|(u, ..)| u))
+        };
+        let (seen, used, got) = walk(usize::MAX);
+        assert_eq!((seen, used), (5, pieces as u64));
+        assert_eq!(got.expect("found"), pieces as f64);
+        let (seen, _, got) = walk(3);
+        assert!(matches!(got, Err(LoftError::Stopped(_))) && seen == 3);
+    }
+
     /// The debt for the stations' axis is left out only for sections known to be their own half
     /// turn about one line along the normal, wherever they stand: squares 2 wide whose upper one
     /// is moved 1/4096 across for 1/64 up run sideways, at the origin and 2^35 up, where the
