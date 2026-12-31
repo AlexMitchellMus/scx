@@ -83,6 +83,12 @@ fn want(
     STEP + 60.0 * r * r * (1.0 - PI / 4.0) + sum * d
 }
 
+/// The area under the round of `r`, over the plate, from its edge there to `y`.
+fn under(r: f64, y: f64) -> f64 {
+    let t = (y + r).max(0.0);
+    r * t - 0.5 * (t * (r * r - t * t).sqrt() + r * r * fmath::asin(t / r))
+}
+
 fn right(b: &Brep, r: f64, want: f64, what: &str) {
     let made = fillet(b, &[p3(2.0, 0.0, 0.0)], r).unwrap_or_else(|e| panic!("{what}: {e}"));
     full_clean(&made, what);
@@ -667,10 +673,6 @@ fn a_round_whose_edge_runs_along_a_straight_side_of_the_mouth_leaves_it_open() {
     }
     // a pocket through the plate and one 4 deep, their far side 4 from the wall, alone and with a block
     // across the near side: all of it boxes, by the area under the round's arc
-    let under = |r: f64, y: f64| {
-        let t = (y + r).max(0.0);
-        r * t - 0.5 * (t * (r * r - t * t).sqrt() + r * r * fmath::asin(t / r))
-    };
     let round = |r: f64| STEP + 60.0 * r * r * (1.0 - PI / 4.0);
     for (floor, deep) in [(-30.0, 20.0), (-4.0, 4.0)] {
         let open = cut(&step(), &block([28.0, -4.0, floor], [32.0, -2.0, 1.0]));
@@ -864,6 +866,212 @@ fn a_varying_round_goes_round_a_boss_across_a_hole() {
                 assert_eq!(shells(&made), 1, "{what}");
                 let got = vol(&made);
                 assert!((got - want).abs() < 1e-4, "{what}: {got} against {want}");
+            }
+        }
+    }
+}
+
+/// The pocket 4 by 2 through the plate, a block 1 wide and `low` high across its near side, and with `high`
+/// another beside it, 0.5 wide and that high.
+fn pocket_and_blocks(low: f64, high: Option<f64>) -> Brep {
+    let open = cut(&step(), &block([28.0, -4.0, -30.0], [32.0, -2.0, 1.0]));
+    let b = union(&open, &block([29.5, -3.0, 0.0], [30.5, -1.2, low]));
+    match high {
+        Some(top) => union(&b, &block([31.0, -3.3, 0.0], [31.5, -1.5, top])),
+        None => b,
+    }
+}
+
+/// Its volume with a round of `r`: a block closes the mouth under it, and stands out of the fill up to where that
+/// is as high.
+fn pocket_and_blocks_volume(low: f64, high: Option<f64>, r: f64) -> f64 {
+    let block = |wide: f64, [from, end]: [f64; 2], top: f64| {
+        let above = (r - top).max(0.0);
+        let to = if top < r {
+            (-r + (r * r - above * above).sqrt()).clamp(from, end)
+        } else {
+            end
+        };
+        let out = top * (to - from) - (under(r, to) - under(r, from));
+        wide * (out + under(r, -2.0) - under(r, from))
+    };
+    let open = 4.0 * (2.0 * 20.0 + under(r, -2.0) - under(r, -4.0));
+    STEP + 60.0 * r * r * (1.0 - PI / 4.0) - open
+        + block(1.0, [-3.0, -1.2], low)
+        + high.map_or(0.0, |top| block(0.5, [-3.3, -1.5], top))
+}
+
+/// A block far lower than the fill, 0.00008 to 0.001 high, alone and beside one 2 high: the fill lies on it, over
+/// the mouth too. The step the mouth goes up first was 0.00064 at least, over the top of a block lower than that,
+/// and what lay on the block over the mouth was cut off with no word of it: 1.14 of the 96297.9014 at a round of
+/// 6, by the area under its arc.
+#[test]
+fn a_fill_lies_on_a_boss_far_lower_than_itself() {
+    for high in [None, Some(2.0)] {
+        for low in [
+            0.000_081, 0.0001, 0.0003, 0.0006, 0.00063, 0.00064, 0.00065, 0.001,
+        ] {
+            let b = pocket_and_blocks(low, high);
+            let volume = |r: f64| pocket_and_blocks_volume(low, high, r);
+            let what = format!("a block {low} high, another {high:?}");
+            right_both_ways(&b, &[2.5, 4.0, 6.0], false, volume, &what);
+        }
+    }
+    close(
+        pocket_and_blocks_volume(0.0006, None, 6.0),
+        96_297.901_408,
+        1e-10,
+        "the volume",
+    );
+}
+
+/// Lower than eight times the resolution there is no room for the step under the block's top: refused, by the
+/// cut's name, where the fill goes over the mouth. Short of the mouth, and just up to it, the round goes over the
+/// block by itself, with exact proofs.
+#[test]
+fn a_boss_too_low_to_step_under_is_refused_by_name() {
+    for high in [None, Some(2.0)] {
+        for low in [0.000_015, 0.000_04, 0.000_079] {
+            let b = pocket_and_blocks(low, high);
+            let volume = |r: f64| pocket_and_blocks_volume(low, high, r);
+            let what = format!("a block {low} high, another {high:?}");
+            for r in [1.3, 1.9, 2.0] {
+                right(&b, r, volume(r), &format!("{what}, round {r}"));
+            }
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for r in [2.5, 4.0, 6.0] {
+                    let what =
+                        format!("a block {low} high, another {high:?}, round {r}, {proofs:?}");
+                    let e = rounded(&b, r, proofs).err();
+                    let e = e.unwrap_or_else(|| panic!("{what}: built"));
+                    assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+                    assert!(e.to_string().contains("lies under the fill"), "{what}: {e}");
+                }
+            }
+        }
+    }
+}
+
+/// `b` rounded along the wall's foot, 2 from its corner, with `r`.
+fn rounded(b: &Brep, r: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
+    rounded_at(b, p3(2.0, 0.0, 0.0), r, proofs)
+}
+
+fn rounded_at(
+    b: &Brep,
+    at: Point3,
+    r: f64,
+    proofs: Proofs,
+) -> Result<Brep, scx_blend::InsertError> {
+    let ask = round_ask(vec![edge_near(b, at, 1e-6)], r);
+    let settings = Settings::new().with_proofs(proofs);
+    with_settings(&settings, |cx| {
+        scx_blend::blend_with(b, &[ask], &BlendOptions::default(), cx)
+    })
+    .map(|made| made.done.body)
+}
+
+/// A slot on a part of 0.6, its straight side 0.02 from the wall and a boss across that side: the fill goes over
+/// a strip of the mouth twice as wide as the resolution, and exactly as wide. The fill there is some 1e-9 high
+/// and no volume shows whether the strip is open: the edges do. The slot's side stays the mouth's edge, and the
+/// round's own edge ends at the slot's round ends, on either side of it. A strip exactly as wide as the
+/// resolution may be refused; it is not closed.
+#[test]
+fn a_strip_of_the_mouth_as_wide_as_the_resolution_is_not_closed() {
+    let ends = [28.0, 32.0].map(|x| post([x, -3.0], 1.0, [-30.0, 1.0], 0.0));
+    let slot = block([28.0, -4.0, -30.0], [32.0, -2.0, 1.0]);
+    let slot = union(&union(&slot, &ends[0]), &ends[1]);
+    let b = union(
+        &cut(&step(), &slot),
+        &post([30.0, -2.2], 1.0, [0.0, 0.3], 0.0),
+    );
+    let (small, _) = moved(&b, Affine::uniform_scaling(Point3::ORIGIN, 0.01).unwrap());
+    full_clean(&small, "the part");
+    for (wide, may_refuse) in [(1e-5, true), (2e-5, false), (1e-4, false)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("a strip {wide} wide, {proofs:?}");
+            let r = 0.02 + wide;
+            let made = match rounded_at(&small, p3(0.02, 0.0, 0.0), r, proofs) {
+                Ok(made) => made,
+                Err(e) => {
+                    // a Boolean of the way there has no answer for such a width
+                    let named = e.to_string().contains("the Boolean does not finish");
+                    assert!(may_refuse && named, "{what}: {e}");
+                    continue;
+                }
+            };
+            full_clean(&made, &what);
+            assert_eq!(shells(&made), 1, "{what}");
+            // the spans in x of the edges on the plate, or the hair above it, along the line at `y`
+            let along = |y: f64| -> Vec<[f64; 2]> {
+                let on = |p: Point3| (p.y - y).abs() < 1e-6 && p.z.abs() < 1e-6;
+                let ends = made.edges().map(|e| [e.start().point(), e.end().point()]);
+                ends.filter(|e| e.iter().all(|&p| on(p)))
+                    .map(|[p, q]| [p.x.min(q.x), p.x.max(q.x)])
+                    .collect()
+            };
+            let over = |spans: &[[f64; 2]], x: f64| spans.iter().any(|s| s[0] < x && x < s[1]);
+            let (side, foot) = (along(-0.02), along(-r));
+            // beside the boss, which is from 0.2902 to 0.3098
+            for x in [0.285, 0.315] {
+                assert!(over(&side, x), "{what}: the slot's side at {x}: {side:?}");
+                assert!(!over(&foot, x), "{what}: the round's edge at {x}: {foot:?}");
+            }
+            for x in [0.1, 0.5] {
+                assert!(over(&foot, x), "{what}: the round's edge at {x}: {foot:?}");
+            }
+        }
+    }
+}
+
+/// An arm of a post beside the hole, over its mouth and just above the fill of a round of 6: the hole goes up
+/// past the fill and stops under the arm, however thin that is. Within eight times the resolution of the fill's
+/// top it is refused, by the cut's name.
+#[test]
+fn a_round_whose_fill_ends_just_under_an_arm_over_the_mouth_is_right() {
+    let holed = cut(&step(), &post([30.0, -3.0], 1.0, [-30.0, 1.0], 0.0));
+    let pair = union(&holed, &post([30.0, -1.6], 1.0, [0.0, 2.0], 0.0));
+    let stands = union(&pair, &post([38.0, -3.0], 1.0, [-1.0, 8.0], 0.0));
+    let none = |_: f64| [0.0, 0.0];
+    let hole = |y: f64| [30.0 - half(y, -3.0, 1.0), 30.0 + half(y, -3.0, 1.0)];
+    let boss = |x: f64, c: f64| move |y: f64| [x - half(y, c, 1.0), x + half(y, c, 1.0)];
+    // the arm keeps off the fill: the round adds what it adds without it
+    let without = |r: f64| {
+        want(r, 2.0, 20.0, hole, boss(30.0, -1.6)) + want(r, 8.0, 0.0, none, boss(38.0, -3.0))
+            - want(r, 8.0, 0.0, none, none)
+    };
+    let added = without(6.0) - without(0.0);
+    for thick in [0.0003, 0.5] {
+        for (gap, room) in [
+            (0.0, false),
+            (0.00004, false),
+            (0.000_079, false),
+            (0.000_082, true),
+            (0.0001, true),
+            (0.00064, true),
+            (0.00128, true),
+            (0.01, true),
+        ] {
+            let low = 6.0 + gap;
+            let b = union(
+                &stands,
+                &block([27.0, -3.3, low], [38.0, -2.7, low + thick]),
+            );
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("an arm {thick} thick, {gap} over the fill, {proofs:?}");
+                match rounded(&b, 6.0, proofs) {
+                    Ok(made) => {
+                        assert!(room, "{what}: built");
+                        full_clean(&made, &what);
+                        assert_eq!(shells(&made), 1, "{what}");
+                        close(vol(&made), vol(&b) + added, 2e-9, &what);
+                    }
+                    Err(e) => {
+                        assert!(!room, "{what}: {e}");
+                        assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+                        assert!(e.to_string().contains("lies under the fill"), "{what}: {e}");
+                    }
+                }
             }
         }
     }
