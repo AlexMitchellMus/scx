@@ -884,6 +884,13 @@ impl fmt::Display for OffsetUnsupported {
         if let Self::Kind { face, why } = self {
             return write!(f, "face {} {}", face.raw(), why.text());
         }
+        if let Self::TopologyChanges {
+            cause: Some(TopologyCause::Gap(gap @ scx_local::GapCause::MeetingEnded { .. })),
+            ..
+        } = self
+        {
+            return write!(f, "{gap}");
+        }
         f.write_str(match self {
             Self::Join { .. } => "the join of an edge is not built",
             // Written above, with its face.

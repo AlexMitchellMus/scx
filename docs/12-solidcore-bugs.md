@@ -11282,3 +11282,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #4224): the part once, in a list of its own (`Sides::clear`). A sheet that reaches no part is refused, `DoesNotDivide`.
 - Evidence: scx-boolean `tests/split.rs` `the_parts_a_sheet_does_not_reach_are_given_apart` and `a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it`.
 - Row: PF13615.
+
+### `wall-moved-past-the-groove-beside-it-loses-its-crest`
+
+**A wall moved out by more than the groove between it and the flat end is deep is met past the crest behind the groove, which is gone without a word.**
+
+- Input: the cubic Bezier curve (9, 0), (11, 0.25), (12, -5), (16, 9) as radius and height, closed to the axis and turned once; the wall offset by 0.5. The same with (11, 1) as the second point, the wall by 0.12.
+- Truth: the crest, 0.76 deep, stands out beyond the flat before the move and nothing takes it off. The moved wall has no meeting with the flat left near its edge, so there is no body of the same faces.
+- solidcore (pin ad0b97bd24, run): 6419.122 from 6070.701 and 6056.675 from 5989.850, both without the crest and found valid. In between (0.01 to 0.1 with the first curve, 0.5 with the second) it refuses, `ReachUncertified`.
+- scx (issue 4144): refused by name, `MeetingEnded`. Up to the groove's depth both are right. The flat moved in by 0.5 instead cuts the part off flat, crest and all (5718.620), in both kernels, and that is right (scx issue 3743).
+- Row: PF13422. Evidence: scx-offset `tests/crest_beside_groove.rs`.

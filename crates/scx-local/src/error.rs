@@ -1206,6 +1206,10 @@ impl fmt::Display for GapCause {
                 f,
                 "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
             ),
+            Self::MeetingEnded { edge, face } => write!(
+                f,
+                "edge {edge} no longer meets face {face} near its end, only farther on, past where it turns back"
+            ),
             Self::NearTouch { vertex } => write!(
                 f,
                 "the new surfaces round vertex {vertex} nearly touch, and which of their crossings is its own is not told"

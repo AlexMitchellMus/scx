@@ -43,6 +43,7 @@ mod coil_end;
 mod cone_offset_wall;
 mod cone_top_notch;
 mod corner_under_foot;
+mod crest_beside_groove;
 mod crevice_parting;
 mod crossing_lenses;
 mod crossing_loops;
