@@ -289,7 +289,7 @@ mod tests {
                 let on: BTreeSet<FaceId> = e.fins().map(|n| n.face).collect();
                 on.len() == 2 && on.into_iter().all(round_wall)
             })
-            .map(scx_brep::Edge::id)
+            .map(Edge::id)
             .collect();
         let ask = BlendAsk {
             edges: mouths,
