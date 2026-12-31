@@ -180758,3 +180758,32 @@ A plate's side moves beside a boss whose foot round or foot chamfer runs out ove
   `R - r`: 7.9999 in a corner of 8 at 1e5, 7999.999 in one of 8000 when turned (7999.9 there builds). Tried with the gap alone held against `R - r`: joins and common
   parts of bars 1e-6 apart, clean by the ellipses, then came with edges too tightly bent. Refused as before. The trim's plane against a round held as a
   procedural surface, at some seams under Prove, and a net's edge left undecided on a face at other scales, are other faults.
+
+## PF13003 as built (12-31): four steps after the solve of sampled curve meetings (PR #3648)
+
+- **Where it is asked.** With sampled proofs and a spline curve: a spline sheet's rims against other curves, a line against a spline surface, and extending a sheet. An ordinary Boolean of planes and cylinders doesn't come here, nor does any call with proofs.
+- **Ranges** (`classify_ranges`). The pin gives a range up for a point where its gap grows as a tangency's (`bug:cci-long-stretch-as-one-point`). The PR made that test work as it was meant, which gave more overlaps up. It is not taken now. The rule is the proved route's: longer than 64 reaches (`places::LEAF`) is an overlap, shorter is the nearest approach. Two exact ends of a short range stay a range, as in the pin.
+- **The filter** (`kept_by_filter`). Its nought scales with the size of a parameter, so a crossing at -1e5 is kept as one at +1e5 is (`bug:cci-crossing-lost-at-negative-parameters`).
+- **Spurious points** (`cull_spurious_points`). The pin drops the worse of two points close on both curves where the gap in the middle between them is less than its own. It stops at the first point past the window on the second curve, whose parameters are in no order. The PR looked past it, and then two crossings with another between them could cost each other a place: a line through two zigzags kept 8 of 12. Now a point whose gap is rounding always stays. Any other goes only where the gap falls all the way to a point a hundred times better, read at 16 places at uneven steps, the first of them close by the worse point. Each point is judged on the whole list, so the order of the points and of the curves does not matter.
+- **Real runs** (`part_ranges`). The pin's coincidence check reads one curve at even places, and curves that cross back and forth can pass it. Such a range took the crossings on it, or was given as an overlap and hid one at its end. Now each range is read again from both curves, at every knot and at uneven places between them. Where the curves part on it, only the runs along which they stay within the reach are kept, those longer than 64 reaches, and its exact ends as points.
+- **Points in a range** (`cull_ranges_near_points`). The same tests as before, without the early stop. A range takes no solved root that lies off it on the second curve. One no longer than 64 reaches is a point in the end: where a gap over half the reach was read on it, it goes for the solved roots on it.
+- **What the two culls look at.** Both read the points through a list sorted by parameter, and only those in the window: a hundredth of either curve's parameters, a thousandth past a range. Each look and each reading of a gap or a foot is paid, and the stop is polled there.
+- **Table**, sampled answers against the proved ones, before and now. Both columns are scx.
+
+| pairs | wrong before | wrong now |
+|---|---|---|
+| 2,000 stretches between two ends, 0.05 to 10 long | 571 overlaps given as a point | 0 |
+| 2,000 stretches from a common start | 281 the same | 0 |
+| 2,000 of 2e-5 to 6e-4 from a common start | 1,752 points given as an overlap | 4 |
+| 2,000 crossings at small angles | 102 overlaps as a point, 128 meetings lost | 0 and 106 |
+| 2,000 closed and bent curves | 336 overlaps as a point, 17 lost | 51 and 17 |
+| 1,500 folds, some at parameters of -1e5 | 562 crossings lost | 0 |
+| 4,500 waves, touches close together and mixed runs | 1,766 meetings lost, 3,682 that the proved answer has not | 1,370 and 4,010 |
+| 3,000 zigzags in one to three passes over a line | 1,252 lost, 4,456 the proved answer has not | 833 and 4,446 |
+
+By the closed form, for the zigzags with straight pieces: of 11,056 crossings in 1,833 of them 615 were missing and 141 are now; of the overlaps given 69 left the reach and 12 do now. Of 1,912 zigzags with steps of 3 to 60 reaches, line first: 1,629 crossings were missing and 1 is now.
+
+- **What it does not cure.** Where two waves run within the reach of each other several times, the sampled search still misses touches the proved one finds and gives others twice. A point is dropped for a better one only on one approach now, so more near touches stay that the proved answer counts to another place. The 12 overlaps that leave the reach hold all of one curve: the coincidence check ends the search there, before these steps. In one zigzag two crossings are missing that lay under such an overlap before.
+- **Cost.** A meeting with a range takes about 573,000 instructions, 5 % fewer than before; one without, 2.47 million as before. A line over a zigzag of 1,024 crossings takes 492 million for 378, and finds all of them for 858. Where a real overlap with 512 corners comes before 512 crossings, 235 million for 228.
+- sampled: the site `MeetingsSeeded`, as before. retries: none. slow-downs: a line over many crossings, 378 to 492 million instructions at 1,024. splits: none.
+- Tests: `meetings.rs`, `meetings/seeded.rs` and `meetings/seeded/combine.rs`.

@@ -554,6 +554,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
 - [`self-crossing-outline-extruded`](#self-crossing-outline-extruded): an outline whose cubic crosses its closing line twice is extruded as drawn, its lobe counted negative, where scx refuses it as crossing itself.
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
+- [`cci-long-stretch-as-one-point`](#cci-long-stretch-as-one-point): two curves that lie within the resolution of each other over millimetres, from one curve's end to the other's, meet in one point.
+- [`cci-crossing-lost-at-negative-parameters`](#cci-crossing-lost-at-negative-parameters): a crossing far out on the negative side of a curve's parameter can be dropped, where the same one on the positive side is kept.
 - [`cci-trim-wrong-interval`](#cci-trim-wrong-interval): after its coincidence check, the curve intersector trims its first curve's interval to the second curve's parameters where a coincident range ends the second curve's interval.
 - [`countersink-on-tangent-plane-sub-res-wall-silent`](#countersink-on-tangent-plane-sub-res-wall-silent): a countersunk hole sketched a hair inside a large cylinder's side leaves a wall thinner than the resolution over its rim with no warning.
 - [`law-round-closed-shell-invalid`](#law-round-closed-shell-invalid): a closed inward shell of a cone whose rim has a varying rolling-ball law round gives the right volume in a body that fails solidcore's own check.
@@ -2776,6 +2778,26 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: four arms meeting at one node, length 20.907703, every point on both surfaces to 2e-9, at `dz = 0` for the knot layouts the row names and for none; at `dz = -1e-12` with the knot a float apart (the branches pass within the coincidence: one node). Layouts with three or more knots a few floats apart (`ulp1x2`, `mixed`, `spread64`, `many`, `air4`) refuse `Unresolved` at the node, as on main.
 - Evidence: research 88, "PF3656 (saddle-knot-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `cci-long-stretch-as-one-point`
+
+**Two curves that lie within the resolution of each other over millimetres, from one curve's end to the other's, meet in one point.**
+
+- Input: a line from x = -20 to 4 and the curve y = 5e-7 x^2 from x = -4 to 30, resolution 1e-5; and 2,000 such pairs, stretches of 0.05 to 10.
+- Truth: the gap is 5e-7 x^2, 8e-6 at most over -4..4, so the curves are within the resolution of each other along all 8 mm.
+- solidcore (ad0b97bd24, by reading; scx's port of it was run): `classify_intersecting_range_solution` (curve p1.rs) makes a point of a range of any length whose gap grows from its better end as a tangency's does. In the port 571 of the 2,000 stretches came back as one point.
+- scx: a range longer than 64 resolutions is an overlap with either kind of proof, all 2,000.
+- Row: PF13003. Evidence: `a_stretch_within_the_reach_between_two_ends_is_an_overlap_in_either_mode` in crates/scx-curve/src/meetings.rs.
+
+### `cci-crossing-lost-at-negative-parameters`
+
+**A crossing far out on the negative side of a curve's parameter can be dropped, where the same one on the positive side is kept.**
+
+- Input: a line and a curve that cross twice, the line's parameter from -100001 to -100000, and the same line from 100000 to 100001.
+- Truth: both crossings, by the closed form.
+- solidcore (ad0b97bd24, by reading; scx's port of it was run): `filter_solution` (curve p4.rs) scales its nought by the largest of the two parameters themselves, not of their sizes, so a parameter of -1e5 counts for nothing and a gap of its own rounding is not nought. In the port 562 crossings of 1,500 such pairs were lost.
+- scx: scales by the size; none lost.
+- Row: PF13003. Evidence: `crossings_far_along_a_curves_parameter_are_found_on_either_side_of_nought` in crates/scx-curve/src/meetings.rs.
 
 ### `close-plane-crossings-of-a-path-merged`
 
