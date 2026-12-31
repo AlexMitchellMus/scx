@@ -69,12 +69,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
+use crate::ball_wall::pair;
 use crate::classify::{Class, class_of};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
 use crate::plane_strip::Between;
-use crate::seam_strip::{looked, pay};
+use crate::seam_strip::{BLOCK, looked, pay};
 
 /// The length of the cross product of two unit axes within which they are parallel (the
 /// pin's `PARALLEL`).
@@ -365,8 +366,9 @@ fn laid(about: &About, found: &Bands, out: Vec3, ball: bool) -> Option<Point3> {
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] on the two faces where another face of the other
 /// operand is not proved to stay clear of the space between the bands; those of the feet.
-// perf: one surface-kind check for a face on no cone, cylinder or ball; for one on any, a unit of work and
-// such a check per face of the other operand up to its own; the rings read only where a wall meets a ball
+// perf: one surface-kind check for a face on no cone, cylinder or ball; for one on any, such a
+// check per face of the other operand up to its own, a unit of work for up to 64, and one more for each that
+// makes a ball and a wall; the rings read only where a wall meets a ball
 // centred on its axis; for a band, one walk of the other's face boxes about a point.
 pub(crate) fn band_class(
     between: &mut Between<'_>,
@@ -431,8 +433,8 @@ struct Beside {
 }
 
 /// The pair the module's proof gives the draft face `f`, a piece of `side`'s face `mine`; `None`
-/// where the proof does not hold. Every face of the other operand held against it is paid for before it is
-/// looked at, whatever its kind and wherever its axis.
+/// where the proof does not hold. The faces of the other operand are paid for before they are looked at,
+/// whatever their kind: a unit for up to [`BLOCK`] of them, and one for each whose place about the axis is read.
 ///
 /// # Errors
 ///
@@ -465,10 +467,17 @@ fn beside(
     let theirs = m.pieces.range((other, FaceId::from_raw(0))..);
     let theirs = theirs.take_while(|(k, _)| k.0 == other);
     for (i, (&(_, g), pieces)) in theirs.enumerate() {
-        pay(i, budget, stop)?;
+        if i.is_multiple_of(BLOCK) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
         let Some(wall) = ops.of(other).face(g) else {
             continue;
         };
+        if !pair(own.surface(), wall.surface()) {
+            continue;
+        }
+        budget.charge(1)?;
         let (cone, ball, towards) = match (own.surface(), wall.surface()) {
             (c, Surface::Sphere(b)) => (c, b, -1.0),
             (Surface::Sphere(b), c) => (c, b, 1.0),
@@ -1020,9 +1029,9 @@ mod tests {
         (found.map(|b| b.is_some()), budget.used())
     }
 
-    /// Every face of the other operand that a wall's piece is held against is paid for before it is read, one
-    /// unit each, be it of no kind that makes a band (planes) or a ball about another axis; one unit short
-    /// and a stop come out as themselves.
+    /// Every face of the other operand that a wall's piece is held against is paid for before it is read: one
+    /// unit for up to 64, and one for each ball, though about another axis; one unit short and a stop come
+    /// out as themselves.
     #[test]
     fn the_faces_a_band_is_not_beside_are_paid_for() {
         let doc = Document::default();
@@ -1048,14 +1057,13 @@ mod tests {
                     .body
             })
         };
-        for (b, faces) in [
-            (post(70), 72),
-            (post(280), 282),
-            (balls(10), 10),
-            (balls(40), 40),
+        for (b, faces, work) in [
+            (post(70), 72, 2),
+            (post(280), 282, 5),
+            (balls(10), 10, 11),
+            (balls(70), 70, 72),
         ] {
             assert_eq!(b.faces().count(), faces);
-            let work = faces as u64;
             let whole = against(&b, u64::MAX, &Stop::new());
             assert!(matches!(whole, (Ok(false), w) if w == work), "{whole:?}");
             let exact = against(&b, work, &Stop::new());
