@@ -368,6 +368,7 @@ mod mass_pose;
 mod mitre_and_short_edge;
 mod mitre_at_scale;
 mod mitre_elbow;
+mod mitre_seam_alone;
 mod mixed_corner_alone;
 mod mixed_end_overflow;
 mod mixed_net_side;

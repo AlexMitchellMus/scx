@@ -180669,3 +180669,19 @@ between the two places, the section's and the seam's, and a face between them th
 - **Corners nearer than the resolution** (`extrude/tips.rs`). At a small draft, or a little above a touch, the corners that come out of one touch stand nearer to each other than 1e-5 mm at the end of the height: 3.4e-6 for a hole's point in the plate's corner at 0.00001 degrees over 5 mm. `Tips::of` reads the real distance of the places as stored, with the full check's bar (`least_apart_along`). Below it they are one corner, at their mean; an isolated pair exactly 1e-5 apart or more stays two. A group is joined first, and each member is then checked against the mean. The walls then share one straight edge from the touch up, in the order the region certified, as the straight extrusion of that outline has, and nothing is `Pinched`. The same for the two ends of a piece that a corner rule put in at a corner, which gave an edge too short to write. Refused by name (`CornerParts`): a chain of corners where the mean is too far from a member, and a curved seam that goes sideways by more than the resolution.
 - sampled: none. retries: none. slow-downs: a body whose section touches itself is walked once more for the warning, and the corners out of each touch are compared pair by pair, a unit each. splits: none.
 - Tests: `scx-taper/tests/opened_holes.rs`, `scx-taper/src/extrude/tips.rs`, `scx-planar/tests/offset.rs` (`past_a_touch_the_section_is_pinched`).
+
+## PF11307 as built (2026-12-31): the edge between two rounds, blended alone (#2763)
+
+**Seen.** Two edges of a pocket's floor rounded, then the edge where the two rounds meet: refused `blend_end_faces`. It runs from the floor up to where both rounds end on the walls, and there goes on smoothly into the pocket's upright corner, which isn't asked.
+
+**Cause.** No face lies across that end: the two walls continue the two rounds. `plan::at_smooth` caps a blend square where its edge runs on along a face of both (PF982); this edge shares no face with the one it runs into, so the end was given to the two walls, which touch the blend's faces and cut nothing. The pin's `continuing_edges_inner` also takes an edge between two faces that continue both supports across smooth edges (#33409).
+
+**Cure.** `runs_past_both` reads that from the body: each support meets one of the next edge's faces along an edge at the vertex whose faces are tangent there. The end is then the square cap every smooth end gets. `dies_past_both` does the same where every other edge at the vertex is smooth: a pocket as deep as its floor's and its rim's rounds, whose rim corner closes to a point there. `ends` tells the end as square before the build. A ball as wide as the rounds stands still (`closed/still.rs`, the lune): it may now end on the cap through its centre.
+
+**Where it stays as it was.** `past_both_stays` reads each face past the vertex against the ball run on. Where the ball is shown to leave the part across one of them, that face cuts the blend, and the body is the one built before. The pin asks for both. Where the edge is straight, the faces that turn out over it cut it too (`cap_on_end_face.rs`, `both_sides_smooth_keep_the_cut_by_both`). Undecided also keeps the old way; Prove and Sample read the same.
+
+**Refused by name.** A size over the rounds' (`trace_too_tight`, the largest that fits named). Walls that lean out (`trace_roll_on`: the ball would roll onto both walls at once). The edge between a round and a chamfer (`blend_end_faces`; the pin refuses it too).
+
+**Pin.** The rounds agree; its chamfer is wrong, `bug:chamfer-of-two-rounds-seam-too-wide`.
+
+**Tests.** `scx-blend/tests/mitre_seam_alone.rs`; the volumes are integrated there without a kernel.
