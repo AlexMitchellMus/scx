@@ -643,7 +643,7 @@ fn nets_in_s(
 /// # Errors
 ///
 /// [`BlendWhy::WhichHolds`]; [`BlendWhy::Size`] where the flats close up on the rounds; [`BlendWhy::PastEnd`]
-/// where the joint would run off the far one; [`BlendWhy::Supports`] where the section is not read, or one of
+/// where the joint would run off the far one; [`BlendWhy::InDoubt`] where rounding hides whether a wall opens; [`BlendWhy::Supports`] where the section is not read, or one of
 /// the two rounds rests on something else beside the other along their joint; stopped or exhausted.
 fn in_an_s(
     body: &Brep,
@@ -671,6 +671,7 @@ fn in_an_s(
         Err(NoRoll::WhichHolds) => bad(BlendWhy::WhichHolds),
         Err(NoRoll::UsedUp) => bad(BlendWhy::Size),
         Err(NoRoll::PastEnd) => bad(BlendWhy::PastEnd),
+        Err(NoRoll::InDoubt) => bad(BlendWhy::InDoubt),
         Err(NoRoll::Unread | NoRoll::Shared) => bad(BlendWhy::Supports),
     }
 }

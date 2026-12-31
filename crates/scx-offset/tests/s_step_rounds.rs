@@ -16,6 +16,7 @@ use scx_brep::{Brep, Document, FaceId, Origin, RegionId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::vector3d::Vec3;
 use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment, Sense};
@@ -443,7 +444,7 @@ fn flats_that_close_up_are_refused() {
 /// The direct move and Transform Face: with the flat alone, and with its round.
 #[test]
 fn the_other_moves_of_a_flat() {
-    let by = |d| scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
+    let by = |d| scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
     for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
         for (outer, hollow) in [(3.0, 3.0), (5.0, 3.0), (3.0, 5.0)] {
             let s = shape.section(outer + hollow, outer, hollow);
@@ -614,7 +615,7 @@ fn a_short_grant_and_a_stop_come_out_as_themselves() {
     let plain = shape.body(&s);
     let was = shape.faces(&plain, &s);
     let want = shape.volume(&s.moved(true, -1.5, 0.0));
-    let by = scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, -1.5));
+    let by = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, -1.5));
     let ops: [(&str, Op<'_>); 3] = [
         ("offset", &|b, cx| {
             let asks = [(was[0], mm(-1.5))];
@@ -699,7 +700,7 @@ fn an_s_round_a_corner_of_the_plan() {
         let volume =
             |s: &Section| 2500.0 * s.low + s.over(|x| a * c + (a + c) * x + PI * x * x / 4.0);
         let flats = [[45.0, 45.0, s.low], [1.0, 1.0, top]].map(|p| face_at(&b, p));
-        let by = |d| scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
+        let by = |d| scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
         for (lower, flat) in [(true, flats[0]), (false, flats[1])] {
             for closer in [0.4, 1.5, -0.4, -1.5] {
                 let d = if lower { closer } else { -closer };
@@ -745,7 +746,7 @@ fn a_round_that_also_rests_on_a_wall_does_not_roll() {
             };
             assert_eq!(why, BlendWhy::Supports, "{case}");
         }
-        let by = scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
+        let by = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
         let direct = with_cx(|cx| scx_offset::direct::move_faces(&b, &[low], by, cx));
         assert!(direct.is_err(), "{case}");
         let made = with_cx(|cx| scx_local::move_faces(&b, &[low], by, cx));
@@ -770,7 +771,7 @@ fn placed(b: &Brep, map: &scx_num::math::Affine) -> Brep {
 /// The turn about (1, 2, 3) through the origin by `angle`, and then the shift by `(x, -x, x)`.
 fn turn_and_shift(angle: f64, x: f64) -> scx_num::math::Affine {
     use scx_num::math::Affine;
-    use scx_num::vector3d::{Point3, Vec3};
+    use scx_num::vector3d::Point3;
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), angle).unwrap();
     Affine::translation(Vec3::new(x, -x, x)) * turn
 }
@@ -816,7 +817,6 @@ fn the_least_wall_far_from_the_origin() {
 #[test]
 fn a_shift_along_the_flats_opens_no_short_wall() {
     use scx_num::math::Affine;
-    use scx_num::vector3d::Vec3;
     let mut wrong = Vec::new();
     for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
         let s = shape.section(6.0, 3.0, 3.0);
@@ -844,6 +844,91 @@ fn a_shift_along_the_flats_opens_no_short_wall() {
             }
         }
     }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// So far out along the wall that a coordinate is stored to a few hundredths of the resolution, a wall past the
+/// resolution is made and a lower one is not: each move here is stored exactly. The lower flat goes by
+/// Transform Face. Either flat, or both by a part each, goes by the direct move and Offset Face, which may refuse,
+/// but never leave a wall out or make one too many without a word.
+#[test]
+fn a_wall_far_out_along_itself_is_never_lost_in_silence() {
+    use scx_num::math::Affine;
+    let ulp = 1.0 / f64::from(1 << 25);
+    let s = Shape::Step.section(6.0, 3.0, 3.0);
+    let home = Shape::Step.body(&s);
+    let was = Shape::Step.faces(&home, &s);
+    let (mut wrong, mut refused) = (Vec::new(), 0);
+    let far = f64::from(1 << 27);
+    for z in [0.0, 1e8, far, -far] {
+        let b = placed(&home, &Affine::translation(Vec3::new(0.0, 0.0, z)));
+        for (part, more) in [(335, 0), (336, 1), (340, 1), (348, 1), (352, 1), (400, 1)] {
+            let d = f64::from(part) * ulp;
+            let by = |d| scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
+            let new = |m: &Brep| counts(m)[0] - counts(&b)[0];
+            let made = with_cx(|cx| scx_local::move_faces(&b, &[was[0]], by(-d), cx));
+            match made {
+                Ok(m) if new(&m.body) == more => sound("far out", &m.body),
+                other => wrong.push(format!("{z} {part}: {:?}", other.map(|m| new(&m.body)))),
+            }
+            let half = f64::from(part / 2) * ulp;
+            let direct = |f, d| {
+                with_cx(|cx| scx_offset::direct::move_faces(&b, &[f], by(d), cx)).map(|m| m.body)
+            };
+            let all = [
+                ("direct lower", direct(was[0], -d)),
+                ("direct upper", direct(was[1], d)),
+                ("lower", offset(&b, &[(was[0], -d)]).map(|m| m.0)),
+                ("upper", offset(&b, &[(was[1], d)]).map(|m| m.0)),
+                (
+                    "both",
+                    offset(&b, &[(was[0], -half), (was[1], d - half)]).map(|m| m.0),
+                ),
+            ];
+            for (name, made) in all {
+                match made {
+                    Ok(m) if new(&m) == more => {}
+                    Err(e) if z != 0.0 && e.kind() != ErrorKind::Defect => refused += 1,
+                    other => {
+                        let other = other.map(|m| new(&m));
+                        wrong.push(format!("{name} {z} {part}: {other:?}"));
+                    }
+                }
+            }
+        }
+    }
+    println!("{refused} refused");
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// The same far out and askew, where the place itself is rounded by more than a move is off the resolution: the
+/// right number of faces or a refusal by name.
+#[test]
+fn a_wall_far_out_and_askew_is_right_or_refused() {
+    let s = Shape::Step.section(6.0, 3.0, 3.0);
+    let home = Shape::Step.body(&s);
+    let was = Shape::Step.faces(&home, &s);
+    let (mut wrong, mut refused) = (Vec::new(), 0);
+    for (angle, x) in [(0.3, 5e7), (1.3, 5e7), (0.3, 1e8), (1.3, 1e8)] {
+        let map = turn_and_shift(angle, x);
+        let b = placed(&home, &map);
+        for (d, more) in [
+            (0.6e-5, 0),
+            (0.9e-5, 0),
+            (1.1e-5, 1),
+            (1.4e-5, 1),
+            (1e-3, 1),
+        ] {
+            let by = scx_local::Motion::Translate(map.apply_vec(Vec3::new(0.0, 0.0, -d)));
+            let made = with_cx(|cx| scx_local::move_faces(&b, &[was[0]], by, cx));
+            match made.map(|m| counts(&m.body)[0] - counts(&b)[0]) {
+                Ok(n) if n == more => {}
+                Err(e) if e.kind() != ErrorKind::Defect => refused += 1,
+                other => wrong.push(format!("{angle} {x} {d}: {other:?}")),
+            }
+        }
+    }
+    println!("{refused} refused");
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
@@ -882,7 +967,7 @@ fn a_wall_in_doubt_never_ends_in_a_defect() {
 fn a_picked_round_is_not_moved_by_less_than_was_asked() {
     use scx_local::{LocalError, LocalRefusal, MoveRefusal};
     use scx_num::math::Affine;
-    use scx_num::vector3d::{Point3, Vec3};
+    use scx_num::vector3d::Point3;
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 0.7), 0.9).unwrap();
     let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 0.3, 0.2)).unwrap();
     let maps = [Affine::translation(Vec3::ZERO), turn, mirror, mirror * turn];
@@ -1017,7 +1102,6 @@ fn the_two_rounds_may_have_their_seams_apart() {
 /// resolution over their whole length, however little that leans.
 #[test]
 fn a_long_step_whose_rounds_lean_is_judged_over_its_length() {
-    use scx_num::vector3d::Vec3;
     let s = Shape::Step.section(6.0, 3.0, 3.0);
     let b = Shape::Step.body(&s);
     let was = Shape::Step.faces(&b, &s);
@@ -1084,7 +1168,6 @@ fn past_an_end_is_told_from_used_up() {
 /// it was.
 #[test]
 fn a_whole_step_asked_across_goes_there_or_nowhere() {
-    use scx_num::vector3d::Vec3;
     let s = Shape::Step.section(6.0, 3.0, 3.0);
     let b = Shape::Step.body(&s);
     let was = Shape::Step.faces(&b, &s);
@@ -1112,7 +1195,7 @@ fn with_material(b: &Brep, solid: bool) -> Brep {
 /// solid's does and leaves a sheet, on the rounds' own surfaces and on spline copies.
 #[test]
 fn a_closed_sheet_moves_as_its_solid() {
-    let by = |d| scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
+    let by = |d| scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
     for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
         let s = shape.section(6.0, 3.0, 3.0);
         let plain = shape.body(&s);

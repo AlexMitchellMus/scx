@@ -24,7 +24,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, farthest};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::tol::{least_apart_along, rounding_along};
-use scx_num::units::{Length, Resolution};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface, Torus};
 
@@ -61,6 +61,8 @@ pub enum NoRoll {
     Shared,
     /// Both flats move and the rounds would have to shift sideways: nothing says which of them holds.
     WhichHolds,
+    /// The body stands so far out that rounding hides whether a wall of the resolution opens.
+    InDoubt,
     /// The section is not read as one S, or its new surface is none.
     Unread,
 }
@@ -433,7 +435,8 @@ impl SJoint {
         let way = plus([0.0; 2], t, aside.signum());
         // the two rails of the wall between the near round about one centre and the far one about another
         let rails = |near, far| [plus(near, way, -to.mm()), plus(far, way, self.far.radius)];
-        let walled = |near, far| self.walled(body, rails(near, far), up);
+        let local = sum + self.near.radius + by.abs() + aside.abs() + was.abs();
+        let walled = |near, far, high| self.walled(body, rails(near, far), up, (high, local));
         let (centre, opens, held) = match far {
             Some((g, d)) if d != 0.0 => {
                 let Line2 { n: m, .. } = line(g)?;
@@ -449,7 +452,7 @@ impl SJoint {
                 if same {
                     (near, false, shift)
                 } else if level && high >= -slack {
-                    (near, high > 0.5 * zone && walled(near, shift), shift)
+                    (near, walled(near, shift, high)?, shift)
                 } else {
                     return Err(NoRoll::WhichHolds);
                 }
@@ -461,7 +464,7 @@ impl SJoint {
                     let across = dot(t, c2) + aside.signum() * wide;
                     plus(plus([0.0; 2], n, level), t, across)
                 };
-                if high > 0.5 * zone && walled(put(sum), c2) {
+                if walled(put(sum), c2, high)? {
                     (put(sum), true, c2)
                 } else {
                     let left = (sum - high.abs()) * (sum + high.abs());
@@ -513,20 +516,60 @@ impl SJoint {
     /// What rounding may take is counted by [`least_apart_along`], a coordinate by its share of `up`: how far
     /// out the body stands along its rounds adds nothing. That is the finish's rule for an edge too. Half of it
     /// is allowed here, and the other half is left for the rounding of the new vertices. That this is enough for
-    /// them is tested, not proved. Where it can't be told, so far out that rounding is a sixteenth of the
-    /// resolution, only what is past the resolution by the rounding is a wall.
-    fn walled(&self, body: &Brep, rails: [[f64; 2]; 2], up: Vec3) -> bool {
-        let bar = least_wall(body.resolution(), up, self.at);
-        self.joint.iter().all(|&e| {
+    /// them is tested, not proved.
+    ///
+    /// Farther out, where rounding is a sixteenth of the resolution or more, that rule tells nothing. The `high`
+    /// the section gives is read from differences of coordinates, whose rounding is that of the sizes `local`
+    /// and not of the place. It and the distance of the rails as they will be stored have to say the same: both at the
+    /// resolution, or both under it. Where `up` is no axis of space the stored places are rounded askew, and
+    /// both have to be clear of the resolution by that rounding.
+    ///
+    /// # Errors
+    ///
+    /// [`NoRoll::InDoubt`] where they don't: neither body is made.
+    fn walled(
+        &self,
+        body: &Brep,
+        rails: [[f64; 2]; 2],
+        up: Vec3,
+        (high, local): (f64, f64),
+    ) -> Result<bool, NoRoll> {
+        let (res, zone) = (body.resolution(), self.zone);
+        if high <= 0.5 * zone {
+            return Ok(false);
+        }
+        // the least and the most the rails stand apart at an end of the joint
+        let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+        for &e in &self.joint {
             let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(Edge::shape) else {
-                return false;
+                return Err(NoRoll::Unread);
             };
-            [interval.min(), interval.max()].into_iter().all(|t| {
+            for t in [interval.min(), interval.max()] {
                 let q = curve.point(t);
-                let [near, far] = rails.map(|p| self.plane.beside(p, q));
-                near.zip(far).is_some_and(|(a, b)| a.distance(b) >= bar)
-            })
-        })
+                let [Some(a), Some(b)] = rails.map(|p| self.plane.beside(p, q)) else {
+                    return Err(NoRoll::Unread);
+                };
+                least = least.min(a.distance(b));
+                most = most.max(a.distance(b));
+            }
+        }
+        if let Some(bar) = least_apart_along(res, up, self.at) {
+            return Ok(least >= 0.5 * (zone + bar.mm()));
+        }
+        let axis = [up.x, up.y, up.z].iter().filter(|c| **c != 0.0).count() == 1;
+        let askew = if axis {
+            0.0
+        } else {
+            rounding_along(up, self.at).mm()
+        };
+        let own = 32.0 * f64::EPSILON * local;
+        if least >= zone + askew && high >= zone + askew - own {
+            Ok(true)
+        } else if most < zone - askew && high < zone - askew - own {
+            Ok(false)
+        } else {
+            Err(NoRoll::InDoubt)
+        }
     }
 
     /// The near round's surface about `centre`, of radius `to`.
@@ -592,15 +635,6 @@ impl SJoint {
     #[must_use]
     pub const fn far(&self) -> FaceId {
         self.far.face
-    }
-}
-
-/// The least height of a wall along `up` in a body whose largest coordinates are `at` ([`SJoint::walled`]).
-fn least_wall(res: Resolution, up: Vec3, at: [f64; 3]) -> f64 {
-    let zone = res.zone().mm();
-    match least_apart_along(res, up, at) {
-        Some(least) => 0.5 * (zone + least.mm()),
-        None => zone + rounding_along(up, at).mm(),
     }
 }
 
