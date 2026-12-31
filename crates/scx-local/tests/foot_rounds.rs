@@ -14,7 +14,8 @@ use scx_brep::op::{Done, PlainCx};
 use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{
-    GapCause, LocalError, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal, move_faces,
+    GapCause, LocalCause, LocalError, LocalRefusal, Motion, MoveRefusal, MoveUnsupported, Moved,
+    ReplaceRefusal, move_faces,
 };
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -302,6 +303,37 @@ fn an_offset_takes_the_round_along_as_the_move_along_the_normal_does() {
         "{} wrong, {good} right: {bad:#?}",
         bad.len()
     );
+}
+
+/// An offset under a grant too short for it says that the grant ran out, whichever stage it ran out in, and the
+/// stage that asks for the tangency of an edge names the edge.
+#[test]
+fn an_offset_under_a_short_grant_is_exhausted_at_every_stage() {
+    let (plain, sides) = rib((8.0, 12.0), 0.0, [2.0, 2.0]).solid();
+    let nets = on_nets(&plain);
+    let d = doc();
+    let run = |b: &Brep, grant: u64| {
+        let by = Motion::Offset(mm(1.0));
+        move_faces(b, &[sides[5]], by, &mut PlainCx::with_budget(grant).cx(&d))
+    };
+    let mut named = 0;
+    for (name, b, early) in [("plain", &plain, 150), ("nets", &nets, 500)] {
+        let work = run(b, u64::MAX).unwrap().report.work;
+        assert!(work > early, "{name}: {work}");
+        assert_eq!(run(b, work).unwrap().report.work, work, "{name}");
+        for grant in (0..early).chain([work - 1]) {
+            let e = run(b, grant).map(|m| m.report.work).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{name} {grant}: {e:?}");
+            if let LocalError::Unsupported(LocalCause::Move(MoveUnsupported::TangencyUndecided {
+                edge,
+            })) = e
+            {
+                assert!(b.edge(edge).is_some(), "{name} {grant}");
+                named += 1;
+            }
+        }
+    }
+    assert!(named > 0, "no grant ran out at a tangency");
 }
 
 /// Two walls offset at once go different ways, so the round of each would have to go with its own: refused by

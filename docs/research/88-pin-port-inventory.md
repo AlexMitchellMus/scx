@@ -180721,6 +180721,10 @@ the upright, where the round that stays had the larger radius (#3790).
   translation (`motion/foot.rs`) reads them the same way now: beside a wall it took a torus on a net for no round
   it could show, and refused.
 - A net proved to be none of the known surfaces is no round for an offset where it stands on an outside edge, as before.
+- `TouchesBlend` names the rounds the refusing stage found; it need not list every round beside the flat.
+- **A short grant:** `MoveUnsupported::TangencyUndecided` still names the edge and `CarryExhausted` the turn of parallel
+  ends, but both are of kind `Exhausted`, as `ClipBudget` is: they are made only where the grant ran out. A tangency that is
+  read and stays undecided is another answer (`Tangency::Undecided`).
 - sampled: none. retries: none. slow-downs: beside a net the whole body is read once more for an offset.
 - Tests: `foot_rounds.rs` (ribs with leaning walls, by the profile's area) and `s_step_rounds.rs` (step, boss and pocket,
   five ways of storing them).

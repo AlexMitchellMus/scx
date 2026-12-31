@@ -23,6 +23,7 @@ use scx_local::{
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
@@ -1743,12 +1744,14 @@ fn the_parallel_ends_use_the_replacement_budget() {
             let run = |op, limit| move_faces(b, &ids, op, &mut PlainCx::with_budget(limit).cx(&d));
             assert_eq!(run(general, work).unwrap().report.work, work);
             assert_eq!(run(by, work).unwrap().report.work, work);
+            let short = run(by, work - 1).map(|m| m.report.work).unwrap_err();
             assert!(matches!(
-                run(by, work - 1),
-                Err(LocalError::Unsupported(LocalCause::Move(
+                short,
+                LocalError::Unsupported(LocalCause::Move(
                     MoveUnsupported::CarryExhausted | MoveUnsupported::TangencyUndecided { .. }
-                )))
+                ))
             ));
+            assert_eq!(short.kind(), ErrorKind::Exhausted);
             let mut pc = PlainCx::with_budget(work);
             let mut cx = pc.cx(&d);
             cx.stop.set();
