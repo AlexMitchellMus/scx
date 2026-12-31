@@ -12,7 +12,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_bodyq::{Interiors, contact, round_range_along};
+use scx_bodyq::{BodyqError, ContactError, Interiors, contact, round_range_along};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -20,7 +20,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Aim, Surface};
+use scx_surface::{Aim, Short, Surface};
 use scx_testkit::bodies::made::{
     Region, Segment, Span, block, bored_cone, cone, countersink, cylinder, extrude,
 };
@@ -594,4 +594,47 @@ fn boxes_of_flat_nets_standing_on_each_other_are_disjoint() {
             }
         }
     }
+}
+
+/// Bars of flat nets laid across each other and sunk by the resolution: a search given just the work it
+/// takes tells they are apart, one short of it says it ran out, and one told to stop says that.
+#[test]
+fn a_search_at_the_resolution_cut_short_is_no_answer() {
+    let net = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let a = net(&boxed([0.0, -5.0, 0.0], [20.0, 10.0, 10.0]));
+    let b = net(&boxed([5.0, -10.0, 10.0 - 1e-5], [10.0, 20.0, 10.0]));
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let got = contact(&a, &b, Aim::Against(1e-9), &mut budget, stop);
+        (got.map(|c| c.interiors), budget.used())
+    };
+    let ran_out = |e: &ContactError| {
+        matches!(
+            e,
+            ContactError::Short {
+                why: Short::Exhausted(_),
+                ..
+            } | ContactError::Query(BodyqError::Exhausted { .. })
+        )
+    };
+    let (told, used) = ask(5_000_000, &Stop::new());
+    assert_eq!(told.unwrap(), Interiors::Disjoint);
+    assert_eq!(ask(used, &Stop::new()).0.unwrap(), Interiors::Disjoint);
+    for short in 1..=used.min(60) {
+        let got = ask(used - short, &Stop::new()).0.unwrap_err();
+        assert!(ran_out(&got), "{short} short: {got:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let got = ask(5_000_000, &stop).0.unwrap_err();
+    assert!(
+        matches!(
+            got,
+            ContactError::Short {
+                why: Short::Stopped,
+                ..
+            } | ContactError::Query(BodyqError::Cancelled)
+        ),
+        "{got:?}"
+    );
 }

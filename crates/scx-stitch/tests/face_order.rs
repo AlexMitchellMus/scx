@@ -13,11 +13,12 @@ use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
-use scx_check::Scope;
+use scx_check::{Finding, Scope};
 use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{SolidFault, StitchError, StitchRefusal};
@@ -128,7 +129,7 @@ fn each_order(bodies: &[Brep; 2], mut told: impl FnMut(Result<scx_stitch::Stitch
     }
 }
 
-/// Each order gives `bodies` back as two solids, each clean.
+/// Each order gives `bodies` back as two solids, each clean, and neither deep in the other.
 fn stand_apart(what: &str, bodies: &[Brep; 2]) {
     let mut want = bodies.each_ref().map(vol);
     want.sort_by(f64::total_cmp);
@@ -137,6 +138,13 @@ fn stand_apart(what: &str, bodies: &[Brep; 2]) {
         assert!(got.report.left.is_empty(), "{what}");
         let body = &got.done.body;
         assert_eq!(regions(body), (2, 0), "{what}");
+        // two solids that touch in one body are told of, and so are two faces that lie on each other,
+        // by how wide they do; none is told of for how deep one solid is in the other
+        let whole = scx_check::check(body, &mut PlainCx::new().cx(&doc()), Scope::Full);
+        for f in whole.unwrap().list {
+            let deep = matches!(&f, Finding::FacesCross { depth, .. } if depth.lower() < 1.0);
+            assert!(!deep, "{what}: {f:?}");
+        }
         let mut vols = Vec::new();
         for r in body.lumps() {
             let one = body.part(&[r], &doc()).unwrap().0;
@@ -206,12 +214,47 @@ fn a_box_on_a_box_is_told_the_same_in_every_order() {
     }
 }
 
+/// Two bars laid across each other, no corner of either in the other: sunk by the resolution they stand
+/// apart, and by a twenty thousandth of it more they cross, at the origin and 4 m out.
+#[test]
+fn crossed_bars_are_told_the_same_in_every_order() {
+    for z in [0.0, 4000.0] {
+        let bars = |sunk: f64| {
+            [
+                boxed([0.0, -5.0, z], [20.0, 10.0, 10.0]),
+                boxed([5.0, -10.0, z + 10.0 - sunk * ZONE], [10.0, 20.0, 10.0]),
+            ]
+        };
+        each_kind(&bars(1.0), |kind, b| {
+            stand_apart(&format!("bars {z} out, {kind}"), b);
+        });
+        for sunk in [1.00005, 1.000_099, 1.5] {
+            each_kind(&bars(sunk), |kind, b| {
+                cross(&format!("bars {z} out, sunk {sunk} zones, {kind}"), b);
+            });
+        }
+    }
+}
+
 #[test]
 fn a_rod_on_a_rod_is_told_the_same_in_every_order() {
     for off in [0.0, 1.0] {
         each_kind(&rod_on_rod(off * ZONE), |kind, b| {
             stand_apart(&format!("{off} zones, {kind}"), b);
         });
+    }
+    // sunk by the resolution, as drawn and leaning 3.7 m out, where the rods' own walls are rounded by
+    // more, read from the origin, than their coordinates are
+    let lean = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let out = Affine::translation(Vec3::new(3000.0, -2000.0, 1000.0));
+    let there = rod_on_rod(-ZONE).map(|b| {
+        let mut d = b.edit();
+        d.transform(&lean, &doc()).unwrap();
+        d.transform(&out, &doc()).unwrap();
+        finish(d)
+    });
+    for (what, rods) in [("sunk by one", rod_on_rod(-ZONE)), ("leaning", there)] {
+        stand_apart(what, &rods);
     }
     for sunk in [2.0, 1000.0] {
         each_kind(&rod_on_rod(-sunk * ZONE), |kind, b| {
