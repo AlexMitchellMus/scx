@@ -2165,29 +2165,16 @@ fn square_from(h: f64, k: usize) -> Vec<Segment> {
     s
 }
 
-// PF5446 (the reviewer's objection to PF5416's greedy turns): two rails on a square loft, A
-// from (-1, -1, 0) to (1, 0, 10) and B straight up the corner (1, -1). A's shorter way round
-// passes B's corner; one order of the rails sent A the long way, the other sent B a whole
-// turn round (a different six-face solid). All the rails' turns are now chosen together: A
-// goes the long way, B stays, in either order; the same with A leaving (-0.2, -1), and with
-// the far section's seam at each of its corners.
-//
-// The oracle (t2's PF5446 review): the station turned to the rails at height 10 f is the
-// square moved by the similarity in the station's plane taking A's guided point to A and B's
-// to B (RailFit::Scale, no lean: both rails' points at one height), so its corners leave the
-// square (at z = 5 with A from -1, the corner (0.2, -1.4)). Checked: Full clean in either
-// order, the wall corners at z = 2.5, 5 and 7.5 against that map, and the volume against the
-// continuous turned rows' (t2's integral: 15.58081258 from -1, 9.96676242 from -0.2; fitted
-// at 1e-3, 15.58399537 and 9.96755057, within 2.1e-4 of them).
-//
-// PF5455: the kept side planes (PF3014; x = 1 and y = -1, B's corner) cannot be kept across
-// the span (near its ends A's guided chord has no part along a side its rails' chord has), so
-// the span is turned throughout, decided once before any station is built; a station switching
-// from kept to turned part-way folded the skin.
+// PF12938 (#3659), overturning PF5446 for rails that pass each other: two rails on a square loft, A
+// from (-1, -1, 0) to (1, 0, 10) and B straight up the corner (1, -1). Both guide that corner two
+// thirds of the way up (A's `u` goes from 0 to 1.5, B's stays 1), 0.943 apart. PF5446 sent A round
+// the other three sides instead, though it never runs there, and the sections shrank to 0.45 of
+// their size to follow it (15.58 for a prism of 40). Refused in either order; so with A leaving
+// (-0.2, -1), and with the far section's seam at each of its corners, which twists the plain loft.
 #[test]
-fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
+fn two_rails_passing_on_a_square_loft_are_refused_in_either_order() {
     let b = bezier(vec![[1.0, -1.0, 0.0], [1.0, -1.0, 10.0]]);
-    for (start, continuous) in [(-1.0, 15.580_812_58), (-0.2, 9.966_762_42)] {
+    for (start, meet) in [(-1.0, 2.0 / 3.0), (-0.2, 0.6 / 1.1)] {
         let a = bezier(vec![[start, -1.0, 0.0], [1.0, 0.0, 10.0]]);
         for k in 0..4 {
             let sections = [
@@ -2195,44 +2182,20 @@ fn two_rails_on_a_square_loft_give_one_solid_in_either_order() {
                 Section::new(level(10.0), square_from(1.0, k)),
             ];
             let what = format!("A from x {start}, far seam {k}");
-            let ab = railed(&sections, &[a.clone(), b.clone()], 1e-3);
-            let ba = railed(&sections, &[b.clone(), a.clone()], 1e-3);
-            let (ab, ba) = match (ab, ba) {
-                (Ok(ab), Ok(ba)) => (ab, ba),
-                // A seam moved round twists the plain loft; refused, then alike.
-                (Err(x), Err(y)) if k > 0 => {
-                    assert_eq!(x.name(), y.name(), "{what}");
+            for rails in [[a.clone(), b.clone()], [b.clone(), a.clone()]] {
+                let e = railed(&sections, &rails, 1e-3).unwrap_err();
+                if k > 0 {
                     continue;
                 }
-                (x, y) => panic!("{what}: {:?} vs {:?}", x.err(), y.err()),
-            };
-            same_solid(&ab.body, &ba.body, 10.0, &what);
-            if k > 0 {
-                continue;
-            }
-            // turned throughout: nothing rests on the sampled kept decision
-            let (_, owed) = railed_owing(&sections, &[a.clone(), b.clone()], 1e-3);
-            assert!(
-                !owed.contains(&scx_num::cert::Owed::KeptSpan),
-                "{what}: {owed:?}"
-            );
-            let v = volume_of(&ab.body);
-            assert!(
-                (v - continuous).abs() <= 2.5e-4 * continuous,
-                "{what}: {v} vs {continuous}"
-            );
-            for f in [0.25, 0.5, 0.75] {
-                let got = corners_at(&ab.body, 10.0 * f);
-                assert_eq!(got.len(), 4, "{what} at {f}: {got:?}");
-                for want in turned_square(start, f) {
-                    let near = got
-                        .iter()
-                        .map(|p| p.distance(want))
-                        .fold(f64::INFINITY, f64::min);
-                    // Ten times the rails' tolerance: the skin is fitted to its stations, and
-                    // a corner is no rail (PF5455 tightens this with the fit's bound).
-                    assert!(near <= 1e-2, "{what} at {f}: {want:?} vs {got:?}");
-                }
+                let LoftError::Refused(LoftRefusal::RailsMeetApart {
+                    span: 0,
+                    at,
+                    rails: [0, 1],
+                }) = e
+                else {
+                    panic!("{what}: {e:?}")
+                };
+                assert!((at - meet).abs() < 1e-9, "{what}: {at}");
             }
         }
     }
@@ -2337,39 +2300,6 @@ fn a_kept_span_and_a_turned_span_meet_at_a_section_in_either_order() {
     let got = corners_at(&ab.body, 5.0);
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(got.iter().any(|p| (p.x - 1.0).abs() <= 1e-9), "{got:?}");
-}
-
-/// The corners of the square loft turned to its two rails at height `10 f` (A leaving
-/// `(start, -1)` for `(1, 0)` the long way round, B up the corner `(1, -1)`): the square's
-/// corners moved by the similarity of the plane taking A's guided point to A's point and B's
-/// corner to itself.
-fn turned_square(start: f64, f: f64) -> [Point3; 4] {
-    let c = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-    let on = |u: f64| {
-        let u = u.rem_euclid(4.0);
-        let j = (u.floor() as usize).min(3);
-        let (p, q) = (c[j], c[(j + 1) % 4]);
-        let t = u - j as f64;
-        (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
-    };
-    // A leaves u = (start + 1) / 2 on the first side for u = 1.5, the long way (past B's 1).
-    let u0 = 0.5 * (start + 1.0);
-    let guided = on(u0 + f * (1.5 - u0 - 4.0));
-    let rail = (start + (1.0 - start) * f, -1.0 + f);
-    let fixed = (1.0, -1.0);
-    // The complex ratio (rail - fixed) / (guided - fixed): the similarity's turn and size.
-    let (gx, gy) = (guided.0 - fixed.0, guided.1 - fixed.1);
-    let (rx, ry) = (rail.0 - fixed.0, rail.1 - fixed.1);
-    let n = gx * gx + gy * gy;
-    let (re, im) = ((rx * gx + ry * gy) / n, (ry * gx - rx * gy) / n);
-    c.map(|(x, y)| {
-        let (dx, dy) = (x - fixed.0, y - fixed.1);
-        Point3::new(
-            fixed.0 + re * dx - im * dy,
-            fixed.1 + im * dx + re * dy,
-            10.0 * f,
-        )
-    })
 }
 
 /// The corners of `b`'s section at height `z`: on each wall, the point of its first side (its

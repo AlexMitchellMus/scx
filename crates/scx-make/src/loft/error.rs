@@ -413,9 +413,11 @@ pub enum LoftRefusal {
         /// Between which sections (`span` and `span + 1`).
         span: usize,
     },
-    /// Two rails that swap places round a closed loft meet on it between sections, at one point
-    /// of the station there, but ask for points farther apart than the loft's tolerance: no
-    /// station passes through both (`PF5446`).
+    /// Two rails pass each other round the sections between two of them: at one height both guide
+    /// the same point of the station, but ask for points farther apart than the loft's tolerance,
+    /// so no station passes through both (`PF5446`, `PF12938`). Rails that end on their own sides
+    /// of each other, or cross at one point there, are lofted; so are these with a section more
+    /// between, where that keeps them from passing.
     RailsMeetApart {
         /// Between which sections.
         span: usize,
@@ -1324,7 +1326,7 @@ impl fmt::Display for LoftError {
                 rails: [a, b],
             }) => write!(
                 f,
-                "rails {a} and {b} meet on the loft {at} of the way across span {span} but ask for different points there"
+                "rails {a} and {b} pass each other round the sections {at} of the way across span {span}: both guide the same point there but are apart; start the rails so that they do not pass, or add a section between"
             ),
             Self::Refused(LoftRefusal::StationFolds { span, at, rails }) => {
                 let [a, b] = rails;
