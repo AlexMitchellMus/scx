@@ -2152,18 +2152,22 @@ fn flat_feet(
         let Surface::Plane(plane) = surface else {
             return None;
         };
-        let foot = p + into * back;
-        let (o, f) = (foot - plane.frame().origin(), plane.frame());
-        let uv = Point2::new(o.dot(*f.x()), o.dot(*f.y()));
         let face = body.face(id)?;
         // a net proved a plane has parameters of its own
-        // on its edge too: the ball of a round as high as its wall
-        let on = matches!(face.surface(), Surface::Plane(_))
-            && !matches!(
-                face.record().contains_uv(uv),
-                None | Some(scx_brep::UvSide::Outside)
-            );
-        on.then_some(foot)
+        let on = |foot: Point3| {
+            let (o, f) = (foot - plane.frame().origin(), plane.frame());
+            let uv = Point2::new(o.dot(*f.x()), o.dot(*f.y()));
+            matches!(face.surface(), Surface::Plane(_))
+                && !matches!(
+                    face.record().contains_uv(uv),
+                    None | Some(scx_brep::UvSide::Outside)
+                )
+        };
+        // on its edge too: the ball of a round as high as its wall, whose foot comes out past that edge by
+        // a rounding or not (scx issue 3986). Past it by less than the resolution is on it
+        let short = back - body.resolution().zone().mm();
+        let foot = p + into * back;
+        (on(foot) || (short > 0.0 && on(p + into * short))).then_some(foot)
     };
     let ([a, b], [to_a, to_b], [back_a, back_b]) = (faces, into, at.setbacks);
     Some([foot(a, to_a, back_a)?, foot(b, to_b, back_b)?])

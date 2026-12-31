@@ -1,9 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! A hole that ends inside a boss keeps its end under a blend of the wall's foot (scx issue 4047).
-//! Only a cut open at the boss's top goes on up through the fill.
+//! A hole that ends inside a boss keeps its end under a blend of the wall's foot (scx issues 4047 and
+//! 3986). Only a cut open at the boss's top goes on up through the fill.
 //!
-//! The part is a plate 40 x 30 x 10 with a wall 12 high along y = 0 .. 10 and a boss before the wall's foot, all of
-//! it under the blend, drilled from below. Every volume is a closed form.
+//! Two parts. A plate 40 x 30 x 10 with a wall 12 high along y = 0 .. 10 and a boss before the wall's foot, all of
+//! it under the blend, drilled from below. A step 80 x 60 with a wall 30 high and a boss on that wall, its foot
+//! rounded by just the wall's height. Every volume is a closed form, or one integral round the hole.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -259,4 +260,49 @@ fn the_hole_keeps_its_names() {
     to.sort_unstable();
     to.dedup();
     assert_eq!(to, now);
+}
+
+/// The volume a hole of radius 2 takes, `up` over the floor, from a round of 30 on a wall as high: the round
+/// stands `30 - sqrt(900 - (30 - z)^2)` before the wall at `z` over the floor.
+fn through_round(up: f64) -> f64 {
+    let n = 64;
+    let sum: f64 = (0..n)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) * PI / f64::from(n);
+            let off = 30.0 - up - 2.0 * fmath::cos(t);
+            let half = 2.0 * fmath::sin(t);
+            2.0 * half * half * (30.0 - (900.0 - off * off).sqrt())
+        })
+        .sum();
+    sum * PI / f64::from(n)
+}
+
+/// A foot round exactly as high as the wall: a bore from the boss's top stays open through the fill, and a
+/// blind one from the wall's back keeps its end.
+#[test]
+fn a_round_as_high_as_the_wall_leaves_the_bore_open() {
+    let step = union(
+        &block([0.0, 0.0, 0.0], [80.0, 60.0, 20.0]),
+        &block([0.0, 30.0, 20.0], [80.0, 60.0, 50.0]),
+    );
+    let (at, out) = ([40.0, 30.0, 35.0], Vec3::new(0.0, -1.0, 0.0));
+    let foot = p3(10.0, 30.0, 20.0);
+    let solid = 80.0 * 60.0 * 20.0 + 80.0 * 30.0 * 30.0 + (1.0 - FRAC_PI_4) * 900.0 * 80.0;
+    for seam in [0.0, 0.6131, FRAC_PI_2, 3.0] {
+        let part = union(&step, &rod(at, out, 5.0, [-1.0, 1.0], seam));
+        let bore = rod(at, out, 2.0, [0.5, 60.0], seam);
+        let blind = rod(at, out, 2.0, [-40.0, 0.5], seam);
+        for (tool, gone, name) in [
+            (&bore, through_round(15.0) - 0.5 * 4.0 * PI, "bore"),
+            (&blind, 30.5 * 4.0 * PI, "blind from the back"),
+        ] {
+            for proofs in BOTH {
+                let what = format!("{name} seam {seam} {proofs:?}");
+                let ask = round_ask(Vec::new(), 30.0);
+                let made = blended(&cut(&part, tool), &ask, foot, proofs).done.body;
+                full_clean(&made, &what);
+                close(vol(&made), solid - gone, 1e-9, &what);
+            }
+        }
+    }
 }
