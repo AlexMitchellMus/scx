@@ -7,7 +7,7 @@
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
@@ -155,6 +155,64 @@ fn a_floor_is_read_in_even_work_and_no_halt_answers_for_it() {
         assert_eq!(matches!(short, Err(InsertError::Exhausted(_))), grant < 64);
     }
     assert!(read(16, &mut Budget::new(64), &stop, None).is_ok());
+    let set = Stop::new();
+    set.set();
+    for (first, late) in [(&set, None), (&stop, Some(&set))] {
+        let stopped = read(16, &mut Budget::unlimited(), first, late);
+        assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+    }
+}
+
+/// A round plate of radius 10 with a hole of `n` equal sides through it, its corners 5 from the axis.
+fn washer(n: u32) -> Brep {
+    let doc = Document::default();
+    let turn = core::f64::consts::TAU / f64::from(n);
+    let at = |k: u32| {
+        let a = -turn * f64::from(k);
+        Point2::new(5.0 * fmath::cos(a), 5.0 * fmath::sin(a))
+    };
+    let hole = (0..n).map(|k| Segment::line(at(k), at(k + 1))).collect();
+    let round = Segment::circle(Point2::new(0.0, 0.0), 10.0, Sense::Forward);
+    let region = Region::new(vec![round], vec![hole], doc.resolution()).unwrap();
+    let span = made::Span::new(Length::from_mm(0.0), Length::from_mm(HIGH));
+    made::extrude(&region, &Frame::WORLD, span, &doc)
+        .unwrap()
+        .body
+}
+
+/// A round side is asked of every corner of the floor once, in work that grows as the corners do; every
+/// short grant and every stop comes out as itself (row PF13512).
+#[test]
+fn a_round_side_is_asked_of_every_corner_on_the_budget() {
+    let read = |n: u32, budget: &mut Budget, stop: &Stop, late: Option<&Stop>| {
+        let body = washer(n);
+        let top = face(&body, Point3::new(5.0, 0.0, HIGH), Vec3::Z);
+        let mut floor = Floor::read(&body, top, budget, stop)?.unwrap();
+        let k = floor
+            .walls
+            .iter()
+            .position(|w| matches!(w.side, Side::Round { .. }))
+            .unwrap();
+        let first = budget.used();
+        for _ in 0..3 {
+            assert!(floor.behind(k, TOL, budget, late.unwrap_or(stop))?);
+        }
+        Ok::<_, InsertError>((first, budget.used() - first))
+    };
+    let stop = Stop::new();
+    let [small, large] = [16, 64].map(|n| read(n, &mut Budget::unlimited(), &stop, None).unwrap());
+    // a rim and its two fins, then a corner; the round rim is one more of each
+    assert_eq!((small.0, large.0), (3 * 17, 3 * 65));
+    assert_eq!(large.1 - small.1, 48);
+    let whole = small.0 + small.1;
+    for grant in 0..whole {
+        let short = read(16, &mut Budget::new(grant), &stop, None);
+        assert!(
+            matches!(short, Err(InsertError::Exhausted(_))),
+            "{grant}: {short:?}"
+        );
+    }
+    assert!(read(16, &mut Budget::new(whole), &stop, None).is_ok());
     let set = Stop::new();
     set.set();
     for (first, late) in [(&set, None), (&stop, Some(&set))] {

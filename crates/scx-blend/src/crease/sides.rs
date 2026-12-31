@@ -409,7 +409,7 @@ pub(super) fn lips(
         let mut ended = false;
         for m in &tool.members {
             let walls = walls.get(*m).map_or(&[][..], Vec::as_slice);
-            pay(walls.len(), budget, stop)?;
+            pay(1 + walls.len(), budget, stop)?;
             ended |= walls.iter().any(|w| w.wall.is_on(face.surface(), tol));
         }
         if !beside.ends.is_empty() {

@@ -12,9 +12,11 @@
 )]
 
 use core::f64::consts::{PI, TAU};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
+use scx_base::error::ErrorKind;
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
 use scx_num::budget::Stop;
@@ -43,18 +45,6 @@ fn pyramid(n: usize, disc: f64) -> Brep {
 
 /// The pyramid with a disc whose seam stands `turn` round from a corner.
 fn turned(n: usize, disc: f64, turn: f64) -> Brep {
-    let pts: Vec<[f64; 2]> = (0..n)
-        .map(|i| TAU / n as f64 * i as f64)
-        .map(|a| [24.0 * cos(a), 24.0 * sin(a)])
-        .collect();
-    let bare = under(Proofs::Prove, |cx| {
-        let region = Region::new(polygon(&pts), vec![], cx.doc.resolution()).unwrap();
-        let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        let taper = Taper::new(atan(wall(n, 0.0) / 36.0), Corner::Extend);
-        extrude(&region, &f, Span::new(mm(0.0), mm(35.0)), taper, cx)
-            .unwrap()
-            .body
-    });
     let at = frame(
         [0.0, 0.0, 10.0],
         [0.0, 0.0, 1.0],
@@ -63,7 +53,23 @@ fn turned(n: usize, disc: f64, turn: f64) -> Brep {
     let disc = under(Proofs::Prove, |cx| {
         scx_make::cylinder(&at, mm(disc), mm(4.0), cx).unwrap().body
     });
-    union(&bare, &disc)
+    union(&bare(n), &disc)
+}
+
+/// The pyramid by itself.
+fn bare(n: usize) -> Brep {
+    let pts: Vec<[f64; 2]> = (0..n)
+        .map(|i| TAU / n as f64 * i as f64)
+        .map(|a| [24.0 * cos(a), 24.0 * sin(a)])
+        .collect();
+    under(Proofs::Prove, |cx| {
+        let region = Region::new(polygon(&pts), vec![], cx.doc.resolution()).unwrap();
+        let f = frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let taper = Taper::new(atan(wall(n, 0.0) / 36.0), Corner::Extend);
+        extrude(&region, &f, Span::new(mm(0.0), mm(35.0)), taper, cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// Every edge between the pyramid and the disc.
@@ -281,5 +287,211 @@ fn both_rings_in_any_order_and_the_seam_anywhere() {
                 );
             }
         }
+    }
+}
+
+/// A disc about `(centre, 0)`, `radius` wide at z = 10 and `tan` wider for each unit up: its side leans.
+#[derive(Clone, Copy)]
+struct Disc {
+    centre: f64,
+    radius: f64,
+    tan: f64,
+}
+
+impl Disc {
+    fn on(self, n: usize) -> Brep {
+        let at = frame([self.centre, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let radii = [self.radius, self.radius + 4.0 * self.tan].map(mm);
+        let disc = under(Proofs::Prove, |cx| {
+            scx_make::cone(&at, radii, mm(4.0), cx).unwrap().body
+        });
+        union(&bare(n), &disc)
+    }
+
+    /// The area of the regular polygon whose sides stand `inner` from the axis, within the disc's side at `z`.
+    fn area(self, n: usize, inner: f64, z: f64) -> f64 {
+        let r = self.radius + self.tan * (z - 10.0);
+        let long = inner / cos(PI / n as f64);
+        let at = |i: usize| {
+            let a = TAU / n as f64 * i as f64;
+            [long * cos(a) - self.centre, long * sin(a)]
+        };
+        // from the disc's axis, side by side: a triangle where the side is within, a sector where it is not
+        let piece = |p: [f64; 2], q: [f64; 2]| {
+            let cross = p[0] * q[1] - p[1] * q[0];
+            let mid = [f64::midpoint(p[0], q[0]), f64::midpoint(p[1], q[1])];
+            if mid[0] * mid[0] + mid[1] * mid[1] <= r * r {
+                cross / 2.0
+            } else {
+                r * r * atan2(cross, p[0] * q[0] + p[1] * q[1]) / 2.0
+            }
+        };
+        let mut sum = 0.0;
+        for i in 0..n {
+            let (p, q) = (at(i), at(i + 1));
+            let d = [q[0] - p[0], q[1] - p[1]];
+            let (a, b) = (d[0] * d[0] + d[1] * d[1], p[0] * d[0] + p[1] * d[1]);
+            let c = p[0] * p[0] + p[1] * p[1] - r * r;
+            let root = (b * b - a * c).max(0.0).sqrt();
+            let mut t = vec![0.0, 1.0];
+            t.extend(
+                [(-b - root) / a, (-b + root) / a]
+                    .into_iter()
+                    .filter(|t| *t > 0.0 && *t < 1.0),
+            );
+            t.sort_by(f64::total_cmp);
+            let on = |t: f64| [p[0] + t * d[0], p[1] + t * d[1]];
+            sum += t.windows(2).map(|w| piece(on(w[0]), on(w[1]))).sum::<f64>();
+        }
+        sum
+    }
+
+    /// What the blends of `r` along the joints at `z` add, `up` over them or below.
+    fn fills(self, n: usize, r: f64, z: f64, up: bool, chamfer: bool) -> f64 {
+        let slope = wall(n, 0.0) / 36.0;
+        let s = if up { 1.0 } else { -1.0 };
+        let open = PI / 2.0 + s * atan(slope);
+        let leg = if chamfer { r } else { r / tan(open / 2.0) };
+        let high = leg * sin(open);
+        let out = |h: f64| {
+            let foot = wall(n, z) + leg;
+            if chamfer {
+                return foot - h / high * (leg - leg * cos(open));
+            }
+            foot - (r * r - (r - h) * (r - h)).max(0.0).sqrt()
+        };
+        // h = high t^2: smooth where the round leaves the disc
+        let f = |t: f64| {
+            let h = high * t * t;
+            let z = z + s * h;
+            (self.area(n, out(h), z) - self.area(n, wall(n, z), z)) * 2.0 * high * t
+        };
+        // Simpson's rule, each stretch halved until its halves agree with it
+        let mut sum = 0.0;
+        let mut open = vec![(0.0, 1.0, f(0.0), f(0.5), f(1.0), 0)];
+        while let Some((a, b, fa, fm, fb, deep)) = open.pop() {
+            let (m, w) = (f64::midpoint(a, b), b - a);
+            let (l, h) = (f(f64::midpoint(a, m)), f(f64::midpoint(m, b)));
+            let whole = w / 6.0 * (fa + 4.0 * fm + fb);
+            let halves = w / 12.0 * (fa + 4.0 * l + 2.0 * fm + 4.0 * h + fb);
+            if deep >= 6 && ((whole - halves).abs() < 1e-10 * w || deep >= 30) {
+                sum += halves;
+            } else {
+                open.push((a, m, fa, l, fm, deep + 1));
+                open.push((m, b, fm, h, fb, deep + 1));
+            }
+        }
+        sum
+    }
+}
+
+/// A disc beside the pyramid's axis and one whose side leans in or out: the side carried on ends the bands
+/// there as it does on a straight disc about the axis, whose volume comes out by both integrals.
+#[test]
+fn a_disc_off_the_axis_or_with_a_leaning_side() {
+    let straight = Disc {
+        centre: 0.0,
+        radius: 18.0,
+        tan: 0.0,
+    };
+    let twice =
+        straight.fills(5, 0.5, 10.0, false, false) - fills(5, 18.0, 0.5, 10.0, false, false);
+    assert!(twice.abs() < 1e-8, "{twice}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (centre, radius, tan) in [
+            (0.3, 18.0, 0.0),
+            (-0.3, 18.0, 0.0),
+            (0.0, 17.6, 0.25),
+            (0.0, 17.6, -0.25),
+            (0.3, 18.0, -0.25),
+        ] {
+            let disc = Disc {
+                centre,
+                radius,
+                tan,
+            };
+            let b = disc.on(5);
+            for chamfer in [false, true] {
+                let by = disc.fills(5, 0.5, 10.0, false, chamfer);
+                let d = made(&b, ring(&b, 5, false), 0.5, chamfer, proofs);
+                right(
+                    &format!("{centre} {radius} {tan}, chamfer {chamfer}"),
+                    &b,
+                    d,
+                    by,
+                    proofs,
+                );
+            }
+        }
+    }
+}
+
+/// Counts what a blend reports on its way and sets a stop at one of them.
+struct Halt<'a> {
+    seen: AtomicUsize,
+    at: Option<usize>,
+    stop: &'a Stop,
+}
+
+impl Trace for Halt<'_> {
+    fn event(&self, _: Event) {
+        if Some(self.seen.fetch_add(1, Ordering::Relaxed)) == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+/// The work a trimmed ring reports buys it again and one unit less does not; what ends short of it says so,
+/// and a stop at any place on the way is a stop.
+#[test]
+fn a_short_grant_or_a_stop_ends_a_trimmed_ring() {
+    let b = pyramid(5, 17.8);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let run = |grant: u64, at: Option<usize>, before: bool| {
+            let settings = Settings::new().with_proofs(proofs).with_budget(grant);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            if before {
+                stop.set();
+            }
+            let halt = Halt {
+                seen: AtomicUsize::new(0),
+                at,
+                stop: &stop,
+            };
+            let ask = BlendAsk {
+                edges: ring(&b, 5, false),
+                size: Size::Radius(mm(0.5)),
+                section: Section::Circle,
+            };
+            let got = blend(
+                &b,
+                &[ask],
+                &mut Cx::new(&doc, &settings, &mut scratch, &stop, &halt),
+            );
+            (got.map(|d| d.done.report.work), halt.seen.into_inner())
+        };
+        let (whole, events) = run(u64::MAX, None, false);
+        let whole = whole.unwrap();
+        println!("{proofs:?}: work {whole}, {events} events");
+        assert_eq!(run(whole, None, false).0.unwrap(), whole, "{proofs:?}");
+        for grant in (0..32).map(|k| whole / 32 * k).chain([whole - 1]) {
+            let e = run(grant, None, false).0.unwrap_err();
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Exhausted,
+                "{proofs:?} {grant} of {whole}: {e}"
+            );
+        }
+        assert!(events > 4, "{events}");
+        for at in (0..8).map(|k| events * k / 8) {
+            let e = run(u64::MAX, Some(at), false).0.unwrap_err();
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Cancelled,
+                "{proofs:?} {at} of {events}: {e}"
+            );
+        }
+        let e = run(u64::MAX, None, true).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
     }
 }
