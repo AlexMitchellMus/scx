@@ -3153,8 +3153,9 @@ fn direct(
     Some(rims)
 }
 
-/// The faces of `opened` that go whole ([`Rim::Whole`]) where `cavity` is taken out of `body`. Each use
-/// of the open face's loops and of the cavity's there is paid for before it is read.
+/// The faces of `opened` that go whole ([`Rim::Whole`]) where `cavity` is taken out of `body`. A face
+/// with several loops, here or on the cavity, does not, and none of them is read. What is read of
+/// the others is paid for first: the uses of both loops, and the fins and curves of their edges.
 fn whole_rims(
     body: &Brep,
     cavity: &Brep,
@@ -3164,64 +3165,90 @@ fn whole_rims(
 ) -> Result<BTreeSet<FaceId>, OffsetError> {
     let mut whole = BTreeSet::new();
     for &o in opened {
+        pay(look, 1, stop)?;
         let (Some(own), Some(top)) = (body.face(o), cavity.face(o)) else {
             continue;
         };
-        let uses = |f: scx_brep::Face<'_>| f.loops().map(|l| l.uses().len()).sum::<usize>();
-        pay(look, 1 + uses(own) + uses(top), stop)?;
-        if beside_a_net(own) && same_loop((body, own), (cavity, top)) {
+        let ([own], [top]) = (own.record().loops.as_slice(), top.record().loops.as_slice()) else {
+            continue;
+        };
+        pay(look, own.uses.len() + top.uses.len(), stop)?;
+        if beside_a_net(body, o, own, look, stop)?
+            && same_loop((body, own), (cavity, top), look, stop)?
+        {
             whole.insert(o);
         }
     }
     Ok(whole)
 }
 
-/// Whether a face across one of `own`'s edges is a blend or a spline. The Boolean traces such a face
-/// against the cavity's, which with exact proofs takes a minute and more on leaning sides. Between
-/// planes, cylinders and tori it has closed forms, and is quicker than asking the written rim's faces
-/// whether they cross: 0.10 s against 0.15 s on a box of 60 x 40 x 20.
-fn beside_a_net(own: scx_brep::Face<'_>) -> bool {
-    own.uses().any(|u| {
-        (u.edge().uses()).any(|x| {
-            x.face().id() != own.id()
-                && matches!(
-                    x.face().surface(),
-                    Surface::Nurbs(_) | Surface::Procedural(_)
-                )
-        })
-    })
+/// Whether a face across one of the edges of `own`, a loop of the open face `o`, is a blend or a
+/// spline. The Boolean traces such a face against the cavity's, which with exact proofs takes a
+/// minute and more on leaning sides. Between planes, cylinders and tori it has closed forms, and is
+/// quicker than asking the written rim's faces whether they cross: 0.10 s against 0.15 s on a box of
+/// 60 x 40 x 20.
+///
+/// The faces are read off the edges' fins. The fins' uses are not asked for: finding one on a face
+/// of many uses builds a table over all the body's faces.
+fn beside_a_net(
+    body: &Brep,
+    o: FaceId,
+    own: &LoopRecord,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    for e in own.uses.iter().filter_map(|u| body.edge(u.edge)) {
+        pay(look, e.fins().len(), stop)?;
+        let net = |f: FaceId| {
+            body.face(f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+        };
+        if e.fins().any(|x| x.face != o && net(x.face)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-/// Whether the one loop of the open face `own` of `body` and that of the cavity's face `top` run
+/// Whether the one loop `a` of an open face of `body` and the loop `b` of the cavity's face there run
 /// along the same edges, which the cavity left as they were: the same ids in the same order and
 /// sense, each with the body's curve, stretch, ends and places, to the bit. Nothing is measured.
 fn same_loop(
-    (body, own): (&Brep, scx_brep::Face<'_>),
-    (cavity, top): (&Brep, scx_brep::Face<'_>),
-) -> bool {
-    let ([a], [b]) = (own.record().loops.as_slice(), top.record().loops.as_slice()) else {
-        return false;
-    };
-    let place = |b: &Brep, v: VertexId| b.vertex(v).map(scx_brep::Vertex::point);
-    let same = |e: EdgeId| match (body.edge(e), cavity.edge(e)) {
-        (Some(x), Some(y)) => {
-            x.geometry() == y.geometry()
-                && x.ends() == y.ends()
-                && x.ends().iter().all(|&v| place(body, v) == place(cavity, v))
-        }
-        _ => false,
-    };
+    (body, a): (&Brep, &LoopRecord),
+    (cavity, b): (&Brep, &LoopRecord),
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
     let Some(first) = a.uses.first() else {
-        return false;
+        return Ok(false);
     };
     let Some(from) = b.uses.iter().position(|u| u.edge == first.edge) else {
-        return false;
+        return Ok(false);
     };
-    a.uses.len() == b.uses.len()
-        && a.uses
-            .iter()
-            .zip(b.uses.iter().cycle().skip(from))
-            .all(|(x, y)| x.edge == y.edge && x.sense == y.sense && same(x.edge))
+    let run = || a.uses.iter().zip(b.uses.iter().cycle().skip(from));
+    if a.uses.len() != b.uses.len() || run().any(|(x, y)| x.edge != y.edge || x.sense != y.sense) {
+        return Ok(false);
+    }
+    let place = |b: &Brep, v: VertexId| b.vertex(v).map(scx_brep::Vertex::point);
+    for u in &a.uses {
+        let (Some(x), Some(y)) = (body.edge(u.edge), cavity.edge(u.edge)) else {
+            return Ok(false);
+        };
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } = x.shape()
+        {
+            pay(look, n.points().len(), stop)?;
+        }
+        if x.geometry() != y.geometry()
+            || x.ends() != y.ends()
+            || x.ends().iter().any(|&v| place(body, v) != place(cavity, v))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// How many times a hole's pcurve is halved in [`part_of_its_face`] before its place is left
@@ -6655,6 +6682,68 @@ mod tests {
         on_balance(done, cx, |done, budget, cx| {
             declared_openings(body, open, t, done, budget, cx)
         })
+    }
+
+    /// The look for openings that go whole costs what it reads, on a face of 96 sides: its uses and
+    /// the cavity's, and the fins of its edges. It is the same beside thousands of slots of deleted
+    /// faces, and no table over the body's faces is made for it.
+    #[test]
+    fn the_look_at_an_opening_of_many_sides_builds_no_table_of_all_faces() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let outline: Vec<_> = (0..96)
+            .map(|i| {
+                let turn =
+                    |i: i32| scx_num::fmath::sin_cos(core::f64::consts::TAU * f64::from(i) / 96.0);
+                let ((s, c), (t, d)) = (turn(i), turn((i + 1) % 96));
+                let from = Point2::new(10.0 * c, 10.0 * s);
+                scx_planar::Segment::line(from, Point2::new(10.0 * d, 10.0 * t))
+            })
+            .collect();
+        let region = scx_planar::Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let prism = scx_taper::extrude(
+            &region,
+            &Frame::WORLD,
+            scx_taper::Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            scx_taper::Taper::new(0.0, scx_planar::Corner::Extend),
+            &mut plain.cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let foot = (prism.faces())
+            .find(|f| f.uses().count() == 96 && f.bounding_box().unwrap().max().z < 5.0)
+            .unwrap();
+        let (record, foot) = (foot.record().clone(), foot.id());
+        for gone in [0, 4096] {
+            let mut draft = prism.edit();
+            for _ in 0..gone {
+                let spare = draft.add_face(record.clone()).unwrap();
+                draft.remove_face(spare).unwrap();
+            }
+            let body = draft.finish(&doc).unwrap().0;
+            let look = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let found = whole_rims(
+                    &body,
+                    &body,
+                    &BTreeSet::from([foot]),
+                    &mut budget,
+                    &Stop::new(),
+                );
+                (found.map(|f| f.len()), limit - budget.remaining())
+            };
+            let all = 1 + 2 * 96 + 2 * 96;
+            assert!(
+                matches!(look(1000), (Ok(0), n) if n == all),
+                "{:?}",
+                look(1000)
+            );
+            assert!(matches!(look(all), (Ok(0), _)));
+            for short in [0, 1, 192, 193, all - 1] {
+                assert!(matches!(look(short), (Err(OffsetError::Exhausted), n) if n == short));
+            }
+            assert!(!body.has_use_tables(), "{gone}");
+        }
     }
 
     /// The box from `low` to `high`.

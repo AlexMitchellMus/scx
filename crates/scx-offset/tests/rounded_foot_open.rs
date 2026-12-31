@@ -19,12 +19,12 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath::{sin_cos, tan};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, shell};
 use scx_planar::{Corner, Region};
 use scx_surface::Surface;
 use scx_taper::{Span, Taper, extrude};
 
-use crate::sc_b11::{at, face_at, fillet, mm, polygon, vol, with_cx};
+use crate::sc_b11::{at, block, face_at, fillet, mm, polygon, union, vol, with_cx};
 
 /// Half the box's foot, and its height.
 const HALF: [f64; 2] = [30.0, 20.0];
@@ -559,5 +559,78 @@ fn a_smooth_opening_goes_whole_and_leaves_its_edges() {
             !matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5)
                 || f.uses().all(|u| u.start().point().z > 1.0)
         }));
+    }
+}
+
+/// Boxes 20 high side by side and through each other, joined. The flat of each one's foot is the
+/// rectangle given, with a round of 2 about it, so where two flats meet at a corner only, so do
+/// the rounds beside them.
+fn footed(flats: &[[f64; 4]]) -> Brep {
+    let boxed = |&[a, b, c, d]: &[f64; 4]| {
+        let size = [c - a + 4.0, d - b + 4.0, HIGH];
+        let (x, y) = (0.5 * (a + c), 0.5 * (b + d));
+        let sides = [
+            [x, b - 2.0, 0.0],
+            [c + 2.0, y, 0.0],
+            [x, d + 2.0, 0.0],
+            [a - 2.0, y, 0.0],
+        ];
+        fillet(&block([a - 2.0, b - 2.0, 0.0], size), &sides, 2.0)
+    };
+    let mut all = flats.iter().map(boxed);
+    let first = all.next().unwrap();
+    all.fold(first, |made, b| union(&made, &b))
+}
+
+/// `b` with the face across the first edge of `open` on the exact spline copy of its surface.
+fn one_on_a_net(b: &Brep, open: FaceId) -> Brep {
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
+    let edge = b.face(open).unwrap().uses().next().unwrap().edge();
+    let beside = edge.fins().find(|f| f.face != open).unwrap().face;
+    let f = b.face(beside).unwrap();
+    let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+    let mut d = b.edit();
+    d.face_mut(beside).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    d.write_pcurves_fitting(beside, &doc, Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Two flats of a foot that meet at a corner only, opened together, leave no wall there, and the cavity
+/// would touch itself along a line: no solid has that shape. The same with one flat that comes round to
+/// its own corner, whose loop passes it twice. Both are refused, and no body is given.
+#[test]
+fn openings_that_touch_at_a_corner_are_refused() {
+    let (a, b) = ([0.0, 0.0, 20.0, 20.0], [-20.0, -20.0, 0.0, 0.0]);
+    let two = footed(&[a, b]);
+    let pinched = footed(&[a, b, [-26.0, -15.0, -10.0, 25.0], [-21.0, 10.0, 15.0, 23.0]]);
+    let foot =
+        |b: &Brep, at: &[[f64; 3]]| -> Vec<FaceId> { at.iter().map(|&p| face_at(b, p)).collect() };
+    let pair = foot(&two, &[[10.0, 10.0, 0.0], [-10.0, -10.0, 0.0]]);
+    let round = foot(&pinched, &[[10.0, 10.0, 0.0]]);
+    assert_ne!(pair[0], pair[1]);
+    let face = pinched.face(round[0]).unwrap();
+    let twice = |u: &scx_brep::Use<'_>| (u.start().point() - Point3::ORIGIN).length() < 1e-9;
+    assert_eq!(
+        (face.loops().count(), face.uses().filter(twice).count()),
+        (1, 2)
+    );
+    for (body, open) in [(&two, &pair), (&pinched, &round)] {
+        for body in [body, &one_on_a_net(body, open[0])] {
+            for proofs in BOTH {
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = shell(body, open, mm(-0.5), Join::Extend, &mut cx).map(|d| vol(&d.body));
+                assert!(
+                    matches!(
+                        &made,
+                        Err(OffsetError::WallsTouch { .. }
+                            | OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. }))
+                    ),
+                    "{made:?}"
+                );
+            }
+        }
     }
 }
