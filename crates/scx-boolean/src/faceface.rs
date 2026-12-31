@@ -17293,8 +17293,8 @@ pub(crate) fn one_run(
 
 /// Takes out of `stretches` (the pieces of edges that stand for a section along them,
 /// [`stretch`], [`crossing_runs`]) each that dangles at a corner beside a crossing (PF7023):
-/// - an end of it is inside the face it lies on, at a point no section of the face, no piece
-///   `lying` on it and no other stretch ends at, so it closes no cut there; and
+/// - an end of it is inside the face it lies on, or on the face's own seam, at a point no section of the
+///   face, no piece `lying` on it and no other stretch ends at, so it closes no cut there; and
 /// - one of its edge's own walls is proved to pass that face beside that end
 ///   ([`passes_beside`](crate::contact::passes_beside)): the wall crosses the face more than the
 ///   coincidence away and leaves it on the other side, so the edge is close to the face only because
@@ -17334,7 +17334,14 @@ fn drop_loose(
                 .into_iter()
                 .find_map(|[i, other]| {
                     let p = merged(points, i)?;
-                    let inside = p.on.get(k)?.iter().all(|x| matches!(x, On::Face { .. }));
+                    let inside = p.on.get(k)?.iter().all(|x| match *x {
+                        On::Face { .. } => true,
+                        On::Edge { edge, .. } => {
+                            let ed = ops.of(l.side.other()).edge(edge);
+                            ed.and_then(rim_touch::seam_of) == Some(l.face)
+                        }
+                        On::Vertex(_) => false,
+                    });
                     let met = sections.iter().any(|s| {
                         s.faces.get(k) == Some(&l.face) && s.ends.is_some_and(|e| e.contains(&i))
                     }) || lying.iter().chain(stretches.iter()).any(|m| {
