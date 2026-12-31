@@ -29471,10 +29471,7 @@ impl Insert<'_> {
                     };
                     let homing = match self.homings.entry(r.face()) {
                         Entry::Occupied(x) => x.into_mut(),
-                        Entry::Vacant(x) => {
-                            self.stop.check()?;
-                            x.insert(Homing::of(&home_surface, budget)?)
-                        }
+                        Entry::Vacant(x) => x.insert(Homing::of(&home_surface, budget, self.stop)?),
                     };
                     // a piece with no place in the face's own domain is not written where it stands
                     let (_, moved) = homing.home(at).ok_or_else(at_seam)?;
@@ -33786,8 +33783,7 @@ impl Insert<'_> {
         if !(lo <= hi) {
             return Ok(false);
         }
-        self.stop.check()?;
-        let homing = Homing::of(support, budget)?;
+        let homing = Homing::of(support, budget, self.stop)?;
         let mut signs = [0.0; 2];
         for (slot, t) in signs.iter_mut().zip([lo, hi]) {
             let Some((g, foot)) =
@@ -45486,8 +45482,7 @@ pub(crate) fn crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, InsertError> {
-    stop.check()?;
-    let homing = Homing::of(support, budget)?;
+    let homing = Homing::of(support, budget, stop)?;
     let on = (support, &homing);
     let side = |t: f64, budget: &mut Budget| rail_offset(curve, interval, r, on, t, budget, stop);
     let over = r.over();
