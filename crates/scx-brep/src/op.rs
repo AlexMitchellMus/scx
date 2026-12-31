@@ -1860,6 +1860,8 @@ pub enum WarningKind {
     /// lip, a flat of the body given between the open face and a wall that is inset. In its whole
     /// thickness that wall would run past the opening and close it, or be cut by the opening's plane, so
     /// the lip stands as it was and the cavity ends on that plane, carried down beside the lip's top.
+    /// A shell makes that wall whole up to the lip's top since row `PF13047`, or is refused by the lip's name;
+    /// this is said of a lip that its look at the ledges beside an opening did not find.
     /// The body is right but for that wall, which is as thick as asked again deeper than the lip's top
     /// moved in. Where the whole wall ends on the opening it is built so and nothing is said.
     ThinBesideOpening {
