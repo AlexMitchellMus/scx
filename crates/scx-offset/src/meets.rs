@@ -39,7 +39,12 @@
 //!   normal, SolidCraft's railed-loft shell, PF2625). Every face, not that face alone: its
 //!   Natural neighbours' sections against its Ruled continuation left the shell's Full check
 //!   undecided there. Ruled always, as the pin, moved seven builds the pin makes to refusals
-//!   here (row PF2941).
+//!   here (row PF2941). The margin is more than the meets need: the offset's length on top of the
+//!   reach, and more again where the grown rows are not shown to reach it. A run-on that narrows
+//!   can come to a point inside it and lose its normal there, though every meet lies short of
+//!   that: a turned side that draws in to its open end, shelled (#3728). Such a net is
+//!   cut back and asked once more ([`crate::run_on_tip`]); every other goes on as far as before,
+//!   and where the join isn't built with it the first refusal stands.
 //! - **Folds on the face.** The fold check reads the face's own box, not the margin (row
 //!   `PF1908`, the pin's `refuse_folding_offset` over the face's `uv_domain`): a base
 //!   continued past its domain may bend tighter there than anywhere on the face (a patch
@@ -115,6 +120,7 @@ use crate::error::{NetWhy, OffsetDefect, OffsetFacesError, OffsetSurfaceError};
 use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
+use crate::run_on_tip::short_of_tip;
 use crate::surface::{
     Apex, Regular, Route, SurfaceOffset, clamped, continued, continued_screw, fold_on, offset_with,
     revolved, screwed,
@@ -212,6 +218,9 @@ pub(crate) struct Ask {
     closes: Option<Closes>,
     /// The implicit offset of `base` over `over`.
     pub(crate) implicit: Surface,
+    /// Why the face was refused with its whole run-on, where `base` is cut back short of the point that
+    /// narrows to ([`crate::run_on_tip`]): what a join that doesn't build with it is refused for.
+    pub(crate) whole: Option<OffsetSurfaceError>,
     /// The body's zone: the join lets a runaway fit be fitted again at its floor (#33805).
     zone: f64,
 }
@@ -792,6 +801,17 @@ fn surface_error(e: SurfaceError) -> OffsetSurfaceError {
     }
 }
 
+/// Whether a surface is refused for a place past the face where it has no normal
+/// ([`crate::surface::defined_past`]).
+fn loses_normal(e: &OffsetSurfaceError) -> bool {
+    matches!(
+        e,
+        OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
+            ProceduralError::Unbounded { .. }
+        ))
+    )
+}
+
 /// Whether the join continues its NURBS faces Ruled: some asked face offset through a
 /// continuation of its base (one not in `revolved`, [`meet_revolved`]) does not
 /// [`keeps_normal`] (`meets` module docs, "Room to grow"; row PF2933). One continuation for
@@ -1145,6 +1165,8 @@ pub(crate) fn meet_surface(
             owed: Vec::new(),
         });
     }
+    // whether the base goes on Ruled past every side
+    let mut straight = false;
     let (base, over, regular, owed) = match s {
         Surface::Nurbs(n) if along.mm() != 0.0 => {
             let fb = match turn {
@@ -1189,6 +1211,7 @@ pub(crate) fn meet_surface(
                 let margin = extension_margins(face, distances, zone)
                     .map_or(0.0, |m| m.all)
                     .max(room.u_min.max(room.u_max).max(room.v_min.max(room.v_max)));
+                straight = true;
                 scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop)
             } else {
                 // Ruled past the sides where a neighbour's offset parts from this one's (a
@@ -1293,7 +1316,21 @@ pub(crate) fn meet_surface(
             }
             return Ok(Meet::Exact(made.surface));
         }
-        crate::surface::defined_past(&base, along, (over, regular), budget, stop)?;
+        let mut defined = |base: &Surface, over: Extent2d| {
+            crate::surface::defined_past(base, along, (over, regular), budget, stop)
+        };
+        let (base, over, whole) = match (defined(&base, over), s) {
+            (Ok(()), _) => (base, over, None),
+            // the margin reached the point the run-on narrows to: shorter it is asked once more
+            (Err(e), Surface::Nurbs(own)) if straight && loses_normal(&e) => {
+                let Some((base, over)) = short_of_tip(&base, own, along, over) else {
+                    return Err(e);
+                };
+                defined(&base, over)?;
+                (base, over, Some(e))
+            }
+            (Err(e), _) => return Err(e),
+        };
         let implicit = crate::surface::implicit(&base, along, over)?;
         let closes = match (turn, s) {
             (Some(t), Surface::Nurbs(n)) => Some(Closes {
@@ -1310,6 +1347,7 @@ pub(crate) fn meet_surface(
             owed,
             closes,
             implicit,
+            whole,
             zone,
         }));
     }

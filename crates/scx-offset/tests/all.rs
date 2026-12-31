@@ -340,6 +340,7 @@ mod shell_holes_through_rim;
 mod shell_keeps_splits;
 mod shell_l_extend;
 mod shell_lip_at_tangent;
+mod shell_loft_run_on_tip;
 mod shell_moved_crease;
 mod shell_notched_cup;
 mod shell_open_features;

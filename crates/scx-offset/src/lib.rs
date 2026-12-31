@@ -74,6 +74,7 @@ mod round;
 mod round_end;
 mod round_left;
 mod rounded_seam;
+mod run_on_tip;
 mod run_out;
 mod sampled;
 mod seams;
