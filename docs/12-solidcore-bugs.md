@@ -11187,3 +11187,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
 - Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
 - Row: none.
+
+### `step-ball-with-a-face-on-each-seam-edge-is-dropped`
+
+**A ball bounded by its seam alone, the seam written as two edges and a face on one or both of them, is left out of the sheet.**
+- Input: an open shell, uncertainty 0.01 mm. A ball of radius 5 whose seam, the half circle y > 0 in z = 0, is two edges; a half disc of radius 5 on the first and half a ring out to 7 on the second.
+- Truth: three faces, 100 pi, 12.5 pi and 12 pi mm2.
+- solidcore (ad0b97bd24, run): the half disc and the half ring alone, 39.27 and 37.70 mm2, no failure told; with the half disc only, the half disc alone. The same for the ball as a revolution and as a rational spline.
+- scx (PF13398): refused, `step_waits_non_manifold`; more than two faces round one line are not built yet.
+- Evidence: `crates/scx-step/tests/tp_step.rs` `a_ball_with_a_flat_on_each_edge_of_its_seam_is_not_left_out`.
+- Row: PF13398.

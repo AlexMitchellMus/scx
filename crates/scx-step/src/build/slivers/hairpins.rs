@@ -21,9 +21,8 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_num::vector3d::Point3;
 
-use super::{FileFace, FileFaces, Reading, Use};
+use super::{FileFaces, Reading, Use};
 use crate::import::Note;
 
 /// The loop of a wall to leave out: the side kept, the side made it and whether that one runs
@@ -64,14 +63,11 @@ impl Reading<'_> {
             let Some(wall) = wall else {
                 continue;
             };
-            // Without closed edges at its ends nothing tells a wall from the rest of a surface
-            // that closes on itself: a ball bounded by its seam, written as two edges, another
-            // face standing on one of them. The other edge is then the ball's alone.
-            let lone = |e: u64| body.loops_of(e).all(|m| m == l);
-            if wall.ends.is_empty()
-                && (lone(wall.kept) || lone(wall.gone))
-                && self.may_close(face, budget, stop)
-            {
+            // Two edges on one arc bound all of a surface that closes up on itself as well: a ball
+            // by its seam, written as two edges, other faces standing on them.
+            let forward = lp.uses.contains(&(wall.kept, true));
+            let sides = [((wall.kept, forward), wall.gone)];
+            if self.may_be_whole(body, face, l, &sides, allowance, budget, stop) {
                 continue;
             }
             walls.push((face.entity, l));
@@ -79,7 +75,8 @@ impl Reading<'_> {
         if walls.is_empty() {
             return;
         }
-        let cut: BTreeSet<u64> = (read.values().flatten())
+        let cut: BTreeSet<u64> = (walls.iter())
+            .filter_map(|(_, l)| read.get(l)?.as_ref())
             .flat_map(|h| h.ends.iter().copied())
             .collect();
         let gone: BTreeSet<u64> = walls.iter().map(|(face, _)| *face).collect();
@@ -192,38 +189,6 @@ impl Reading<'_> {
             against: a != c,
             ends: closed,
         })
-    }
-
-    /// Whether the surface of `face` may close on itself all round, as a ball does: no plane,
-    /// cylinder, cone or extrusion, and no spline whose first and last rows of points are apart
-    /// both ways. One that cannot be read here may.
-    fn may_close(&mut self, face: &FileFace, budget: &mut Budget, stop: &Stop) -> bool {
-        use scx_p21::part42::geom::Surface;
-        let Some(read) = self.surface(face.surface, budget, stop) else {
-            return true;
-        };
-        let near = self.asm.allowance();
-        let meet = |p: Option<&[f64; 3]>, q: Option<&[f64; 3]>| {
-            let at = |p: &[f64; 3]| Point3::new(p[0], p[1], p[2]);
-            p.zip(q)
-                .is_none_or(|(p, q)| (at(p) - at(q)).length() <= near)
-        };
-        match crate::geom::untrimmed(&read).0 {
-            Surface::Plane { .. }
-            | Surface::Cylinder { .. }
-            | Surface::Cone { .. }
-            | Surface::Extrusion { .. } => false,
-            Surface::BSpline(b) => {
-                let rim = b.points.len() + b.points.first().map_or(0, Vec::len);
-                if stop.check().is_err() || budget.charge(rim as u64).is_err() {
-                    return true;
-                }
-                let ends = b.points.first().zip(b.points.last());
-                ends.is_none_or(|(a, z)| a.iter().zip(z).all(|(p, q)| meet(Some(p), Some(q))))
-                    || b.points.iter().all(|row| meet(row.first(), row.last()))
-            }
-            _ => true,
-        }
     }
 
     /// Whether the closed `EDGE_CURVE` `edge` is proved within `allowance` of its vertex over
