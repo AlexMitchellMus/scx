@@ -180259,3 +180259,13 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12978 as built (12-31): the walk round a vertex on a sharp crease of its face
+
+- **What was refused** (0.7.1 and before). A blade's outline drawn as one spline with free ends, from a point back to it, has one corner there, and its wall is one net whose seam is a sharp crease. Joined to a hub, cut from it or intersected with it, it was refused: "the imprint's walk lost its way" or "the pcurve writer refused a traced loop", by the size. Outline points (a cos t, b sin t) at eight or twelve even steps, hub of radius 20: 24 of 48 sizes, all that were thin at the corner.
+- **Why.** `walked_cycles` orders the half-edges at a vertex by their turn about the surface's normal, and took the normal of one side of the crease. The other side, seen along it, folds back over the first as soon as the two part by a quarter turn, and the edges on it come out in the wrong order. Both messages are that one fault: the wrong next edge leaves a walk that does not close, or a loop that winds round the wall.
+- **The rule** (`imprint/creased.rs`, `Creases::seen`). At a vertex on a line the net may bend across (where it closes on itself but not smoothly, or a knot repeated to its degree), the half-edges are seen along the middle of the sides' normals. Each side leans from that by half the angle between them, less than a quarter turn, so the face is seen one to one and the order is its own, however sharp the crease. Sides that agree within `TIE` are no crease and keep the one normal. Sides back to back have no such direction: the vertex goes to the order in uv, as one with no normal does.
+- The pin orders the uses at every vertex by their sectors in uv (`vertexuse::compute_uv_sector`), so a crease is nothing special to it; scx keeps its order in space, with its ties and lenses.
+- `perf:` once for each traced face on a net, its closure along either direction and a pass over its knots.
+- sampled: none. retries: none. splits: none.
+- Tests: `scx-make/tests/sharp_tipped_blade.rs` (volumes by integrals), `imprint/creased.rs`.

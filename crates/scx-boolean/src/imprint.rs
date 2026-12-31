@@ -74,6 +74,7 @@ use scx_surface::{
     Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
 };
 
+use self::creased::{Creases, Seen};
 use self::fitted_off::{Allowed, Stands};
 use crate::ball_ring::{SeamAtPlane, dip_clears, seam_at_plane, seam_surface};
 use crate::boolean::Interference;
@@ -4059,6 +4060,9 @@ impl Build<'_> {
         };
         // Each vertex's view: the surface's normal there, else (a pole of the face, a point
         // where the surface has no normal) the order of its half-edges in uv.
+        // On a crease of the surface, the direction every side of it faces ([`Creases`]).
+        let creases = Creases::of(surface);
+        let zone = self.doc.resolution().zone().mm();
         let mut normals: BTreeMap<VertexId, Vec3> = BTreeMap::new();
         let mut fans: BTreeMap<VertexId, Fan> = BTreeMap::new();
         for (&v, leaving) in &out {
@@ -4075,9 +4079,13 @@ impl Build<'_> {
             let n = if pole {
                 pole_normal(surface, p)
             } else {
-                surface
-                    .normal(at, [Approach::Above; 2])
-                    .map(UnitVec3::as_vec)
+                match creases.seen(surface, p, at, zone) {
+                    Seen::Smooth => surface
+                        .normal(at, [Approach::Above; 2])
+                        .map(UnitVec3::as_vec),
+                    Seen::Along(n) => Some(n),
+                    Seen::Folded => None,
+                }
             };
             if let Some(n) = n {
                 normals.insert(v, n);
@@ -4104,7 +4112,6 @@ impl Build<'_> {
             }
         }
         // The cycles.
-        let zone = self.doc.resolution().zone().mm();
         let plane = matches!(surface, Surface::Plane(_));
         // A plane's normal, the same everywhere: a line on the face then bounds the plane
         // through it square to the face ([`Build::lens_apart`]).
@@ -6211,6 +6218,7 @@ impl ChordFrame {
     }
 }
 
+mod creased;
 mod doubled;
 mod ends_off;
 mod fitted_off;
