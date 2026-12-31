@@ -2762,7 +2762,7 @@ impl fmt::Display for InsertError {
                     "the flat end of the round comes to the turn into this edge, and it cannot be established that it leads away from it; "
                 )?;
                 if let Some(most) = most {
-                    write!(f, "use a radius below {most:.4} mm, ")?;
+                    write!(f, "use a radius below {most} mm, ")?;
                 } else {
                     write!(f, "use a smaller radius, ")?;
                 }

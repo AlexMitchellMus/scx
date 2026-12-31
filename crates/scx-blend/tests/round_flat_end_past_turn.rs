@@ -270,6 +270,7 @@ fn a_plane_that_does_not_lead_away_is_refused_where_it_comes_to_the_joint() {
                 }
                 let refused = got.unwrap_err();
                 assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused:?}");
+                let said = refused.to_string();
                 let InsertError::EndPlaneStays {
                     edge,
                     joint,
@@ -283,6 +284,14 @@ fn a_plane_that_does_not_lead_away_is_refused_where_it_comes_to_the_joint() {
                 assert_eq!(joint, low_vertex(&plate.body, 2.0, 0.0));
                 assert_eq!(end, low_vertex(&plate.body, 0.0, 0.0));
                 assert!((told - most).abs() < 1e-6, "{told}, not {most}");
+                // the size said is the size told, and the plane does not stand in the way of it
+                assert!(
+                    said.contains(&format!("a radius below {told} mm")),
+                    "{said}"
+                );
+                if let Err(e) = stopped(&plate, told, Proofs::Prove) {
+                    assert!(!matches!(e, InsertError::EndPlaneStays { .. }), "{e:?}");
+                }
             }
         }
     }
@@ -365,6 +374,45 @@ fn just_the_resolution_is_reached_from_every_seam() {
                             Ok((got, _)) if !reached => {
                                 assert!((got - sum).abs() < 1e-5, "{row}: {got}, not {sum}");
                             }
+                            got => panic!("{row}: {got:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same plate far out: turned so that the end plane's normal runs along `x`, and moved along `y`, the joint is
+/// read more coarsely than the end plane. Just the resolution is reached at every distance; a hundredth of the
+/// resolution either side of it, clear of the rounding a thousand metres out, is read as it is. So too turned
+/// otherwise.
+#[test]
+fn just_the_resolution_is_reached_far_out() {
+    let slope = fmath::tan(30.0_f64.to_radians());
+    let most = comes_to_joint(2.0, slope);
+    let hair = 1e-5 * 2.6 * most / 2.0;
+    let along_x = fmath::atan2(2.4, 1.0).to_degrees();
+    for turn in [along_x, 20.0] {
+        for far in [0.0, 4096.0, 8192.0, 20_000.0, 100_000.0, 1_048_576.0] {
+            let line = outline(&[2.0], slope);
+            let mut plate = Plate::placed(line, turn, false, Vec2::new(0.0, far));
+            for (by, reached) in [(0.99, false), (1.0, true), (1.01, true)] {
+                let r = most + by * hair;
+                for proofs in BOTH {
+                    for _ in 0..2 {
+                        plate.edges.reverse();
+                        let ask = |ends| {
+                            let tangent = SurfaceExtension::Tangent;
+                            rounded(&plate.body, &plate.edges, (r, ends), tangent, proofs)
+                        };
+                        let row = format!("{turn}, {far}, {by}, {proofs:?}");
+                        let (_, said) =
+                            ask(EndStyle::AsBefore).unwrap_or_else(|e| panic!("{row}: {e:?}"));
+                        assert_eq!(dropped(&said).len(), usize::from(reached), "{row}");
+                        match ask(EndStyle::Square) {
+                            Err(InsertError::EndPlaneStays { .. }) if reached => {}
+                            Ok(_) if !reached => {}
                             got => panic!("{row}: {got:?}"),
                         }
                     }

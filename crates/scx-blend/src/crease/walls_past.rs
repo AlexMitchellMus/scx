@@ -88,7 +88,7 @@ impl Carried {
     }
 
     /// Whether it takes something of the section with these corners, `tol` deep or more. The section lies in
-    /// the plane of `joint`, where the lines of the region along `d` are cut.
+    /// the plane of `joint`, where lines along `d` are cut.
     fn stands_in(
         &self,
         section: &[Point3],
@@ -117,8 +117,11 @@ fn depth((at, n): Plane, section: &[Point3]) -> f64 {
 /// in the other.
 ///
 /// The rounding is that of two places parted along the plane's normal ([`rounding_along`], twice, as
-/// [`scx_num::tol::least_apart_along`] has it). A corner is where a line along `d` meets the plane of `joint`, and
-/// what that plane is off by moves the corner by as much over the cosine between the two.
+/// [`scx_num::tol::least_apart_along`] has it), and that of the joint. A corner is where a line along `d` meets the
+/// plane of `joint`. What the line and that plane are off by along the joint's normal moves the corner along `d`, by
+/// as much over the cosine between the two, and so deeper by the share of `d` along `n`. That part counts the
+/// places along the joint's normal: a plate far out along it is read as coarsely there, however near
+/// the origin it lies along `n`.
 fn reaches((at, n): Plane, section: &[Point3], (joint, d): (Plane, Vec3), tol: f64) -> bool {
     let mut most = [0.0_f64; 3];
     for p in section.iter().chain([&at, &joint.0]) {
@@ -126,7 +129,8 @@ fn reaches((at, n): Plane, section: &[Point3], (joint, d): (Plane, Vec3), tol: f
             *m = m.max(c.abs());
         }
     }
-    let doubt = 2.0 * rounding_along(n, most).mm() / d.dot(joint.1).abs();
+    let off = |n: Vec3| 2.0 * rounding_along(n, most).mm();
+    let doubt = (off(n) + off(joint.1) * d.dot(n).abs()) / d.dot(joint.1).abs();
     depth((at, n), section) >= tol - doubt
 }
 
@@ -262,9 +266,9 @@ pub(super) fn passed(
                     met(from, (o, v), tol)
                 };
                 let own = shared.is_none();
-                let (near, joint) = shared.unwrap_or((part.near, part.joint));
+                let (near, joint, along) = shared.unwrap_or((part.near, part.joint, part.d));
                 let section = before(&near, &clear);
-                if !wall.stands_in(&section, (joint, part.d), tol, &mut pay)? {
+                if !wall.stands_in(&section, (joint, along), tol, &mut pay)? {
                     clear.push(joint);
                     continue;
                 }
@@ -425,8 +429,8 @@ fn before(section: &[Point3; 4], joints: &[Plane]) -> Vec<Point3> {
 }
 
 /// Where the straight rounds `a` and `b` would meet if every round between them were gone: the corners
-/// of the section they share, and its plane, the normal into `b`. Each comes with its end nearer to
-/// where the chain starts.
+/// of the section they share, its plane, the normal into `b`, and the direction of `a`, along which the corners
+/// were cut. Each comes with its end nearer to where the chain starts.
 ///
 /// The plane is that of a mitre, through the point the two edges' lines have in common. `None` where
 /// the edges run alike or miss each other, and where the two sections do not agree in that plane, as
@@ -435,7 +439,7 @@ fn met(
     (a, from_a): (&Round, VertexId),
     (b, from_b): (&Round, VertexId),
     tol: f64,
-) -> Option<([Point3; 4], Plane)> {
+) -> Option<([Point3; 4], Plane, Vec3)> {
     let ((da, ha), (db, hb)) = (end_hull(a, from_a)?, end_hull(b, from_b)?);
     let across = da.cross(db);
     let square = across.dot(across);
@@ -448,14 +452,17 @@ fn met(
     let at = a.start + da * (gap.cross(db).dot(across) / square);
     let n = unit(da + db)?;
     let cut = |start: Point3, d: Vec3, hull: [Vec3; 4]| {
-        hull.map(|q| {
-            let o = start + q;
-            o + d * ((at - o).dot(n) / d.dot(n))
-        })
+        hull.map(|q| start + meets((start, d), q, (at, n)))
     };
     let (ours, theirs) = (cut(a.start, da, ha), cut(b.start, db, hb));
     let agree = |p: &Point3| theirs.iter().any(|q| (*p - *q).length() <= tol);
-    ours.iter().all(agree).then_some((ours, (at, n)))
+    ours.iter().all(agree).then_some((ours, (at, n), da))
+}
+
+/// Where the line along `d` through the point `q` off `start` meets the plane, as an offset from `start`: the
+/// places are subtracted first, so nothing is rounded at the size of how far out they lie but those two.
+fn meets((start, d): (Point3, Vec3), q: Vec3, (at, n): Plane) -> Vec3 {
+    q + d * (((at - start) - q).dot(n) / d.dot(n))
 }
 
 /// The region of a straight round, between the planes it is cut at.
@@ -482,13 +489,8 @@ impl Part {
         let start = r.start;
         let on = |k: usize| -> Option<[Point3; 4]> {
             let c = cuts.get(k)?.as_ref()?;
-            let den = d.dot(c.normal);
-            (den != 0.0).then(|| {
-                hull.map(|q| {
-                    let o = start + q;
-                    o + d * ((c.at - o).dot(c.normal) / den)
-                })
-            })
+            let cut = |q| start + meets((start, d), q, (c.at, c.normal));
+            (d.dot(c.normal) != 0.0).then(|| hull.map(cut))
         };
         let c = cuts.get(k)?.as_ref()?;
         let into = if d.dot(c.normal) < 0.0 {
@@ -723,6 +725,42 @@ mod tests {
         let stop = Stop::new();
         let (made, _) = run(&planes, u64::MAX, &stop, &StopAt(&stop, FLAT_END));
         assert!(matches!(made, Err(CreaseError::Stopped)));
+    }
+
+    /// The corners of a section cut along `d` slide with the rounding of the joint's plane, which lies far out along
+    /// its own normal here and not along the end plane's: just the resolution deep is reached at every
+    /// distance, and a depth clear of the rounding is read as it is, either way.
+    #[test]
+    fn a_joint_far_out_along_its_normal_is_in_doubt() {
+        const TOL: f64 = 1e-5;
+        let (n, d) = (Vec3::X, Vec3::new(-0.6, 0.8, 0.0));
+        for far in [
+            0.0,
+            1000.0,
+            4096.0,
+            8192.0,
+            20_000.0,
+            100_000.0,
+            1_048_576.0,
+        ] {
+            for sign in [1.0, -1.0] {
+                let start = Point3::new(1.25, sign * far, 0.0);
+                let joint = (start, Vec3::Y);
+                let end = (Point3::new(0.0, sign * far, 0.0), n);
+                // the corner off `start` by `r (-0.8, -0.6)` comes to lie `1.25 (r - 1)` behind the end
+                let reached = |by: f64| {
+                    let r = 1.0 + by / 1.25;
+                    let (q, up) = (Vec3::new(-0.8, -0.6, 0.0) * r, Vec3::Z * r);
+                    let hull = [Vec3::new(0.0, 0.0, 0.0), q, up, q + up];
+                    let section = hull.map(|q| start + meets((start, d), q, joint));
+                    reaches(end, &section, (joint, d), TOL)
+                };
+                assert!(reached(TOL), "{far}");
+                assert!(reached(TOL * (1.0 + 2e-8)), "{far}");
+                assert!(reached(TOL * 1.01), "{far}");
+                assert!(!reached(TOL * 0.99), "{far}");
+            }
+        }
     }
 
     /// A section just the resolution deep behind a plane is reached, wherever rounding puts it, near the origin
