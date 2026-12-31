@@ -1385,3 +1385,34 @@ fn across(body: &Brep) -> [f64; 2] {
     }
     [least, most]
 }
+
+/// Two rails that go two sides of four round a square prism, either way as near: a loft made before
+/// is refused as undecided still, and is not asked whether it is the prism. A new one is the prism.
+#[test]
+fn rails_half_round_a_prism_are_undecided_in_a_saved_loft() {
+    // (a point of each at every corner it goes round)
+    let rail = |from: f64| {
+        let corners = corners(8.0, 8.0);
+        along(96, move |f| {
+            let u = (from - 2.0 * f).rem_euclid(4.0);
+            let (a, b) = (corners[u as usize % 4], corners[(u as usize + 1) % 4]);
+            [0, 1].map(|i| a[i] + (b[i] - a[i]) * u.fract())
+        })
+    };
+    for rails in orders(&rail(0.75), &rail(0.9375)) {
+        for fit in FITS {
+            let saved = built(&squares(), &rails, fit).map(|(body, _)| volume(&body));
+            assert!(
+                matches!(
+                    saved,
+                    Err(LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 }))
+                ),
+                "{fit:?}: {saved:?}"
+            );
+            let (body, _) = built_by(LoftRules::for_new_loft(), &squares(), &rails, fit).unwrap();
+            full_clean(&body, "half round the prism");
+            let v = volume(&body);
+            assert!((v - 7680.0).abs() < 1e-6 * 7680.0, "{fit:?}: {v}");
+        }
+    }
+}
