@@ -257,7 +257,7 @@ pub use iso::IsoCurve;
 pub use kept_side::{KeptSide, Leaving, NoSide};
 pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
-pub use meet_curvature::meet_curvature;
+pub use meet_curvature::{meet_curvature, meet_curvature_on};
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, PaidTrim, Trim};
