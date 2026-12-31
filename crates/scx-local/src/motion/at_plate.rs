@@ -518,7 +518,7 @@ fn on_budget(
 }
 
 /// The plane a new surface is, or that its net lies within `tol` of, the net's points paid for.
-pub(super) fn plane_by(
+pub(crate) fn plane_by(
     s: &Surface,
     tol: f64,
     pay: &mut impl FnMut(u64) -> Result<(), LocalError>,

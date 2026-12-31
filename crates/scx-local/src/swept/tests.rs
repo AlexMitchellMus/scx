@@ -524,7 +524,7 @@ fn the_walls_near_a_space_are_read_on_one_grant() {
 fn many_sided(n: u32, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let corner = |i: u32| {
         let a = f64::from(i % n) * core::f64::consts::TAU / f64::from(n);
-        Point2::new(20.0 * scx_num::fmath::cos(a), 20.0 * scx_num::fmath::sin(a))
+        Point2::new(20.0 * fmath::cos(a), 20.0 * fmath::sin(a))
     };
     let sides = (0..n)
         .map(|i| Segment::line(corner(i), corner(i + 1)))

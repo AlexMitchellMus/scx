@@ -708,3 +708,198 @@ fn a_flat_net_that_lands_a_hair_before_a_corner_ends_in_it() {
         solid(&done.body, 11, PLATE + 1000., cx);
     });
 }
+
+/// The volume of the plate of [`post_on_plate`].
+const WIDE: f64 = 40. * 30. * 5.;
+
+/// A post 12 x 12 x 8, its corner at the origin, on a plate 40 x 30 x 5; its top edges are divided
+/// at their middles where `divided`. With the ids of its top and of the plate's upper face.
+fn post_on_plate(divided: bool, cx: &mut Cx<'_>) -> (Brep, FaceId, FaceId) {
+    let plate = scx_make::block(&frame(-10., -8., -5.), [mm(40.), mm(30.), mm(5.)], cx).unwrap();
+    let post = scx_make::block(&frame(0., 0., 0.), [mm(12.), mm(12.), mm(8.)], cx).unwrap();
+    let b = scx_boolean::boolean(&plate.body, &post.body, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let deck = b.faces().find(|f| f.loops().len() == 2).unwrap().id();
+    let lid = b
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z > 0.))
+        .unwrap()
+        .id();
+    if !divided {
+        return (b, lid, deck);
+    }
+    let mut d = b.edit();
+    for u in b.face(lid).unwrap().uses() {
+        let scx_brep::EdgeShape::Curve { interval, .. } = u.edge().shape() else {
+            unreachable!("a block's edge is a line")
+        };
+        let middle = 0.5 * (interval.min() + interval.max());
+        d.split_edge_at(u.edge().id(), &[middle]).unwrap();
+    }
+    let b = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+    (b, lid, deck)
+}
+
+/// A post's top is turned about a line 4 in front of it until the far wall has no height left, or
+/// less than the resolution: the wall goes, in both modes, on planes and on their spline copies with
+/// geometry promotion on and off, and the plate stays. One that keeps more stays (row PF13027).
+#[test]
+fn a_top_turned_until_the_far_wall_is_gone_ends_on_its_foot() {
+    let doc = Document::default();
+    for (proofs, promoted, splines, divided) in [Proofs::Prove, Proofs::Sample]
+        .into_iter()
+        .flat_map(|p| {
+            [
+                (p, true, false),
+                (p, false, false),
+                (p, true, true),
+                (p, false, true),
+            ]
+        })
+        .flat_map(|(p, on, n)| [(p, on, n, false), (p, on, n, true)])
+    {
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(!promoted);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (mut b, lid, deck) = post_on_plate(divided, cx);
+        if splines {
+            let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap();
+            assert!(twin.kept.is_empty());
+            b = twin.body;
+        }
+        for left in [0., 1e-7, -1e-7, 5e-6, -5e-6, 9.9e-6, 1.01e-5, 2e-5, 1e-3] {
+            let at = format!(
+                "{proofs:?} promoted {promoted} splines {splines} divided {divided}, {left}"
+            );
+            let slope = (8. - left) / 16.;
+            let by = turn_at(-4., 8., fmath::atan(slope));
+            for mode in [AtPlate::CutIn, AtPlate::Stop, AtPlate::AsBefore] {
+                let done = move_faces_with(&b, &[lid], by, mode, cx)
+                    .unwrap_or_else(|e| panic!("{at} {mode:?}: {e:?}"));
+                let stays = left > 1e-5;
+                assert_eq!(done.body.faces().len(), if stays { 11 } else { 10 }, "{at}");
+                // Over the foot the height falls evenly from 8 - 4 slope to `left`.
+                let want = WIDE + 144. * (8. - 10. * slope);
+                let got = valid(&done.body, cx);
+                // What goes with the wall is no more than a slab of that height.
+                let slab = if stays { 0. } else { 144. * left.abs() };
+                assert!((got - want).abs() <= 1e-8 + slab, "{at}: {got} vs {want}");
+                assert!(done.body.face(deck).is_some(), "{at}");
+            }
+        }
+    }
+}
+
+/// A far wall that keeps exactly the resolution stays, in both modes (D190).
+#[test]
+fn a_far_wall_left_the_resolution_high_stays() {
+    both(|cube, _, cx| {
+        let (b, lid, _) = on_plate(cube, cx);
+        for mode in [AtPlate::CutIn, AtPlate::Stop, AtPlate::AsBefore] {
+            let slope = (10. - 1e-5) / 13.;
+            let done =
+                move_faces_with(&b, &[lid], turn(-3., fmath::atan(slope)), mode, cx).unwrap();
+            solid(&done.body, 11, PLATE + 100. * (10. - 8. * slope), cx);
+        }
+    });
+}
+
+/// Two posts on one plate, their tops turned about one line in one move, in both pick orders: the second
+/// post's far wall goes, its height nothing, and the first post keeps all its walls.
+#[test]
+fn two_tops_turned_together_each_end_as_alone() {
+    both(|_, _, cx| {
+        let (b, first, _) = post_on_plate(false, cx);
+        let post = scx_make::block(&frame(16., 0., 0.), [mm(6.), mm(12.), mm(8.)], cx).unwrap();
+        let b = scx_boolean::boolean(&b, &post.body, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let second = b
+            .faces()
+            .find(|f| {
+                f.uses()
+                    .all(|u| u.start().point().z > 0. && u.start().point().x > 15.)
+            })
+            .unwrap()
+            .id();
+        assert_ne!(first, second);
+        // The far wall of the second post, 26 from the line, goes; the first's keeps 8 - 8 * 16 / 26.
+        let slope = 8. / 26.;
+        let by = turn_at(-4., 8., fmath::atan(slope));
+        let picks = [[first, second], [second, first]];
+        for pick in picks {
+            let done = move_faces_with(&b, &pick, by, AtPlate::CutIn, cx).unwrap();
+            let want = WIDE + 144. * (8. - 10. * slope) + 72. * (8. - 23. * slope);
+            solid(&done.body, 6 + 5 + 4, want, cx);
+        }
+    });
+}
+
+/// A top turned about a line 9:4 across the post until its far corner is under the plate: asked to stop
+/// there it never cuts a pit into the plate inside the post's foot, whose edges would all stay.
+#[test]
+fn a_corner_under_the_foot_is_no_stop_at_the_plate() {
+    both(|_, _, cx| {
+        for divided in [false, true] {
+            let (b, lid, _) = post_on_plate(divided, cx);
+            let way = Vec3::new(9., 4., 0.).normalized().unwrap();
+            // The height left at the far corner (12, 12), the farthest from the line, 1 before the post.
+            for left in [-0.1, -1.] {
+                let far = Vec3::new(12., 12., 0.).dot(way.as_vec());
+                let by = Motion::Rotate {
+                    point: Point3::new(0., 0., 8.) - way.as_vec(),
+                    axis: UnitVec3::Z
+                        .as_vec()
+                        .cross(way.as_vec())
+                        .normalized()
+                        .unwrap(),
+                    angle: fmath::atan((8. - left) / (far + 1.)),
+                };
+                let cut = move_faces_with(&b, &[lid], by, AtPlate::CutIn, cx).unwrap();
+                let pit = valid(&cut.body, cx);
+                if let Ok(done) = move_faces_with(&b, &[lid], by, AtPlate::Stop, cx) {
+                    let got = valid(&done.body, cx);
+                    assert!(
+                        got > pit + 1e-4,
+                        "{divided} {left}: {got}, with the pit {pit}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A top turned until it is under the whole foot takes the post off and cuts into the plate. The turn from
+/// before there was a choice was refused there: made now, it says that it cuts in; asked to cut in, nothing
+/// is to be said. (With divided top edges the turn was always built, and says nothing.)
+#[test]
+fn a_turn_under_the_whole_foot_says_that_it_cuts_in() {
+    both(|_, _, cx| {
+        let (b, lid, deck) = post_on_plate(false, cx);
+        // 1 under the foot at the near wall, 60 from the line, and 2.8 at the far one.
+        let slope = 9. / 60.;
+        let by = turn_at(-60., 8., fmath::atan(slope));
+        for (mode, says) in [(AtPlate::AsBefore, true), (AtPlate::CutIn, false)] {
+            let done = move_faces_with(&b, &[lid], by, mode, cx).unwrap();
+            close(valid(&done.body, cx), WIDE - 144. * (66. * slope - 8.));
+            let told =
+                done.report.warnings.iter().any(
+                    |w| matches!(w.kind, WarningKind::CutIntoPlate { plate } if plate == deck),
+                );
+            assert_eq!(told, says, "{mode:?}: {:?}", done.report.warnings);
+        }
+    });
+}
+
+/// The turn by `angle` about the line along y at `x` and the height `z`.
+fn turn_at(x: f64, z: f64, angle: f64) -> Motion {
+    Motion::Rotate {
+        point: Point3::new(x, 0., z),
+        axis: UnitVec3::Y,
+        angle,
+    }
+}
