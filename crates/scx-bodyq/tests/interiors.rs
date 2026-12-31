@@ -561,3 +561,37 @@ fn the_range_of_a_round_face_by_its_axis_holds_the_face() {
     }
     assert_eq!(turned, [2; 2]);
 }
+
+/// Two boxes of flat nets, one standing on the other inside its edges, are proved apart as two of
+/// planes are, wherever the search for their nearest points ends: at up to the coincidence off or in,
+/// and not when sunk by twice that (issue 3991).
+#[test]
+fn boxes_of_flat_nets_standing_on_each_other_are_disjoint() {
+    let net = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let big = boxed([0.0; 3], [20.0, 20.0, 10.0]);
+    for (off, apart) in [
+        (0.0, true),
+        (1e-5, true),
+        (-1e-5, true),
+        (-2e-5, false),
+        (-1e-2, false),
+    ] {
+        for at in [[5.0, 5.0], [1.0, 9.0], [0.5, 0.5]] {
+            let small = boxed([at[0], at[1], 10.0 + off], [10.0; 3]);
+            for (a, b) in [
+                (big.clone(), small.clone()),
+                (net(&big), small.clone()),
+                (big.clone(), net(&small)),
+                (net(&big), net(&small)),
+            ] {
+                for (x, y) in [(&a, &b), (&b, &a)] {
+                    if apart {
+                        assert_eq!(interiors(x, y), Interiors::Disjoint, "{off} {at:?}");
+                    } else {
+                        not_disjoint(x, y, &format!("{off} {at:?}"));
+                    }
+                }
+            }
+        }
+    }
+}

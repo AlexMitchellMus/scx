@@ -60,7 +60,7 @@
 //! lens where they cross at a shallow angle: half way between the deepest point of one
 //! witness face under the other and its foot there (PF3010, a rod sunk into a plate; the
 //! pin leaves these undecided). A plane that the two
-//! boundaries' certified ranges keep apart to within coincidence proves them disjoint, as
+//! boundaries' certified ranges keep apart to within coincidence ([`AT_LIMIT`]) proves them disjoint, as
 //! does a cylinder of a cylindrical face of either body that keeps one body inside it and
 //! the other outside to within coincidence (a peg flush in its bore, the pin's #23563;
 //! `contact/cylinder.rs`). Last, where every face near the overlap is a plane with straight
@@ -145,6 +145,10 @@ const GAIN: f64 = 1.0 / 64.0;
 
 /// The relative rounding allowed for on a coordinate or a distance: a few ulps.
 const ROUND: f64 = 8.0 * f64::EPSILON;
+/// How far past the coincidence, as a share of it, two bodies sunk into each other by just that much
+/// may read ([`separated`]): more than the rounding of their heights, and of the hulls a net's are
+/// read from, a few metres from the origin.
+const AT_LIMIT: f64 = 1e-4;
 
 /// Newton's steps toward the deepest point of a witness face under the other face
 /// ([`deepest`]); each converges quadratically, and the start is on the lens's rim.
@@ -3073,7 +3077,7 @@ fn interiors(
     {
         return Ok(Interiors::Overlap);
     }
-    if separated(a, b, normals, tol, budget)? {
+    if separated(a, b, normals, tol, budget, stop)? {
         return Ok(Interiors::Disjoint);
     }
     // A peg flush in its bore: the bore's cylinder keeps the peg in and the plate out.
@@ -3363,14 +3367,16 @@ fn deepest(
     Ok(last)
 }
 
-/// Whether a plane keeps the two boundaries apart to within `tol`: tried along the
-/// witness's normals, then the normals of the planar faces of each body near the other.
+/// Whether a plane keeps the two boundaries apart to within `tol` and [`AT_LIMIT`] of it: tried along the
+/// witness's normals, then the normals of the flat faces of each body near the other, a net in a plane
+/// among them: which faces hold the witness depends on the order the pairs were searched in.
 fn separated(
     a: &Brep,
     b: &Brep,
     normals: Option<[Vec3; 2]>,
     tol: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BodyqError> {
     let mut dirs: Vec<Vec3> = normals.map_or_default(|n| n.to_vec());
     for (x, y) in [(a, b), (b, a)] {
@@ -3380,11 +3386,26 @@ fn separated(
             None => x.faces().collect(),
         };
         for f in faces {
-            if let Surface::Plane(_) = f.surface()
-                && let Some(uv) = f.uv_box()
-                && let Some(n) = f.surface().normal(uv.mid(), crate::geom::ABOVE)
-            {
-                dirs.push(n.as_vec());
+            stop.check()?;
+            let net = match f.surface() {
+                Surface::Plane(_) => None,
+                Surface::Nurbs(s) => {
+                    budget.charge(s.points().points().len() as u64)?;
+                    Some(s)
+                }
+                _ => continue,
+            };
+            let Some(uv) = f.uv_box() else { continue };
+            let Some(n) = f.surface().normal(uv.mid(), crate::geom::ABOVE) else {
+                continue;
+            };
+            let n = n.as_vec();
+            let flat = net.is_none_or(|s| {
+                let reach = [n, -n].map(|n| hull_reach(s, uv, n));
+                matches!(reach, [Some(up), Some(down)] if up + down <= tol)
+            });
+            if flat {
+                dirs.push(n);
             }
         }
     }
@@ -3411,7 +3432,7 @@ fn separated(
         for n in [n, -n] {
             let hi_a = support(a, n, budget)?;
             let lo_b = -support(b, -n, budget)?;
-            if hi_a <= lo_b + tol {
+            if hi_a <= lo_b + tol * (1.0 + AT_LIMIT) {
                 return Ok(true);
             }
         }
