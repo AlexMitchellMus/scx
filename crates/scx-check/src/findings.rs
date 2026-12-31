@@ -1633,8 +1633,10 @@ pub type CrossedEach = (Vec<Finding>, Vec<Undecided>, Vec<(Entity, Owed)>);
 /// does not pay for ends the ask. So the answer is the same on every budget it comes out on. For a
 /// caller that reports its work as the budget to do it again on.
 ///
-/// `budget` pays for each pair a unit, the loops, uses and poles of its two faces, and the work its
-/// search did, all as it goes. With the findings and the undecided come the faces a pair of which
+/// `budget` pays, all as it goes, for each pair: a unit to copy it from the set, where `stop` is
+/// polled too; a unit to make its faces ready; and, coming to it, the loops, uses and poles of its two
+/// faces, a unit for every 64 pairs of their uses, and the work its search did. A pair naming a face
+/// the body lacks costs the two units alone. With the findings and the undecided come the faces a pair of which
 /// was taken on samples, by what they owe ([`Findings::unchecked`]).
 ///
 /// # Errors
@@ -1651,10 +1653,14 @@ pub fn faces_cross_each(
     stop.check().map_err(|_| CheckError::Cancelled)?;
     let (touch, march, lifts) = (Touching::Unasked, March::PROVED, gaps::Lifts::SEARCHED);
     let room = cross::Room::Each(each.min(cross::PAIR_WORK));
-    budget
-        .charge(pairs.len() as u64)
-        .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
-    let asked: Vec<FacePair> = pairs.iter().copied().collect();
+    let mut asked = Vec::new();
+    for &pair in pairs {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        budget
+            .charge(1)
+            .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+        asked.push(pair);
+    }
     let mut found = cross::run_pairs_capped(body, &asked, touch, march, lifts, room, budget, stop)?;
     let owed = listed(std::mem::take(&mut found.owed));
     let (list, undecided) = in_order(found);

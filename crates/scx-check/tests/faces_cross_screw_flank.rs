@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeShape, Face, FaceRecord, Given, RegionId, ShellRecord,
-    VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeShape, Face, FaceId, FaceRecord, Given, RegionId,
+    ShellRecord, VertexRecord,
 };
 use scx_check::{CheckError, Findings, faces_cross, faces_cross_each, faces_cross_of_capped};
 use scx_curve::{Curve, Curve2, Line2};
@@ -306,4 +306,14 @@ fn a_pair_with_units_of_its_own_says_the_same_on_every_budget_or_nothing() {
     let mut budget = Budget::unlimited();
     let told = faces_cross_each(&b, &pairs, 1 << 20, &mut budget, &stop);
     assert_eq!((told, budget.used()), (Err(CheckError::Cancelled), 0));
+    // pairs of faces that aren't there cost two units each, and a short budget ends in the copy
+    let gone = |k: u32| (FaceId::from_raw(1000 + k), FaceId::from_raw(9000));
+    let gone = (0..500).map(gone).collect();
+    let mut budget = Budget::unlimited();
+    let told = faces_cross_each(&b, &gone, 1 << 20, &mut budget, &Stop::new());
+    assert_eq!((told, budget.used()), (Ok((vec![], vec![], vec![])), 1000));
+    let mut budget = Budget::new(10);
+    let told = faces_cross_each(&b, &gone, 1 << 20, &mut budget, &Stop::new());
+    let ended = Err(CheckError::Exhausted { limit: 10 });
+    assert_eq!((told, budget.used()), (ended, 11));
 }

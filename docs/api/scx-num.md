@@ -273,7 +273,7 @@
 | `scx_num::budget::Budget` | `struct Budget` | [budget.rs](../../crates/scx-num/src/budget.rs) | An operation's work budget: a limit and the work charged so far, in deterministic units. |
 | `Budget::new` | `const fn new(limit: u64) -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget of `limit` units, none used. |
 | `Budget::within` | `const fn within(limit: u64, left: u64) -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget of `limit` units for a step whose shares are worked out from its limit, of which the caller has `left` to pay. |
-| `Budget::part` | `const fn part(&self, limit: u64) -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget of `limit` units for a part of this one's work, which ends where this one's payer has no more (`Budget::within`). Its work is recorded here afterwards. |
+| `Budget::part` | `const fn part(&self, limit: u64) -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget of `limit` units for a part of this one's work, which ends where this one's payer has no more (`Budget::within`). |
 | `Budget::unlimited` | `const fn unlimited() -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget that never runs out (`u64::MAX` units). |
 | `Budget::limit` | `const fn limit(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The limit. |
 | `Budget::used` | `const fn used(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The work charged so far. Past the limit after the charge that ran out. |
