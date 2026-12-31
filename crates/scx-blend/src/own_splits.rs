@@ -345,13 +345,14 @@ pub(crate) fn at_far_edges(
 }
 
 /// Whether a straight run of a round stands across a face from another round's parallel pick, and the
-/// larger of the two comes to a far edge beside either (row `PF13149`): the two may be one corner ([`crate::flat_corner::over_far_edge`]), which is
-/// read on whole edges.
+/// larger of the two comes to a far edge beside either (row `PF13149`): the two may be one corner
+/// ([`crate::flat_corner::over_far_edge`]), which is read on whole edges.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-// perf: PF13149: only for a run in pieces that comes to no far edge itself: the edges of its two faces
+// perf: PF13149: only for a run in pieces that comes to no far edge itself: the edges of its two faces, the
+// asked edges, and the lines of those of them that are rounds on those faces, a spline by its poles
 fn across_from_one(
     body: &Brep,
     asks: &[BlendAsk],
@@ -359,47 +360,54 @@ fn across_from_one(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
+    use crate::flat_corner::{line_paid, two_faces};
     let tol = cx.doc.resolution().approx().mm();
-    let Some(&(e, place)) = run.pieces.first() else {
-        return Ok(false);
-    };
-    let Some((_, t, long)) = crate::flat_corner::line(body, e, tol) else {
-        return Ok(false);
-    };
-    let mut walk = crate::kept_first::Walk::new(budget, cx.stop);
-    let mut across: BTreeSet<EdgeId> = BTreeSet::new();
-    for f in crate::flat_corner::two_faces(body, e).into_iter().flatten() {
-        for l in body.face(f).into_iter().flat_map(Face::loops) {
-            for u in l.uses() {
-                walk.step()?;
-                let o = u.edge().id();
-                let parallel = crate::flat_corner::line(body, o, tol)
-                    .is_some_and(|(_, u, far)| t.cross(u).length() * long.max(far) <= tol);
-                if parallel && !run.pieces.iter().any(|&(x, _)| x == o) {
-                    across.insert(o);
-                }
-            }
-        }
-    }
     let round = |a: &BlendAsk| match (&a.size, a.section) {
         (Size::Radius(r), Section::Circle) => Some(r.mm()),
         _ => None,
     };
+    let Some(&(e, place)) = run.pieces.first() else {
+        return Ok(false);
+    };
     let Some((own, r)) = asks.get(place).and_then(|a| Some((a, round(a)?))) else {
         return Ok(false);
     };
+    let mut walk = crate::kept_first::Walk::new(budget, cx.stop);
+    let Some((_, t, long)) = line_paid(body, e, tol, || walk.step())? else {
+        return Ok(false);
+    };
+    let piece = |o: EdgeId| (run.pieces.range((o, 0)..).next()).is_some_and(|p| p.0 == o);
+    let mut beside: BTreeSet<EdgeId> = BTreeSet::new();
+    for f in two_faces(body, e).into_iter().flatten() {
+        for l in body.face(f).into_iter().flat_map(Face::loops) {
+            for u in l.uses() {
+                walk.step()?;
+                let o = u.edge().id();
+                if !piece(o) {
+                    beside.insert(o);
+                }
+            }
+        }
+    }
+    let mut across: Vec<(EdgeId, &BlendAsk)> = Vec::new();
     for ask in asks {
         for &o in &ask.edges {
-            crate::kept_first::Walk::new(budget, cx.stop).step()?;
-            let Some(s) = round(ask).filter(|_| across.contains(&o)) else {
+            walk.step()?;
+            let Some(s) = round(ask).filter(|_| beside.contains(&o)) else {
                 continue;
             };
-            // the corner's round has the larger radius, and may pass the far edge of either side
-            let larger = if s > r { ask } else { own };
-            for x in [e, o] {
-                if crate::outline::reaches_far_edge(body, larger, x, budget, cx.stop)? {
-                    return Ok(true);
-                }
+            let parallel = line_paid(body, o, tol, || walk.step())?
+                .is_some_and(|(_, u, far)| t.cross(u).length() * long.max(far) <= tol);
+            if parallel {
+                // the corner's round has the larger radius, and may pass the far edge of either side
+                across.push((o, if s > r { ask } else { own }));
+            }
+        }
+    }
+    for (o, larger) in across {
+        for x in [e, o] {
+            if crate::outline::reaches_far_edge(body, larger, x, budget, cx.stop)? {
+                return Ok(true);
             }
         }
     }

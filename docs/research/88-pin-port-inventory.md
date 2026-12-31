@@ -181347,6 +181347,11 @@ is narrower than the round. The kept round of one pick was cut first, and the ot
 - `flat_corner::over_far_edge` reads the two picks as one corner where their bands meet on the flat, the band of a round
   that keeps a far edge being the kept round's. The one round of the larger radius is picked in their place and keeps the
   far edge, as one picked on the corner drawn without the flat does. It is read before `kept_first`.
+- **Where the two become one:** bands that take the flat exactly are two rounds, on planes and on nets of them
+  (`flat_corner::both_fit`, which allows for the rounding of what it reads and no more). Unlike radii change the volume
+  there, so nets and planes must not differ in it.
+- Of two sizes the larger is built, however near they are, and the smaller pick is named.
+- The lines read for it are paid for by the pole, each spline once (`flat_corner::Lines`).
 - Under `EdgeOverflow::RollPast` nothing changes.
 - From the size where the two meet, bodies that 0.8.0 built with both rounds rolled past the far edge become the one round.
 - `own_splits::across_from_one`: a pick in pieces across the flat is made one edge first.
