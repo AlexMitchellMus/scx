@@ -36,7 +36,8 @@ use scx_surface::{
     distance_is_uniform, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
     extend_by_side_margins, extend_offset_by_distance, extend_ruled_by_margin, extend_ruling,
     extend_short_of_itself, extend_sides, extend_sides_over, extend_sides_over_by,
-    extend_turned_arc, extended_within, grown_to_hold, ruled_short_of_crossing,
+    extend_turned_arc, extended_within, grown_to_hold, offset_short_of_crossing,
+    ruled_short_of_crossing,
 };
 
 fn frame() -> Frame {
@@ -3452,26 +3453,29 @@ fn a_net_is_not_continued_over_the_part_its_face_leaves() {
     assert!((round - TAU * 330.0 / 360.0).abs() < 1e-2, "{round}");
 }
 
+/// A quarter of a cone about z over the heights `z`, 3 wide at height 0 and a fifth wider with each
+/// unit up, on `[0, 1]` round it and its heights along it: its apex is 15 below.
+fn quarter_cone(z: [f64; 2]) -> NurbsSurface<3> {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let grid: Vec<[f64; 3]> = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+        .into_iter()
+        .flat_map(|[x, y]| z.map(|z| [x * (3.0 + 0.2 * z), y * (3.0 + 0.2 * z), z]))
+        .collect();
+    NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![z[0], z[0], z[1], z[1]]).unwrap(),
+        Net::new(3, 2, grid).unwrap(),
+        Some(Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap()
+}
+
 /// Row PF9549: a cone's net going on Ruled past its apex, 15 below it, is cut back a little above it,
 /// also where the face stops short of that side and asked for no more than the net has.
 #[test]
 fn a_cone_s_net_going_on_ruled_stops_short_of_its_apex() {
-    let net = |z: [f64; 2]| {
-        let h = core::f64::consts::FRAC_1_SQRT_2;
-        let grid: Vec<[f64; 3]> = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
-            .into_iter()
-            .flat_map(|[x, y]| z.map(|z| [x * (3.0 + 0.2 * z), y * (3.0 + 0.2 * z), z]))
-            .collect();
-        NurbsSurface::new(
-            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-            KnotVector::new(1, vec![z[0], z[0], z[1], z[1]]).unwrap(),
-            Net::new(3, 2, grid).unwrap(),
-            Some(Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
-        )
-        .unwrap()
-    };
     let own = boxed(0.0, 0.0, 1.0, 7.0);
-    let s = Surface::Nurbs(Arc::new(net([0.0, 7.0])));
+    let s = Surface::Nurbs(Arc::new(quarter_cone([0.0, 7.0])));
     for from in [0.0, 1.0] {
         let fb = boxed(0.0, from, 1.0, 7.0);
         let (grown, to, _) =
@@ -3488,11 +3492,126 @@ fn a_cone_s_net_going_on_ruled_stops_short_of_its_apex() {
         assert!(end.x > 0.0, "{end:?}");
     }
     // nothing comes together above: left as it is
-    let n = Arc::new(net([-10.0, 7.0]));
+    let n = Arc::new(quarter_cone([-10.0, 7.0]));
     assert!(Arc::ptr_eq(
         &ruled_short_of_crossing(Arc::clone(&n), own).unwrap(),
         &n
     ));
+}
+
+/// Row PF12647: a cone's net going on past its apex is cut back above where its offset passes the
+/// offset's own: nearer than the net's apex where it is moved toward the axis, by a length `d` where
+/// the net is `d cos(b)` wide, `b` the cone's half angle; moved away from the axis, above the net's
+/// own apex, past which its normal is the other way round. Continued Natural it is as straight.
+#[test]
+fn a_cone_s_net_moved_stops_short_of_its_offset_s_apex() {
+    let own = boxed(0.0, 0.0, 1.0, 7.0);
+    let s = Surface::Nurbs(Arc::new(quarter_cone([0.0, 7.0])));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (ruled, ..) = extend_ruled_by_margin(&s, own, 20.0, &mut budget, &stop);
+    let (natural, _) = extend_by_margin(&s, own, 20.0);
+    let cos = 1.0 / 1.04_f64.sqrt();
+    for (d, wide) in [(-1.0, cos), (-0.25, 0.25 * cos), (0.0, 0.0), (1.0, 0.0)] {
+        let apex = (3.0 - wide) / 0.2;
+        for (grown, all) in [(&ruled, true), (&natural, false)] {
+            let Surface::Nurbs(grown) = grown else {
+                panic!()
+            };
+            let cut = short_of(grown, own, d, [all; 4]);
+            let low = cut.domain().y_min();
+            assert!((low + apex * 0.999).abs() < 1e-9, "{d} {all}: {low}");
+        }
+    }
+}
+
+fn short_of(
+    grown: &Arc<NurbsSurface<3>>,
+    own: Extent2d,
+    d: f64,
+    ruled: [bool; 4],
+) -> Arc<NurbsSurface<3>> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    offset_short_of_crossing(Arc::clone(grown), own, d, ruled, &mut budget, &stop)
+        .unwrap()
+        .unwrap()
+}
+
+/// Row PF12647 (review 1417U): a flat net between two lines that come together, their ends weighted 1
+/// and `w`. The lines do not run at one speed, so the width at `v` is `(2 + (w - 2) v) / (1 + (w - 1) v)`
+/// and they meet at `2 / (2 - w)`, not at 2. The net stops a thousandth short of there, whichever way
+/// it is moved, on the side of the high parameters and of the low ones. What a section needs short of the
+/// apex is still there, and a net that does not come as far as the apex is left whole.
+#[test]
+fn a_rational_net_stops_short_of_where_its_lines_do_meet() {
+    let net = |w: f64, low: bool| {
+        let mut rows = [
+            [0.0, 0.0, 1.0],
+            [2.0, 0.0, 1.0],
+            [0.0, 1.0, w],
+            [1.0, 1.0, w],
+        ];
+        if low {
+            rows.rotate_left(2);
+        }
+        let points = [0, 2, 1, 3].map(|i: usize| [rows[i][0], rows[i][1], 0.0]);
+        let weights = [0, 2, 1, 3].map(|i: usize| rows[i][2]);
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let weights = Net::new(2, 2, weights.to_vec()).unwrap();
+        let points = Net::new(2, 2, points.to_vec()).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), points, Some(weights)).unwrap(),
+        ))
+    };
+    let own = boxed(0.0, 0.0, 1.0, 1.0);
+    let grow = |w: f64, low: bool, by: f64| {
+        let to = if low {
+            boxed(0.0, 1.0 - by, 1.0, 1.0)
+        } else {
+            boxed(0.0, 0.0, 1.0, by)
+        };
+        let Surface::Nurbs(grown) = extend(&net(w, low), to).unwrap().surface else {
+            panic!()
+        };
+        grown
+    };
+    for w in [0.8, 0.9, 1.0, 1.1, 1.2] {
+        let apex = 2.0 / (2.0 - w);
+        for (d, low) in [(0.1, false), (-0.1, false), (0.1, true), (-0.1, true)] {
+            let cut = short_of(&grow(w, low, 2.8), own, d, [false; 4]).domain();
+            let end = if low { 1.0 - cut.y_min() } else { cut.y_max() };
+            let want = 1.0 + 0.999 * (apex - 1.0);
+            assert!((end - want).abs() < 1e-8, "{w} {d} {low}: {end} {want}");
+            let wide = (2.0 + (w - 2.0) * end) / (1.0 + (w - 1.0) * end);
+            assert!(wide > 0.0, "{w}: {wide}");
+            // a section at 1.5 is 2/7 wide at a weight of 0.8
+            assert!(end > 1.5, "{w}: {end}");
+            let near = grow(w, low, 0.5 * (1.0 + apex));
+            assert!(Arc::ptr_eq(&short_of(&near, own, d, [false; 4]), &near));
+        }
+    }
+    let (grown, ruled) = (grow(0.8, false, 2.8), [false; 4]);
+    let ask = |budget: &mut Budget, stop: &Stop| {
+        offset_short_of_crossing(Arc::clone(&grown), own, 0.1, ruled, budget, stop)
+    };
+    let said = ask(&mut Budget::new(3), &Stop::new());
+    assert!(matches!(said, Err(SurfaceError::Exhausted(_))), "{said:?}");
+    let stop = Stop::new();
+    stop.set();
+    let said = ask(&mut Budget::unlimited(), &stop);
+    assert!(matches!(said, Err(SurfaceError::Stopped)), "{said:?}");
+}
+
+/// Row PF12647: half a turn of a torus net, taken for the continuation of a twentieth of one: the
+/// legs up the tube have turned past square, and nothing crosses. It stays as it is, unless its
+/// sides are said to go on straight.
+#[test]
+fn a_side_that_bends_on_is_not_cut_back() {
+    let torus = Torus::new(frame(), mm(5.0), mm(2.0), Sense::Forward).unwrap();
+    let grown = Arc::new(torus.to_nurbs(&boxed(0.0, 0.1, 0.5, 0.2)).unwrap());
+    let own = boxed(0.0, 0.1, 0.05, 0.2);
+    let cut = |ruled| short_of(&grown, own, 0.1, ruled);
+    assert!(Arc::ptr_eq(&cut([false; 4]), &grown));
+    assert!(cut([true; 4]).domain().x_max() < 0.5);
 }
 
 /// Row PF9549: a net that repeats, its face's box a period away or over the cut: the box it is

@@ -39,7 +39,9 @@
 //!   normal, SolidCraft's railed-loft shell, PF2625). Every face, not that face alone: its
 //!   Natural neighbours' sections against its Ruled continuation left the shell's Full check
 //!   undecided there. Ruled always, as the pin, moved seven builds the pin makes to refusals
-//!   here (row PF2941).
+//!   here (row PF2941). Either way a side that goes on straight stops short of where the offset is
+//!   estimated to turn over past the net (a cone's moved toward its axis passes its own apex first):
+//!   no face of the result reaches past such a turn ([`short_of_turn`], row `PF12647`).
 //! - **Folds on the face.** The fold check reads the face's own box, not the margin (row
 //!   `PF1908`, the pin's `refuse_folding_offset` over the face's `uv_domain`): a base
 //!   continued past its domain may bend tighter there than anywhere on the face (a patch
@@ -578,6 +580,32 @@ pub(crate) struct Moved {
     pub(crate) by: f64,
 }
 
+/// What the surface health of a net says of its folds and creases, read once.
+#[derive(Clone, Copy)]
+struct Seen {
+    folds: bool,
+    creases: bool,
+}
+
+impl Seen {
+    fn of(n: &NurbsSurface<3>, budget: &mut Budget) -> Result<Self, crate::OffsetError> {
+        pay_for(n, budget)?;
+        let flaws = scx_surface::nurbs_health(n).flaws;
+        Ok(Self {
+            folds: flaws.contains(&Flaw::Folds),
+            creases: flaws.iter().any(|f| matches!(f, Flaw::Crease { .. })),
+        })
+    }
+}
+
+/// Charges for one reading or one cut of `n`: a unit, and one more for every 64 control points.
+fn pay_for(n: &NurbsSurface<3>, budget: &mut Budget) -> Result<(), crate::OffsetError> {
+    let units = u64::try_from(n.points().points().len() / 64).unwrap_or(u64::MAX);
+    budget
+        .charge(units.saturating_add(1))
+        .map_err(|_| crate::OffsetError::Exhausted)
+}
+
 /// The faces of `made`, a join's result (`changes` its faces'), whose net lies further than `aim` from
 /// what it stands for, each with how far at most: the bound its source's net was `fitted` to and what
 /// a cut `moved` that face's own copy of it by. A source split or taken into another face is
@@ -633,27 +661,34 @@ pub(crate) fn fits_past(
 /// The part kept is a box that holds every use of the face, run on past the net's end or not
 /// ([`used_whole`]). A net is cut first only at places that leave every span the face reads as
 /// it is, bit for bit: what was proved of the face, its edges and its uses against the net is true of
-/// the cut one. Where it folds still, or has no such place (that chamfer is one span across, and
-/// folds across), the other sides are cut at the box too, and how far that moves the net there,
-/// proved, is added to what the uses and edges state ([`Draft::recut_surface`]) and to the net's fit
-/// ([`fits_past`]). A net that cannot be cut so, or folds still, is left whole and
-/// the face named.
+/// the cut one. Where it folds or creases still, or has no such place (that chamfer is one span across, and
+/// folds across), the other sides are cut at the box too, and then, where it does still between
+/// the box and such a place (a foot chamfer that ends in a span a few micrometres wide, near the
+/// apex of its offset, row `PF12647`), every side. Each is a cut of the net as it was fitted, not of the
+/// one before. The first with no fold and no crease is taken, else the first with no fold; how far
+/// it moves the net, proved, is added to what the uses and edges state
+/// ([`Draft::recut_surface`]) and to the net's fit ([`fits_past`]). A net that cannot be cut so, or
+/// folds still, is left whole and the face named.
+///
+/// A net that has a crease and no fold is cut alike where that takes the crease away, and else left as
+/// it is, unnamed: the crease may be the face's own. So a net that comes out of here can have
+/// one, and nothing is said of it: the health it is read by is sampled, too.
 ///
 /// [`Draft::recut_surface`]: scx_brep::Draft::recut_surface
 ///
 /// # Errors
 ///
-/// [`crate::OffsetError::Stopped`] and [`crate::OffsetError::Exhausted`], asked before each net;
+/// [`crate::OffsetError::Stopped`] and [`crate::OffsetError::Exhausted`], asked before each net is read
+/// and before each cut;
 /// [`OffsetDefect::Finish`] for a body that does not finish.
-// perf: one pass over each net's control points; for those that turn back alone the surface health,
-// the uses' enclosures (a unit of the budget for each use), one cut or two and each piece's health
+// perf: the surface health of each net and, for one with a fold or a crease, the uses' enclosures (a unit
+// of the budget for each use), up to three cuts and each piece's health once ([`pay_for`])
 pub(crate) fn cut_past_folds(
     (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
     nets: &[(FaceId, Surface)],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<MarginsCut, crate::OffsetError> {
-    let folds = |n: &NurbsSurface<3>| scx_surface::nurbs_health(n).flaws.contains(&Flaw::Folds);
     let mut cut = MarginsCut {
         body: None,
         moved: Vec::new(),
@@ -664,7 +699,9 @@ pub(crate) fn cut_past_folds(
     for (source, net) in nets {
         cx.stop.check().map_err(|_| crate::OffsetError::Stopped)?;
         let Surface::Nurbs(n) = net else { continue };
-        if !scx_surface::net_turns_back(n) || !folds(n) {
+        let seen = Seen::of(n, budget)?;
+        let folding = seen.folds && scx_surface::net_turns_back(n);
+        if !folding && !seen.creases {
             continue;
         }
         for id in changes.kept(*source) {
@@ -688,18 +725,43 @@ pub(crate) fn cut_past_folds(
                 .charge(uses)
                 .map_err(|_| crate::OffsetError::Exhausted)?;
             let keep = used_whole(face, n);
-            let piece = |other| scx_surface::cut_margin(n, keep?, other).ok();
-            let piece = piece(OtherSides::Whole)
-                .filter(|c| !folds(&c.net))
-                .or_else(|| piece(OtherSides::Inside));
-            let Some(MarginCut { net: piece, moved }) = piece else {
-                cut.folding.push((id, MarginFold::NotCut));
-                continue;
-            };
-            if folds(&piece) {
-                cut.folding.push((id, MarginFold::StillFolds));
+            let mut best: Option<(MarginCut, Seen)> = None;
+            let mut tried: Option<Extent2d> = None;
+            let mut why = MarginFold::NotCut;
+            for sides in [Some(OtherSides::Whole), Some(OtherSides::Inside), None] {
+                cx.stop.check().map_err(|_| crate::OffsetError::Stopped)?;
+                pay_for(n, budget)?;
+                let piece = keep.and_then(|keep| match sides {
+                    Some(other) => scx_surface::cut_margin(n, keep, other).ok(),
+                    None => scx_surface::cut_margin_at_part(n, keep).ok(),
+                });
+                let Some(piece) = piece else {
+                    why = MarginFold::NotCut;
+                    continue;
+                };
+                // the piece just read, cut at the same places
+                if tried.replace(piece.net.domain()) == Some(piece.net.domain()) {
+                    continue;
+                }
+                why = MarginFold::StillFolds;
+                let seen = Seen::of(&piece.net, budget)?;
+                // the first with neither, else the first that does not fold
+                if !seen.folds && (!seen.creases || best.is_none()) {
+                    let sound = !seen.creases;
+                    best = Some((piece, seen));
+                    if sound {
+                        break;
+                    }
+                }
+            }
+            // a crease that is still there is the face's own, or none a cut takes away
+            if !folding && best.as_ref().is_none_or(|(_, seen)| seen.creases) {
                 continue;
             }
+            let Some((MarginCut { net: piece, moved }, _)) = best else {
+                cut.folding.push((id, why));
+                continue;
+            };
             let draft = draft.get_or_insert_with(|| made.edit());
             match draft.recut_surface(id, Surface::Nurbs(Arc::new(piece)), moved, zone) {
                 Some(()) => {
@@ -1183,13 +1245,17 @@ pub(crate) fn meet_surface(
                     }
                 };
                 let (grown, to) = scx_surface::extend_by_side_margins(s, fb, margins);
+                let grown = short_of_turn(grown, n, along, [false; 4], budget, stop)?;
                 (grown, to, Vec::new())
             } else if ruled {
                 // The pin's one margin for every side, at least a carried edge's gap.
                 let margin = extension_margins(face, distances, zone)
                     .map_or(0.0, |m| m.all)
                     .max(room.u_min.max(room.u_max).max(room.v_min.max(room.v_max)));
-                scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop)
+                let (grown, to, owed) =
+                    scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop);
+                let grown = short_of_turn(grown, n, along, [true; 4], budget, stop)?;
+                (grown, to, owed)
             } else {
                 // Ruled past the sides where a neighbour's offset parts from this one's (a
                 // join by extension, whose truth is the pin's tangent continuation, row
@@ -1260,6 +1326,17 @@ pub(crate) fn meet_surface(
                             .map_err(|e| surface_error(SurfaceError::from(e)))?;
                         grown = Surface::Nurbs(Arc::new(cut));
                     }
+                }
+                if !ruled_torus {
+                    // Ruled only past the net's own end ([`scx_surface::extend_ruled_past`])
+                    let (d, [u_min, u_max, v_min, v_max]) = (n.domain(), parted);
+                    let straight = [
+                        u_min && fb.x_min() <= d.x_min(),
+                        u_max && fb.x_max() >= d.x_max(),
+                        v_min && fb.y_min() <= d.y_min(),
+                        v_max && fb.y_max() >= d.y_max(),
+                    ];
+                    grown = short_of_turn(grown, n, along, straight, budget, stop)?;
                 }
                 // The parted sides are read at stations, not proved (row PF2977).
                 if m.is_some_and(|m| m.parted_read) {
@@ -1333,6 +1410,31 @@ pub(crate) fn meet_surface(
     }
     // a torus's spindle, defined clear of its fold
     Ok(taken_net(&made, &base, None, owed, (aim, proofs)))
+}
+
+/// `grown`, a face's net `own` continued for an offset by `along`, cut back where that offset is
+/// taken to turn over past the whole of `own`, of which the face may use less
+/// ([`scx_surface::offset_short_of_crossing`], an estimate, row `PF12647`; module docs, "Room
+/// to grow"). One that cannot be cut stays as it is, for the offset to be refused on.
+///
+/// # Errors
+///
+/// [`OffsetSurfaceError`] for the budget and the stop.
+fn short_of_turn(
+    grown: Surface,
+    own: &NurbsSurface<3>,
+    along: Length,
+    ruled: [bool; 4],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Surface, OffsetSurfaceError> {
+    let Surface::Nurbs(net) = &grown else {
+        return Ok(grown);
+    };
+    let (net, own) = (Arc::clone(net), own.domain());
+    let cut = scx_surface::offset_short_of_crossing(net, own, along.mm(), ruled, budget, stop)
+        .map_err(surface_error)?;
+    Ok(cut.map_or(grown, Surface::Nurbs))
 }
 
 /// The offset of a net proved on a canal surface (a pin record's exact round,

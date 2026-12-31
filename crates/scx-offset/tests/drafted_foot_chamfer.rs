@@ -20,12 +20,41 @@ use scx_taper::{Span, Taper, extrude};
 
 use crate::sc_b11::{at, chamfer, face_at, fillet, mm, polygon, vol, with_cx};
 
-/// A box 44 by 30 at its foot, 14 high, its walls leaning out by `degrees`, its uprights rounded
-/// by 4 and its foot chamfered by 1.5 along each side; shelled `wall`, its top open or its foot.
-/// The shell's volume is `want`, in Prove and in Sample, and the body is a clean solid, but that
-/// under Prove an open foot may leave [`run_on_pairs`] open.
+/// A box as [`shelled`] takes it: half its sides at the foot, its height, the radius of its
+/// uprights and its chamfer.
+struct Tapered {
+    half: [f64; 2],
+    height: f64,
+    round: f64,
+    chamfer: f64,
+}
+
+/// A box 44 by 30 at its foot, 14 high, its uprights rounded by 4 and its foot chamfered by 1.5.
+const SMALL: Tapered = Tapered {
+    half: [22.0, 15.0],
+    height: 14.0,
+    round: 4.0,
+    chamfer: 1.5,
+};
+
+/// A box 60 by 40 at its foot, 20 high, its uprights rounded by 5 and its foot chamfered by 2.
+const LARGE: Tapered = Tapered {
+    half: [30.0, 20.0],
+    height: 20.0,
+    round: 5.0,
+    chamfer: 2.0,
+};
+
 fn holds(degrees: f64, wall: f64, top_open: bool, want: f64) {
-    let (x, y, h) = (22.0, 15.0, 14.0);
+    shelled(&SMALL, degrees, wall, top_open, want);
+}
+
+/// The box `of`, its walls leaning out by `degrees`, its uprights rounded and its foot chamfered
+/// along each side; shelled `wall`, its top open or its foot. The shell's volume is `want`, in
+/// Prove and in Sample, and the body is a clean solid, but that under Prove an open foot may
+/// leave [`run_on_pairs`] open.
+fn shelled(of: &Tapered, degrees: f64, wall: f64, top_open: bool, want: f64) {
+    let ([x, y], h) = (of.half, of.height);
     let lean = fmath::tan(degrees * (PI / 180.0));
     let boxed = with_cx(|cx| {
         let outline = polygon(&[[-x, -y], [x, -y], [x, y], [-x, y]]);
@@ -39,8 +68,8 @@ fn holds(degrees: f64, wall: f64, top_open: bool, want: f64) {
     let middle = 0.5 * h;
     let (a, b) = (x + lean * middle, y + lean * middle);
     let uprights = [[-a, -b], [a, -b], [a, b], [-a, b]].map(|[p, q]| [p, q, middle]);
-    let rounded = fillet(&boxed, &uprights, 4.0);
-    let body = chamfer(&rounded, &[[0.0, -y, 0.0]], 1.5);
+    let rounded = fillet(&boxed, &uprights, of.round);
+    let body = chamfer(&rounded, &[[0.0, -y, 0.0]], of.chamfer);
     let open = face_at(&body, [0.0, 0.0, if top_open { h } else { 0.0 }]);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let case = format!("{degrees} degrees, wall {wall}, top {top_open}, {proofs:?}");
@@ -121,4 +150,49 @@ fn a_chamfered_foot_is_shelled_open() {
 #[test]
 fn a_thick_wall_is_shelled_over_a_foot_chamfer() {
     holds(-10.0, 1.6, true, 4_436.943_99);
+}
+
+/// Leaning out by a fraction of a degree, the chamfer under each wall ends in a piece of the
+/// uprights' cones a hundredth of a millimetre wide, at whose edge the chamfer's rulings begin to
+/// turn (row `PF12647`). The offset's net has a knot for that turn, however narrow the piece, or
+/// it is refined toward the edge without end. With a wall of 2 the chamfer's net would go on past
+/// the apex of those cones, or past that of their offsets: it stops short of both.
+#[test]
+fn a_box_that_leans_out_a_little_is_shelled_over_a_foot_chamfer() {
+    for (degrees, wall, want) in [
+        (0.3, 0.2, 1_188.829_18),
+        (0.3, 2.0, 11_128.055_47),
+        (1.0, 3.0, 16_148.489_84),
+        (2.0, 2.0, 11_244.857_50),
+    ] {
+        shelled(&LARGE, degrees, wall, true, want);
+    }
+}
+
+/// Over uprights rounded by twice the wall the cones' offsets have their apex a third of a chamfer
+/// past the foot (row `PF12647`): the nets are run on almost to it, where a fit has no direction left
+/// to hold, and are cut back to their faces.
+#[test]
+fn a_foot_chamfer_near_its_offsets_apex_leaves_no_crease() {
+    let of = Tapered {
+        round: 2.0,
+        chamfer: 1.0,
+        ..LARGE
+    };
+    shelled(&of, 1.0, 1.0, true, 6_021.815_20);
+}
+
+/// A wall as thick as the chamfer, over small rounds (row `PF12647`). Under Sample it is refused
+/// when the nets are run on past each side by no more than that side's own margin. With the foot
+/// open the chamfer's nets folded past their faces (#3351).
+#[test]
+fn a_wall_as_thick_as_the_foot_chamfer_is_shelled() {
+    let of = Tapered {
+        half: [17.0, 11.0],
+        height: 12.0,
+        round: 3.0,
+        chamfer: 0.8,
+    };
+    shelled(&of, 3.0, 0.8, true, 1_527.449_64);
+    shelled(&of, 3.0, 0.8, false, 1_638.717_66);
 }
