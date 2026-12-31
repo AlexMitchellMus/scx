@@ -1337,6 +1337,15 @@ pub enum LoftFault {
     TooSharp,
 }
 
+/// What a blend that stops below a rising top leaves ([`WarningKind::BlendStoppedUnderRise`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LeftUnderRise {
+    /// The blend fills an inside corner: its end is a ledge below the rising top.
+    Ledge,
+    /// The blend cuts an outside corner: the corner stands on above the cut, a lip over it.
+    Lip,
+}
+
 /// What a [`Warning`] says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -1363,7 +1372,9 @@ pub enum WarningKind {
     /// the edge's end `end`, along the edge (row `PF6593`, rulings D114 and D132, and D193 by the style asked): the wall the
     /// edge ends on is cut back farther in (a recess), and the blend goes on there to the wall
     /// that does stand. Said wherever that is by more than the resolution, once each end; a blend
-    /// that ends on the wall of its edge's end is not named.
+    /// that ends on the wall of its edge's end is not named. Said too of a blend asked to run on that goes on
+    /// up a top that rises beside the end (row `PF12983`): `by` is then how far past the level top it ends on,
+    /// along the edge.
     BlendRanPastEnd {
         /// The end of the edge, a vertex of the body given.
         end: VertexId,
@@ -1386,6 +1397,21 @@ pub enum WarningKind {
         /// face, no deeper there than the blend's setback. `None` where that is not established, nor always that it
         /// goes on at all: it may.
         by: Option<Mm>,
+    },
+    /// The blend of the entity, a picked edge of the body the operation was given, stops at the edge's
+    /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
+    /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
+    /// Said once each end.
+    BlendStoppedUnderRise {
+        /// The end of the edge, a vertex of the body given.
+        end: VertexId,
+        /// The first face that rises past the plane, of the body given.
+        face: FaceId,
+        /// How far past that plane, along the edge, the top comes within the blend's width. `None` where that
+        /// is not established: it does rise.
+        by: Option<Mm>,
+        /// What stays there.
+        left: LeftUnderRise,
     },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
     /// rail runs onto would end it: the rail runs past a crease between two end faces, and the
