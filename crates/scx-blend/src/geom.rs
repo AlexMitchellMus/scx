@@ -1162,10 +1162,35 @@ impl FaceEnd {
         }
     }
 
-    /// Each face one of this end's cuts ran on past, with the box its surface was continued to
-    /// for it ([`Rib::grown`]) and the cut.
-    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
-        let cuts: Vec<(FaceId, &Rib)> = match self {
+    /// Every rib an open chain's end stands on, whatever cuts it. None at a join of two faces, a
+    /// corner's patch or a seam: the blend runs on there.
+    pub(crate) fn last_ribs(&self) -> Vec<&Rib> {
+        match self {
+            Self::Cut { rib, .. }
+            | Self::Rounded { rib, .. }
+            | Self::Valley { rib, .. }
+            | Self::Capped { rib, .. }
+            | Self::Open { rib, .. } => vec![rib],
+            Self::Cuts { cuts, .. } => cuts.iter().map(|(_, rib)| rib).collect(),
+            Self::SideCut { ribs, .. } | Self::Crest { ribs, .. } => ribs.iter().collect(),
+            Self::SideCuts { ribs, .. } | Self::Lens { ribs, .. } => ribs.iter().collect(),
+            Self::Mitred { ribs, .. } => ribs.iter().map(|(_, rib)| rib).collect(),
+            Self::Join { .. } | Self::Corner { .. } | Self::Seam { .. } => Vec::new(),
+        }
+    }
+
+    /// How many ribs [`Self::last_ribs`] lists at most.
+    pub(crate) fn rib_count(&self) -> usize {
+        match self {
+            Self::Cuts { cuts, .. } => cuts.len(),
+            Self::Mitred { ribs, .. } => ribs.len(),
+            _ => 3,
+        }
+    }
+
+    /// Each cut of this end by an end face, with that face.
+    pub(crate) fn cuts(&self) -> Vec<(FaceId, &Rib)> {
+        match self {
             Self::Cut { face, rib, .. } => vec![(*face, rib)],
             Self::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
             Self::SideCut { face, ribs, .. } => {
@@ -1194,8 +1219,13 @@ impl FaceEnd {
             | Self::Rounded { .. }
             | Self::Mitred { .. }
             | Self::Valley { .. } => Vec::new(),
-        };
-        (cuts.into_iter())
+        }
+    }
+
+    /// Each face one of this end's cuts ran on past, with the box its surface was continued to
+    /// for it ([`Rib::grown`]) and the cut.
+    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
+        (self.cuts().into_iter())
             .filter_map(|(f, rib)| rib.grown.map(|g| (f, g.over, rib)))
             .collect()
     }
@@ -1626,7 +1656,8 @@ pub enum GeomError {
     EndsCross {
         /// The traced edge.
         edge: EdgeId,
-        /// The rail left, mm; negative where the ends have passed each other.
+        /// The rail left, mm; negative where the ends have passed each other. 0 where they cross
+        /// between the rails and each rail has its length (`ends_clear`).
         left: f64,
         /// The blend's size, mm (the larger of two distances).
         size: f64,
