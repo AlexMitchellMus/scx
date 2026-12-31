@@ -3572,7 +3572,7 @@ fn face_z_levels(
 #[derive(Default)]
 struct CutBlends {
     /// Blend faces on `out` that may add material, of the edges this opening parts and of other
-    /// picked edges (and their corners) on an exit face of it.
+    /// picked edges on an exit face of it, with the corners those end at.
     extra_own: BTreeSet<FaceId>,
     /// Whether any blend elsewhere on the part (not on this opening's split edges or exit faces)
     /// may add material.
@@ -3777,6 +3777,9 @@ fn cut_blends_for(
         };
         let (mut has_other, mut has_extra) = (false, false);
         for e in v.edges() {
+            if has_other && has_extra {
+                break;
+            }
             read_one(m, cx)?;
             let id = e.id();
             if !blends.adding.contains(&id) || split_edges.contains(&id) {
@@ -3786,12 +3789,12 @@ fn cut_blends_for(
                 has_extra = true;
             } else {
                 has_other = true;
-                break;
             }
         }
-        if has_other {
-            out.has_other = true;
-        } else if has_extra {
+        out.has_other |= has_other;
+        // Where the next wall's blend ends at the corner too, the corner's own faces still stand before
+        // the opening as far as they reach. Past them only that wall's blend is left.
+        if has_extra {
             for &f in &c.faces {
                 blends.add_now(f, &mut out.extra_own, m, cx)?;
             }
