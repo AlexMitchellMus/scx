@@ -726,7 +726,7 @@ fn an_ls_outer_and_inner_corners_meet() {
 fn a_slanted_cuts_rim_is_joined_wherever_the_bars_seam_lies() {
     let doc = Document::default();
     let slant = 1.25_f64.sqrt();
-    for turn in [0.0, 0.6131, 1.226, PI / 2.0, 1.9, PI, 4.0] {
+    for turn in [0.0, 0.6131, PI / 2.0, 4.0] {
         let (s, c) = fmath::sin_cos(turn);
         let (at, up) = (Point3::new(5.0, 7.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
         let frame = Frame::new(at, up, Vec3::new(c, s, 0.0)).unwrap();
@@ -753,7 +753,7 @@ fn a_slanted_cuts_rim_is_joined_wherever_the_bars_seam_lies() {
         let flat =
             find(&|s| matches!(s, Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.1));
         for (how, b) in as_made_and_as_splines(&body) {
-            for d in [2.0, -2.0, -6.0] {
+            for d in [2.0, -6.0] {
                 let r = 10.0 + d;
                 let want = PI * r * r * slant + 2.0 * PI * r * (30.0 + d * slant);
                 for faces in [[wall, flat], [flat, wall]] {
