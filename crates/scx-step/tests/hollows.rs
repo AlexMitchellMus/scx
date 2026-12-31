@@ -923,3 +923,125 @@ fn hollows_are_void_without_proofs_too() {
         }
     }
 }
+
+/// The one body of a file of a solid, the skin of `outer`, that lists the skins of `voids` as its
+/// voids, each facing the solid's material where its flag says.
+fn with_voids(outer: &Brep, voids: &[(&Brep, bool)]) -> Built {
+    let mut shells = vec![(outer, false)];
+    shells.extend(voids);
+    let text = file(&shells, &[]);
+    let at = text.find("SHELL_BASED_SURFACE_MODEL('P',(").unwrap();
+    let list = &text[at + "SHELL_BASED_SURFACE_MODEL('P',(".len()..];
+    let list = &list[..list.find(')').unwrap()];
+    let (first, rest) = list.split_once(',').unwrap();
+    let text = text
+        .replace(
+            &format!("SHELL_BASED_SURFACE_MODEL('P',({list}))"),
+            &format!("BREP_WITH_VOIDS('P',{first},({rest}))"),
+        )
+        .replace(
+            "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
+            "ADVANCED_BREP_SHAPE_REPRESENTATION",
+        );
+    let mut imp = imported(&text, &ReadOptions::default());
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1);
+    imp.built.remove(0)
+}
+
+/// The number in the file of the closed shell that is the skin of `body`, the `k`th written.
+fn skin(k: u64, body: &Brep) -> u64 {
+    let of = entities(&write(body));
+    let skin = of.iter().find(|(_, e)| e.starts_with("CLOSED_SHELL("));
+    STEP * (k + 1) + skin.unwrap().0
+}
+
+/// A cube of 10 with a void of 2 x 2 x 2 beside it, to either side, was 992 without a word. The void
+/// is no hollow of it: 1000, the void named, and nothing of it left.
+#[test]
+fn a_void_outside_its_solid_is_left_out() {
+    let cube = cube(0.0, 10.0);
+    for x in [24.0, -26.0] {
+        let away = block([x, 4.0, 4.0], [x + 2.0, 6.0, 6.0]);
+        for faces_material in [true, false] {
+            let b = with_voids(&cube, &[(&away, faces_material)]);
+            let [Note::OutsideVoidLeftOut { .. }] = b.notes[..] else {
+                panic!("{:?}", b.notes);
+            };
+            sound(&b.body);
+            close(measured(&b.body).0, 1000.0);
+            let of = &b.body;
+            assert_eq!((of.regions().len(), of.shells().len()), (2, 2));
+            assert_eq!(
+                (of.faces().len(), of.edges().len(), of.vertices().len()),
+                (6, 12, 8)
+            );
+            assert_eq!((b.faces.len(), b.edges.len(), b.vertices.len()), (6, 12, 8));
+        }
+    }
+}
+
+/// Of a void inside and one outside, in either order, the one inside is a hollow: 992.
+#[test]
+fn a_void_inside_stays_where_another_is_left_out() {
+    let (inside, away) = (cube(4.0, 6.0), ball([30.0, 5.0, 5.0], 1.0));
+    for first in [true, false] {
+        let mut voids = [(&inside, true), (&away, true)];
+        if !first {
+            voids.reverse();
+        }
+        let b = with_voids(&cube(0.0, 10.0), &voids);
+        let shell = skin(if first { 2 } else { 1 }, &away);
+        assert_eq!(b.notes, [Note::OutsideVoidLeftOut { shell }]);
+        sound(&b.body);
+        close(measured(&b.body).0, 992.0);
+    }
+}
+
+/// A void in the open middle of a frame is outside it, though its box is inside the frame's.
+#[test]
+fn a_void_in_the_open_of_its_solid_is_left_out() {
+    let doc = Document::default();
+    let square = |r: f64| {
+        let c = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| Point2::new(x, y));
+        (0..4)
+            .map(|k| Segment::line(c[k], c[(k + 1) % 4]))
+            .collect()
+    };
+    let frame = Region::new(square(10.0), vec![square(5.0)], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(10.0));
+    let frame = scx_make::extrude(&frame, &at([0.0; 3]), span, &mut PlainCx::new().cx(&doc));
+    let frame = frame.unwrap().body;
+    let void = block([-1.0, -1.0, 4.0], [1.0, 1.0, 6.0]);
+    let b = with_voids(&frame, &[(&void, true)]);
+    let shell = skin(1, &void);
+    assert_eq!(b.notes, [Note::OutsideVoidLeftOut { shell }]);
+    sound(&b.body);
+    close(measured(&b.body).0, 3000.0);
+}
+
+/// A void that crosses the wall, that touches it from either side, or that holds the solid is kept
+/// as the file has it, and named.
+#[test]
+fn a_void_that_is_no_hollow_nor_outside_is_named() {
+    let cube = cube(0.0, 10.0);
+    let voids = [
+        (block([8.0, 4.0, 4.0], [12.0, 6.0, 6.0]), HollowDoubt::Meets),
+        (
+            block([10.0, 4.0, 4.0], [12.0, 6.0, 6.0]),
+            HollowDoubt::Meets,
+        ),
+        (block([8.0, 4.0, 4.0], [10.0, 6.0, 6.0]), HollowDoubt::Meets),
+        (block([-1.0; 3], [11.0; 3]), HollowDoubt::Around),
+    ];
+    for (v, why) in &voids {
+        let b = with_voids(&cube, &[(v, true)]);
+        let note = Note::VoidNotInside {
+            shell: skin(1, v),
+            outer: skin(0, &cube),
+            why: *why,
+        };
+        assert_eq!(b.notes, [note]);
+        assert_eq!(b.body.faces().len(), 12);
+    }
+}

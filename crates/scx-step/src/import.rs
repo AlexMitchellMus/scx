@@ -987,7 +987,8 @@ impl fmt::Display for Apart {
     }
 }
 
-/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]).
+/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]), or
+/// a solid's void not found to be one ([`Note::VoidNotInside`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HollowDoubt {
@@ -1000,6 +1001,8 @@ pub enum HollowDoubt {
     AroundUntold,
     /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
     Meets,
+    /// It lies round the other shell: a void that holds the solid's outer shell.
+    Around,
     /// Whether it lies in the other shell, or crosses it, was not settled.
     Open,
 }
@@ -1512,6 +1515,23 @@ pub enum Note {
     FlatVoidLeftOut {
         /// The void's shell.
         shell: u64,
+    },
+    /// The void lies wholly outside the solid it is listed for: neither shell is in the other, and
+    /// they keep clear of each other. It bounds no hollow of it and is left out.
+    OutsideVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+    },
+    /// The void is not one the solid can have, or was not told to be: it is kept as the file has it,
+    /// and its volume taken from the solid's, so this is possibly a wrong body.
+    VoidNotInside {
+        /// The void's shell.
+        shell: u64,
+        /// The outer shell it was held against.
+        outer: u64,
+        /// What is wrong with it: [`HollowDoubt::Meets`], [`HollowDoubt::Around`] or
+        /// [`HollowDoubt::Open`].
+        why: HollowDoubt,
     },
     /// The solid's voids are triangles each written twice, and some reach outside its outer
     /// shell, so they bound no cavity: the body is a sheet of the outer shell's triangles and
