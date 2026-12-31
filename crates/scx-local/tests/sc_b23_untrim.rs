@@ -473,9 +473,9 @@ fn seam_clear_of(body: &Brep, axis: &Frame, radius: f64, what: &str) {
 }
 
 /// Pieces of solids, cut by Booleans, with a bore that stays: half a rod, and a wall in three steps that
-/// winds round by 1.3 turns, so that the bore can be over the place where the old box starts, at turn 0 or
-/// 1. The bore is in the whole face either way, wherever the surface's own seam is. The same on a ball,
-/// where the bore takes a cap of `2 pi R (R - sqrt(R^2 - r^2))`.
+/// winds round by 1.3 turns. The bore can then be over the place where the old box starts, a turn on. It
+/// is in the whole face either way, wherever the surface's own seam is, and the new seam runs clear of it.
+/// The same on a ball, where the bore takes a cap of `2 pi R (R - sqrt(R^2 - r^2))`.
 #[test]
 fn a_bore_stays_in_the_whole_face_of_a_piece_that_winds_round() {
     let area = 400.0 * PI;
