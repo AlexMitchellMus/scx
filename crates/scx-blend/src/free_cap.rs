@@ -4115,8 +4115,11 @@ pub(crate) fn end_plane(
 /// faces are square to one another: a net, a leaning wall and a leaning end are read alike. The pin's
 /// bodies (`finish_nx1_end`) end on the landing's end face there too.
 ///
-/// An underside that sinks from the vertex is taken at any angle. One that rises by more than the
-/// tangency leaves a gap over it that the round fills, cut by both end faces, as the pin's round does.
+/// An underside that sinks from the vertex, away from the round, is taken at any angle: for a cut,
+/// `bend` convex, the same edge of the cavity such a part leaves. One that rises by more than the
+/// tangency bounds the round with the landing's end face and stays the cut by both, as the pin's
+/// round does: a gap over a rising underside is filled, and a round down a rib's sloping end runs on
+/// to the face the rib stands on, as a round into a mitre of leaning walls ends on both.
 ///
 /// Whether the round's supports reach the plane clear of the body is the cap's own proof.
 fn flush_overhang(
@@ -4136,9 +4139,15 @@ fn flush_overhang(
             let up = outward_at(body, landing, v)?;
             let faces_away = back.dot(up) < 0.0;
             let flush = faces_away && back.cross(up).length() <= corner::PIN_TANGENCY_SIN;
-            // the wall's foot leaves the vertex below the landing: a cut by the underside as well would
-            // hang the fill under the landing's plane, however steeply it sinks
-            let sinks = bend == Bend::Concave && faces_away && along.dot(up) < 0.0;
+            // the wall's side edge leaves the vertex on the side of the landing's plane the round does
+            // not lie on (below it for a fill, above it for a cut): the underside bounds nothing of the
+            // round there, however steeply it sinks, and a cut by it as well would hang the round there
+            let side = along.dot(up);
+            let sinks = faces_away
+                && match bend {
+                    Bend::Concave => side < 0.0,
+                    Bend::Convex => side > 0.0,
+                };
             let reach = n.dot(along);
             let ahead = n.dot(out);
             ((flush || sinks)

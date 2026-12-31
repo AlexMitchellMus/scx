@@ -145,7 +145,8 @@ fn a_leaning_wall_and_a_leaning_end_close_alike() {
 }
 
 /// An underside that sinks from the plate's end, by less than 10 degrees and by more, and one that
-/// rises by less: the fill stops at the end and nothing hangs below the plate's top.
+/// rises by less: the fill stops at the end and nothing hangs below the plate's top. The cut in the
+/// cavity such a part leaves stops there too.
 #[test]
 fn a_sloping_underside_leaves_the_end_alone() {
     let part = Part {
@@ -161,6 +162,10 @@ fn a_sloping_underside_leaves_the_end_alone() {
         let what = format!("{drop} down");
         gains(&what, &b, |b| chamfer_ask(foot(b), 3.0), part.chamfer());
         gains(&what, &b, |b| round_ask(foot(b), 3.0), part.round());
+        let b = cavity(&b);
+        let what = format!("{what}, its cavity");
+        gains(&what, &b, |b| chamfer_ask(foot(b), 3.0), -part.chamfer());
+        gains(&what, &b, |b| round_ask(foot(b), 3.0), -part.round());
     }
     let wedge = polygon(&[[30.0, 0.0], [34.0, 0.0], [34.0, 0.4]]);
     let b = cut(
@@ -170,6 +175,12 @@ fn a_sloping_underside_leaves_the_end_alone() {
     gains("up", &b, |b| chamfer_ask(foot(b), 3.0), part.chamfer());
 }
 
+/// The cavity `part` leaves in a block.
+fn cavity(part: &Brep) -> Brep {
+    let around = polygon(&[[-5.0, -5.0], [50.0, -5.0], [50.0, 35.0], [-5.0, 35.0]]);
+    cut(&extrude_on(&plane_xy(), around, vec![], -15.0, 15.0), part)
+}
+
 /// The same edge of the cavity the part leaves in a block, convex there: what the fill added is cut.
 #[test]
 fn the_same_edge_of_a_cavity_stops_there_too() {
@@ -177,14 +188,7 @@ fn the_same_edge_of_a_cavity_stops_there_too() {
         past: [0.0, 3.0],
         ..Part::default()
     };
-    let around = extrude_on(
-        &plane_xy(),
-        polygon(&[[-5.0, -5.0], [50.0, -5.0], [50.0, 35.0], [-5.0, 35.0]]),
-        vec![],
-        -15.0,
-        15.0,
-    );
-    let b = cut(&around, &part.body());
+    let b = cavity(&part.body());
     gains("cavity", &b, |b| chamfer_ask(foot(b), 3.0), -part.chamfer());
 }
 
