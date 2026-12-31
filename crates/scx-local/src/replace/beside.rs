@@ -27,9 +27,11 @@
 //! The wall need not be a plane, nor known as one: a wall that stands still beside a moved round
 //! may be held as a net (row `PF9483`). Its side is then read crossing by crossing, from the wall's
 //! own normal there ([`Side::past`]). Two crossings or more are all asked; where some lie on the round's
-//! side or at the touch, only those are chosen among. Where none does, crossings that stand apart
-//! refuse the vertex, and crossings that are one place are all kept ([`keep`]). One crossing alone
-//! is taken without asking, but at a standing round's rim. Of sections joined through a crossing node
+//! side or at the touch, only those are chosen among. Where none does, the
+//! vertex is refused ([`keep`]). One crossing alone
+//! is taken without asking beside a plane, if the round is no net. Else it is asked too, at a standing round's rim
+//! and at a ruling: the wall's net may end short of the crossing on the round's side, and the one it still
+//! reaches is then the wrong one, however shallow the wall stands in the round (issue 3968). Of sections joined through a crossing node
 //! the one that runs along the old edge is chosen among all of them (`Work::along`).
 //!
 //! The old edge may stand beside the line the plane touches the round along (row `PF8594`: a
@@ -593,6 +595,72 @@ impl Side {
         Ok(Some((p - self.at).dot(way)))
     }
 
+    /// Whether `p`, a crossing with no other beside it, may be taken as the one on this side: where it is on it
+    /// ([`Self::on`]), and not where it is off one of the two nets ([`Self::off_either`]). `None` where the side is
+    /// not told. Beside a plane, a round that is no net is not asked, for neither ends short of a crossing; nor is
+    /// a round's net where its side is not told.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::past`] and [`Self::off_either`].
+    fn takes(
+        &self,
+        p: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, LocalError> {
+        if let Way::Flat(_) = self.way {
+            return Ok(Some(true));
+        }
+        if let Some(d) = self.past(p, tol, budget, stop)? {
+            return Ok(self.on(p, d, tol));
+        }
+        if let Way::Net {
+            wall: Front::Flat(_),
+            ..
+        } = self.way
+        {
+            return Ok(Some(true));
+        }
+        // off one of the two nets it is no crossing of them
+        Ok(self.off_either(p, tol, budget, stop)?.then_some(false))
+    }
+
+    /// Whether `p`, read `d` past the axis ([`Self::past`]), is the crossing on this side: `d` is not negative, or the
+    /// two crossings are one place, `tol` apart at most.
+    ///
+    /// The size of a negative `d` doesn't tell how far apart they are. It is read from the wall's normal, and a wall
+    /// that bends almost like the round turns with it: at 0.01 off the axis `d` can be 0.0000025. They mirror each
+    /// other about the plane through the axes of two parallel cylinders, and about the round's own ruling beside a
+    /// plane. Beside any other wall there is no such bound: `None` where `d` is less than `tol`.
+    fn on(&self, p: Point3, d: f64, tol: f64) -> Option<bool> {
+        if d >= 0.0 {
+            return Some(true);
+        }
+        if self.rim.is_some() {
+            return Some(d > -tol);
+        }
+        match &self.way {
+            Way::Flat(_)
+            | Way::Net {
+                wall: Front::Flat(_),
+                ..
+            } => return Some(2.0 * -d <= tol),
+            Way::Bent {
+                axis,
+                wall: Surface::Cylinder(c),
+            } if axis.cross(*c.frame().z()).length() <= SAME_DIRECTION => {
+                let across = |v: Vec3| v - *axis * v.dot(*axis);
+                if let Some(line) = across(c.frame().origin() - self.at).normalized() {
+                    return Some(2.0 * across(p - self.at).cross(*line).length() <= tol);
+                }
+            }
+            Way::Bent { .. } | Way::Net { .. } => {}
+        }
+        (d <= -tol).then_some(false)
+    }
+
     /// Whether `p` lies further than twice the zone `tol` off the round's net or off a wall that is no
     /// plane: no meeting of the two nets, so on neither side of the rim. A plane is not asked, and a
     /// wall's goings on past its net's border are off it here. `false` for a round that is no net.
@@ -624,10 +692,10 @@ impl Side {
 }
 
 /// Which of the crossings `ps` to choose among: those on every one of `sides`, if there are any,
-/// and beside a wall that is not a plane those where it touches the round too.
-/// Else all of them where every wall is a plane or they are one place (each within twice `tol` of the
-/// first). One crossing alone is kept without its side being read, but at a rim: there the wall's
-/// own net may end short of the crossing on the round's side, and the one found is the other.
+/// and beside a wall that is not a plane those where it touches the round too ([`Side::on`]).
+/// Else all of them where every wall is a plane. One crossing alone is kept without its side being read only beside a
+/// plane and a round that is no net: a net may end short of the crossing on the round's side, and the one
+/// found is the other. That one is dropped, unless the two are one place ([`Side::takes`]).
 ///
 /// # Errors
 ///
@@ -645,42 +713,63 @@ pub(super) fn keep(
     let rim = sides.iter().find_map(|s| s.rim.map(|(faces, _)| faces));
     let few = usize::from(rim.is_none());
     let Some(&Side { vertex, .. }) = sides.first().copied().filter(|_| ps.len() > few) else {
+        // perf: beside a wall that is no plane, the feet of the one crossing there is
+        for (&p, s) in ps.iter().flat_map(|p| sides.iter().map(move |s| (p, s))) {
+            match s.takes(p, tol, budget, stop)? {
+                Some(true) => {}
+                Some(false) => return Ok(vec![false]),
+                None => return Err(ReplaceUnsupported::Undecided { vertex: s.vertex }.into()),
+            }
+        }
         return Ok(all);
     };
     let mut on = Vec::with_capacity(ps.len());
     let mut told = true;
+    // near a wall that bends and a little off its side, by a reading that doesn't bound how far
+    let mut unclear: Vec<Point3> = Vec::new();
     for &p in ps {
         let mut every = true;
         for s in sides {
-            let least = match s.way {
+            let past = s.past(p, tol, budget, stop)?;
+            let is = match s.way {
                 Way::Flat(_)
                 | Way::Net {
                     wall: Front::Flat(_),
                     ..
-                } => tol,
+                } => Some(past.is_some_and(|d| d > tol)),
                 // The round and a wall that bends moved together still touch, on neither side:
                 // that crossing stands beside one further on, and the nearer is taken.
-                Way::Bent { .. } | Way::Net { .. } => -tol,
+                Way::Bent { .. } | Way::Net { .. } => past.map_or(Some(false), |d| s.on(p, d, tol)),
             };
-            let past = s.past(p, tol, budget, stop)?;
-            if past.is_none_or(|d| d <= least) {
+            if is != Some(true) {
                 told &= past.is_some() || s.off_either(p, tol, budget, stop)?;
+                if is.is_none() {
+                    unclear.push(p);
+                }
                 every = false;
                 break;
             }
         }
         on.push(every);
     }
+    // perf: as many looks as there are crossings on the side, for each that is not told
+    for &p in &unclear {
+        let mut same = false;
+        for (q, _) in ps.iter().zip(&on).filter(|(_, on)| **on) {
+            crate::crossing::pay(budget, stop, 1)?;
+            same |= p.distance(*q) <= tol;
+        }
+        if !same {
+            return Err(ReplaceUnsupported::Undecided { vertex }.into());
+        }
+    }
     if on.contains(&true) {
         return Ok(on);
     }
     let flat = sides.iter().all(|s| matches!(s.way, Way::Flat(_)));
-    let one = ps
-        .first()
-        .is_some_and(|&a| ps.iter().all(|p| p.distance(a) <= 2.0 * tol));
     match rim {
         Some(faces) if told => Err(gap(faces.to_vec(), GapCause::NoPoint { vertex }).into()),
-        None if flat || one => Ok(all),
+        None if flat => Ok(all),
         _ => Err(ReplaceUnsupported::Undecided { vertex }.into()),
     }
 }
@@ -826,6 +915,12 @@ impl Work<'_, '_> {
         // A moved wall keeps its old one's parameters or its front (either way the sign is read
         // against its own normal nearest the ruling).
         let after = self.surface(wall)?.clone();
+        // Two pieces of one cylinder, or its two sides at the seam, never cross: no crossing to tell.
+        if let (Surface::Cylinder(r), Surface::Cylinder(w)) = (self.surface(round)?, &after)
+            && self.coaxial(r, w)
+        {
+            return None;
+        }
         let normal = if self.new.contains_key(&wall) {
             let mid = ends[0] + (ends[1] - ends[0]) * 0.5;
             match self.foot(&after, mid) {
@@ -1328,6 +1423,12 @@ mod tests {
                 |budget: &mut Budget, stop: &Stop| keep(&[near, far], &[&side], ZONE, budget, stop);
             let on = choose(&mut Budget::unlimited(), &Stop::new()).unwrap();
             assert_eq!(on, [true, false]);
+            // one alone, where the round's net ends short of the other: also beside a plane
+            for (p, on) in [(near, true), (far, false)] {
+                let mut budget = Budget::unlimited();
+                let got = keep(&[p], &[&side], ZONE, &mut budget, &Stop::new()).unwrap();
+                assert_eq!(got, [on], "{p:?}");
+            }
             for limit in limits {
                 let e = choose(&mut Budget::new(limit), &Stop::new()).unwrap_err();
                 assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
@@ -2270,6 +2371,135 @@ mod tests {
         for rise in [0.01, -0.01] {
             let got = kept(rise, [near, far]);
             assert!(got.is_err(), "{rise}: {got:?}");
+        }
+    }
+
+    /// Issue 3968: a crossing with no other beside it is taken on the round's side alone, however shallow the wall
+    /// stands in the round, or where the two are one place; and it is refused where its side isn't told.
+    #[test]
+    fn one_crossing_alone_is_asked_for_its_side() {
+        let on = |off: f64| Point3::new(6.1 + off, 10., 10.);
+        // a wall 0.00003 deep in a round of 4 meets it that far from its axis on either side
+        let shallow = sqrt(3e-5 * (8. - 3e-5));
+        for (off, taken) in [
+            (shallow, true),
+            (-shallow, false),
+            (0.8, true),
+            (-0.8, false),
+            (0., true),
+        ] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = keep(&[on(off)], &[&beside_net(0.)], ZONE, &mut budget, &stop).unwrap();
+            assert_eq!(got, [taken], "{off}");
+        }
+        // two on the wrong side are refused, near each other or not
+        for more in [0.5 * ZONE, 0.01] {
+            let ps = [on(-shallow), on(-shallow - more)];
+            assert!(kept(0., ps).is_err(), "{more}");
+        }
+        // past the border of a net that bends just before it
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let e = keep(&[on(0.8)], &[&beside_net(0.01)], ZONE, &mut budget, &stop).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:?}");
+        assert!(format!("{e:?}").contains("Undecided"), "{e:?}");
+        // a short grant and a stop come out as themselves
+        let e = keep(
+            &[on(0.8)],
+            &[&beside_net(0.)],
+            ZONE,
+            &mut Budget::new(0),
+            &stop,
+        );
+        assert_eq!(e.unwrap_err().kind(), ErrorKind::Exhausted);
+        stop.set();
+        let e = keep(&[on(0.8)], &[&beside_net(0.)], ZONE, &mut budget, &stop);
+        assert!(matches!(e, Err(LocalError::Stopped)), "{e:?}");
+    }
+
+    /// Issue 3968: a wall that bends almost like the round has almost its normal at both crossings, so how far off the
+    /// side the wrong one reads says nothing of how far apart they are. A round of 4 and a parallel cylinder whose
+    /// axis lies `a` under its own meet at `x` and `-x`: `-x` is taken only where the two are one place. The wall
+    /// faces out or in, and its axis runs either way.
+    #[test]
+    fn a_wall_that_bends_like_the_round_does_not_hide_the_wrong_crossing() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let cases = [
+            (0.001, 0.01, false),
+            (6., 8e-6, false),
+            (6., 0.01, false),
+            (6., 4e-6, true),
+        ];
+        for (a, x, one) in cases {
+            for (sense, run) in [Sense::Forward, Sense::Reversed]
+                .into_iter()
+                .flat_map(|s| [(s, Vec3::Y), (s, -Vec3::Y)])
+            {
+                let z = sqrt(16. - x * x);
+                let frame = Frame::new(Point3::new(0., 0., -a), run, Vec3::X).unwrap();
+                let radius = Length::from_mm(sqrt(x * x + (z + a) * (z + a)));
+                let wall = Surface::Cylinder(Cylinder::new(frame, radius, sense).unwrap());
+                let [off, on] = [-x, x].map(|x| Point3::new(x, 0., z));
+                let foot = wall.invert(on, None, None, &mut budget, &stop).unwrap();
+                let normal = wall.normal(foot.foot().at, SIDES).unwrap();
+                let side = Side {
+                    vertex: VertexId::from_raw(0),
+                    at: Point3::ORIGIN,
+                    rim: None,
+                    way: Way::Bent {
+                        axis: Vec3::Y * Vec3::Y.cross(*normal).x.signum(),
+                        wall,
+                    },
+                };
+                let mut kept = |ps: &[Point3]| keep(ps, &[&side], ZONE, &mut budget, &stop);
+                let case = format!("{a} {x} {sense:?} {run:?}");
+                assert_eq!(kept(&[off]).unwrap(), [one], "{case}");
+                assert_eq!(kept(&[on]).unwrap(), [true], "{case}");
+                assert_eq!(kept(&[off, on]).unwrap(), [one, true], "{case}");
+                assert_eq!(kept(&[on, off]).unwrap(), [true, one], "{case}");
+            }
+        }
+    }
+
+    /// The same wall as a net has no such bound: a crossing a little off the side is not told, alone or beside the
+    /// right one.
+    #[test]
+    fn a_net_that_bends_like_the_round_leaves_the_wrong_crossing_untold() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (a, x) = (0.001, 0.01);
+        let z = sqrt(16. - x * x);
+        let frame = Frame::new(Point3::new(0., 0., -a), Vec3::Y, Vec3::X).unwrap();
+        let radius = Length::from_mm(sqrt(x * x + (z + a) * (z + a)));
+        let wall = Surface::Cylinder(Cylinder::new(frame, radius, Sense::Forward).unwrap());
+        let at = |x: f64, y: f64| {
+            let foot = wall.invert(
+                Point3::new(x, y, z),
+                None,
+                None,
+                &mut Budget::unlimited(),
+                &stop,
+            );
+            foot.unwrap().foot().at
+        };
+        let (p, q) = (at(-1., -1.), at(1., 1.));
+        let over = scx_num::extent2d::Extent2d::spanning(p, q).unwrap();
+        let net = Surface::Nurbs(Arc::new(wall.to_nurbs(&over).unwrap()));
+        let [off, on] = [-x, x].map(|x| Point3::new(x, 0., z));
+        let foot = net.invert(on, None, None, &mut budget, &stop).unwrap();
+        let normal = net.normal(foot.foot().at, SIDES).unwrap();
+        let side = Side {
+            vertex: VertexId::from_raw(0),
+            at: Point3::ORIGIN,
+            rim: None,
+            way: Way::Bent {
+                axis: Vec3::Y * Vec3::Y.cross(*normal).x.signum(),
+                wall: net,
+            },
+        };
+        let mut kept = |ps: &[Point3]| keep(ps, &[&side], ZONE, &mut budget, &stop);
+        assert_eq!(kept(&[on]).unwrap(), [true]);
+        for ps in [&[off][..], &[off, on], &[on, off]] {
+            let e = kept(ps).unwrap_err();
+            assert!(format!("{e:?}").contains("Undecided"), "{ps:?}: {e:?}");
         }
     }
 
