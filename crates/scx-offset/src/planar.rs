@@ -1291,13 +1291,14 @@ const ON: f64 = 1.0 / 64.0;
 const APART: f64 = 4.0;
 
 impl Given {
-    /// `None` where some go in and some out, and where a corner stands off a plane of it by more than
-    /// [`ON`] of `tol`, as one that a step before joined may: laid over the raw offset, which stands
-    /// on the planes, that would cut slivers off it.
+    /// `None` where some go in and some out, and where a corner is not where its planes meet ([`placed`]), as one that
+    /// a step before joined may be: laid over the raw offset, which stands on the planes, that would cut slivers off
+    /// it.
     ///
     /// # Errors
     ///
-    /// [`OffsetError::Exhausted`], each face charged its corners; [`OffsetError::Stopped`].
+    /// [`OffsetError::Exhausted`], each face charged its corners, and each corner once its edges and what planes of it
+    /// may meet; [`OffsetError::Stopped`].
     fn of(
         body: &Brep,
         ins: &[In],
@@ -1325,10 +1326,10 @@ impl Given {
                     let v = u.start();
                     let next = ids.len();
                     let id = *ids.entry(v.id()).or_insert(next);
-                    let p = v.point().to_vec();
-                    if (me.n.dot(p) - me.h).abs() > tol * ON {
+                    if id == next && !placed(v, &planes, tol, budget, stop)? {
                         return Ok(None);
                     }
+                    let p = v.point().to_vec();
                     round.push((id, p));
                 }
                 if turned {
@@ -1351,6 +1352,42 @@ impl Given {
     const fn keeps(&self, now: bool, was: bool) -> bool {
         if self.out { now || was } else { now && was }
     }
+}
+
+/// Whether the corner `v` is on its planes, by [`ON`] of `tol`. Or four of them pass it so near that a step before made
+/// one corner of the two they have, and any three of them meet less than `tol` from it: then whatever is cut off the
+/// raw offset along it is no corner of its own.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+fn placed(
+    v: scx_brep::Vertex<'_>,
+    planes: &BTreeMap<FaceId, &In>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    read(budget, v.edges().count(), stop)?;
+    let p = v.point().to_vec();
+    let mut round: BTreeMap<FaceId, (Vec3, f64)> = BTreeMap::new();
+    for f in v.edges().flat_map(|e| e.fins().map(|x| x.face)) {
+        let Some(i) = planes.get(&f) else {
+            return Ok(false);
+        };
+        round.insert(f, (i.n, i.h));
+    }
+    if round.values().all(|i| (i.0.dot(p) - i.1).abs() <= tol * ON) {
+        return Ok(true);
+    }
+    let round: Vec<(Vec3, f64)> = round.into_values().collect();
+    let &[a, b, c, d] = round.as_slice() else {
+        return Ok(false);
+    };
+    read(budget, 4, stop)?;
+    let near =
+        |x: (Vec3, f64), y, z| meet3(x, y, z).is_some_and(|m| (m - p).length() < tol * (1.0 - ON));
+    Ok(near(a, b, c) && near(a, b, d) && near(a, c, d) && near(b, c, d))
 }
 
 /// Whether what closes on the way is looked for in the move `asks` of `body` ([`stages`]): where [`grows`] says
@@ -1426,8 +1463,8 @@ struct Soup {
     unread: BTreeMap<Src, again::Pair>,
     /// The ends of the edges that came out the other way round, by x.
     past: Vec<Past>,
-    /// The edges that came out the other way round where the body as given was left out for that: each is as short
-    /// before, or none comes out longer than planes are told from each other.
+    /// The edges that came out the other way round where a move that goes one way is read without the body as given,
+    /// whatever that was left out for ([`Self::raw`], [`Given::of`]): nothing else tells then what they leave.
     alone: Vec<again::Pair>,
     /// Where an edge turned and the raw offset is read as it stands, what tells the edges that gave way
     /// ([`Self::gave_way`]).
@@ -2057,12 +2094,16 @@ impl Soup {
         // offset's are, so at most twice the segments there, and read on planes of their own only where they
         // may change something ([`idle`]); without it the body is wrong.
         // Where both ends of one that turns are beside each other, and beside each other's planes after the move too, the
-        // two lie too close to be read together. Farther on it is an edge like any other.
+        // two lie too close to be read together. Farther on it is an edge like any other, but where the body bends one
+        // way at both ends: there nothing has to be cut off, however long the edge is. So the body as given is left out
+        // where one is as short as that, and no other has need of it.
         let mut close = !turns.is_empty();
+        let mut narrow = false;
         // Within one zone of each other's planes its ends are one corner to the planes that come there.
         let mut joined = false;
         let mut past = Vec::new();
-        for (&id, ran) in &ran {
+        let turned = &ran;
+        for (&id, ran) in turned {
             let Some(e) = body.edge(id) else {
                 continue;
             };
@@ -2082,23 +2123,31 @@ impl Soup {
                 joined |= beside(v, w, 1.0) && beside(w, v, 1.0);
                 // Every plane at a corner with every edge there.
                 let at = |v: scx_brep::Vertex<'_>| v.edges().count().saturating_pow(2);
-                read(budget, 2 * (at(v) + at(w)), stop)?;
-                close &= short
-                    && (far <= APART * tol || {
-                        let bends = one_way(v, &planes, tol);
-                        bends.is_some() && bends == one_way(w, &planes, tol)
-                    });
+                read(budget, 4 * (at(v) + at(w)), stop)?;
+                narrow |= short;
+                close &= short && far <= APART * tol || {
+                    let bends =
+                        |v| one_way(v, &planes, tol).or_else(|| left(v, &planes, turned, tol));
+                    let bend = bends(v);
+                    bend.is_some() && bend == bends(w)
+                };
             }
         }
+        close &= narrow;
         past.sort_by(|a, b| a.to.x.total_cmp(&b.to.x));
-        let few = turns.is_empty();
-        let alone = (ran.iter()).filter(|r| few || close && turns.contains(r.0));
-        let alone: Vec<again::Pair> = alone.map(|r| r.1.pair).collect();
         let given = if !turns.is_empty() && !close {
             Given::of(body, ins, tol, budget, stop)?
         } else {
             None
         };
+        // Some faces go in and some out: there is no body as given to hold the raw offset to, and a piece counted wrong
+        // may look the right way. So it is taken along from the start where all is told of an edge that gave way.
+        let both_ways = ins.iter().any(|i| i.d > 0.0) && ins.iter().any(|i| i.d < 0.0);
+        // Where it is left out for a move that goes one way, whatever for: too close, or a corner off its planes.
+        let few = turns.is_empty();
+        let left_out = given.is_none() && !both_ways;
+        let alone = (ran.iter()).filter(|r| few || (close || left_out) && turns.contains(r.0));
+        let alone: Vec<again::Pair> = alone.map(|r| r.1.pair).collect();
         // Beside a face that stands ([`in_stages`]) the way each looks is held to as where nothing is swept.
         let round = !swept.is_empty() && all_grow(ins, tol);
         let mut looks: BTreeMap<Src, Vec3> = if round {
@@ -2116,9 +2165,6 @@ impl Soup {
         let look = matches!(reading, Reading::Stands(_)) && !turns.is_empty();
         let trial = look.then(|| Trial::of(&polys, &on, &b, budget, stop));
         let mut stood = None;
-        // Some faces go in and some out: there is no body as given to hold the raw offset to, and a piece counted wrong
-        // may look the right way. So it is taken along from the start where all is told of an edge that gave way.
-        let both_ways = ins.iter().any(|i| i.d > 0.0) && ins.iter().any(|i| i.d < 0.0);
         // perf: every corner of the raw offset once for each edge that closes, where one turned.
         if let Some(mut trial) = trial.transpose()? {
             if both_ways && !joined {
@@ -3340,6 +3386,41 @@ fn joined_to(pair: (FaceId, FaceId), me: FaceId) -> Option<FaceId> {
 /// An edge between two such corners that turns round leaves nothing to be cut off: what the raw offset has there is
 /// wound the other way than stock, or than what is left of it.
 fn one_way(v: scx_brep::Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<bool> {
+    bends(v, planes, tol, |_| true)
+}
+
+/// The way of a move that takes a face off the corner `v` whole, each edge it has there turned round (`ran`): out
+/// (`true`) where it goes out and the body bends out at all of them, in where it goes in and the body bends in. The
+/// faces that stay there may bend either way (the walls at an L's inside corner). They are cut by what comes over the
+/// corner, from both sides of it, and where the two lie over each other stock lies over stock, or a gap over a gap.
+fn left(
+    v: scx_brep::Vertex<'_>,
+    planes: &BTreeMap<FaceId, In>,
+    ran: &BTreeMap<EdgeId, Ran>,
+    tol: f64,
+) -> Option<bool> {
+    let goes = |f: &FaceId| planes.get(f).map_or(0.0, |p| p.d);
+    let mut way = None;
+    for e in v.edges() {
+        for f in e.fins().map(|x| x.face).filter(|f| goes(f) != 0.0) {
+            let out = goes(&f) > 0.0;
+            if !ran.contains_key(&e.id()) || way.is_some_and(|w| w != out) {
+                return None;
+            }
+            way = Some(out);
+        }
+    }
+    way.filter(|_| bends(v, planes, tol, |f| goes(&f) != 0.0) == way)
+}
+
+/// The way the body bends at the edges of the corner `v` from those faces there that are `asked` for: out (`true`)
+/// where all of them end behind the plane of each. `None` where it bends both ways.
+fn bends(
+    v: scx_brep::Vertex<'_>,
+    planes: &BTreeMap<FaceId, In>,
+    tol: f64,
+    asked: impl Fn(FaceId) -> bool,
+) -> Option<bool> {
     let far = v.edges().map(|e| {
         let far = if e.start().id() == v.id() {
             e.end()
@@ -3351,6 +3432,9 @@ fn one_way(v: scx_brep::Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> 
     let far: Vec<Vec3> = far.collect();
     let (mut out, mut into) = (true, true);
     for f in v.edges().flat_map(|e| e.fins().map(|x| x.face)) {
+        if !asked(f) {
+            continue;
+        }
         let p = planes.get(&f)?;
         for q in &far {
             let h = p.n.dot(*q) - p.h;
@@ -5790,6 +5874,48 @@ mod tests {
             ask(&top(Vec3::Z, 1.0), u64::MAX, &go).0,
             Err(OffsetError::Stopped)
         );
+    }
+
+    /// A corner of three planes counts where it is on them, and not half a resolution off. What is asked is paid for
+    /// before, and a stop comes out as one. Those of four planes are in `fold_beside_an_inside_corner.rs`.
+    #[test]
+    fn a_corner_off_one_of_its_three_planes_is_not_placed() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cube = scx_make::block(
+            &Frame::WORLD,
+            [Length::from_mm(1.0); 3],
+            &mut plain.cx(&doc),
+        );
+        let cube = cube.unwrap().body;
+        let ask = |off: f64, limit, stop: &Stop| {
+            let ins: Vec<In> = (cube.faces())
+                .map(|f| {
+                    let (p, n) = f.outward_flat().unwrap();
+                    let h = n.dot(p.to_vec()) + off;
+                    let (id, of) = (f.id(), RegionId::OUTSIDE);
+                    In {
+                        id,
+                        of,
+                        n,
+                        h,
+                        d: 0.0,
+                    }
+                })
+                .collect();
+            let planes = ins.iter().map(|i| (i.id, i)).collect();
+            let budget = &mut Budget::new(limit);
+            let v = cube.vertices().next().unwrap();
+            (placed(v, &planes, 1e-5, budget, stop), budget.used())
+        };
+        let go = Stop::new();
+        let (told, cost) = ask(0.0, u64::MAX, &go);
+        assert_eq!(told, Ok(true));
+        assert_eq!(ask(0.0, cost, &go).0, Ok(true));
+        assert_eq!(ask(0.0, cost - 1, &go).0, Err(OffsetError::Exhausted));
+        assert_eq!(ask(5e-6, u64::MAX, &go).0, Ok(false));
+        go.set();
+        assert_eq!(ask(0.0, u64::MAX, &go).0, Err(OffsetError::Stopped));
     }
 
     /// The back of a face that moved is told by its plane, with no name to it: all over where the body as given was

@@ -57,8 +57,8 @@ use super::{APART, Builder, Key, Pl, Poly, Src, ZERO, get, meet3};
 use crate::between::read;
 use crate::error::OffsetError;
 
-/// The shortest edge of the body as given that is told to close, in zones. The corners of one hardly longer than the
-/// resolution are joined on some planes and not on others.
+/// What an edge of the body as given has to be longer than to be told to close, in zones: one of just that length is
+/// not. The corners of one hardly longer than the resolution are joined on some planes and not on others.
 const LEAST: f64 = 1.25;
 
 /// An edge of the raw offset by its corners, the lesser first.
@@ -597,6 +597,7 @@ impl Net<'_> {
         let long = was.length();
         // One that came with no length grows, or closed as it came. One of the body as given has the length it has
         // there, but where a corner of four parts, or its corners are hardly farther apart than the resolution.
+        // Either has to come out the other way round by more than `near`: one that does by just that is not told.
         let least = if given { LEAST * self.tol } else { near };
         if long <= least || is.dot(was) >= -near * long {
             return None;

@@ -331,6 +331,71 @@ fn a_ceiling_that_runs_on_past_a_wall_is_refused() {
     assert!(refused > 0);
 }
 
+/// The fold passes the L's far corner (`wide`, -20) within a resolution, before it or past it: the body has one corner
+/// there for the two, off its planes, and of the turned edges the one at (0, 20) is left. The lowered part ran on past
+/// the wall x = 0 there, by 3 mm for a move by 1.5, with a clean check. By 0.00016 the volume was right all the same.
+#[test]
+fn a_ceiling_goes_in_whatever_the_far_corner_is_off_the_fold() {
+    for tail in [1.6e-5, 2e-5, 2.5e-5, 3.2e-5] {
+        let ell = Ell {
+            wide: ISSUE.wide + tail,
+            ..ISSUE
+        };
+        for by in [1.6e-4, 1.5] {
+            for pocket in [true, false] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let it = format!("wide by {tail}, by {by}, pocket {pocket}, {proofs:?}");
+                    let Some([volume, corner]) = ell.lowered(ell.side + 1.6e-5, by, pocket, proofs)
+                    else {
+                        // The pocket's one corner is more than a resolution from one that the planes have.
+                        assert!(tail == 2.5e-5 && pocket, "{it} is refused");
+                        continue;
+                    };
+                    assert!(volume.abs() < 1e-3, "{it}: volume off by {volume}");
+                    assert!(corner <= 1.001e-5, "{it}: a corner off by {corner}");
+                }
+            }
+        }
+    }
+}
+
+/// The ceiling falls from a fold just short of the inside corner on, and the falling part goes up: it leaves that
+/// corner whole, and the level part comes over it from both sides.
+#[test]
+fn a_falling_ceiling_goes_up_off_an_inside_corner() {
+    for tail in [0.0, 1.6e-5, -1.6e-5] {
+        let ell = Ell {
+            rise: -0.5,
+            wide: ISSUE.wide + tail,
+            ..ISSUE
+        };
+        let steep = f64::sqrt(1.0 + 2.0 * ell.rise * ell.rise);
+        let n = Vec3::new(-ell.rise, -ell.rise, 1.0) / steep;
+        for off in [-2e-5, -3e-5] {
+            let fold = ell.side + off;
+            for pocket in [true, false] {
+                let body = ell.body(fold, pocket);
+                let face = on(&body, n, Vec3::new(fold, 0.0, ell.high), pocket);
+                for by in [1e-3, 1e-2, 1.5] {
+                    let out = if pocket { -by } else { by };
+                    let to = fold - by * steep / ell.rise;
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let it = format!("{tail}, {off}, by {by}, pocket {pocket}, {proofs:?}");
+                        let made = made(&body, face, out, proofs)
+                            .unwrap_or_else(|e| panic!("{it}: {e:?}"));
+                        let of = ell.volume(ell.high, to);
+                        let want = if pocket { 2_100_000.0 - of } else { of };
+                        let volume = size(&made) - want;
+                        assert!(volume.abs() < 1e-3, "{it}: volume off by {volume}");
+                        let corner = ell.farthest(&made, ell.high, to, pocket);
+                        assert!(corner <= 1.001e-5, "{it}: a corner off by {corner}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Where the ceiling falls from the fold on, the level part that goes up leaves nothing to be cut off.
 #[test]
 fn a_ceiling_goes_up_beside_one_that_falls() {
