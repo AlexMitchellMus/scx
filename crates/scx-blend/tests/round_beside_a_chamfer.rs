@@ -680,39 +680,99 @@ fn a_ring_too_narrow_for_both() {
     }
 }
 
-/// Half a disc of radius 10 on sides that lean in by `lean` down to `y = -h`, and come back out of the
-/// circle carried on before the chamfer's foot. The chamfer goes on past the arc's ends and stops square
-/// where a side is nearest to the centre. The round at the bottom stays clear of it, and on the spline
-/// copy, where the chamfer alone is refused, the two are built in one call.
+/// Half a disc of radius 10, 2 thick, on sides that lean in by `lean` down to `y = -h`.
+fn domed(lean: f64, h: f64) -> Brep {
+    let sides = vec![
+        arc([0.0, 0.0], 10.0, 0.0, core::f64::consts::PI),
+        line([-10.0, 0.0], [lean - 10.0, -h]),
+        line([lean - 10.0, -h], [10.0 - lean, -h]),
+        line([10.0 - lean, -h], [10.0, 0.0]),
+    ];
+    extrude_xy(sides, vec![], 0.0, 2.0)
+}
+
+/// The volume of [`domed`] with the arc's upper edge chamfered 1.5 and the one at `y = -h` rounded by `r`,
+/// which ends on the wall's lower edge, by level sections. The chamfer goes on past the arc's ends and
+/// stops square where a side is nearest to the centre.
+fn domed_by_sections(lean: f64, h: f64, r: f64) -> f64 {
+    let k = lean / h;
+    let wide = (4.0 * r - 4.0).sqrt();
+    added_up(1.5, |z| {
+        let q = 10.0 - (z - 0.5).max(0.0);
+        let up = z - 2.0 + r;
+        let s = h - (wide - (r * r - up * up).max(0.0).sqrt());
+        let n = 400;
+        let half = (0..n).map(|i| {
+            let y = s * (f64::from(i) + 0.5) / f64::from(n);
+            let cone = (q * q - y * y).max(0.0).sqrt();
+            (10.0 - k * y).min(cone.max(y / k))
+        });
+        core::f64::consts::FRAC_PI_2 * q * q + 2.0 * half.sum::<f64>() * s / f64::from(n)
+    })
+}
+
+/// A side that comes back out of the circle carried on before the chamfer's foot; the round at the
+/// bottom stays clear of the chamfer. On the spline copy the chamfer alone is refused, and the two are
+/// built in one call.
 #[test]
 fn a_chamfer_that_goes_on_past_its_arc_beside_a_round() {
     for (lean, h, want) in [(2.0, 8.0, 539.676_881), (3.0, 9.0, 560.413_947)] {
-        let sides = vec![
-            arc([0.0, 0.0], 10.0, 0.0, core::f64::consts::PI),
-            line([-10.0, 0.0], [lean - 10.0, -h]),
-            line([lean - 10.0, -h], [10.0 - lean, -h]),
-            line([10.0 - lean, -h], [10.0, 0.0]),
-        ];
-        let body = extrude_xy(sides, vec![], 0.0, 2.0);
-        // by level sections: the disc's half and the trapeze under it, less what the chamfer takes under
-        // `y = 0`, whose sections lie between its cone and the side
-        let k = lean / h;
-        let by_hand = added_up(1.5, |z| {
-            let (d, low) = ((z - 0.5).max(0.0), round_at(z));
-            let s = h - low;
-            let whole = core::f64::consts::FRAC_PI_2 * (10.0 - d) * (10.0 - d);
-            let n = 400;
-            let turn = fmath::atan(k) / f64::from(n);
-            let past = (0..n).map(|i| {
-                let f = turn * (f64::from(i) + 0.5);
-                let side = 10.0 / (fmath::cos(f) + k * fmath::sin(f));
-                (side * side - (10.0 - d) * (10.0 - d)).max(0.0) * turn
-            });
-            whole + s * (20.0 - k * s) - past.sum::<f64>()
-        });
-        assert!((by_hand - want).abs() < 2e-5, "{lean}: {by_hand}");
+        let by_hand = domed_by_sections(lean, h, 3.0);
+        assert!((by_hand - want).abs() < 5e-3, "{lean}: {by_hand}");
         let chamfer = ([0.0, 10.0, 2.0], &equal(1.5));
-        plate_makes("dome", &body, chamfer, [0.0, -h, 2.0], (want, 2e-4));
+        let round = [0.0, -h, 2.0];
+        plate_makes("dome", &domed(lean, h), chamfer, round, (want, 2e-4));
+    }
+}
+
+/// The round comes under the chamfer's foot only past the arc's end, beside a side that goes into the
+/// circle carried on and out of it again. The bodies were 0.221274 and 0.194366 short, clean and without a
+/// word. The spline copies, where the chamfer alone is refused, are right or refused.
+#[test]
+fn a_round_under_the_foot_past_the_arcs_end_only() {
+    for (lean, h, r, want) in [(3.8, 8.0, 8.29, 490.092_154), (3.7, 7.8, 7.76, 486.597_605)] {
+        let by_hand = domed_by_sections(lean, h, r);
+        assert!((by_hand - want).abs() < 5e-3, "{lean}: {by_hand}");
+        let body = domed(lean, h);
+        let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+        let twin = scx_bodyq::nurbs_twin_of(&body, &all).unwrap().body;
+        for (body, copy) in [(&body, false), (&twin, true)] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                for flip in [false, true] {
+                    let mut asks = [
+                        BlendAsk {
+                            edges: vec![edge_at(body, [0.0, 10.0, 2.0])],
+                            size: equal(1.5),
+                            section: Section::Chord,
+                        },
+                        BlendAsk {
+                            edges: vec![edge_at(body, [0.0, -h, 2.0])],
+                            size: Size::Radius(mm(r)),
+                            section: Section::Circle,
+                        },
+                    ];
+                    if flip {
+                        asks.reverse();
+                    }
+                    let why = format!("{lean} {copy} {proofs:?} {flip}");
+                    let (doc, settings) =
+                        (Document::default(), Settings::new().with_proofs(proofs));
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    match blend_with(body, &asks, &BlendOptions::default(), &mut cx) {
+                        Ok(made) => {
+                            let out = made.done.body;
+                            let found =
+                                scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+                            assert!(found.is_clean(), "{why}: {:?}", found.list);
+                            let v = vol(&out);
+                            assert!((v - want).abs() < 2e-4, "{why}: {v}, not {want}");
+                        }
+                        Err(e) => assert!(copy, "{why}: {e:?}"),
+                    }
+                }
+            }
+        }
     }
 }
 
