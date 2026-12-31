@@ -37,7 +37,8 @@
 //!   the piece is given, every stretch, each cut at the piece's ends. But a few zones ([`GRAZE`]) on it,
 //!   with what is joined to them by a curve never farther from the seam than one zone, are one place
 //!   beside the piece's inside where the curve goes off it on a known side both ways: a touch, or a
-//!   crossing, by those sides. The zones are the document's resolution, not the reach.
+//!   crossing, by those sides. The zones are the document's resolution, not the reach, where the
+//!   piece is read from an edge ([`SeamEdge`]); a piece made by itself has its reach for a zone.
 //!
 //! So a miss, a touch and two crossings are three answers down to the curve's own gap, and what
 //! is not known of the curve makes no miss.
@@ -81,7 +82,7 @@ use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 
 mod walk;
 
-use walk::{Walk, copies};
+use walk::{Gaps, Walk, copies};
 
 /// Cuts of one stretch before it is given up: past them its two ends are one double.
 const CUTS: u32 = 60;
@@ -108,7 +109,8 @@ const LINE_CUTS: u32 = 256;
 const RUN: f64 = 1024.0;
 /// How many zones a curve may lie on the seam's line ([`FLAT`]) and still meet it in one place. An arc of
 /// radius `r` that touches the line lies on it for `2 sqrt(2 r FLAT / zone)` of them: 2 for 5 mm, 28 for
-/// 1 m, 62 for 5 m. A choice, not a bound: what makes them one meeting is that all of it is
+/// 1 m, 62 for 5 m. Measured by the diagonal of the box about that stretch, not along it; just as many
+/// may be left untold. A choice, not a bound: what makes them one meeting is that all of it is
 /// proved within a zone of the seam.
 const GRAZE: f64 = 64.0;
 /// The most spans of a curve read at once between two looks at the stop, where such places are looked for.
@@ -663,7 +665,8 @@ pub struct SeamPiece {
     pcurve: Curve2,
     interval: Extent1d,
     reach: f64,
-    /// The document's resolution. The reach is the edge's accuracy where that is more.
+    /// The document's resolution where the piece is an edge's ([`SeamEdge`]), the reach then being the edge's
+    /// accuracy where that is more. A piece made by itself has its reach here.
     zone: f64,
     /// How far the curve stands from the nearer known of its two pcurves, as recorded.
     gap: Bound,
@@ -1507,7 +1510,7 @@ impl SeamPiece {
                 gap,
                 own,
                 chart: gaps.is_none(),
-                tight: Vec::new(),
+                tight: Gaps::default(),
                 speeds: &speeds,
             };
             // So many turns off that the seam's line is not told from one its reach away.
@@ -1958,6 +1961,7 @@ pub(super) fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
 /// The looks a reading takes at the stop, counted, and a stop set at one of them.
 #[cfg(test)]
 mod looks {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use super::Stop;
@@ -1967,6 +1971,8 @@ mod looks {
         pub all: u64,
         /// The most charged between two.
         pub most: u64,
+        /// The measured bounds looked at, and the most for one stretch.
+        pub entries: [u64; 2],
         stop_at: Option<u64>,
     }
 
@@ -1991,6 +1997,15 @@ mod looks {
         }
         looks.all += 1;
         looks.most = looks.most.max(n as u64);
+    }
+
+    /// Adds what one walk looked at of its measured bounds.
+    pub(super) fn entries(stop: &Stop, seen: &[AtomicU64; 2]) {
+        let mut all = watched();
+        if let Some((_, looks)) = all.iter_mut().find(|(at, _)| *at == place(stop)) {
+            let [n, most] = seen.each_ref().map(|n| n.load(Ordering::Relaxed));
+            looks.entries = [looks.entries[0] + n, looks.entries[1].max(most)];
+        }
     }
 
     /// What `read` gives with a stop set at its `stop_at`-th look, and the looks it took.
@@ -3100,9 +3115,38 @@ mod tests {
         assert!(are(got.as_deref(), &want), "{got:?}");
     }
 
+    /// The rail with weights through `pts` ([`poly`]), known to `gap`, read against `piece`: what it meets, its
+    /// work and its looks. The same comes of just that grant; less is spent, and a stop at any of the
+    /// looks comes out as itself.
+    fn read_and_paid(piece: &SeamPiece, pts: &[(f64, f64)], gap: f64) -> (Met, f64, looks::Looks) {
+        let (curve, pcurve) = poly(pts, true);
+        let r = OnWall {
+            curve: &curve,
+            pcurve: &pcurve,
+            over: over(0.0, pts.len() as f64 - 1.0),
+            gap: Bound::Proved(gap),
+            held: [None; 2],
+        };
+        let mut all = Budget::new(10_000_000);
+        let want = piece.meets(&r, &mut all, &Stop::new()).unwrap();
+        let used = all.used();
+        for less in [1, used / 7, used / 3, used / 2, 2 * used / 3, used] {
+            let got = piece.meets(&r, &mut Budget::new(used - less), &Stop::new());
+            assert_eq!(got, Err(Unread::Exhausted), "{} {less}", pts.len());
+        }
+        let read = |stop: &Stop| piece.meets(&r, &mut Budget::new(used), stop);
+        let (got, looks) = looks::watch(None, read);
+        assert_eq!(got.as_ref(), Ok(&want));
+        assert!(looks.all > 0 && looks.most <= 1 + PIECE as u64, "{looks:?}");
+        for at in (0..looks.all).step_by(1 + looks.all as usize / 40) {
+            let (got, _) = looks::watch(Some(at), read);
+            assert_eq!(got, Err(Unread::Stopped), "{} {at}", pts.len());
+        }
+        (want, used as f64, looks)
+    }
+
     /// A run of `n` crossings beside a stretch on the line, on a rail with weights: what it is charged
-    /// grows as its length, no box is read past what is paid, and a stop comes out as itself wherever
-    /// it falls.
+    /// grows as its length, and no box is read past what is paid.
     #[test]
     fn many_meetings_beside_a_stretch_on_the_line_are_paid_by_their_spans() {
         let piece = seam(-9.0, 9.0);
@@ -3120,41 +3164,43 @@ mod tests {
             }
             let top = pts.last().unwrap().1;
             pts.push((2.0, top + 3.0));
-            (poly(&pts, true), pts.len() as f64 - 1.0)
+            pts
         };
         for every in [false, true] {
-            let work = |n: usize| {
-                let ((curve, pcurve), top) = rail(n, every);
-                let r = OnWall {
-                    curve: &curve,
-                    pcurve: &pcurve,
-                    over: over(0.0, top),
-                    gap: Bound::Proved(1e-9),
-                    held: [None; 2],
-                };
-                let mut all = Budget::new(10_000_000);
-                let want = piece.meets(&r, &mut all, &Stop::new()).unwrap();
-                let used = all.used();
-                let got = piece.meets(&r, &mut Budget::new(used), &Stop::new());
-                assert_eq!(got, Ok(want));
-                for less in [1, used / 3, used / 2, 2 * used / 3, used] {
-                    let got = piece.meets(&r, &mut Budget::new(used - less), &Stop::new());
-                    assert_eq!(got, Err(Unread::Exhausted), "{n} {less}");
-                }
-                // A stop at any of its looks.
-                let read = |stop: &Stop| piece.meets(&r, &mut Budget::new(used), stop);
-                let (got, looks) = looks::watch(None, read);
-                assert!(got.is_ok() && looks.all > 0, "{looks:?}");
-                assert!(looks.most <= 1 + PIECE as u64, "{looks:?}");
-                for at in (0..looks.all).step_by(1 + looks.all as usize / 40) {
-                    let (got, _) = looks::watch(Some(at), read);
-                    assert_eq!(got, Err(Unread::Stopped), "{n} {at}");
-                }
-                used as f64
-            };
+            let work = |n: usize| read_and_paid(&piece, &rail(n, every), 1e-9).1;
             let (small, large) = (work(128), work(512));
             assert!(large < 4.5 * small, "{every}: {small} {large}");
         }
+    }
+
+    /// `n` touches, each five zones long, on a rail known only to half a zone: a closer bound is measured at
+    /// each. To find the least one over a stretch looks at a few of them, not at all (review 1428Y).
+    #[test]
+    fn the_bounds_measured_at_many_touches_are_not_all_read_for_each() {
+        let piece = seam(-9.0, 9.0);
+        let read = |n: usize| {
+            let mut pts = vec![(2.0, -3.0)];
+            for i in 0..n {
+                let y = 20.0 * i as f64;
+                pts.extend([(0.0, y), (0.0, y + 5.0), (2.0, y + 8.0), (2.0, y + 17.0)]);
+            }
+            let (met, used, looks) = read_and_paid(&piece, &pts, 5e-6);
+            let Met::Contacts(met) = met else {
+                panic!("{n}: {met:?}")
+            };
+            assert_eq!(met.events.len(), n);
+            assert!(met.along.is_empty());
+            let touch = Turn::Touch { side: 1.0 };
+            assert!(met.events.iter().all(|e| e.turn == touch), "{n}");
+            (used, looks.entries)
+        };
+        let (small, large) = (read(128), read(512));
+        let told = format!("{small:?} {large:?}");
+        assert!(small.1[0] > 0, "{told}");
+        assert!(large.0 < 4.5 * small.0, "{told}");
+        // Four times as many, each found in the square of one more bit or two: all read would be 16.
+        assert!((large.1[0] as f64) < 7.0 * small.1[0] as f64, "{told}");
+        assert!(large.1[1] <= 100, "{told}");
     }
 
     /// A fit that swings about the seam inside its own gap: where it crosses is not known, along

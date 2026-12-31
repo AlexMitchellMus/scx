@@ -20,7 +20,10 @@ use super::{
     turned_back,
 };
 
+mod gaps;
 mod grazes;
+
+pub(super) use gaps::Gaps;
 
 /// Parts a stretch is measured in.
 const PARTS: u32 = 16;
@@ -108,7 +111,7 @@ pub(super) struct Walk<'a> {
     /// Whether the pcurves are read in the chart alone: only what rounding leaves counts as on the line.
     pub chart: bool,
     /// Stretches with a closer bound of their own ([`Walk::measured`]).
-    pub tight: Vec<([f64; 2], f64)>,
+    pub tight: Gaps,
     /// The wall's speeds shared by all copies of the line in this reading.
     pub speeds: &'a Speeds<'a>,
 }
@@ -181,8 +184,7 @@ impl Walk<'_> {
 
     /// How far the curve may stand from its pcurve over `[a, b]`: the least bound known.
     fn gap_over(&self, a: f64, b: f64) -> f64 {
-        let held = |([x, y], g): &([f64; 2], f64)| (*x <= a && b <= *y).then_some(*g);
-        self.tight.iter().filter_map(held).fold(self.gap, f64::min)
+        self.tight.least(a, b, self.gap)
     }
 
     /// A proved bound on how far the curve stands from its pcurve's point on the wall over
@@ -383,7 +385,7 @@ impl Walk<'_> {
     /// The curve cut into stretches, in order.
     fn arcs(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Arc>, Halt> {
         let over = self.rail.over;
-        let mut cuts: Vec<f64> = self.tight.iter().flat_map(|(s, _)| *s).collect();
+        let mut cuts: Vec<f64> = self.tight.all().iter().flat_map(|(s, _)| *s).collect();
         cuts.retain(|t| over.min() < *t && *t < over.max());
         cuts.push(over.min());
         cuts.sort_by(f64::total_cmp);
@@ -745,10 +747,17 @@ impl Walk<'_> {
                 arcs = self.arcs(budget, stop)?;
                 nears = self.nears(&arcs);
             }
-            let before = self.tight.len();
+            let mut new = Vec::new();
+            // Those of them that go on past the stretch at hand. Each is measured a sixteenth of its
+            // length past its end, so each is that much shorter than the one before: a few at most.
+            let mut on: Vec<([f64; 2], f64)> = Vec::new();
             for n in &nears {
                 let [a, b] = n.over;
-                let gap = self.gap_over(a, b);
+                on.retain(|([_, y], _)| b <= *y);
+                let gap = on
+                    .iter()
+                    .filter(|([x, _], _)| *x <= a)
+                    .fold(self.gap_over(a, b), |g, (_, own)| g.min(*own));
                 if gap <= 0.0 || self.one_place(a, b) {
                     continue;
                 }
@@ -761,12 +770,14 @@ impl Walk<'_> {
                 let wide = [(a - more).max(over.min()), (b + more).min(over.max())];
                 let own = self.measured(wide[0], wide[1]);
                 if own < 0.5 * gap {
-                    self.tight.push((wide, own));
+                    new.push((wide, own));
+                    on.push((wide, own));
                 }
             }
-            if self.tight.len() == before {
+            if new.is_empty() {
                 return Ok((arcs, nears));
             }
+            self.tight.add(new, budget, stop)?;
         }
         let arcs = self.arcs(budget, stop)?;
         let nears = self.nears(&arcs);
@@ -793,6 +804,8 @@ impl Walk<'_> {
             self.along(&n, met, budget, stop)?;
             lined.push(n);
         }
+        #[cfg(test)]
+        super::looks::entries(stop, &self.tight.seen);
         let mut nears = places;
         self.ends(met, &mut nears, &lined, &arcs)?;
         for n in &nears {

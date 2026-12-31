@@ -37,7 +37,7 @@ enum Link {
     Joined,
     /// It is off the line between these two, and nowhere farther than a zone.
     Beside([f64; 2]),
-    /// It is farther than a zone somewhere, or the two are more than [`GRAZE`] zones apart.
+    /// It is farther than a zone somewhere, or the two are more than [`GRAZE`] zones apart in space.
     Apart([f64; 2]),
     /// Neither is known.
     Open,
@@ -149,7 +149,8 @@ impl Walk<'_> {
     /// `nears`, those on the line for more than the reach made one place with what lies beside them, where
     /// all of it is a few zones ([`GRAZE`]) and never farther from the seam than one zone: a curve that only
     /// just comes to the line, or bends through it, lies on it that long, and rounding may cut the stretch
-    /// in two. The zones are the document's, whatever accuracy the edges have.
+    /// in two. The zones are the piece's ([`super::super::SeamPiece`]): the document's in an edit, whatever
+    /// accuracy the edges have. How long all of it is, is the diagonal of the box about it.
     ///
     /// Two places belong together where the curve between them is proved within a zone of the seam, the
     /// gaps included, and apart where it is proved farther somewhere or they are more than [`GRAZE`]
