@@ -1683,7 +1683,8 @@ impl Plan {
 
     /// Makes the plain loft again, through the sections and with the ends there are now.
     pub(super) fn relaid(&mut self, stop: &Stop) -> Result<(), LoftError> {
-        let (v, plain, by_height) = plain_loft(
+        // a rail loft's: its wall is not made again (`Holds::again`)
+        let ((v, plain, by_height), _) = plain_loft(
             &self.curves,
             &self.placed,
             self.apex,
@@ -1691,6 +1692,7 @@ impl Plan {
             &self.drafts,
             &[],
             self.across,
+            None,
             self.rules,
             self.res,
             stop,
