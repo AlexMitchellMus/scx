@@ -271,7 +271,7 @@ fn laid_along(
             Ok((own, guides))
         });
         match own {
-            Ok((own, along)) if along.plainly.iter().all(|&p| p) => {
+            Ok((own, along)) if along.plainly() => {
                 (*plan, guides) = (own, along);
             }
             // (sections that have no loft of their own have none the rails could run along)
@@ -1726,7 +1726,7 @@ impl<'a> Railed<'a> {
         }
     }
 
-    /// Whether every rail lies on the plain loft within half of [`Railed::within`] at the ends of [`FOLLOWED`] parts of
+    /// Whether every rail lies on the plain loft within [`ALMOST`] all of [`Railed::within`] at the ends of [`FOLLOWED`] parts of
     /// `span` and at its `crossings`: the loft without rails follows them already.
     ///
     /// How far round its outline a rail runs by a given height is then the rail's own affair, and no
@@ -1734,7 +1734,7 @@ impl<'a> Railed<'a> {
     /// rail would leave the walls the rail lies on, and by any amount beside a crossing, where two
     /// such points are close together. Read at places, but nothing rests on them: the stations are
     /// the plain loft's rows, and the loop proves every rail on the skin through them or refuses. The
-    /// other half is what that proof needs: a rail a whole tolerance off is never proved within it.
+    /// rest is what that proof needs: a rail a whole tolerance off is never proved within it.
     // perf: a row of the plain loft for each place, and of each rail its crossing and the nearest
     // point of the row, for a span whose rails pass each other alone.
     fn runs_along(
@@ -1756,7 +1756,7 @@ impl<'a> Railed<'a> {
             let row = Curve::Nurbs(Arc::new(p.row));
             for &q in &p.targets {
                 let off = nearest(&row, q, budget, stop)?.distance;
-                if off.is_nan() || off > 0.5 * self.within {
+                if off.is_nan() || off > ALMOST * self.within {
                     return Ok(false);
                 }
             }
@@ -1775,7 +1775,7 @@ impl<'a> Railed<'a> {
     /// run along walls that swell or narrow evenly). Asked of the stations as they are built
     /// ([`Railed::built`]) at [`BESIDE`] on either side, as near as the points tell it there: they are
     /// held to [`Railed::within`], which counts for more in the station's size and place the closer
-    /// the two guided points are.
+    /// the two guided points are. Not asked along three rails or more: the others size those stations.
     // perf: up to six stations for each crossing of a span whose rails cross at one point.
     fn sized_at(
         &self,
@@ -1784,6 +1784,9 @@ impl<'a> Railed<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<LoftRefusal>, LoftError> {
+        if self.crossed.len() > 2 {
+            return Ok(None);
+        }
         for &Crossed { at, rails } in crossings {
             for f in BESIDE.into_iter().flat_map(|by| [at - by, at + by]) {
                 if f <= 0.0 || f >= 1.0 {
@@ -2787,6 +2790,10 @@ impl Guides for Railed<'_> {
         self.held.clone()
     }
 
+    fn plainly(&self) -> bool {
+        !self.plainly.is_empty() && self.plainly.iter().all(|&plainly| plainly)
+    }
+
     fn turned(&self) -> Option<Vec<(usize, f64)>> {
         self.turned.clone()
     }
@@ -3019,6 +3026,10 @@ fn around(u0: f64, u1: f64, n: f64) -> f64 {
 /// The even parts of a span at which the longer way round it is compared with the shorter
 /// ([`Railed::nearer`]).
 const FOLLOWED: u32 = 16;
+
+/// The part of the tolerance within which rails run along a loft ([`Railed::runs_along`]): the proof
+/// takes some of the rest.
+const ALMOST: f64 = 0.875;
 
 /// How far beside a crossing of two rails its stations are asked how they are sized, as parts of the
 /// span ([`Railed::sized_at`]): from about where the loop begins to halve one down to the finest.
