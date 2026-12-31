@@ -18913,4 +18913,4 @@ The pin moves from SolidCraft 1cc827a823 to f6b321b9ce, whose `solidcore/` is th
 
 **Tests.** 177 `#[test]` functions under `solidcore/` (157 added, 15 changed, 5 removed) and 1154 in SolidCraft outside it (923 added, 223 changed, 8 removed). With the move come, as geometry with their own sizes and closed forms or integrals: scx-boolean `tests/sc_repin_c45_booleans.rs` (#40122, #44039, #38959, #43947) and scx-blend `tests/sc_repin_c45_blends.rs` (#34413, #45260). scx had all of them right before.
 
-@CENSUS@
+**Form twins.** The census on this branch's kernel, main at 78a4b8b0fe, against the one on 0.8.0: 3443 calls in both, none lower, 12 better, 2 new. Ten of the better ones went from refused to built, with 0.1414 mm2 less area than their exact form: a drill hole that touches the plate's face from inside. With exact faces the wall over the hole stays, down to nothing at the touching line; with spline faces it is gone where it is thinner than 1e-5. Nothing here causes that; it needs a row.
