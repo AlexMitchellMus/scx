@@ -10874,7 +10874,7 @@ fn joined_arcs(
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean; `charge` is asked
 /// before each is read ([`joined_arcs`], [`same_edges`]).
-fn without_rewritten<'c>(
+pub(crate) fn without_rewritten<'c>(
     at: &Brep,
     out: &Brep,
     changes: &'c Changes,
@@ -15647,6 +15647,15 @@ pub(crate) struct Owned {
 }
 
 impl Owned {
+    /// An operand's round faces, each with the edge it is made along; its other faces are no edge's.
+    pub(crate) fn rounds(rounds: Vec<(FaceId, EdgeId)>) -> Self {
+        Self {
+            rounds,
+            others: BTreeMap::new(),
+            edge: None,
+        }
+    }
+
     /// An operand of one round, `face`, made along `edge` as its other faces are.
     pub(crate) fn one(face: FaceId, edge: EdgeId) -> Self {
         Self {
