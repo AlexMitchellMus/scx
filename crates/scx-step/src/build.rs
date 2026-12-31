@@ -45,7 +45,9 @@ use crate::import::{
     AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
-use crate::skeleton::{Faults, Loop, boolean, each_ref, flat, get, reference, refs, wrong};
+use crate::skeleton::{
+    Faults, Loop, boolean, each_ref, flat, get, is_own_plane, reference, refs, wrong,
+};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
@@ -150,7 +152,7 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
         let built = made.and_then(|(body_out, mut parts)| {
             parts.notes.splice(0..0, flat.iter().copied());
-            finished(body, body_out, parts, None, cx, work)
+            finished(ex, body, body_out, parts, None, cx, work)
         });
         (built, spline)
     };
@@ -180,7 +182,7 @@ fn constructed(
     work: &mut Budget,
 ) -> Result<Built> {
     let (made, parts) = solids::build(ex, body, by_faces, cx, work)?;
-    let mut built = finished(body, made, parts, None, cx, work)?;
+    let mut built = finished(ex, body, made, parts, None, cx, work)?;
     built.source_solid = solids::source(ex, body).map(Box::new);
     Ok(built)
 }
@@ -245,7 +247,7 @@ fn exterior(
         body: body.entity,
         faces,
     });
-    finished(&sheets, out, parts, None, cx, work)
+    finished(ex, &sheets, out, parts, None, cx, work)
 }
 
 /// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
@@ -361,7 +363,7 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work)?;
     let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
     parts.notes.splice(0..0, flat.iter().copied());
-    finished(body, sewn, parts, Some(report), cx, work)
+    finished(ex, body, sewn, parts, Some(report), cx, work)
 }
 
 /// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
@@ -551,7 +553,7 @@ fn as_surfaces(
         left_out: left_out.len(),
     });
     let mut built =
-        finished(&sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
+        finished(ex, &sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
     // The rounds' PinRetry notes are recorded on the sheet (on its first edge that owes
     // nothing). `Built` has no warning list: `AsSurfaces::retries` reports the rounds on the
     // result, also for a sheet with no edge, where `settle` gives the note only as a warning.
@@ -821,6 +823,7 @@ fn blocked(
 
 /// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
+    ex: &Exchange,
     body: &ImportedBody,
     body_out: Brep,
     mut parts: Assembled,
@@ -831,6 +834,8 @@ fn finished(
     let body_out = joined_touching(body_out, &mut parts, cx, work)?;
     linked(&body_out, &parts)?;
     open_closed_shells(body, &body_out, &mut parts);
+    // Before the check: the body stands where that ends short of its answer for want of budget.
+    let read_since = read_since(ex, body, &parts.faces, cx.stop, work)?;
     let findings = cx
         .metered(work, |cx| {
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
@@ -888,15 +893,6 @@ fn finished(
         return Err(refused);
     }
     parts.raised.sort_by_key(|r| r.entity);
-    // The faces of polygons are their own surface ([`FacePlan::surface`]).
-    let flat: BTreeSet<u64> = faces_of(body)
-        .filter(|f| f.surface == f.entity)
-        .map(|f| f.entity)
-        .collect();
-    let read_since = (parts.faces.iter())
-        .filter(|(entity, _)| flat.contains(entity))
-        .map(|&(_, id)| id)
-        .collect();
     Ok(Built {
         entity: body.entity,
         number: body.number,
@@ -916,6 +912,43 @@ fn finished(
         surfaces: None,
         read_since,
     })
+}
+
+/// Those of the built `faces` of `body` that 0.8.0 did not read: its `FACE`s of polygons
+/// ([`Built::face_numbers`]). Each planned face is charged before it is looked at, and in a body
+/// with such a `FACE` also each built one.
+///
+/// # Errors
+///
+/// [`BuildError::Exhausted`] and [`BuildError::Cancelled`].
+fn read_since(
+    ex: &Exchange,
+    body: &ImportedBody,
+    faces: &[(u64, FaceId)],
+    stop: &Stop,
+    work: &mut Budget,
+) -> Result<BTreeSet<FaceId>> {
+    stop.check().map_err(|_| BuildError::Cancelled)?;
+    let mut own = BTreeSet::new();
+    for (k, plan) in faces_of(body).enumerate() {
+        geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        if is_own_plane(ex, plan) {
+            own.insert(plan.entity);
+        }
+    }
+    let mut since = BTreeSet::new();
+    if own.is_empty() {
+        return Ok(since);
+    }
+    for (k, &(entity, id)) in faces.iter().enumerate() {
+        geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        if own.contains(&entity) {
+            since.insert(id);
+        }
+    }
+    Ok(since)
 }
 
 /// `body` with its copies of one line where it touches itself joined into one edge of four

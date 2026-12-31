@@ -2705,6 +2705,36 @@ fn the_corners_of_a_face_without_a_surface_are_paid_for() {
     assert!(matches!(e, Some(BuildError::Cancelled)), "{e:?}");
 }
 
+/// Whatever the budget, a shell of both kinds of faces is refused as spent or is the solid with the
+/// right numbers, and more budget than one that is enough is enough. Which faces 0.8.0 read is paid
+/// for before the check, on which the body does not hang.
+#[test]
+fn numbers_of_faces_do_not_hang_on_the_budget() {
+    let (ex, _) = box_of_kinds(|k| {
+        if k % 2 == 0 {
+            Names::Nothing
+        } else {
+            Names::Plane
+        }
+    });
+    let (made, took) = built_on(&ex, u64::MAX, false);
+    assert_eq!(made.unwrap().face_numbers(), [3, 0, 4, 1, 5, 2]);
+    let mut stands = false;
+    for limit in 0..=took {
+        match built_on(&ex, limit, false).0 {
+            Ok(s) => {
+                assert_eq!(s.face_numbers(), [3, 0, 4, 1, 5, 2], "{limit}");
+                stands = true;
+            }
+            Err(e) => {
+                assert!(!stands, "{limit}: {e:?}");
+                assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{limit}");
+            }
+        }
+    }
+    assert!(stands);
+}
+
 /// A polygon that is no convex one: its corners' turns disagree, its area does not. An L of
 /// 10 by 10 less 6 by 6, started at its inner corner, 5 high: 320 mm^3.
 #[test]
