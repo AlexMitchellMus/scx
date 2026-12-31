@@ -3,31 +3,41 @@
 // 08ddd4cd09, #8877), which has no upstream.
 // Changes: refusals are [`RegularizedError`], where the pin returned its invalid-input error
 // with a reason; the pin's guards against a missing factor row or entry cannot fail (every
-// row is built before it is read) and are cell reads here. Same arithmetic, in the same
-// order.
+// row is built before it is read) and are cell reads here. The pin factors the Gram matrix by
+// Cholesky, and its rounding can be larger than the damping: here the triangle comes from the
+// orthogonal factors of `A` or `Aᵀ` with `sqrt(damping) I` below it (issue #4259).
 //! The damped least squares fit of the Forms edits: the `x` that minimises
 //! `|A x - b|² + damping |x|²` for a small dense system, solved in the smaller of its row and
-//! column spaces by one Cholesky factorisation of a positive definite Gram matrix.
+//! column spaces by one triangular factor of `A` or `Aᵀ` with the root of the damping below it.
 //!
-//! With more rows than columns the normal equations `(AᵀA + damping I) x = Aᵀ b` are solved;
-//! otherwise `(A Aᵀ + damping I) y = b`, and `x = Aᵀ y`. Both are the same minimiser. A
-//! positive damping makes either matrix positive definite, so constraints that overlap or
-//! repeat still give the least change that meets them best.
+//! With more rows than columns, `R` is the triangle of `[A; sqrt(damping) I]`, and `R x = z`
+//! with `z` the part of `b` that the same reflections leave above; otherwise `R` is the triangle
+//! of `[Aᵀ; sqrt(damping) I]`, `Rᵀ z = b`, `R y = z` and `x = Aᵀ y`. Both are the same minimiser.
+//! The error of `y` can be large, but only along what `Aᵀ` takes to almost nothing: measured,
+//! the error of `x` is within four times that of `z` taken through the orthogonal factor (issue
+//! #4259). No Gram matrix is formed: its rounding, some `2^-53` of the squares of `A`, can be
+//! larger than the damping. A positive damping leaves no column of either matrix dependent, so
+//! constraints that overlap or repeat still give the least change that meets them best. Where
+//! repeated constraints ask for different values the answer has fewer right digits: what they
+//! leave unmet is rounded, and that rounding counts against the damping.
 //!
 //! | Rust | solidcore (`geom::regularized_fit`) |
 //! |---|---|
-//! | [`damped_least_squares`] (`dot`) | `solve` (and `dot`) |
+//! | [`damped_least_squares`] | `solve` (and `dot`) |
 //! | [`RegularizedError`] | `invalid` |
 
 use core::fmt;
 
+use crate::dense::triangular_factor;
 use crate::error::ErrorKind;
+use crate::matrix::Matrix;
 
 /// The most columns (unknowns) a system may have (the pin's).
 pub const MAX_COLUMNS: usize = 768;
 /// The most rows (constraints) a system may have (the pin's).
 pub const MAX_ROWS: usize = 2304;
-/// A Cholesky pivot at most this is none: the system is too ill-conditioned (the pin's).
+/// A diagonal entry of the triangle whose square is at most this counts as zero: the system is too
+/// ill-conditioned (the pin's).
 const PIVOT_FLOOR: f64 = 1e-18;
 
 /// The `x` of `columns` unknowns minimising `|A x - b|² + damping |x|²`, `A` the rows
@@ -37,8 +47,9 @@ const PIVOT_FLOOR: f64 = 1e-18;
 ///
 /// [`RegularizedError::Shape`] for no or too many rows or columns, a row not `columns` long,
 /// or a damping not finite and positive; [`RegularizedError::NotFinite`] for a number of the
-/// system or of the solution that is not finite; [`RegularizedError::IllConditioned`] where a
-/// pivot of the factorisation is at most `1e-18`.
+/// system, of its triangle or of the solution that is not finite;
+/// [`RegularizedError::IllConditioned`] where the square of a diagonal entry of the triangle is
+/// at most `1e-18`.
 pub fn damped_least_squares(
     coefficients: &[Vec<f64>],
     rhs: &[f64],
@@ -64,66 +75,73 @@ pub fn damped_least_squares(
     {
         return Err(RegularizedError::NotFinite);
     }
+    // The smaller side of `A`: its columns and then `b`, or its rows. `sqrt(damping) I` is below.
     let column_space = columns < rhs.len();
-    let transposed: Vec<Vec<f64>>;
-    let gram: &[Vec<f64>] = if column_space {
-        transposed = (0..columns)
-            .map(|i| {
-                coefficients
-                    .iter()
-                    .map(|row| row.get(i).copied().unwrap_or(0.0))
-                    .collect()
-            })
-            .collect();
-        &transposed
+    let (count, width, long) = if column_space {
+        (columns, columns + 1, rhs.len())
     } else {
-        coefficients
+        (rhs.len(), rhs.len(), columns)
     };
-    // The lower Cholesky factor of `G Gᵀ + damping I`, row `i` holding its `i + 1` entries.
-    let mut lower: Vec<Vec<f64>> = Vec::with_capacity(gram.len());
-    for (i, row) in gram.iter().enumerate() {
-        let mut entries = Vec::with_capacity(i + 1);
-        for (j, other) in gram.iter().enumerate().take(i + 1) {
-            let mut value = dot(row, other);
-            if i == j {
-                value += damping;
-                value -= dot(&entries, &entries);
-                if !value.is_finite() || value <= PIVOT_FLOOR {
-                    return Err(RegularizedError::IllConditioned { row: i });
-                }
-                entries.push(value.sqrt());
-            } else {
-                let previous = lower.get(j).map_or(&[][..], Vec::as_slice);
-                let (diagonal, prefix) = previous.split_last().unwrap_or((&f64::NAN, &[]));
-                value -= dot(&entries, prefix);
-                entries.push(value / diagonal);
-            }
+    let mut stacked = Vec::with_capacity((long + count) * width);
+    if column_space {
+        for (row, &b) in coefficients.iter().zip(rhs) {
+            stacked.extend_from_slice(row);
+            stacked.push(b);
         }
-        lower.push(entries);
+    } else {
+        for i in 0..columns {
+            stacked.extend(coefficients.iter().filter_map(|row| row.get(i)));
+        }
+    }
+    let root = damping.sqrt();
+    for i in 0..count {
+        stacked.extend((0..width).map(|j| if i == j { root } else { 0.0 }));
+    }
+    let triangle = Matrix::from_row_major(long + count, width, stacked)
+        .ok()
+        .and_then(|a| triangular_factor(&a))
+        .ok_or(RegularizedError::NotFinite)?;
+    // Row `i` of the triangle from its diagonal on, with the part of `b` last in the column space.
+    let mut upper: Vec<&[f64]> = Vec::with_capacity(count);
+    for (i, row) in triangle
+        .as_slice()
+        .chunks_exact(width)
+        .take(count)
+        .enumerate()
+    {
+        let row = row.get(i..).unwrap_or_default();
+        let diagonal = row.first().copied().unwrap_or(0.0);
+        if diagonal * diagonal <= PIVOT_FLOOR {
+            return Err(RegularizedError::IllConditioned { row: i });
+        }
+        upper.push(row);
     }
     let mut solution: Vec<f64> = if column_space {
-        gram.iter().map(|column| dot(column, rhs)).collect()
+        upper.iter().filter_map(|row| row.last().copied()).collect()
     } else {
-        rhs.to_vec()
+        // `Rᵀ z = b`: each value found is taken from the rest.
+        let mut z = rhs.to_vec();
+        for (i, row) in upper.iter().enumerate() {
+            if let Some((first, rest)) = z.get_mut(i..).and_then(<[f64]>::split_first_mut)
+                && let Some((diagonal, after)) = row.split_first()
+            {
+                *first /= diagonal;
+                for (value, &r) in rest.iter_mut().zip(after) {
+                    *value -= r * *first;
+                }
+            }
+        }
+        z
     };
-    for (i, row) in lower.iter().enumerate() {
-        let (diagonal, prefix) = row.split_last().unwrap_or((&f64::NAN, &[]));
-        let mut value = solution.get(i).copied().unwrap_or(0.0);
-        for (&a, &b) in prefix.iter().zip(&solution) {
-            value -= a * b;
-        }
-        if let Some(x) = solution.get_mut(i) {
-            *x = value / diagonal;
-        }
-    }
-    for (i, row) in lower.iter().enumerate().rev() {
-        let diagonal = row.last().copied().unwrap_or(f64::NAN);
-        let mut value = solution.get(i).copied().unwrap_or(0.0);
-        for (other, &x) in lower.iter().zip(&solution).skip(i + 1) {
-            value -= other.get(i).copied().unwrap_or(0.0) * x;
-        }
-        if let Some(x) = solution.get_mut(i) {
-            *x = value / diagonal;
+    // `R x = z`, from the last row.
+    for (i, row) in upper.iter().enumerate().rev() {
+        if let Some((first, rest)) = solution.get_mut(i..).and_then(<[f64]>::split_first_mut)
+            && let Some((diagonal, after)) = row.split_first()
+        {
+            for (&r, &x) in after.iter().zip(&*rest) {
+                *first -= r * x;
+            }
+            *first /= diagonal;
         }
     }
     let result = if column_space {
@@ -143,10 +161,6 @@ pub fn damped_least_squares(
     Ok(result)
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
 /// Why a damped least squares fit is not solved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -159,9 +173,9 @@ pub enum RegularizedError {
         /// The columns asked.
         columns: usize,
     },
-    /// A number of the system, or of its solution, is not finite.
+    /// A number of the system, of its triangle or of its solution is not finite.
     NotFinite,
-    /// A pivot of the factorisation is too small: the damped system is ill-conditioned.
+    /// A diagonal entry of the triangle is too small: the damped system is ill-conditioned.
     IllConditioned {
         /// The row whose pivot failed.
         row: usize,
@@ -251,5 +265,92 @@ mod tests {
             damped_least_squares(&[vec![1.0]], &[1.0], 2, 1.0),
             Err(RegularizedError::Shape { .. })
         ));
+    }
+
+    /// The largest error of `x` as a share of the largest value of `want`.
+    fn error(x: &[f64], want: &[f64]) -> f64 {
+        assert_eq!(x.len(), want.len());
+        let most = want.iter().fold(0.0, |m: f64, w| m.max(w.abs()));
+        let off = x.iter().zip(want).map(|(x, w)| (x - w).abs());
+        off.fold(0.0, f64::max) / most
+    }
+
+    #[test]
+    fn equal_conditions_give_the_least_change() {
+        // `rows` times `v (x_1 + .. + x_n) = 1`: every value is `1 / (n v + damping / (rows v))`
+        for (columns, rows, v) in [
+            (2, 3, 700.0),
+            (2, 3, 1000.0),
+            (2, 3, 50.0_f64.sqrt()),
+            (6, 100, (100.0_f64 / 6.0).sqrt()),
+            (48, 2304, (100.0_f64 / 48.0).sqrt()),
+            (48, 40, (100.0_f64 / 48.0).sqrt()),
+        ] {
+            let x = damped_least_squares(
+                &vec![vec![v; columns]; rows],
+                &vec![1.0; rows],
+                columns,
+                1e-10,
+            )
+            .expect("a fit");
+            let want = 1.0 / (columns as f64 * v + 1e-10 / (rows as f64 * v));
+            let off = error(&x, &vec![want; columns]);
+            assert!(off < 1e-11, "{columns} {rows} {v}: {off}");
+        }
+    }
+
+    #[test]
+    fn conditions_repeated_in_ten_directions_give_the_least_change() {
+        let directions: Vec<Vec<f64>> = (0..10)
+            .map(|i| {
+                let row: Vec<f64> = (0..48)
+                    .map(|j| f64::from((i * i * 7 + j * 13 + i * j * 5 + j * j * 3) % 11) - 5.0)
+                    .collect();
+                let length = row.iter().map(|x| x * x).sum::<f64>().sqrt();
+                row.iter().map(|x| x * 10.0 / length).collect()
+            })
+            .collect();
+        // the shares of the ten rows in the exact answer, from a solve in fractions: the same to
+        // 2e-11 for each count below
+        let shares = [
+            -0.060_685_981_583,
+            0.339_234_525_585,
+            0.639_167_878_271,
+            0.606_421_439_788,
+            0.405_531_852_206,
+            -0.015_266_350_342,
+            0.672_186_509_223,
+            0.761_861_680_172,
+            -0.633_787_577_779,
+            0.268_324_361_287,
+        ];
+        let want: Vec<f64> = (0..48)
+            .map(|j| directions.iter().zip(shares).map(|(d, s)| d[j] * s).sum())
+            .collect();
+        // 48 conditions are the last that are solved in the row space
+        for count in [10, 40, 47, 48, 49, 240, 2000] {
+            let mut rows: Vec<Vec<f64>> = directions.iter().cycle().take(count).cloned().collect();
+            let mut rhs: Vec<f64> = (1..=10).map(f64::from).cycle().take(count).collect();
+            let x = damped_least_squares(&rows, &rhs, 48, 1e-10).expect("a fit");
+            let off = error(&x, &want);
+            assert!(off < 1e-10, "{count}: {off}");
+            // conditions or unknowns with no coefficient change nothing but the space it is solved in
+            let mut unknowns = 48;
+            if count <= 48 {
+                rows.resize(49, vec![0.0; 48]);
+                rhs.resize(49, 0.0);
+            } else if count <= MAX_COLUMNS {
+                unknowns = count;
+                for row in &mut rows {
+                    row.resize(count, 0.0);
+                }
+            } else {
+                continue;
+            }
+            let other = damped_least_squares(&rows, &rhs, unknowns, 1e-10).expect("a fit");
+            assert!(other[48..].iter().all(|x| *x == 0.0));
+            let off = error(&other[..48], &x);
+            assert!(off < 1e-10, "{count}, the two spaces: {off}");
+        }
     }
 }
