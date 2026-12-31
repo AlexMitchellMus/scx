@@ -466,13 +466,13 @@ fn on_budget(
     let Some(found) = found.filter(|r| r.reach != Reach::Clear) else {
         return Ok(Tilted::Plain);
     };
-    // Keep the plain move for a corner cut. Only an explicit stop that runs out
-    // on a side needs the oblique clip, even where the choices share a path below.
-    let allow_askew = mode == AtPlate::Stop && found.reach == Reach::Under && !found.sides_keep;
     let mode = match (tilt, mode) {
         (Tilt::Draft, AtPlate::AsBefore) => AtPlate::Stop,
         (_, mode) => mode,
     };
+    // Keep the plain move for a corner cut. Only a stop that runs out on a side needs the oblique
+    // clip: a turn as before keeps the body it had, though the two share a path below.
+    let allow_askew = mode == AtPlate::Stop && found.reach == Reach::Under && !found.sides_keep;
     // How far the top goes up, over all of it. One that sinks as a whole has its space.
     let rise = heights(top, (at, out), (o, n), &mut pay)?;
     let sinks = rise.is_none_or(|[_, most]| most < -zone);

@@ -789,20 +789,22 @@ fn askew_at(s: f64) -> Motion {
     }
 }
 
+/// The turn, the draft, and the draft of a feature saved before there was a choice, which is
+/// [`AtPlate::Stop`] too.
 fn oblique_stop(
     b: &Brep,
     lid: FaceId,
     s: f64,
     cx: &mut Cx<'_>,
-) -> [Result<Done<Moved>, LocalError>; 2] {
+) -> [Result<Done<Moved>, LocalError>; 3] {
     let across = Vec3::new(2., 1., 0.);
     let neutral = Plane::new(Frame::new(Point3::ORIGIN, across, Vec3::Z).unwrap());
     let pull = across.normalized().unwrap();
     let angle = DraftAngle::FromPull(fmath::atan(s * 5_f64.sqrt()));
-    [
-        move_faces_with(b, &[lid], askew_at(s), AtPlate::Stop, cx),
-        draft_faces_with(b, &[lid], &neutral, (pull, angle), AtPlate::Stop, cx).map(Done::kind),
-    ]
+    let turned = move_faces_with(b, &[lid], askew_at(s), AtPlate::Stop, cx);
+    let [stop, before] = [AtPlate::Stop, AtPlate::AsBefore]
+        .map(|mode| draft_faces_with(b, &[lid], &neutral, (pull, angle), mode, cx).map(Done::kind));
+    [turned, stop, before]
 }
 
 /// At 1/2 only (10, 0) remains of the east wall. Beyond it the two ends of
@@ -860,6 +862,24 @@ fn an_oblique_cut_uses_up_one_wall_even_at_point_contact() {
                 close(z, 0.);
                 close(clear.unwrap().mm(), 10. - mid);
             }
+        }
+    });
+}
+
+/// A saved turn of before there was a choice cut into the plate where a whole wall goes, and still does.
+#[test]
+fn a_saved_oblique_turn_goes_on_into_the_plate() {
+    both(|cube, _, cx| {
+        let (b, lid, deck) = on_plate(cube, cx);
+        for s in [0.5, 0.6] {
+            let mut made = |mode| move_faces_with(&b, &[lid], askew_at(s), mode, cx).unwrap();
+            let [before, cut, stop] =
+                [AtPlate::AsBefore, AtPlate::CutIn, AtPlate::Stop].map(&mut made);
+            let [old, new, stop] = [&before, &cut, &stop].map(|done| valid(&done.body, cx));
+            close(old, new);
+            assert!(old < stop - 1., "{old} {stop}");
+            let said = |w: &Warning| w.kind == WarningKind::CutIntoPlate { plate: deck };
+            assert!(before.report.warnings.iter().any(said));
         }
     });
 }
