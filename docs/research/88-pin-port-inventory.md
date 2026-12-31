@@ -181795,3 +181795,25 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Cost**, build plus Full check, instructions, on b8ab11d29e4 over 43f17deb8bf, compared with 59431e369b4 (0.10.0) and 6a39924916 (0.9.0), the corpus case counted again on the rebase, 14.914 G on main 493fba0be02 and 1.310 G with the seam readers' change too. 0.9.0 / 0.10.0 / now: the corpus case `15858-round-spline-loft-equal-sections-rim` 1.326 G / 14.944 G / 1.307 G; four more rims 1.145 / 10.64 / 1.109, 1.435 / 15.5 / 1.416, 3.432 / 17.5 / 3.407, 1.534 / 17.1 / 1.516. The 1,047 cases of the cost list: 0.999 of 0.9.0 in all, every status as on 0.10.0; against 0.10.0 two move by more than 2 %, both down.
 - **Left.** A body that 0.10.0 made and that was saved keeps the bound it was given, and its check stays slow. `wall_copy` and `foot_copy` add their distance to the support's use in the same way; not looked into.
 - Tests: scx-blend `tests/rail_on_own_net_line.rs`: five rims, both ways up; the bounds under Sample and Prove, the volume by hand, the check within 20,000 units. `insert/seam_rail/tests.rs`: both rails above, the grant and the stop, the end reach. `insert/seam_foot/tests.rs`: on a cylinder and on a spline tube, a rail across the seam and one along it with the pcurve beside, another link's passage in both orders, a rail clear of the seam in space, the grant and the stop. `tests/split_seam.rs`, `a_seam_ends_at_one_rail_with_another_beside_it`: the post above. sampled: none new. retries: none. slow-downs: where a seam's foot goes, one gap search and one more reading for a rail its own gap leaves open, and one search in space where that does not decide it.
+
+## PF12092 as built (12-31): a shell where a round's radius changes its slope in the end wall (#2994)
+
+- **Was.** The offset keeps every face of the body. A round of linear law has a cone for each piece, and where the
+  law's corner lies in the end wall the last piece has no part in the hollow, or a part of its width only: the shell
+  was refused (`EdgeVanishes`, `LoopCrossesItself`, an undecided Boolean).
+- **What decides** (`scx-offset` `law_end.rs`). Two pieces touch one ball at the corner, of the law's radius `r` there. Offset by the
+  wall, the figure is the old one scaled about that ball's centre by `r' / r`, so where the corner's curve comes to is
+  read from the body, before anything is offset. Against the end's plane moved in:
+  - **short of it** by the resolution or more: the offset keeps every face, as before;
+  - **past it** by more than the resolution all along: the pieces to the end come off the hollow's source and the
+    one before the corner runs on (the deletion that takes collapsed rounds off, `drop.rs`);
+  - **anywhere else**, touching exactly included: the offset leaves the end in place, where the pieces lie as in the
+    body, and the hollow is cut at the moved plane. A piece is so never taken off unless it is proved wholly past.
+- One of the three is chosen before the offset; none is tried after another. The solid offset inward of every face takes the same way.
+- **Not covered**, and refused as before: a corner's curve that comes to the moved end where the body goes on past that
+  end elsewhere (the cut would take the rest too; a piece wholly past is taken off there); rounds between
+  curved walls, whose pieces are no cones; a side wall split into two faces along the round; outward shells. An end
+  wall split through the round's own end is refused with the change anywhere, as before.
+- **The pin** drops the last piece whole wherever the change lies past the inner wall: 6.2e-4 mm3 too much wall at 28.55 in the
+  plain case, and it refuses the change exactly on the inner wall and most laws with the least radius at the corner. Ours is the integral's.
+- Tests: scx-offset `shell_law_corner_in_wall.rs`, every volume an integral apart from the code tested.
