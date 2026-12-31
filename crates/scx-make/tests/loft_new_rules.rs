@@ -541,6 +541,8 @@ fn a_wall_between_two_circles_is_a_cone_unless_only_an_older_rule_is_stored() {
         (PINS, true),
         (halves.with_curve_spacing(true), true),
         (halves.with_cubic_ends(true), true),
+        (SAVED.with_mitre_chords(true), true),
+        (halves.with_mitre_chords(true), false),
         (halves, false),
         (SAVED.with_weighted_spacing(true), false),
     ] {

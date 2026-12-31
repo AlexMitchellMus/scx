@@ -11,7 +11,7 @@ use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Document, FaceId};
 use scx_make::loft::{
     CurveSection, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, SpaceEnds,
-    SpaceSkin, loft_rails, loft_rails_space, loft_rails_to_point,
+    SpaceSkin, loft_rails, loft_rails_space, loft_rails_space_by, loft_rails_to_point,
 };
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -1825,4 +1825,154 @@ fn a_corner_is_seen_though_its_rail_goes_far_round_the_pipe() {
             }
         }
     }
+}
+
+/// The two rails of #3975, rows 4 and 5, in the order of the sections.
+fn winding_rail(below: bool) -> NurbsCurve<3> {
+    if below {
+        chords(&[
+            [-1.873033, 0.0, -4.635919],
+            [3.535534, 12.041241, -3.535534],
+            [-6.342294, 19.014824, 1.873033],
+        ])
+    } else {
+        chords(&[
+            [4.635919, 0.0, -1.873033],
+            [3.535534, 12.041241, 3.535534],
+            [-9.596771, 13.377906, 4.635919],
+        ])
+    }
+}
+
+fn on_winding_rail(rail: &NurbsCurve<3>, seam: f64, rules: LoftRules) -> scx_brep::Brep {
+    loft_rails_space_by(
+        &[
+            round([0.0, 0.0], 0.0, seam),
+            round([-8.660254, 15.0], PI / 3.0, seam),
+        ],
+        core::slice::from_ref(rail),
+        RailFit::Scale,
+        accuracy(TOL),
+        SpaceEnds::Capped,
+        rules,
+        &mut PlainCx::new().cx(&fine()),
+    )
+    .unwrap()
+    .body
+}
+
+fn winding_outline(rail: &NurbsCurve<3>, seam: f64, rules: LoftRules) -> scx_brep::Brep {
+    loft_rails(
+        &[
+            standing(0.0, 0.0, 0.0, ring(seam)),
+            standing(-8.660254, 15.0, PI / 3.0, ring(seam)),
+        ],
+        &Loft::new(rules),
+        core::slice::from_ref(rail),
+        RailFit::Scale,
+        accuracy(TOL),
+        &mut PlainCx::new().cx(&fine()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The 0.10.0 construction, recorded on the parent before the new rule.
+/// The much earlier spacing skips the mitre altogether.
+#[test]
+fn a_saved_pipe_keeps_its_stations_at_the_mitre() {
+    use scx_record::{Limits, encode, read_text};
+    let rail = winding_rail(false);
+    let seam = 35.13 * PI / 180.0;
+    let made = |rules| on_winding_rail(&rail, seam, rules);
+    let saved = LoftRules::as_saved();
+    let new = LoftRules::for_new_loft();
+    assert!(new.mitre_chords && !saved.mitre_chords);
+    let text = include_str!("data/lofts/mitre.txt");
+    let before = read_text(text, &fine(), Limits::default()).unwrap();
+    let outline = include_str!("data/lofts/mitre_outline.txt");
+    let outline = read_text(outline, &fine(), Limits::default()).unwrap();
+    for rules in [saved, new.with_mitre_chords(false)] {
+        let body = winding_outline(&rail, seam, rules);
+        assert!(encode(&body).unwrap() == encode(&outline).unwrap());
+        assert!(encode(&made(rules)).unwrap() == encode(&before).unwrap());
+    }
+    let old = saved.with_weighted_spacing(true);
+    let earlier = made(old);
+    near(volume(&earlier), 1_568.691, 1e-6, "earlier spacing");
+    assert!(encode(&earlier).unwrap() == encode(&made(old.with_mitre_chords(true))).unwrap());
+}
+
+/// The rail winds 67 degrees around the pipe on each leg. Seen along
+/// the leg, each point runs along a chord. Its squared radius at share t
+/// is 25 (1 - 2 t (1-t) (1-cos 67°)). Integrate for the mean area. The
+/// mitre's slope adds as much on one side as it takes away on the other.
+#[test]
+fn both_sides_of_a_pipe_follow_the_chords_to_its_mitre() {
+    let rules = LoftRules::for_new_loft();
+    let right = 500.0 * PI * (2.0 + fmath::cos(67.0 * PI / 180.0)) / 3.0;
+    for below in [false, true] {
+        let rail = winding_rail(below);
+        for degrees in [0.0, 35.13, 45.0, 200.0] {
+            let seam = degrees * PI / 180.0;
+            let curves = on_winding_rail(&rail, seam, rules);
+            let outlines = winding_outline(&rail, seam, rules);
+            for (kind, body) in [("curves", curves), ("outlines", outlines)] {
+                let what = format!("{kind}, below {below}, seam {degrees}");
+                near(volume(&body), right, 5e-4, &what);
+                check_chords(&body, &what);
+            }
+        }
+    }
+}
+
+/// Read the radius from the wall itself. In the plane across a leg,
+/// identify (x,z) with a complex number. At share t from the square end
+/// it is (1-t + t exp(i d)) times the point on that end. So divide out
+/// that factor and turn by d to get its x at the joint. There its height
+/// above the end is 10 + x tan(30°). Find t by that height, then check
+/// the radius on both sides, including the side away from the rail.
+fn check_chords(body: &scx_brep::Brep, what: &str) {
+    let (s, c) = fmath::sin_cos(PI / 3.0);
+    let (sin, cos) = fmath::sin_cos(67.0 * PI / 180.0);
+    let slope = fmath::tan(PI / 6.0);
+    let mut count = 0;
+    for face in body.faces() {
+        let Surface::Nurbs(net) = face.surface() else {
+            continue;
+        };
+        let samples = |axis| {
+            let knots = net.knots(axis);
+            let (a, b) = (knots[0], knots[knots.len() - 1]);
+            (0..=24).map(move |i| a + (b - a) * f64::from(i) / 24.0)
+        };
+        for u in samples(ParamAxis::U) {
+            for v in samples(ParamAxis::V) {
+                let [x, y, z] = net.point([u, v], [Approach::Below; 2]).unwrap();
+                let y = y - 10.0;
+                let (x, height, sin) = if y > x * slope {
+                    (c * x + s * y, 10.0 + s * x - c * y, -sin)
+                } else {
+                    (x, y + 10.0, sin)
+                };
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..32 {
+                    let t = 0.5 * (lo + hi);
+                    let re = t + (1.0 - t) * cos;
+                    let im = (1.0 - t) * sin;
+                    let at_joint = (re * x - im * z) / (re * re + im * im);
+                    if t * (10.0 + slope * at_joint) < height {
+                        lo = t;
+                    } else {
+                        hi = t;
+                    }
+                }
+                let radius = 5.0 * fmath::hypot(1.0 - lo + lo * cos, lo * sin);
+                let error = (fmath::hypot(x, z) - radius).abs();
+                assert!(error < TOL, "{what} at {u} {v}: {error}");
+                count += 1;
+            }
+        }
+    }
+    assert!(count > 0, "{what}");
 }

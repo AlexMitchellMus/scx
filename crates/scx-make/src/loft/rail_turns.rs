@@ -129,6 +129,8 @@ const ALONG: f64 = 1e-3;
 
 /// A loft's sections and its one rail.
 pub(super) struct Along<'a> {
+    /// Whether to follow the chords at a winding pipe's mitre.
+    pub(super) mitre_chords: bool,
     pub(super) rail: &'a NurbsCurve<3>,
     /// Where the rail meets each section.
     pub(super) met: &'a [f64],
@@ -145,6 +147,8 @@ pub(super) struct Along<'a> {
 /// A section laid in.
 #[derive(Clone, Debug)]
 pub(super) struct Laid {
+    /// How far the rail goes round on each leg of a winding pipe, in radians.
+    pub(super) winding: Option<[f64; 2]>,
     /// The rail's parameter there.
     pub(super) t: f64,
     /// A point of its plane, on the rail or within the tolerance of it, and the plane's normal, on along
@@ -2498,6 +2502,22 @@ impl Along<'_> {
         let shares = shares.ok_or(LoftError::Defect(LoftDefect::Matching))?;
         let ends = self.on_ends(span, [from, to], &shares, budget, stop)?;
         let to = (given, corners, &ends);
+        // Only the station at a known mitre changes. Its plane bisects
+        // the two legs of the pipe, not the chords of the rail.
+        let normals = given.map(|g| g.normal);
+        if self.mitre_chords
+            && self.curves.count() == 2
+            && corners == [false, true, false]
+            && let Some(winding) = self.winding(&here.stretches, normals, &ends, budget, stop)?
+        {
+            let mut run = self.laid_by(span, found, to, &normals.map(Some), least, budget, stop)?;
+            if let Run::Rows(rows) = &mut run
+                && let Some((_, laid)) = rows.first_mut()
+            {
+                laid.winding = Some(winding);
+            }
+            return Ok(run);
+        }
         let mut run = self.laid_by(span, found, to, &[], least, budget, stop)?;
         let long: f64 = here.stretches.iter().map(|s| s.long).sum();
         let mut before = vec![None; found.stands.len().saturating_sub(1)];
@@ -2517,6 +2537,67 @@ impl Along<'_> {
             before = ways;
         }
         Ok(run)
+    }
+
+    /// After finding a corner, check whether the end normals of two equal
+    /// circles give the directions of the two legs. Project the rail joint
+    /// along each end normal. The two radii must agree when the bend is opened
+    /// out, and the rail must have wound by its share of the way on each leg.
+    fn winding(
+        &self,
+        stretches: &[Stretch],
+        [a, b]: [Vec3; 2],
+        ends: &OnEnds,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, LoftError> {
+        let [first, last] = stretches else {
+            return Ok(None);
+        };
+        if !first.plain() || !last.plain() || lean(a, b) <= CORNER {
+            return Ok(None);
+        }
+        let joint = first.ends[1];
+        let [x, y] = ends.middles;
+        let [left, right] = &ends.feet;
+        let (p, q) = (left.point - x, right.point - y);
+        let radius = p.length();
+        let flat = |d: Vec3, n: Vec3| d - n * d.dot(n);
+        let u = flat(joint - x, a);
+        let v = flat(joint - y, b);
+        let (into, out) = ((joint - x).dot(a), (y - joint).dot(b));
+        if radius <= self.tol
+            || into <= self.tol
+            || out <= self.tol
+            || (q.length() - radius).abs() > self.res
+            || (u.length() - radius).abs() > self.tol
+            || (v.length() - radius).abs() > self.tol
+            || (turned(&map(turn(a, b)), u) - v).length() > self.tol
+        {
+            return Ok(None);
+        }
+        let before = fmath::atan2(p.cross(u).dot(a), p.dot(u));
+        let after = fmath::atan2(v.cross(q).dot(b), v.dot(q));
+        // The turn is shared by the advances along the legs. The chord
+        // lengths include the turn itself, which matters on unequal legs.
+        let share = into / (into + out);
+        let whole = before + after;
+        if whole.abs() * radius <= self.tol
+            || whole.abs() > HALF_ROUND
+            || (before - share * whole).abs() * radius > self.tol
+        {
+            return Ok(None);
+        }
+        for (k, (centre, dir)) in [(x, a), (y, b)].into_iter().enumerate() {
+            let curve = self
+                .curves
+                .curve(k)
+                .ok_or(LoftError::Defect(LoftDefect::Matching))?;
+            if !circular(&curve, centre, dir, radius, self.res, budget, stop)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some([before.abs(), after.abs()]))
     }
 
     /// The way the sections `rows` laid in on `found` go themselves on each of its straight stretches, where the
@@ -2705,6 +2786,7 @@ impl Along<'_> {
             out.push((
                 share,
                 Laid {
+                    winding: None,
                     t,
                     at,
                     normal,
@@ -2727,6 +2809,48 @@ impl Along<'_> {
         }
         Ok(Run::Rows(out))
     }
+}
+
+/// A rational quadratic arc: after clearing the denominator, the
+/// squared radius defect has degree at most four. The two ends on
+/// the circle with tangents there give two double roots. Check the
+/// middle as well. Read lengths to the resolution of the sections.
+fn circular(
+    curve: &NurbsCurve<3>,
+    centre: Point3,
+    dir: Vec3,
+    radius: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LoftError> {
+    if curve.degree() != 2 || !curve.is_rational() {
+        return Ok(false);
+    }
+    let Some(spans) = scx_nurbs::bezier::bezier_spans_paid(curve, &mut |k| pay(k, budget, stop))?
+    else {
+        return Ok(false);
+    };
+    let on = |p: Vec3| (p.length() - radius).abs() <= res;
+    for span in spans {
+        pay(3, budget, stop)?;
+        let &[a, b, c] = span.as_slice() else {
+            return Ok(false);
+        };
+        let [p, q, r] = [a, b, c].map(|(x, w)| Vec3::from_array(x) - centre.to_vec() * w);
+        let (x, y, z) = (p / a.1, q / b.1, r / c.1);
+        let mid = (p + q * 2.0 + r) / (a.1 + 2.0 * b.1 + c.1);
+        if !([x, y, z].iter().all(|v| v.dot(dir).abs() <= res)
+            && on(x)
+            && on(z)
+            && on(mid)
+            && (y - x).dot(x).abs() <= res * radius
+            && (y - z).dot(z).abs() <= res * radius)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The curve `share` of the way from the first of `rows` to the second, each a curve's knots and weights at
@@ -2868,6 +2992,7 @@ mod tests {
             let (rail, met, planes, curves) = (&self.rail, &self.met, &self.planes, &self.curves);
             let (tol, res) = (TOL, 1e-5);
             Along {
+                mitre_chords: false,
                 rail,
                 met,
                 planes,

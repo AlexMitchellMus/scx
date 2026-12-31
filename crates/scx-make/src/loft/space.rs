@@ -158,7 +158,8 @@ pub fn loft_rails_space(
 }
 
 /// [`loft_rails_space`] by `rules`: [`LoftRules::weighted_spacing`] spaces its wires and
-/// [`LoftRules::leaning_stations`] is for three rails or more.
+/// [`LoftRules::leaning_stations`] is for three rails or more, and
+/// [`LoftRules::mitre_chords`] follows a winding rail to a pipe's mitre.
 ///
 /// # Errors
 ///
@@ -613,6 +614,7 @@ fn held(
         }
         if !rules.weighted_spacing {
             rows = Along {
+                mitre_chords: rules.mitre_chords && closed && fit == RailFit::Scale,
                 rail,
                 met: &met,
                 planes: &planes,
@@ -727,6 +729,7 @@ fn held(
     };
     let guides = Railed::of(
         Parts {
+            winding: rows.as_ref().and_then(|r| r.laid().first()?.1.winding),
             drawn: planes.iter().map(Option::is_some).collect(),
             corners,
             turned: (rows.is_some() || turns && !closed).then(|| shares.clone()),
