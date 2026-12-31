@@ -307,6 +307,33 @@ impl<'a> Creases<'a> {
         Ok(())
     }
 
+    /// Whether a crease that runs across the cut along `axis` is at the vertex, from either of the net's ends
+    /// there. The two ends may part along it, so the sides about where they cross are not told.
+    fn crossed(
+        &mut self,
+        net: &NurbsSurface<3>,
+        of: &Stand,
+        axis: ParamAxis,
+        pay: &mut Pay<'_>,
+    ) -> Result<bool, BooleanError> {
+        let (lo, hi) = net.knot_vector(axis).ends();
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        for end in [lo, hi] {
+            let at = of.moved(axis, end);
+            let mut met = Met::default();
+            for up in [true, false] {
+                self.walk(net, &Stand { at, ..*of }, (other, up), &mut met, pay)?;
+            }
+            if !(met.lines.is_empty() && met.doubtful.is_empty()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// How the face is seen from the vertex `of`.
     pub(super) fn seen(&mut self, of: &Stand, pay: &mut Pay<'_>) -> Result<Seen, BooleanError> {
         let Some(net) = self.net else {
@@ -338,6 +365,9 @@ impl<'a> Creases<'a> {
             }
             several |= lines.len() > 1;
             let (lo, hi) = net.knot_vector(axis).ends();
+            if lines.contains(&hi) && self.crossed(net, of, axis, pay)? {
+                return Ok(Seen::Untold);
+            }
             sides.extend(lines.iter().flat_map(|&k| -> Line {
                 [
                     (if k == hi { lo } else { k }, Approach::Above),
@@ -360,6 +390,12 @@ impl<'a> Creases<'a> {
         let mut sum = Vec3::ZERO;
         for &(u, su) in us {
             for &(v, sv) in vs {
+                // Each line was met from the foot, and where two cross is another place.
+                pay(1)?;
+                let there = net.point([u, v], [su, sv]).ok().map(Point3::from_array);
+                if !there.is_some_and(|q| q.distance(of.p) <= of.reach()) {
+                    return Ok(Seen::Untold);
+                }
                 pay(1)?;
                 let Some(n) = self.surface.normal(Point2::new(u, v), [su, sv]) else {
                     return Ok(Seen::Untold);
@@ -594,6 +630,71 @@ mod tests {
             assert!(matches!(at(&near, u), Seen::Along(_)), "at {u}");
         }
         assert_eq!(at(&near, 4.0 - 4e-6), Seen::Untold);
+    }
+
+    /// Ends that meet at the vertex and part along a crease that crosses them close by: from either end, and with
+    /// the net's parameters changed over, the crossing is not told. The two ends' normals were taken at the
+    /// crossing, where they stand 2e-5 apart. Nor is it told on a closed corner, and a
+    /// crossing of two inner creases is seen from its middle.
+    #[test]
+    fn a_seam_a_crease_crosses_beside_the_vertex_is_not_told() {
+        let grid = |over: bool, xs: &dyn Fn(usize) -> [[f64; 2]; 5], step: f64| {
+            let point = |i: usize, j: usize| {
+                let [x, y] = xs(j)[i];
+                [1e5 + x, y, step * f64::from(u32::try_from(j).unwrap())]
+            };
+            let long = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let short = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+            let (net, u, v) = if over {
+                let all = (0..3).flat_map(|j| (0..5).map(move |i| point(i, j)));
+                (Net::new(3, 5, all.collect()), short, long)
+            } else {
+                let all = (0..5).flat_map(|i| (0..3).map(move |j| point(i, j)));
+                (Net::new(5, 3, all.collect()), long, short)
+            };
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(u, v, net.unwrap(), None).unwrap(),
+            ))
+        };
+        let look = |s: &Surface, over: bool, [a, b]: [f64; 2]| {
+            let at = if over {
+                Point2::new(b, a)
+            } else {
+                Point2::new(a, b)
+            };
+            let of = Stand {
+                p: s.point(at),
+                at,
+                zone: ZONE,
+            };
+            Creases::of(s).seen(&of, &mut |_| Ok(())).unwrap()
+        };
+        for over in [false, true] {
+            for last in [-2e-5, 2e-5] {
+                let parting = |j: usize| {
+                    let d = [-2e-5, 2e-5, last][j];
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [d, 0.2 * d]]
+                };
+                let s = grid(over, &parting, 1.6e-5);
+                for a in [0.0, 4.0] {
+                    assert_eq!(
+                        look(&s, over, [a, 0.5]),
+                        Seen::Untold,
+                        "{over} {last:e} {a}"
+                    );
+                }
+            }
+            // A post whose walls bend outwards half way up: at the bend, at the closed corner and an inner one.
+            let post = |j: usize| {
+                let w = [1.0, 1.0, 1.5][j];
+                [[0.0, 0.0], [w, 0.0], [w, w], [0.0, w], [0.0, 0.0]]
+            };
+            let s = grid(over, &post, 1.0);
+            assert_eq!(look(&s, over, [0.0, 1.0]), Seen::Untold);
+            assert_eq!(look(&s, over, [4.0, 1.0]), Seen::Untold);
+            assert!(matches!(look(&s, over, [4.0, 0.5]), Seen::Along(_)));
+            assert!(matches!(look(&s, over, [2.0, 1.0]), Seen::Along(_)));
+        }
     }
 
     /// Two corners with less than the resolution of wall between them: neither is the vertex's alone,
