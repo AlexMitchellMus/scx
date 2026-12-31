@@ -12,6 +12,7 @@ use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -603,4 +604,40 @@ fn two_of_three_walls_on_an_edge_are_told_by_their_own_sides() {
         }
         assert_eq!((joined, apart), (4, 2), "{order:?}");
     }
+}
+
+/// A block's tray joined on every grant from one unit up: a grant too short says that it ran out, never
+/// that a corner can't be joined, and one that is enough gives the same sheet. A stop is a stop.
+#[test]
+fn a_short_grant_or_a_stop_is_told_as_itself() {
+    let doc = Document::default();
+    let c = scx_make::block(&Frame::WORLD, [mm(10.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
+    let mut asks = vec![(c.faces.top, mm(1.0))];
+    asks.extend(c.faces.sides.map(|f| (f, mm(1.0))));
+    let run = |settings: &Settings, stop: &Stop| {
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+        offset_sheets_with(&c.body, &asks, SheetCorners::Extended, 1e-2, &mut cx)
+    };
+    let (mut short, mut built) = (0, 0);
+    let mut grant = 1;
+    while grant < 1 << 24 {
+        match run(&Settings::new().with_budget(grant), &Stop::new()) {
+            Ok(made) => {
+                assert!((area_of(&made.done.body) - (144.0 + 4.0 * 12.0 * 11.0)).abs() < 1e-6);
+                built += 1;
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e}");
+                assert_eq!(built, 0, "{grant}: less was enough");
+                short += 1;
+            }
+        }
+        grant += grant.div_ceil(4);
+    }
+    assert!(short > 5 && built > 5, "{short} short, {built} built");
+    let stop = Stop::new();
+    stop.set();
+    let e = run(&Settings::new(), &stop).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
 }
