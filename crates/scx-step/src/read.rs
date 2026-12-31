@@ -463,20 +463,21 @@ pub(crate) fn read_with(
     // place), or its fault into `skipped`, that of its units first.
     let mut skips_a_part = false;
     let mut apart = Vec::new();
-    // The numbers of 0.8.0 that bodies left out since had, by entity.
+    // The numbers of 0.8.0 that bodies left out since had, by entity: `once` is how many a body has
+    // that is not planned.
     let mut unused = Vec::new();
     let mut plan = |entity: u64,
                     name: &str,
                     representation: Option<u64>,
                     context: Result<Resolved, P21Error>,
                     planned,
+                    once: usize,
                     of| {
         let list = match of {
             Of::Part => &mut bodies,
             Of::Layer => &mut layers,
             Of::Construction => &mut construction,
         };
-        let in_units = context.is_ok();
         match context.and_then(|context| Ok((context, planned?))) {
             Ok((context, p)) => {
                 let pieces = skeleton::pieces(p);
@@ -507,11 +508,9 @@ pub(crate) fn read_with(
             }
             Err(e) => {
                 skips_a_part |= matches!(of, Of::Part);
-                if in_units && opts.numbering == Numbering::V0_8 {
-                    for _ in 0..skeleton::once_read(ex, entity, opts.closed_models) {
-                        unused.push((entity, number));
-                        number += 1;
-                    }
+                for _ in 0..once {
+                    unused.push((entity, number));
+                    number += 1;
                 }
                 skipped.push(Skipped {
                     entity,
@@ -544,6 +543,7 @@ pub(crate) fn read_with(
     };
     let mut turns = BTreeMap::new();
     let mut met = solids::Met::default();
+    let mut met_by_first = solids::Met::default();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
             ItemKind::Body(_) => !later.is_new(i),
@@ -598,12 +598,27 @@ pub(crate) fn read_with(
                 }
                 _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
             };
+            let once = match &context {
+                Ok(c) if planned.is_err() && opts.numbering == Numbering::V0_8 => {
+                    match solids::once_planned(ex, item.entity, c, &mut met_by_first) {
+                        Some(has_disc) => {
+                            if has_disc {
+                                turns.insert(item.entity, WITH_DISC);
+                            }
+                            1
+                        }
+                        None => skeleton::once_read(ex, item.entity, opts.closed_models),
+                    }
+                }
+                _ => 0,
+            };
             plan(
                 item.entity,
                 &item.name,
                 representation,
                 context,
                 planned,
+                once,
                 of,
             );
         }
@@ -644,7 +659,12 @@ pub(crate) fn read_with(
                     .unwrap_or_default()
                     .to_owned();
                 let planned = skeleton::unlisted_body(ex, id, kind, opts.closed_models);
-                plan(id, &name, None, Ok(context), planned, Of::Part);
+                let once = if planned.is_err() && opts.numbering == Numbering::V0_8 {
+                    skeleton::once_read(ex, id, opts.closed_models)
+                } else {
+                    0
+                };
+                plan(id, &name, None, Ok(context), planned, once, Of::Part);
             }
         }
     }

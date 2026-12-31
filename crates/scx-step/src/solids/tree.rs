@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue, Limit, Unsupported};
 use scx_p21::part42::geom::{self, BoxDomain, Solid, SolidOperator};
 use scx_p21::part42::read::Reader;
-use scx_p21::product::{BodyKind, body_of};
+use scx_p21::product::{BodyKind, body_kind, body_of};
 use scx_p21::{Exchange, P21Error, Param};
 use scx_surface::Surface;
 
@@ -144,13 +144,30 @@ pub(super) struct Count<'a> {
     of: u64,
     /// None where a file is read, which has limits of its own and no budget.
     build: Option<Again<'a>>,
+    /// Whether each node is read by its first type alone, as 0.8.0 did.
+    by_first: bool,
 }
 
 impl<'a> Count<'a> {
     /// The count of the solid `#of` where its file is read.
     pub(super) const fn of_file(of: u64, met: &'a mut Met) -> Self {
-        let build = None;
-        Self { met, of, build }
+        Self {
+            met,
+            of,
+            build: None,
+            by_first: false,
+        }
+    }
+
+    /// The count of the solid `#of` where only what 0.8.0 read it as is asked: a node of several types
+    /// by its first, whatever the others list.
+    pub(super) const fn of_first(of: u64, met: &'a mut Met) -> Self {
+        Self {
+            met,
+            of,
+            build: None,
+            by_first: true,
+        }
     }
 
     /// Read a tree or a single sweep with the caller's budget and stop.
@@ -169,6 +186,7 @@ impl<'a> Count<'a> {
                 ahead: 0,
                 ended: None,
             }),
+            by_first: false,
         }
     }
 
@@ -435,11 +453,23 @@ fn shells(
 ) -> Result<Option<Vec<ShellPlan>>, P21Error> {
     let e = ex.get(id);
     let name = e.map_or("", |e| e.name());
-    match e.and_then(body_of) {
+    let kind = if count.by_first {
+        body_kind(name)
+    } else {
+        e.and_then(body_of)
+    };
+    match kind {
         Some(
             kind @ (BodyKind::ManifoldSolidBrep | BodyKind::BrepWithVoids | BodyKind::FacetedBrep),
         ) => {
-            let listed = e.map(|e| skeleton::listed(ex, id, e)).transpose()?;
+            let listed = |e| {
+                if count.by_first {
+                    Ok(skeleton::listed_by_first(ex, e))
+                } else {
+                    skeleton::listed(ex, id, e)
+                }
+            };
+            let listed = e.map(listed).transpose()?;
             for (shell, faces) in listed.into_iter().flatten() {
                 // And the shell itself.
                 count.list(shell, faces.len() + 1)?;
@@ -450,8 +480,12 @@ fn shells(
                     }
                 }
             }
-            let each = &mut || count.go_on();
-            let read = skeleton::body_while(ex, id, kind, ClosedModels::Solids, each)?;
+            let body = if count.by_first {
+                skeleton::first_while
+            } else {
+                skeleton::body_while
+            };
+            let read = body(ex, id, kind, ClosedModels::Solids, &mut || count.go_on())?;
             Ok(Some(read.1))
         }
         Some(BodyKind::ShellBasedSurfaceModel | BodyKind::FaceBasedSurfaceModel) => {

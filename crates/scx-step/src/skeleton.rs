@@ -10,7 +10,7 @@ use scx_num::error::ErrorKind;
 use scx_p21::error::EntityCause;
 use scx_p21::exchange::InIdOrder;
 use scx_p21::product::{BodyKind, body_kind, body_of};
-use scx_p21::{Exchange, Instance, P21Error, Param, Record};
+use scx_p21::{Exchange, Instance, P21Error, Param};
 
 use crate::build::few_enough_uses;
 use crate::complete::is_new;
@@ -545,25 +545,31 @@ fn lists_another(e: &Instance, id: u64, kind: BodyKind) -> bool {
 /// The shells that the body `e`, `#id`, lists, each without the `ORIENTED_*_SHELL` that turns it, and
 /// the list of its faces: what a plan of the body holds, told before there is one. A body whose types
 /// are not one is refused first ([`one_body`]).
-pub(crate) fn listed<'a>(
-    ex: &'a Exchange,
-    id: u64,
-    e: &'a Instance,
-) -> Result<impl Iterator<Item = (u64, &'a [Param])> + 'a> {
+pub(crate) fn listed<'a>(ex: &'a Exchange, id: u64, e: &'a Instance) -> Result<Listed<'a>> {
     one_body(e, id)?;
-    // Of a complex instance, what each of its types that lists shells has; a simple one has the name first.
-    let lists = |r: &&Record| body_kind(&r.name).is_some();
-    let skip = usize::from(!e.is_complex());
-    let records = e
-        .records()
-        .iter()
-        .filter(move |r| !e.is_complex() || lists(r));
-    let of = records.flat_map(move |r| r.params.iter().skip(skip));
-    let of = of.flat_map(|p| match p {
+    if !e.is_complex() {
+        return Ok(listed_by_first(ex, e));
+    }
+    // What each of its types that lists shells has.
+    let lists = e.records().iter().filter(|r| body_kind(&r.name).is_some());
+    Ok(faces_of(ex, lists.flat_map(|r| r.params.iter())))
+}
+
+/// [`listed`] of the first record of `e` alone, which has the name before all that it lists.
+pub(crate) fn listed_by_first<'a>(ex: &'a Exchange, e: &'a Instance) -> Listed<'a> {
+    faces_of(ex, e.params().iter().skip(1))
+}
+
+/// Shells, each with the list of its faces.
+type Listed<'a> = Box<dyn Iterator<Item = (u64, &'a [Param])> + 'a>;
+
+/// The shells that `lists` name, or have in a list.
+fn faces_of<'a>(ex: &'a Exchange, lists: impl Iterator<Item = &'a Param> + 'a) -> Listed<'a> {
+    let of = lists.flat_map(|p| match p {
         Param::List(l) => l.as_slice(),
         p => core::slice::from_ref(p),
     });
-    Ok(of.filter_map(Param::as_ref_id).map(|shell| {
+    Box::new(of.filter_map(Param::as_ref_id).map(|shell| {
         let inner = |e: &Instance| {
             let turned = ["ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL"];
             turned.iter().find_map(|n| e.record(n)?.get(2)?.as_ref_id())
@@ -711,11 +717,25 @@ pub(crate) fn once_read(ex: &Exchange, id: u64, closed_models: ClosedModels) -> 
     let first = ex.get(id).filter(several).and_then(|e| body_kind(e.name()));
     let read = first.and_then(|kind| {
         let of = (kind, closed_models);
-        let first: Own = |e, _, _, inherited| Ok((e.params(), inherited));
-        by_kind(ex, id, of, first, Costs::Itself, &mut || Ok(())).ok()
+        by_kind(ex, id, of, OF_FIRST, Costs::Itself, &mut || Ok(())).ok()
     });
     read.map_or(0, |plan| pieces(plan).len())
 }
+
+/// [`body_while`] of the first type of `#id`, `kind`, whatever else it is, as 0.8.0 read it.
+pub(crate) fn first_while(
+    ex: &Exchange,
+    id: u64,
+    kind: BodyKind,
+    closed_models: ClosedModels,
+    each: Each<'_>,
+) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
+    let of = (kind, closed_models);
+    by_kind(ex, id, of, OF_FIRST, Costs::Body, each)
+}
+
+/// As if the first record had the attributes of every type.
+const OF_FIRST: Own = |e, _, _, inherited| Ok((e.params(), inherited));
 
 /// Where a type's own attributes are: [`own`], or as if the first record had them all.
 type Own = for<'a> fn(&'a Instance, u64, &'static str, usize) -> Result<(&'a [Param], usize)>;

@@ -329,6 +329,112 @@ fn a_body_left_out_for_its_types_leaves_its_number_unused() {
     }
 }
 
+/// Solids by construction beside #40 and #500, three of a kind each but for those: of a primitive, with
+/// an operation, and discs.
+const THREES: &str = "#510=CSG_SOLID('second',#511);
+#511=BLOCK('',#30,1.,2.,4.);
+#520=CSG_SOLID('third',#521);
+#521=BLOCK('',#30,1.,2.,5.);
+#601=BOOLEAN_RESULT('',.UNION.,#501,#602);
+#602=SPHERE('',1.,#32);
+#610=CSG_SOLID('second cut',#611);
+#611=BOOLEAN_RESULT('',.UNION.,#511,#602);
+#620=CSG_SOLID('third cut',#621);
+#621=BOOLEAN_RESULT('',.UNION.,#521,#602);
+#711=POLYLINE('',(#32,#712));
+#712=CARTESIAN_POINT('',(0.,0.,9.));
+#720=SWEPT_DISK_SOLID('second disc',#711,2.,$,0.,1.);
+#730=SWEPT_DISK_SOLID('third disc',#711,3.,$,0.,1.);
+#331=BOOLEAN_RESULT('',.UNION.,#332,#602);
+";
+
+/// What is left out, #330, as its records before the type that does not go with the first, after that
+/// and after all; what the file lists; and the bodies that are left with the numbers 0.8.0 gave them.
+type LeftOut = ([&'static str; 2], &'static str, Vec<(&'static str, usize)>);
+
+fn left_out_by_construction() -> Vec<LeftOut> {
+    let primitives = "#330,#510,#520,#190,#40";
+    let operand = [
+        "#330=CSG_SOLID('out',#331);\n#332=(CSG_SOLID('',#501)",
+        ");\n",
+    ];
+    vec![
+        (
+            ["#330=(CSG_SOLID('out',#501)", ");\n"],
+            primitives,
+            vec![("shell", 0), ("block", 1), ("second", 3), ("third", 4)],
+        ),
+        (
+            ["#330=(BLOCK('out',#30,1.,2.,3.)", ");\n"],
+            "#330,#40,#190,#510",
+            vec![("shell", 0), ("block", 2), ("second", 3)],
+        ),
+        (
+            ["#330=(CSG_SOLID('out',#601)", ");\n"],
+            "#330,#610,#620,#190,#510",
+            vec![
+                ("shell", 0),
+                ("second", 1),
+                ("second cut", 3),
+                ("third cut", 4),
+            ],
+        ),
+        (
+            ["#330=(CSG_SOLID('out',#501)", ");\n"],
+            "#610,#330,#510,#190",
+            vec![("shell", 0), ("second", 2), ("second cut", 3)],
+        ),
+        (
+            ["#330=(SWEPT_DISK_SOLID('out',#711,1.,$,0.,1.)", ");\n"],
+            "#330,#720,#730,#190,#610",
+            vec![
+                ("shell", 0),
+                ("second cut", 1),
+                ("second disc", 3),
+                ("third disc", 4),
+            ],
+        ),
+        // One that does not go together below the solid that is listed.
+        (
+            operand,
+            "#330,#610,#620,#190",
+            vec![("shell", 0), ("second cut", 2), ("third cut", 3)],
+        ),
+        // Of a tree that never read none is kept.
+        (
+            ["#330=(CSG_SOLID('out',#14)", ");\n"],
+            primitives,
+            vec![("shell", 0), ("block", 1), ("second", 2), ("third", 3)],
+        ),
+    ]
+}
+
+/// A solid by construction that is left out for a type beside its first, or beside the first of one its
+/// tree is made of, was read by the first: its number stays unused, in the turn of its own kind, and
+/// each that follows keeps the number it has where that type is not there.
+#[test]
+fn a_solid_by_construction_left_out_for_its_types_leaves_its_number_unused() {
+    let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+    for ([first, end], items, want) in left_out_by_construction() {
+        let of = |beside: &str| {
+            let records = format!(
+                "{}{BLOCK}{TREE}{SHELL}{SHEET}{THREES}{first}{beside}{end}",
+                PLAIN.records()
+            );
+            let ex = exchange(&part(Unit::Mm, items, &records));
+            run(|cx| import(&ex, &old, cx)).unwrap()
+        };
+        let (left, alone) = (of("MANIFOLD_SOLID_BREP(#191)"), of(""));
+        let (bodies, places) = numbers(&left);
+        assert_eq!(bodies, want, "{first} {items}");
+        let (mut before, places_before) = numbers(&alone);
+        before.retain(|(name, _)| *name != "out");
+        assert_eq!((bodies, places), (before, places_before), "{first} {items}");
+        let skipped: Vec<_> = left.read.skipped.iter().map(|s| s.entity).collect();
+        assert_eq!(skipped, [330], "{first}");
+    }
+}
+
 /// By the file's own numbers one whose first record has all the attributes has as many as that lists,
 /// also where it is left out for the type beside it: those after it stay.
 #[test]

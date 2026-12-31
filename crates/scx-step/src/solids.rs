@@ -42,7 +42,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::{Axis1, Placement, Solid, Swept};
 use scx_p21::part42::read::Reader;
-use scx_p21::product::{BodyKind, body_of};
+use scx_p21::product::{BodyKind, body_kind, body_of};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::CurveRegion;
 
@@ -230,6 +230,22 @@ pub(crate) fn plan(
     let mut count = Count::of_file(id, met);
     let tree = tree::read(ex, id, context, &mut count)?;
     Ok(((SolidOrSheet::Solid, Vec::new()), tree.has_disc()))
+}
+
+/// Whether 0.8.0 read `#id`, which is refused now, as a solid by its construction, and if so whether a
+/// swept disc stands in it: it took each instance of several types for its first alone, `#id` and the
+/// nodes of its tree. None for a tree that did not read then either. `met` is that of [`plan`], but of
+/// these reads.
+pub(crate) fn once_planned(
+    ex: &Exchange,
+    id: u64,
+    context: &Resolved,
+    met: &mut Met,
+) -> Option<bool> {
+    let first = ex.get(id).and_then(|e| body_kind(e.name()));
+    first.filter(|k| k.is_constructed())?;
+    let tree = tree::read(ex, id, context, &mut Count::of_first(id, met));
+    Some(tree.ok()?.has_disc())
 }
 
 /// The body of `body`, a solid given by its construction, on what is left of `work`, and what of
