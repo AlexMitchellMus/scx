@@ -1091,7 +1091,7 @@ pub(crate) fn end_hold(
         if !cliffs {
             return Ok(None);
         }
-        match held_at_overhang(body, (v, e), others, supports, budget, stop)? {
+        match held_at_overhang(body, (v, e, mine), others, supports, budget, stop)? {
             Overhang::Not => {}
             Overhang::Flat => return Ok(None),
             Overhang::Curved(held) => return Ok(Some(EndHold::Crowded(held))),
@@ -4060,7 +4060,7 @@ pub(crate) fn end_plane(
     let taus = [leaving(body, sides[0], v)?, leaving(body, sides[1], v)?];
     if same == [false, false]
         && middle.len() == 1
-        && let Some(on) = flush_overhang(body, v, (supports, ends), (normals, taus), out)
+        && let Some(on) = flush_overhang(body, (v, bend), (supports, ends), (normals, taus), out)
     {
         return Some(on);
     }
@@ -4121,7 +4121,7 @@ pub(crate) fn end_plane(
 /// Whether the round's supports reach the plane clear of the body is the cap's own proof.
 fn flush_overhang(
     body: &Brep,
-    v: VertexId,
+    (v, bend): (VertexId, Bend),
     (supports, ends): ([FaceId; 2], [FaceId; 2]),
     (normals, taus): ([Vec3; 2], [Vec3; 2]),
     out: Vec3,
@@ -4138,7 +4138,7 @@ fn flush_overhang(
             let flush = faces_away && back.cross(up).length() <= corner::PIN_TANGENCY_SIN;
             // the wall's foot leaves the vertex below the landing: a cut by the underside as well would
             // hang the fill under the landing's plane, however steeply it sinks
-            let sinks = faces_away && along.dot(up) < 0.0;
+            let sinks = bend == Bend::Concave && faces_away && along.dot(up) < 0.0;
             let reach = n.dot(along);
             let ahead = n.dot(out);
             ((flush || sinks)
@@ -4197,7 +4197,7 @@ enum Overhang {
 /// nets' control points.
 fn held_at_overhang(
     body: &Brep,
-    (v, e): (VertexId, EdgeId),
+    (v, e, mine): (VertexId, EdgeId, Bend),
     others: &[EdgeId],
     supports: [FaceId; 2],
     budget: &mut Budget,
@@ -4235,7 +4235,7 @@ fn held_at_overhang(
         *n = read;
     }
     let taus = sides.map(|(_, tau)| tau);
-    let found = flush_overhang(body, v, (supports, ends), (normals, taus), -back);
+    let found = flush_overhang(body, (v, mine), (supports, ends), (normals, taus), -back);
     let Some(EndPlane { face, .. }) = found else {
         return Ok(Overhang::Not);
     };
@@ -10195,7 +10195,14 @@ mod tests {
                 others.rotate_left(1);
                 for supports in [[fins[0], fins[1]], [fins[1], fins[0]]] {
                     let read = |budget: &mut Budget, stop: &Stop| {
-                        held_at_overhang(body, (v.id(), e), &others, supports, budget, stop)
+                        held_at_overhang(
+                            body,
+                            (v.id(), e, Bend::Concave),
+                            &others,
+                            supports,
+                            budget,
+                            stop,
+                        )
                     };
                     let least = (0..64)
                         .find(|&n| read(&mut Budget::new(n), &Stop::new()).is_ok())
