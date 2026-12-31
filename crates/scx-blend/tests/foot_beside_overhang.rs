@@ -192,6 +192,31 @@ fn the_same_edge_of_a_cavity_stops_there_too() {
     gains("cavity", &b, |b| chamfer_ask(foot(b), 3.0), -part.chamfer());
 }
 
+/// A rib 2 wide whose end slopes 6 up over `run` out over its block's front: within 10 degrees of the
+/// block's top the slope's chamfer ends on the front, on planes and on nets, along either axis. The
+/// nets of the rib along y ran on to the block's top.
+#[test]
+fn a_flat_slope_out_over_a_front_ends_on_the_front() {
+    for (out, side) in [(Vec3::X, Vec3::Y), (Vec3::Y, -Vec3::X)] {
+        let across = frame(Point3::ORIGIN, -side, out);
+        for run in [40.0, 60.0] {
+            let block = polygon(&[[-20.0, -5.0], [0.0, -5.0], [0.0, 0.0], [-20.0, 0.0]]);
+            let rib = polygon(&[[0.0, 0.0], [run, 6.0], [-15.0, 6.0], [-15.0, 0.0]]);
+            let b = union(
+                &extrude_on(&across, block, vec![], -10.0, 10.0),
+                &extrude_on(&across, rib, vec![], -1.0, 1.0),
+            );
+            let on = Point3::ORIGIN + out * (0.5 * run) + side + Vec3::Z * 3.0;
+            // the section's centroid stands 0.3 off the slope, and the chamfer is shorter there by
+            // the slope's rise at the front and by its run at the top
+            let short = 0.3 * (6.0 / run + run / 6.0);
+            let gain = -0.5 * 0.9 * 0.9 * (fmath::hypot(run, 6.0) - short);
+            let what = format!("{out:?}, over {run}");
+            gains(&what, &b, |b| chamfer_ask(vec![edge_at(b, on)], 0.9), gain);
+        }
+    }
+}
+
 /// A hole through the overhang is no part of the end.
 #[test]
 fn a_hole_in_the_overhang_changes_nothing() {

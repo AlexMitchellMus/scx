@@ -4117,9 +4117,8 @@ pub(crate) fn end_plane(
 ///
 /// An underside that sinks from the vertex, away from the round, is taken at any angle: for a cut,
 /// `bend` convex, the same edge of the cavity such a part leaves. One that rises by more than the
-/// tangency bounds the round with the landing's end face and stays the cut by both, as the pin's
-/// round does: a gap over a rising underside is filled, and a round down a rib's sloping end runs on
-/// to the face the rib stands on, as a round into a mitre of leaning walls ends on both.
+/// tangency is no overhang here and ends by [`end_plane`]'s other rules: a round down a rib's sloping
+/// end stands beside the top of the block that way.
 ///
 /// Whether the round's supports reach the plane clear of the body is the cap's own proof.
 fn flush_overhang(
