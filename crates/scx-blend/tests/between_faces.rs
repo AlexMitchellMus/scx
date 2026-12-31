@@ -1510,14 +1510,9 @@ fn asks_that_say_nothing_are_refused() {
 
     let chamfer = BetweenAsk {
         size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
-        ..ask(sides.clone(), 10.0)
-    };
-    assert_eq!(refused(&b, &[chamfer]), BetweenError::SizeKind { ask: 0 });
-    let chord = BetweenAsk {
-        section: Section::Chord,
         ..ask(sides, 10.0)
     };
-    assert_eq!(refused(&b, &[chord]), BetweenError::Section { ask: 0 });
+    assert_eq!(refused(&b, &[chamfer]), BetweenError::SizeKind { ask: 0 });
 }
 
 /// A set stop and a spent budget end the operation as what they are, at any point of it.

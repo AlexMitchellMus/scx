@@ -34,6 +34,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use super::blocks::ends_along;
 use super::lid::{self, Work};
@@ -1608,7 +1609,16 @@ pub(super) fn fill(
         if gap.iter().any(|g| g.ask == ask && g.turned) {
             feet.reverse();
         }
-        let blend = definition(body, seat, &t.ball, feet, heights, true, cx).ok_or_else(bad)?;
+        let blend = definition(
+            body,
+            seat,
+            (&t.ball, Section::Circle),
+            feet,
+            heights,
+            true,
+            cx,
+        )
+        .ok_or_else(bad)?;
         out.push(MadeBetween {
             face,
             between: feet.map(|(on, _)| on),

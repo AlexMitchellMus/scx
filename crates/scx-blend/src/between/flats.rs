@@ -1539,8 +1539,16 @@ impl<'a> Flats<'a> {
             if self.turned {
                 feet.reverse();
             }
-            let blend = definition(self.body, seat, &ball, feet, over, self.wedge.open, cx)
-                .ok_or(BetweenError::Definition)?;
+            let blend = definition(
+                self.body,
+                seat,
+                (&ball, Section::Circle),
+                feet,
+                over,
+                self.wedge.open,
+                cx,
+            )
+            .ok_or(BetweenError::Definition)?;
             made.push(MadeBetween {
                 face,
                 between: feet.map(|(on, _)| on),

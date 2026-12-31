@@ -523,6 +523,17 @@ fn built(b: &Brep, asks: &[BetweenAsk], added: f64, rel: f64, what: &str) -> Ble
     out
 }
 
+/// Two bosses with a slot's outline side by side, 3 apart, and their walls.
+pub(crate) fn slots() -> (Brep, [Vec<FaceId>; 2]) {
+    let two = Two::new(
+        Outline::slot([-4.0, 6.0], [-4.0, -6.0], 4.0),
+        Outline::slot([7.0, -6.0], [7.0, 6.0], 4.0),
+    );
+    let b = two.body([10.0; 2]);
+    let sides = two.faces(&b);
+    (b, sides)
+}
+
 /// Two slots side by side: their flat sides face each other, and the ball touches the round ends.
 /// Between flats `2 h` long and `g` apart, with ends of radius `R`, the ball's centre is
 /// `y = sqrt((R + r)^2 - (R + g / 2)^2)` past them.

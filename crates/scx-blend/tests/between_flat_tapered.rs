@@ -44,13 +44,13 @@ use crate::sc::b3::{
 
 /// The boss and the wall, as they stand on the plate's top at `z = 0`.
 #[derive(Debug, Clone, Copy)]
-struct Beside {
+pub(crate) struct Beside {
     /// The boss's radius there and how much it falls per height.
-    radius: f64,
-    fall: f64,
+    pub(crate) radius: f64,
+    pub(crate) fall: f64,
     /// The way from the boss's axis to the wall there, and how much it grows per height.
-    apart: f64,
-    lean: f64,
+    pub(crate) apart: f64,
+    pub(crate) lean: f64,
 }
 
 /// The lowest of `f` between `lo` and `hi`: the least of `n` places, then thirds about it.
@@ -241,14 +241,14 @@ impl Beside {
 
     /// The boss and the wall up to `tops`, on a plate, the boss's seam `seam` turns about its axis
     /// from the wall.
-    fn body(&self, tops: [f64; 2], seam: f64) -> Brep {
+    pub(crate) fn body(&self, tops: [f64; 2], seam: f64) -> Brep {
         let plate = block([-60.0, -60.0, -10.0], [self.apart + 40.0, 60.0, 0.0]);
         let boss = frustum([0.0; 3], [self.radius, self.boss(tops[0])], tops[0], seam);
         union(&union(&plate, &self.slab(tops[1])), &boss)
     }
 
     /// The faces of the boss and of the wall.
-    fn sides(&self, b: &Brep) -> [Vec<FaceId>; 2] {
+    pub(crate) fn sides(&self, b: &Brep) -> [Vec<FaceId>; 2] {
         let on = |of: &dyn Fn(Point3) -> bool, round: bool| -> Vec<FaceId> {
             let found = b.faces().filter(|f| {
                 round != matches!(f.surface(), Surface::Plane(_))

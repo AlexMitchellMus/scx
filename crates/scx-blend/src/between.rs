@@ -37,6 +37,17 @@
 //! ([`BetweenError::RunsOn`]). Faces of a side that do not run smoothly into each other are
 //! refused ([`BetweenError::SeveralWalls`]).
 //!
+//! **Other sections.** Between two straight bosses, or one and a flat wall along its axis, the
+//! free side may be another section between the same two contacts ([`BetweenAsk::section`],
+//! [`profile`]): the chord, a chamfer between walls that share no edge, a conic tangent to both
+//! walls, or a smooth section that takes their curvature too. Along straight walls every one is
+//! the same at every height, so the face is exact: a plane for a chord, the curve extruded
+//! otherwise. The ball decides where the contacts are, by its radius or, where the size is a
+//! chord's width, by how far apart they come to lie.
+//! Whether material stays between the two free sides is judged on the sections themselves: two
+//! chords stand clear of each other where the balls' own arcs would cross. The rounds of a gap
+//! may differ in section as they may in size.
+//!
 //! **Variable radius.** One rolling radius law can supply both rounds between separate
 //! cylinders with square ends ([`BetweenAsk::size`]). For centre `C(h)` and radius `r(h)`
 //! at axial height `h`, a point `P` of the envelope satisfies both `|P - C|² = r²` and
@@ -123,7 +134,7 @@ use scx_make::{ExtrudeFaces, Made, Span, extrude};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -142,6 +153,7 @@ mod error;
 mod flats;
 mod height;
 mod lid;
+mod profile;
 mod ridge;
 mod section;
 mod sheet;
@@ -152,7 +164,8 @@ mod wall;
 
 pub use error::BetweenError;
 use lid::{Ground, Lid, Work};
-use section::{Ball, Pair, Shape, waist};
+use profile::Free;
+use section::{Ball, Pair, Shape};
 pub(crate) use wall::material;
 use wall::{End, Floors, Level, Reach, Seat, Strip, Wall};
 
@@ -171,13 +184,16 @@ fn one<T>(pair: &[T; 2], i: usize) -> &T {
 pub struct BetweenAsk {
     /// The faces of side A and of side B, each in any order.
     pub sides: [Vec<FaceId>; 2],
-    /// A ball's radius. For two separate cylindrical bosses with square ends, a single
-    /// ask for both rounds also takes a one-piece rolling radius [law](crate::EdgeLaw).
+    /// A ball's radius, or between two straight bosses or one and a flat wall the distance of its
+    /// two contacts ([`Size::ChordWidth`]). For two separate cylindrical bosses with square ends, a
+    /// single ask for both rounds also takes a one-piece rolling radius [law](crate::EdgeLaw).
     /// Its first value is at the end of the common height containing the vertex
     /// [from](crate::EdgeLaw::from), its last at the other end. The parameter between
     /// them is the height of the ball's centre as a fraction of that overlap.
     pub size: Size,
-    /// The cross-section.
+    /// The cross-section between the ball's two contacts. Every one between two straight bosses or
+    /// one and a flat wall; a conic and a smooth one where the filling's ends are square to the
+    /// walls. A circle between all other sides and for a radius law.
     pub section: Section,
     /// A point near the wanted round. Without one the ask is for every round of the gap
     /// between the sides that no other ask names by a point. The side it is on does not
@@ -475,9 +491,6 @@ fn gaps<'a>(
     for (i, ask) in asks.into_iter().enumerate() {
         stop.check()?;
         let (size, from) = height::read(body, ask, i)?;
-        if ask.section != Section::Circle {
-            return Err(BetweenError::Section { ask: i });
-        }
         if !(size.mm().is_finite() && crate::radius_supported(size.mm(), zone)) {
             return Err(BetweenError::Size { size });
         }
@@ -545,6 +558,63 @@ fn radius(asks: &[BetweenAsk], i: usize) -> f64 {
     }
 }
 
+/// What tells ask `i` from another for the same round: its size, whether that is a chord's width,
+/// and its section.
+fn wanted(asks: &[BetweenAsk], i: usize) -> (u64, bool, Section) {
+    let (size, wide) = match asks.get(i).map(|a| &a.size) {
+        Some(Size::ChordWidth(w)) => (w.mm(), true),
+        _ => (radius(asks, i), false),
+    };
+    (size.to_bits(), wide, section(asks, i))
+}
+
+/// The section of ask `i`.
+fn section(asks: &[BetweenAsk], i: usize) -> Section {
+    asks.get(i).map_or(Section::Circle, |a| a.section)
+}
+
+/// `asks` with each chord's width of `gap` as the radius of the ball it is the chord of.
+fn by_radius(
+    pair: &Pair,
+    gap: &[Asked],
+    asks: &[BetweenAsk],
+    zone: f64,
+) -> Result<Vec<BetweenAsk>, BetweenError> {
+    let mut out = asks.to_vec();
+    for &Asked { ask, .. } in gap {
+        let Some(asked) = out.get_mut(ask) else {
+            continue;
+        };
+        let Size::ChordWidth(wide) = asked.size else {
+            continue;
+        };
+        let wide = wide.mm();
+        let r = if wide > pair.gap() {
+            // the feet are placed within a few roundings of the radius
+            profile::radius_of_width(pair, wide, zone / (64.0 * f64::EPSILON))
+                .ok_or(BetweenError::TooLarge { ask })?
+        } else {
+            // the ball that wide does not reach across either
+            wide / 2.0
+        };
+        asked.size = Size::Radius(Length::from_mm(r));
+    }
+    Ok(out)
+}
+
+/// Refuses the first ask of `gap` that is for more than a ball's own round of a radius.
+fn rolled_only(gap: &[Asked], asks: &[BetweenAsk]) -> Result<(), BetweenError> {
+    for &Asked { ask, .. } in gap {
+        if section(asks, ask) != Section::Circle {
+            return Err(BetweenError::Section { ask });
+        }
+        if matches!(asks.get(ask).map(|a| &a.size), Some(Size::ChordWidth(_))) {
+            return Err(BetweenError::SizeKind { ask });
+        }
+    }
+    Ok(())
+}
+
 /// The ask of the round in front and of the one behind. `stands` tells how each side stands.
 fn rounds_asked(
     zone: f64,
@@ -577,7 +647,7 @@ fn named_rounds(
     budget: &mut Budget,
 ) -> Result<[usize; 2], BetweenError> {
     let same = |a: usize, b: usize| {
-        if radius(asks, a).to_bits() == radius(asks, b).to_bits() {
+        if wanted(asks, a) == wanted(asks, b) {
             Ok(())
         } else {
             Err(BetweenError::AskedTwice { asks: [a, b] })
@@ -685,6 +755,10 @@ fn fill_as_asked(
 ) -> Result<Filled, BetweenError> {
     let nets = !sides.iter().any(Vec::is_empty)
         && sides.iter().flatten().any(|&id| spline::is_net(body, id));
+    let straight = !nets && !taper::is_tapered(body, sides);
+    if !straight || gap.iter().any(|a| a.from.is_some()) {
+        rolled_only(gap, asks)?;
+    }
     if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
         if gap.len() != 1 || taper::is_tapered(body, sides) {
             return Err(BetweenError::SizeKind { ask: a.ask });
@@ -705,6 +779,7 @@ fn fill_as_asked(
         }
         let shared = shared_edges(body, a, b).first().copied();
         let walls = ([wall_a, wall_b], shared);
+        rolled_only(gap, asks)?;
         return flats::fill(body, sides, walls, gap, asks, budget, cx);
     }
     if nets && let Some(done) = spline::fill(body, sides, gap, asks, budget, cx)? {
@@ -723,6 +798,7 @@ fn fill_as_asked(
         | (Ok(_), Err(e @ (BetweenError::SeveralWalls { .. } | BetweenError::Wall { .. })))
             if a.len().max(b.len()) > 1 =>
         {
+            rolled_only(gap, asks)?;
             return chain::fill(body, sides, e, gap, asks, budget, cx);
         }
         (Err(e), _) | (_, Err(e)) => return Err(e),
@@ -731,6 +807,7 @@ fn fill_as_asked(
     let drift = match wall::faces_an_axis(body, [&wall_a, &wall_b]) {
         // beside a flat wall that leans to the boss's axis the ball climbs as beside a cone
         Err(BetweenError::Wall { .. }) if shapes != [Shape::Flat; 2] => {
+            rolled_only(gap, asks)?;
             return taper::fill(body, sides, gap, asks, budget, cx);
         }
         drift => drift?,
@@ -759,7 +836,8 @@ fn fill_as_asked(
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
     let pair = Pair { shapes, apart };
-    let balls = balls((&pair, drift), asked, asks, zone)?;
+    let asks = &by_radius(&pair, gap, asks, zone)?;
+    let (balls, frees) = balls((&pair, drift), asked, asks, zone, cx)?;
     let whole = strips(shapes, apart, &balls);
     let turned = asked.map(|ask| gap.iter().any(|g| g.ask == ask && g.turned));
     let place = Place {
@@ -767,6 +845,8 @@ fn fill_as_asked(
         sides,
         seat,
         balls,
+        frees,
+        sections: asked.map(|ask| section(asks, ask)),
         asked,
         turned,
     };
@@ -783,8 +863,10 @@ struct Place<'a> {
     walls: [Wall<'a>; 2],
     sides: &'a [Vec<FaceId>; 2],
     seat: Seat,
-    /// The balls in front and behind, and the ask of each.
+    /// The balls in front and behind, the free side beside each, and the ask it is for.
     balls: [Ball; 2],
+    frees: [Free; 2],
+    sections: [Section; 2],
     asked: [usize; 2],
     /// Whether the ask of each names the two sides the other way round.
     turned: [bool; 2],
@@ -802,14 +884,16 @@ impl Place<'_> {
         let zone = body.resolution().zone().mm();
         let Self {
             walls: [wall_a, wall_b],
-            sides,
             seat,
             balls,
+            frees,
+            sections,
             asked,
             turned,
+            ..
         } = self;
         let [strip_a, strip_b] = &strips;
-        let ground = Ground::new(&strips, balls).ok_or(BetweenError::Definition)?;
+        let ground = Ground::new(&strips, balls, frees).ok_or(BetweenError::Definition)?;
         let before = budget.used();
         let (on_a, on_b) = ((strip_a, wall_b.faces), (strip_b, wall_a.faces));
         let mut floors = Floors::new(body, seat);
@@ -835,43 +919,32 @@ impl Place<'_> {
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
         let clear = self.kept_clear(&mut floors, strips, &reach, budget, cx)?;
-        let filling = filling(seat, &clear, balls, (&reach, &ground), budget, cx)?;
-        let united = united(body, &filling.body, budget, cx)?;
-        let lies_at = |f: FaceId, level: &Level| {
-            let end = (level.height, level.faces_up());
-            level.on.contains(&f)
-                || match &level.lid {
-                    Some(lid) => {
-                        lid.faces_up == level.faces_up() && lid.holds(body, f, (seat, &ground))
-                    }
-                    None => lid::on_level(body, f, end, (seat, ground.feet())),
+        let on_levels = reach.lower.lid.is_none() && reach.upper.lid.is_none();
+        let chords = frees.each_ref().map(Free::on_chord);
+        let straight = if on_levels && frees.iter().any(|f| matches!(f, Free::Curve(_))) {
+            match self.united(body, (&clear, &chords), (&reach, &ground), budget, cx) {
+                Ok(made) => self.bent(made, &reach, cx),
+                Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
+                    return Err(e);
                 }
+                // something in the way of the chord may be clear of the curve
+                Err(_) => None,
+            }
+        } else {
+            None
         };
-        let [start, end] = filling.ends;
-        let faces = placed(
-            [body, &united.body],
-            &united.changes,
-            &Placing {
-                start,
-                ends: &[end],
-                walls: &filling.walls,
-                rounds: &filling.rounds,
-            },
-            sides,
-            (seat, lies_at),
-            &reach,
-            &mut Work {
-                budget,
-                stop: cx.stop,
-            },
-        )?;
+        let (united, faces) = match straight {
+            Some(made) => made,
+            None => self.united(body, (&clear, frees), (&reach, &ground), budget, cx)?,
+        };
         let mut made = Vec::with_capacity(2);
         let rounds = balls
             .iter()
             .zip(on)
             .zip(asked.iter().zip(turned))
             .zip(faces);
-        for ((((ball, [on_a, on_b]), (&ask, &turned)), face), behind) in rounds.zip([false, true]) {
+        let rounds = rounds.zip(sections.iter().zip([false, true]));
+        for ((((ball, [on_a, on_b]), (&ask, &turned)), face), (&section, behind)) in rounds {
             let [foot_a, foot_b] = ball.feet;
             let mut feet = [(on_a, foot_a), (on_b, foot_b)];
             // the ask's own side A first
@@ -880,7 +953,7 @@ impl Place<'_> {
             }
             // from the round's lowest point to its highest
             let [[from, _], [_, to]] = [&reach.lower, &reach.upper].map(|l| l.along_round(behind));
-            let blend = definition(body, seat, ball, feet, [from, to], true, cx)
+            let blend = definition(body, seat, (ball, section), feet, [from, to], true, cx)
                 .ok_or(BetweenError::Definition)?;
             made.push(MadeBetween {
                 face,
@@ -901,6 +974,75 @@ impl Place<'_> {
             made,
             warnings: united.report.warnings,
         })
+    }
+
+    /// `body` united with the filling between `strips` and the free sides `frees`, and its rounds in
+    /// front and behind, where nothing but the two sides and the ends met it.
+    fn united(
+        &self,
+        body: &Brep,
+        (strips, frees): (&[Strip; 2], &[Free; 2]),
+        (reach, ground): (&Reach, &Ground),
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Done<scx_boolean::NoItems>, Vec<FaceId>), BetweenError> {
+        let seat = &self.seat;
+        let filling = filling(
+            seat,
+            strips,
+            (&self.balls, frees),
+            (reach, ground),
+            budget,
+            cx,
+        )?;
+        let united = united(body, &filling.body, budget, cx)?;
+        let lies_at = |f: FaceId, level: &Level| {
+            let end = (level.height, level.faces_up());
+            level.on.contains(&f)
+                || match &level.lid {
+                    Some(lid) => {
+                        lid.faces_up == level.faces_up() && lid.holds(body, f, (seat, ground))
+                    }
+                    None => lid::on_level(body, f, end, (seat, ground.feet())),
+                }
+        };
+        let [start, end] = filling.ends;
+        let faces = placed(
+            [body, &united.body],
+            &united.changes,
+            &Placing {
+                start,
+                ends: &[end],
+                walls: &filling.walls,
+                rounds: &filling.rounds,
+            },
+            self.sides,
+            (seat, lies_at),
+            reach,
+            &mut Work {
+                budget,
+                stop: cx.stop,
+            },
+        )?;
+        Ok((united, faces))
+    }
+
+    /// The body united with the filling whose free sides are chords, with the sections' own curves
+    /// in their places. A curve runs on the filling's side of its chord and nothing but the
+    /// filling was there, so the faces around only give way. `None` where a face is parted.
+    fn bent(
+        &self,
+        (mut united, faces): (Done<scx_boolean::NoItems>, Vec<FaceId>),
+        reach: &Reach,
+        cx: &Cx<'_>,
+    ) -> Option<(Done<scx_boolean::NoItems>, Vec<FaceId>)> {
+        let heights = [reach.lower.height, reach.upper.height];
+        for (&face, free) in faces.iter().zip(&self.frees) {
+            if let Free::Curve(bow) = free {
+                united.body = profile::bent(united.body, (face, bow), (&self.seat, heights), cx)?;
+            }
+        }
+        Some((united, faces))
     }
 
     /// `strips` with the filling, behind a touch, no deeper than half the way from the wall to
@@ -1049,7 +1191,8 @@ fn balls(
     [front, behind]: [usize; 2],
     asks: &[BetweenAsk],
     zone: f64,
-) -> Result<[Ball; 2], BetweenError> {
+    cx: &Cx<'_>,
+) -> Result<([Ball; 2], [Free; 2]), BetweenError> {
     if pair.nested() {
         return Err(BetweenError::NoBall);
     }
@@ -1063,7 +1206,8 @@ fn balls(
     if gap < least * zone + drift {
         return Err(BetweenError::WallsCross);
     }
-    let apart = |f: &Ball, b: &Ball| waist(f, b) > LEAST_ZONES * zone;
+    let free = |ask: usize, ball: &Ball| Free::of(pair, ball, section(asks, ask), ask, cx);
+    let apart = |f: (&Ball, &Free), b: (&Ball, &Free)| profile::apart(f, b) > LEAST_ZONES * zone;
     // the least radius for `ask`, the other round as asked
     let fits = |ask: usize| {
         let at = |of: usize, r: f64| if of == ask { r } else { radius(asks, of) };
@@ -1072,7 +1216,11 @@ fn balls(
                 pair.ball(at(front, r), false),
                 pair.ball(at(behind, r), true),
             );
-            f.zip(b).is_some_and(|(f, b)| apart(&f, &b))
+            f.zip(b).is_some_and(|(f, b)| {
+                let free = |ask: usize, ball: &Ball| free(ask, ball).ok();
+                let frees = free(front, &f).zip(free(behind, &b));
+                frees.is_some_and(|(on_f, on_b)| apart((&f, &on_f), (&b, &on_b)))
+            })
         })
         .map(Length::from_mm)
     };
@@ -1087,14 +1235,19 @@ fn balls(
             gap: Length::from_mm(gap),
             fits: fits(ask),
         })?;
-        // a round that bows less than the zone between its feet is no cylinder there
-        if ball.bow() <= zone {
-            return Err(BetweenError::TooLarge { ask });
+        let free = free(ask, &ball)?;
+        // a round that bows less than the zone between its feet is no cylinder there, and a
+        // curve that does is not told from its chord
+        if !free.bends(&ball, zone) {
+            return Err(match free {
+                Free::Curve(_) if ball.bow() > zone => BetweenError::Section { ask },
+                _ => BetweenError::TooLarge { ask },
+            });
         }
-        Ok(ball)
+        Ok((ball, free))
     };
-    let (f, b) = (ball(front, false)?, ball(behind, true)?);
-    if !apart(&f, &b) {
+    let ((f, on_f), (b, on_b)) = (ball(front, false)?, ball(behind, true)?);
+    if !apart((&f, &on_f), (&b, &on_b)) {
         let ask = if b.radius < f.radius { behind } else { front };
         return Err(BetweenError::RollsThrough {
             asks: [front, behind],
@@ -1102,13 +1255,13 @@ fn balls(
             fits: fits(ask),
         });
     }
-    // two large balls meet again beyond the smaller wall
+    // two large balls meet again beyond the smaller wall, whatever the sections between
     let mut feet = f.feet.iter().zip(&b.feet);
     if feet.any(|(p, q)| (*p - *q).length() <= LEAST_ZONES * zone) {
         let ask = if b.radius > f.radius { behind } else { front };
         return Err(BetweenError::TooLarge { ask });
     }
-    Ok([f, b])
+    Ok(([f, b], [on_f, on_b]))
 }
 
 /// The filling as a body of its own.
@@ -1146,21 +1299,27 @@ fn prism(
 fn filling(
     seat: &Seat,
     strips: &[Strip; 2],
-    balls: &[Ball; 2],
+    (balls, frees): (&[Ball; 2], &[Free; 2]),
     (reach, ground): (&Reach, &Ground),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Filling, BetweenError> {
-    let [front, back] = balls;
+    let ([front, back], [front_free, back_free]) = (balls, frees);
     let [fa, fb] = front.feet;
-    let [ba, bb] = back.feet;
+    // an end that is not square is judged along lines and arcs alone
+    let curved = frees.iter().any(|f| matches!(f, Free::Curve(_)));
+    let mut lids = [&reach.lower, &reach.upper]
+        .into_iter()
+        .filter_map(|l| l.lid.as_ref());
+    if let Some(lid) = lids.next().filter(|_| curved) {
+        return Err(lid.refused());
+    }
     // counter-clockwise: behind from A to B, up B's wall, in front back to A, down A's wall
-    let arc = |c: Point2, s: Point2, e: Point2| Segment::arc(c, s, e, Sense::Reversed);
     let [strip_a, strip_b] = strips;
-    let mut outline = vec![arc(back.centre, ba, bb)];
+    let mut outline = vec![back_free.segment(back, back.feet)];
     outline.extend(strip_b.outline());
     let in_front = outline.len();
-    outline.push(arc(front.centre, fb, fa));
+    outline.push(front_free.segment(front, [fb, fa]));
     outline.extend(strip_a.outline());
     let past = |level: &Level| match &level.lid {
         None => Ok::<_, BetweenError>((level.height, None)),
@@ -1178,8 +1337,19 @@ fn filling(
     // the later one first, so the other keeps its place
     let in_front = walls.remove(in_front);
     let behind = walls.remove(BEHIND);
-    let rounds = [(in_front, front.radius), (behind, back.radius)];
-    let body = restated(made.body, &rounds, cx)?;
+    let rounds = [(in_front, front, front_free), (behind, back, back_free)];
+    let arcs = rounds.iter().filter(|r| matches!(r.2, Free::Arc));
+    let arcs: Vec<(FaceId, f64)> = arcs.map(|(f, ball, _)| (*f, ball.radius)).collect();
+    let mut body = made.body;
+    if !arcs.is_empty() {
+        body = restated(body, &arcs, cx)?;
+    }
+    for (f, _, free) in rounds {
+        if let Free::Curve(bow) = free {
+            body = profile::bent(body, (f, bow), (seat, [from, to]), cx)
+                .ok_or(BetweenError::Definition)?;
+        }
+    }
     let mut made = Filling {
         body,
         rounds: [in_front, behind],
@@ -1661,13 +1831,13 @@ fn met_at(
     Ok(!kept.is_empty())
 }
 
-/// The definition of `ball`'s round between the faces of `a` and `b`, each with the ball's
-/// contact on it: its spine the line of the ball's centre over `heights`, its rails the contact
-/// lines. `open`: the ball is out of the material, as beside every boss wall.
+/// The definition of `ball`'s round of a `section` between the faces of `a` and `b`, each with the
+/// ball's contact on it: its spine the line of the ball's centre over `heights`, its rails the
+/// contact lines. `open`: the ball is out of the material, as beside every boss wall.
 fn definition(
     body: &Brep,
     seat: &Seat,
-    ball: &Ball,
+    (ball, section): (&Ball, Section),
     [a, b]: [(FaceId, Point2); 2],
     heights: [f64; 2],
     open: bool,
@@ -1694,7 +1864,7 @@ fn definition(
         [support(a)?, support(b)?],
         line(ball.centre)?,
         scx_surface::blend::Size::Constant(Length::from_mm(ball.radius)),
-        Section::Circle,
+        section,
     )
     .ok()
 }

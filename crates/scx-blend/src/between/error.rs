@@ -70,7 +70,7 @@ pub enum BetweenError {
         /// The point.
         at: Point3,
     },
-    /// Two asks want one round at different sizes.
+    /// Two asks want one round at different sizes or with different sections.
     AskedTwice {
         /// The two asks, by their place in the call.
         asks: [usize; 2],
@@ -228,12 +228,17 @@ pub enum BetweenError {
         /// The face across it.
         face: FaceId,
     },
-    /// A size or combination of sizes these walls do not take.
+    /// A size or combination of sizes these walls do not take: a chamfer's setbacks, which run from
+    /// an edge the walls do not have, or a chord's width as a law or between other walls than two
+    /// straight bosses or one and a flat wall.
     SizeKind {
         /// The ask.
         ask: usize,
     },
-    /// Another section than a circle.
+    /// Another section than a circle for a radius law or between other walls than two straight
+    /// bosses or one and a flat wall; or, between those, a lead-in, which touches its circle
+    /// between flat walls only, or a conic or smooth section that is not found for this ball or is
+    /// not told from its chord at the body's resolution.
     Section {
         /// The ask.
         ask: usize,
@@ -433,7 +438,10 @@ impl fmt::Display for BetweenError {
                 write!(f, "the point does not tell which side of the gap to round")
             }
             Self::AskedTwice { asks: [a, b] } => {
-                write!(f, "asks {a} and {b} want one round at two sizes")
+                write!(
+                    f,
+                    "asks {a} and {b} want one round at two sizes or sections"
+                )
             }
             Self::OtherSideOpen { .. } => write!(
                 f,
@@ -554,11 +562,15 @@ impl fmt::Display for BetweenError {
             Self::SizeKind { .. } => {
                 write!(
                     f,
-                    "these sides need a radius or one rolling radius law for both rounds between cylindrical bosses"
+                    "these sides need a radius, a chord's width beside a straight boss, or one rolling \
+                     radius law for both rounds between cylindrical bosses"
                 )
             }
             Self::Section { .. } => {
-                write!(f, "a round between faces is built with a circular section")
+                write!(
+                    f,
+                    "a round between these faces is not built with this section for this ball"
+                )
             }
             Self::Curve(_) => write!(f, "an edge's extent is not read"),
             Self::Make(_) => write!(f, "the filling is not made"),
