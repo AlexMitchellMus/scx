@@ -230,11 +230,13 @@ fn stitched_on(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
+    let mark = cx.scratch.owed_mark();
     let flush = match stitched_by(sheets, want, along, Bodies::Ask, budget, cx)? {
         Made::Stitched(s) => return Ok(*s),
         Made::Bodies(flush) => flush,
     };
-    let mark = cx.scratch.owed_mark();
+    // the reading joined nothing: what it noted is of no result
+    drop(cx.scratch.take_owed(mark));
     match stitched_by(sheets, want, along, Bodies::Known(&flush), budget, cx) {
         Ok(Made::Stitched(s))
             if s.0.report.left.is_empty()
@@ -242,7 +244,13 @@ fn stitched_on(
         {
             return Ok(*s);
         }
-        Err(e @ (StitchError::Exhausted { .. } | StitchError::Cancelled)) => return Err(e),
+        // a share of the budget that ran out there is no gap between the sheets
+        Ok(Made::Stitched(s)) if let Some(spent) = s.0.report.spent() => {
+            return Err(spent.into());
+        }
+        Err(
+            e @ (StitchError::Exhausted { .. } | StitchError::Cancelled | StitchError::Defect(_)),
+        ) => return Err(e),
         // the notes of a stitch not kept go with it
         Ok(_) | Err(_) => drop(cx.scratch.take_owed(mark)),
     }

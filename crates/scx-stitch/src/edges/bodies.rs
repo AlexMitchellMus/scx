@@ -10,8 +10,12 @@
 //! 2. At a line where more meet, a body with two edges there closes there by itself. Where two
 //!    bodies have one each and the rest two, those two are one.
 //! 3. Where that settles nothing more, two faces that lie on each other with the same outline are
-//!    told apart by choice ([`Lines::twins`]): whichever body gets which, the bodies are the same. One
-//!    line is chosen at, and step 2 follows from it.
+//!    told apart by choice ([`Lines::twins`]): whichever body gets which, the bodies are the same
+//!    within coincidence ([`Build::one_surface`]), or one way round is nearer by more. Each face goes to the body whose edges it lies
+//!    nearer to, and where they lie on both alike, to the one it is turned as ([`Build::sided`]), so
+//!    that a body gets its own face back. Only where that says nothing either, faces turned over
+//!    before, does the order of the sheets settle it. One line is chosen at, and step 2 follows
+//!    from it.
 //!
 //! A body inside another with an edge on one of its lines would be a cavity open to the outside there:
 //! that is no solid, and the sheets are not told apart ([`Build::solid`]).
@@ -23,10 +27,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
-use scx_brep::{Coincident, FinOrderError};
+use scx_bodyq::{BodyqError, FaceGap, face_surface_gap};
+use scx_brep::{Coincident, Entity, FinOrderError, Operand};
 use scx_num::budget::{Budget, Stop};
 use scx_num::invert::Inversion;
-use scx_surface::Surface;
+use scx_num::units::{Length, Resolution};
+use scx_surface::{Short, same_surface};
 
 use super::{Crowd, Piece, SheetEdge, Test, foot, paired, share};
 use crate::error::{StitchDefect, StitchError};
@@ -128,10 +134,12 @@ impl Build<'_> {
             lines: Vec::new(),
             joined: (0..self.sheets.len()).collect(),
         };
+        budget.charge(tests.len() as u64)?;
         for k in 0..pieces.len() {
             stop.check()?;
             let e = edge(k).ok_or_else(lost)?;
             let partners = maybe.get(&k).map_or(&[][..], Vec::as_slice);
+            budget.charge(1 + partners.len() as u64)?;
             // A sheet's inner edge is closed already. One on another's inner edge (the seams of two
             // walls that lie on each other) joins nothing where they come to be of two bodies.
             if e.fins == 2
@@ -169,6 +177,7 @@ impl Build<'_> {
             .collect();
         let mut alike = Alike {
             of: BTreeMap::new(),
+            one: BTreeMap::new(),
             within,
             zone,
             mine: Budget::new(share(budget, 2)),
@@ -207,8 +216,24 @@ impl Build<'_> {
                             let (sx, sy) = (sheet(x).ok_or_else(lost)?, sheet(y).ok_or_else(lost)?);
                             // the look for one outline reads every sheet and every line
                             budget.charge((all.joined.len() + pieces.len()) as u64)?;
-                            if self.one_surface(sx, sy) && all.twins(sx, sy, sheet) {
-                                choice = Some([[sx, p], [sy, q]]);
+                            if all.twins(sx, sy, sheet) {
+                                let other = [p, q].map(|k| sheet(k).unwrap_or(usize::MAX));
+                                let (sided, clear) = self.sided(
+                                    &mut all,
+                                    &mut alike,
+                                    ([sx, sy], other),
+                                    (edges, pieces),
+                                    budget,
+                                    stop,
+                                )?;
+                                // told by the distances, or the same whichever is taken
+                                if clear || self.one_surface(&mut alike, (sx, sy), budget, stop)? {
+                                    choice = Some(if sided {
+                                        [[sx, p], [sy, q]]
+                                    } else {
+                                        [[sx, q], [sy, p]]
+                                    });
+                                }
                             }
                         }
                     }
@@ -229,6 +254,7 @@ impl Build<'_> {
         let mut met = BTreeSet::new();
         for line in std::mem::take(&mut all.lines) {
             stop.check()?;
+            budget.charge((line.len() * line.len()) as u64)?;
             for &k in &line {
                 met.insert(union_find::root(
                     &mut all.joined,
@@ -294,7 +320,8 @@ impl Build<'_> {
                     Coincident::new(gone.1.at, f.at).against(against),
                 ];
                 match self.draft.radial_order_across(&ways, known.zone) {
-                    Ok(_) => false,
+                    // an order that rests on an estimate is not proved
+                    Ok(order) => order.owed.is_some(),
                     Err(FinOrderError::Tied { .. } | FinOrderError::Still { .. }) => true,
                     Err(_) => return Err(lost()),
                 }
@@ -305,25 +332,188 @@ impl Build<'_> {
         Ok(read)
     }
 
-    /// Whether the sheets `a` and `b` are one face each, on one surface where they leave a line
-    /// alike to second order: two planes, cylinders, cones or spheres, which that fixes, or one
-    /// surface to the bit.
-    fn one_surface(&self, a: usize, b: usize) -> bool {
+    /// Whether the sheets `a` and `b` are one face each and lie on each other within coincidence,
+    /// all over: an analytic pair by its parameters, any other by the proved gap of each face
+    /// from the other's surface.
+    // perf: the proved gap is asked only of two faces with one outline that are not equal analytic
+    // surfaces, once for each pair
+    fn one_surface(
+        &self,
+        known: &mut Alike,
+        (a, b): (usize, usize),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, StitchError> {
+        if let Some(&one) = known.one.get(&paired(a, b)) {
+            return Ok(one);
+        }
         let face = |s: usize| {
-            let mut faces = self.sheets.get(s)?.faces();
-            faces.next().filter(|_| faces.next().is_none())
+            let body = *self.sheets.get(s)?;
+            let mut faces = body.faces();
+            faces
+                .next()
+                .filter(|_| faces.next().is_none())
+                .map(|f| (body, f))
         };
-        let (Some(a), Some(b)) = (face(a), face(b)) else {
-            return false;
+        let (Some((ba, fa)), Some((bb, fb))) = (face(a), face(b)) else {
+            return Ok(false);
         };
-        a.same_surface(b)
-            || matches!(
-                (a.surface(), b.surface()),
-                (Surface::Plane(_), Surface::Plane(_))
-                    | (Surface::Cylinder(_), Surface::Cylinder(_))
-                    | (Surface::Cone(_), Surface::Cone(_))
-                    | (Surface::Sphere(_), Surface::Sphere(_))
-            )
+        let boxes = [fa.bounding_box(), fb.bounding_box()];
+        let (Some(zone), [Some(xa), Some(xb)]) =
+            (Resolution::new(Length::from_mm(known.zone)), boxes)
+        else {
+            return Ok(false);
+        };
+        let mut one =
+            fa.same_surface(fb) || same_surface(fa.surface(), fb.surface(), &xa.union(xb), zone);
+        if !one {
+            one = true;
+            for (s, body, f, to) in [(a, ba, fa, fb), (b, bb, fb, fa)] {
+                let near = Length::from_mm(known.zone);
+                let gap = face_surface_gap(body, f.id(), None, to.surface(), near, budget, stop);
+                one = match gap {
+                    Ok(FaceGap::Bounded { .. }) => one,
+                    Ok(FaceGap::Undecided {
+                        why: Short::Exhausted(e),
+                        ..
+                    }) => return Err(e.into()),
+                    Ok(FaceGap::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(StitchError::Cancelled),
+                    Err(BodyqError::Exhausted { limit }) => {
+                        return Err(StitchError::Exhausted { limit });
+                    }
+                    Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
+                    Err(BodyqError::Defect(_)) => {
+                        return Err(StitchError::Defect(StitchDefect::Query {
+                            operand: Operand::from_raw(s as u32),
+                            at: Entity::Face(f.id()),
+                        }));
+                    }
+                    // proved apart, or not proved one: the line stays open
+                    Ok(_) | Err(_) => false,
+                };
+                if !one {
+                    break;
+                }
+            }
+        }
+        known.one.insert(paired(a, b), one);
+        Ok(one)
+    }
+
+    /// Which of two bodies each of two faces that lie on each other goes to: whether the sheet
+    /// `twins[0]` goes to the body of the sheet `other[0]` and `twins[1]` to the other's, rather
+    /// than the other way round. Read at the middle of every line the two have with those bodies:
+    /// first how near each face's edge lies to each body's, then on which side of each other the
+    /// faces have their material. And whether the distances alone tell it, one way round nearer by
+    /// more than coincidence at every such line: two faces a gap apart, which
+    /// [`stitch_within`](crate::stitch_within) pairs with the edges of both bodies.
+    fn sided(
+        &self,
+        all: &mut Lines,
+        known: &mut Alike,
+        (twins, other): ([usize; 2], [usize; 2]),
+        (edges, pieces): (&[SheetEdge<'_>], &[Piece]),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(bool, bool), StitchError> {
+        let sheet = |k: usize| {
+            pieces
+                .get(k)
+                .and_then(|p| edges.get(p.edge))
+                .map(|e| e.sheet)
+        };
+        let bodies = other.map(|s| union_find::root(&mut all.joined, s));
+        // What the way round asked for has less than the other of: distance, and faces turned
+        // against each other.
+        let (mut nearer, mut turned, mut size) = (0.0_f64, 0_i64, 0.0_f64);
+        // The least and the most a line gives of the distance.
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        for n in 0..all.lines.len() {
+            stop.check()?;
+            let line = all.lines.get(n).cloned().ok_or_else(lost)?;
+            budget.charge(line.len() as u64)?;
+            let mut at = [None; 4];
+            for &k in &line {
+                let s = sheet(k).ok_or_else(lost)?;
+                let root = union_find::root(&mut all.joined, s);
+                let place = twins
+                    .iter()
+                    .position(|&t| t == s)
+                    .or_else(|| bodies.iter().position(|&b| b == root).map(|p| p + 2));
+                if let Some(slot) = place.and_then(|p| at.get_mut(p)) {
+                    *slot = Some(k);
+                }
+            }
+            let [Some(x), Some(y), Some(p), Some(q)] = at else {
+                continue;
+            };
+            let mut offs = [None; 4];
+            let pairs = [(x, p, 1), (y, q, 1), (x, q, -1), (y, p, -1)];
+            for ((i, j, sign), slot) in pairs.into_iter().zip(&mut offs) {
+                let (off, far, facing) = self.beside(known, (i, j), edges, pieces, budget, stop)?;
+                *slot = off;
+                size = size.max(far);
+                turned += i64::from(sign) * i64::from(!facing);
+            }
+            let by = match offs {
+                [Some(a), Some(b), Some(c), Some(d)] => a + b - c - d,
+                _ => 0.0,
+            };
+            nearer += by;
+            (least, most) = (least.min(by), most.max(by));
+        }
+        // two edges in one place differ by no more than rounding there
+        let same = 1.0e-12 * (1.0 + size) * all.lines.len() as f64;
+        let sided = if nearer.abs() > same {
+            nearer < 0.0
+        } else {
+            turned <= 0
+        };
+        let clear = least <= most && (least > known.zone || most < -known.zone);
+        Ok((sided, clear))
+    }
+
+    /// How far the middle of the piece `i` lies from the piece `j` of its line, how far out that
+    /// is, and whether their faces have their material on one side when the two are one edge.
+    fn beside(
+        &self,
+        known: &mut Alike,
+        (i, j): (usize, usize),
+        edges: &[SheetEdge<'_>],
+        pieces: &[Piece],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Option<f64>, f64, bool), StitchError> {
+        let piece = |k: usize| {
+            let p = pieces.get(k).ok_or_else(lost)?;
+            Ok::<_, StitchError>((edges.get(p.edge).ok_or_else(lost)?, p))
+        };
+        let sense = |p: &Piece| {
+            let edge = self.draft.edge(p.at).ok_or_else(lost)?;
+            let fin = edge.fins().next().ok_or_else(lost)?;
+            Ok::<_, StitchError>(fin.sense)
+        };
+        // the lesser first, so that a pair reads the same whichever way it is asked
+        let (keep, gone) = (piece(i.min(j))?, piece(i.max(j))?);
+        let at = keep.0.curve.point(keep.1.interval.mid());
+        let on = foot(
+            gone.0.curve,
+            at,
+            &gone.1.interval,
+            &mut known.mine,
+            budget,
+            stop,
+        )?;
+        let off = match on {
+            Ok(Inversion::Inside(f)) => Some((gone.0.curve.point(f.at) - at).length()),
+            _ => None,
+        };
+        let far = at.x.abs().max(at.y.abs()).max(at.z.abs());
+        let facing = (sense(keep.1)? == sense(gone.1)?) == self.against(keep, gone)?;
+        Ok((off, far, facing))
     }
 
     /// Whether the draft's face `f` is of a body that has an edge on a line with another's.
@@ -343,6 +533,8 @@ impl Build<'_> {
 /// The pairs of pieces read by [`Build::alike`], and what it reads them with.
 struct Alike {
     of: BTreeMap<(usize, usize), bool>,
+    /// The sheets read by [`Build::one_surface`].
+    one: BTreeMap<(usize, usize), bool>,
     /// The pairs proved within coincidence.
     within: BTreeSet<(usize, usize)>,
     zone: f64,

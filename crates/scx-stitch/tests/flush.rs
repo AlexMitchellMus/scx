@@ -11,14 +11,16 @@
 )]
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, Vertex};
+use scx_brep::{Brep, Document, Entity, Origin, RegionId, Vertex};
 use scx_check::Scope;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_stitch::{Left, StitchError, Stitched, Want, stitch};
+use scx_stitch::{Left, StitchError, Stitched, Want, stitch, stitch_within};
+use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
 mod common;
@@ -306,4 +308,292 @@ fn flush_boxes_that_overlap_are_no_two_solids() {
             }
         }
     }
+}
+
+/// A row of orders of `n` things, each made from the last by steps that take every place once.
+fn orders(n: usize, count: usize) -> Vec<Vec<usize>> {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut order: Vec<usize> = (0..n).collect();
+    (0..count)
+        .map(|_| {
+            for i in (1..n).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                order.swap(i, (seed >> 11) as usize % (i + 1));
+            }
+            order.clone()
+        })
+        .collect()
+}
+
+/// For each solid of `got`, which of the bodies its faces came from: `from` names the body each
+/// sheet was of.
+fn sources(got: &Stitched, from: &[usize]) -> Vec<Vec<usize>> {
+    let b = &got.done.body;
+    let body = |f: scx_brep::FaceId| {
+        let origins = got.done.changes.faces.origins(f);
+        let sheet = origins.and_then(|o| {
+            o.iter().find_map(|o| match o {
+                Origin::Operand(k, Entity::Face(_)) => Some(k.index()),
+                _ => None,
+            })
+        });
+        // the first sheet is the body the others are stitched to, and keeps its face
+        from[sheet.unwrap_or(0)]
+    };
+    let within = |r: RegionId| {
+        let mut all: Vec<usize> = b
+            .faces()
+            .filter(|f| {
+                let sides = f.record().sides;
+                sides
+                    .iter()
+                    .any(|&s| b.shell(s).unwrap().record().region == r)
+            })
+            .map(|f| body(f.id()))
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
+    b.lumps().map(within).collect()
+}
+
+fn rod(z: f64, radius: f64, height: f64, seam: f64) -> Brep {
+    let x = Vec3::new(seam.cos(), seam.sin(), 0.0);
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, x).unwrap();
+    let (r, h) = (Length::from_mm(radius), Length::from_mm(height));
+    made::cylinder(&frame, r, h, &Document::default())
+        .unwrap()
+        .body
+}
+
+/// `b` with its flat faces written as spline surfaces that reach `more` past them.
+fn flat_as_spline(b: &Brep, more: f64) -> Brep {
+    let mut d = b.edit();
+    for f in b.faces() {
+        let Surface::Plane(_) = f.surface() else {
+            continue;
+        };
+        let (u, v) = {
+            let over = f.uv_box().unwrap();
+            (over.x_interval(), over.y_interval())
+        };
+        let over = Extent2d::from_bounds(
+            u.min() - more,
+            v.min() - more,
+            u.max() + 2.0 * more,
+            v.max() + more,
+        );
+        let net = f.surface().to_nurbs(&over.unwrap()).unwrap();
+        d.edit_face(f.id(), |rec| {
+            rec.surface = Surface::Nurbs(std::sync::Arc::new(net));
+        });
+    }
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// Two faces that lie on each other with one outline: each goes back to the body it was of, whatever
+/// the order of the sheets, so that a box keeps the colour and the name of its own top. The seam of
+/// the upper cylinder is turned to where a drawn cylinder has it, and to others.
+#[test]
+fn each_of_two_faces_on_each_other_goes_back_to_its_own_body() {
+    let mut pairs = vec![
+        vec![block(LOWER), block(([0.0, 0.0, 10.0], [20.0, 20.0, 10.0]))],
+        vec![block(LOWER), block(([20.0, 0.0, 0.0], [10.0, 20.0, 10.0]))],
+        [0.0, 10.0, 20.0]
+            .map(|x| block(([x, 0.0, 0.0], [10.0; 3])))
+            .to_vec(),
+    ];
+    for seam in [0.0, 0.6131, 1.226, 1.9] {
+        pairs.push(vec![rod(0.0, 5.0, 7.0, 0.0), rod(7.0, 5.0, 3.0, seam)]);
+    }
+    for (n, bodies) in pairs.iter().enumerate() {
+        let sheets: Vec<(usize, Brep)> = bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(k, b)| explode(b, |_| false).into_iter().map(move |s| (k, s)))
+            .collect();
+        for order in orders(sheets.len(), 12) {
+            let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k].1).collect();
+            let from: Vec<usize> = order.iter().map(|&k| sheets[k].0).collect();
+            let got = stitched(&list, Want::Solid, Proofs::Prove).unwrap();
+            let mut of = sources(&got, &from);
+            of.sort();
+            let own: Vec<Vec<usize>> = (0..bodies.len()).map(|k| vec![k]).collect();
+            assert_eq!(of, own, "part {n}, order {order:?}");
+        }
+    }
+}
+
+/// Half the resolution between the two: the faces lie on each other, and each still goes to the box
+/// whose edges it lies on, also where the faces were turned over before.
+#[test]
+fn faces_half_the_resolution_apart_go_to_the_nearer_box() {
+    let two = [LOWER, ([0.0, 0.0, 10.000_005], [20.0, 20.0, 10.0])];
+    for turned in 0..3 {
+        let sheets: Vec<(usize, Brep)> = (0..2)
+            .flat_map(|k| {
+                let faces = explode(&block(two[k]), |f| turned > 0 && f.index() % 3 < turned);
+                faces.into_iter().map(move |s| (k, s))
+            })
+            .collect();
+        for order in orders(sheets.len(), 12) {
+            let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k].1).collect();
+            let from: Vec<usize> = order.iter().map(|&k| sheets[k].0).collect();
+            let got = stitched(&list, Want::Solid, Proofs::Prove).unwrap();
+            let mut of = sources(&got, &from);
+            of.sort();
+            assert_eq!(of, [[0], [1]], "turned {turned}, order {order:?}");
+        }
+    }
+}
+
+/// Stitched within 0.5, two boxes 0.3 apart have the edges of both in reach of each other. The two
+/// faces between them go each to the box it lies on: exchanged, both boxes would reach over the gap.
+/// Where the boxes overlap by 0.3, they are no two solids in any order, and the edges stay open.
+#[test]
+fn faces_a_gap_apart_are_not_exchanged() {
+    for apart in [0.3, -0.3] {
+        let two = [LOWER, ([0.0, 0.0, 10.0 + apart], [20.0, 20.0, 10.0])];
+        for turned in 0..2 {
+            let sheets: Vec<(usize, Brep)> = (0..2)
+                .flat_map(|k| {
+                    let faces = explode(&block(two[k]), |f| turned > 0 && f.index() % 2 == 0);
+                    faces.into_iter().map(move |s| (k, s))
+                })
+                .collect();
+            for order in orders(sheets.len(), 12) {
+                let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k].1).collect();
+                let from: Vec<usize> = order.iter().map(|&k| sheets[k].0).collect();
+                let (doc, settings) = (Document::default(), Settings::new());
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got =
+                    stitch_within(&list, Length::from_mm(0.5), Want::Closed, &mut cx).unwrap();
+                if apart < 0.0 {
+                    assert_eq!(got.report.left.len(), 16, "{order:?}");
+                    assert_eq!(regions(&got.done.body), (0, 0), "{order:?}");
+                    continue;
+                }
+                let mut of = sources(&got, &from);
+                of.sort();
+                assert_eq!(of, [[0], [1]], "{order:?}");
+                for s in solids(&got.done.body) {
+                    assert!((vol(&s) - 4000.0).abs() < 1e-6, "{order:?}: {}", vol(&s));
+                }
+            }
+        }
+    }
+}
+
+/// Flat faces written as splines are flat faces: two boxes with all sides flush come back as two,
+/// one of them of splines or both, though no two of the surfaces are the same numbers. Both of
+/// splines is stitched once: the crossing test of two splines on each other takes seconds.
+#[test]
+fn flat_faces_written_as_splines_are_told_apart_alike() {
+    let (low, high) = (block(LOWER), block(([0.0, 0.0, 10.0], [20.0, 20.0, 10.0])));
+    let (low_net, high_net) = (flat_as_spline(&low, 1.0), flat_as_spline(&high, 2.0));
+    for (one, two, what) in [
+        (&low, &high_net, "the upper"),
+        (&low_net, &high, "the lower"),
+    ] {
+        let mut sheets = explode(one, |_| false);
+        sheets.extend(explode(two, |_| false));
+        for order in orders(sheets.len(), 4) {
+            let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k]).collect();
+            for each in closes(&list, 2, 8000.0, 24, what) {
+                assert!(
+                    each.iter().all(|b| (vol(b) - 4000.0).abs() < 1e-6),
+                    "{what}"
+                );
+            }
+        }
+    }
+    let mut sheets = explode(&low_net, |_| false);
+    sheets.extend(explode(&high_net, |_| false));
+    let got = stitched(&refs(&sheets), Want::Solid, Proofs::Prove).unwrap();
+    let each = solids(&got.done.body);
+    assert_eq!(each.len(), 2);
+    assert!(each.iter().all(|b| (vol(b) - 4000.0).abs() < 1e-6));
+}
+
+fn on_budget(sheets: &[&Brep], budget: u64, stop: &Stop) -> Result<Stitched, StitchError> {
+    let (doc, mut scratch) = (Document::default(), Scratch::new());
+    let settings = Settings::new().with_budget(budget);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+    stitch(sheets, Want::Closed, &mut cx)
+}
+
+/// A budget too small for the two boxes is told as that, by the error or beside the edges it left
+/// undecided: at one unit less than the least that does, and at every one tried below it. The same for a stop, set before or on the way.
+#[test]
+fn a_short_budget_or_a_stop_is_told_and_leaves_no_open_line() {
+    let two = [LOWER, ([0.0, 0.0, 10.0], [20.0, 20.0, 10.0])];
+    let sheets: Vec<Brep> = two
+        .iter()
+        .flat_map(|&b| explode(&block(b), |_| false))
+        .collect();
+    let list = refs(&sheets);
+    let solids = |b: u64| match on_budget(&list, b, &Stop::new()) {
+        // a pair of edges whose share ran out is told as that, and is no line left open for good
+        Ok(got) if !got.report.left.is_empty() => {
+            assert!(
+                got.report.spent().is_some(),
+                "with {b}: {:?}",
+                got.report.left
+            );
+            false
+        }
+        Ok(got) => {
+            assert_eq!(regions(&got.done.body), (2, 0), "with {b}");
+            true
+        }
+        Err(StitchError::Exhausted { .. }) => false,
+        Err(e) => panic!("with {b}: {e}"),
+    };
+    let (mut short, mut enough) = (0, 1 << 40);
+    while enough - short > 1 {
+        let b = short + (enough - short) / 2;
+        if solids(b) { enough = b } else { short = b }
+    }
+    assert!(solids(enough) && !solids(enough - 1), "{enough}");
+    for part in 1..60 {
+        assert!(!solids(enough * part / 60), "{part}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let ended = on_budget(&list, u64::MAX, &stop);
+    assert!(matches!(ended, Err(StitchError::Cancelled)));
+    for wait in 0..40 {
+        let stop = Stop::new();
+        let got = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_micros(150 * wait));
+                stop.set();
+            });
+            on_budget(&list, u64::MAX, &stop)
+        });
+        match got {
+            Ok(got) => assert_eq!(regions(&got.done.body), (2, 0)),
+            Err(e) => assert!(matches!(e, StitchError::Cancelled), "{e}"),
+        }
+    }
+}
+
+/// Boxes in a row, 8 and 32: the work paid grows by less than the square of their number.
+#[test]
+fn a_longer_row_of_boxes_pays_for_its_work() {
+    let work = |n: u32| {
+        let sheets: Vec<Brep> = (0..n)
+            .map(|k| block(([10.0 * f64::from(k), 0.0, 0.0], [10.0; 3])))
+            .flat_map(|b| explode(&b, |_| false))
+            .collect();
+        let got = stitched(&refs(&sheets), Want::Closed, Proofs::Prove).unwrap();
+        assert_eq!(regions(&got.done.body), (n as usize, 0));
+        got.done.report.work
+    };
+    let (few, many) = (work(8), work(32));
+    assert!(many > 4 * few && many < 16 * few, "{few} {many}");
 }
