@@ -22,7 +22,7 @@ use crate::draft::out_side;
 use crate::error::LocalError;
 use crate::replace::{Offsetting, absent, replace_faces_walled};
 use crate::runs_on::Meter;
-use crate::s_joint::{Opening, SJoint, met};
+use crate::s_joint::{Opening, SJoint, edge_look, met};
 
 /// A hollow round beside the moved flat, how far that rises, and the S it makes.
 type Hollow = (FaceId, FaceId, f64, SJoint);
@@ -132,7 +132,7 @@ pub(super) fn s_foot(
             .into_iter()
             .flat_map(scx_brep::Face::uses)
         {
-            pay(budget, cx.stop)?;
+            Meter::new(budget, cx.stop).spend(edge_look(u.edge()))?;
             if u.edge().fins().any(|n| moved.contains(&n.face)) {
                 return Err(torn());
             }
@@ -182,9 +182,10 @@ fn hollows(
         return Ok(());
     };
     let d = (p.frame().z().as_vec() * out).dot(t);
+    let mut walked: BTreeSet<FaceId> = BTreeSet::new();
     let mut asked: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
     for u in face.uses() {
-        pay(budget, cx.stop)?;
+        Meter::new(budget, cx.stop).spend(edge_look(u.edge()))?;
         for r in u.edge().fins().map(|n| n.face) {
             let Some(round) = body.face(r).filter(|_| !moved.contains(&r)) else {
                 continue;
@@ -192,8 +193,12 @@ fn hollows(
             if !matches!(round.surface(), Surface::Cylinder(_) | Surface::Torus(_)) {
                 continue;
             }
+            // one walk round it, however many edges it shares with the flat
+            if !walked.insert(r) {
+                continue;
+            }
             for v in round.uses() {
-                pay(budget, cx.stop)?;
+                Meter::new(budget, cx.stop).spend(edge_look(v.edge()))?;
                 for far in v.edge().fins().map(|n| n.face) {
                     if far == r || moved.contains(&far) || !asked.insert((r, far)) {
                         continue;

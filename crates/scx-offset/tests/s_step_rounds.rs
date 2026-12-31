@@ -737,7 +737,13 @@ fn a_round_that_also_rests_on_a_wall_does_not_roll() {
     assert_eq!(near, face_at(&b, [20.0 + q, 22.0, LOW + q]));
     for d in [-1.5, -0.4, 0.4, 1.5] {
         let case = format!("by {d}");
-        assert!(offset(&b, &[(low, d)]).is_err(), "{case}");
+        for flat in [low, face_at(&b, [1.0, 15.0, LOW + 6.0])] {
+            let made = offset(&b, &[(flat, d)]);
+            let Err(OffsetError::Unsupported(OffsetUnsupported::Blend { why, .. })) = made else {
+                panic!("{case}: {:?}", made.map(|m| vol(&m.0)));
+            };
+            assert_eq!(why, BlendWhy::Supports, "{case}");
+        }
         let by = scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
         let direct = with_cx(|cx| scx_offset::direct::move_faces(&b, &[low], by, cx));
         assert!(direct.is_err(), "{case}");
@@ -750,4 +756,231 @@ fn a_round_that_also_rests_on_a_wall_does_not_roll() {
         };
         assert_eq!(faces, [near], "{case}");
     }
+}
+
+/// `b` placed by `map`, its faces' ids kept.
+fn placed(b: &Brep, map: &scx_num::math::Affine) -> Brep {
+    let doc = Document::default();
+    let mut draft = b.edit();
+    draft.transform(map, &doc).unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// The turn about (1, 2, 3) through the origin by `angle`, and then the shift by `(x, -x, x)`.
+fn turn_and_shift(angle: f64, x: f64) -> scx_num::math::Affine {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), angle).unwrap();
+    Affine::translation(Vec3::new(x, -x, x)) * turn
+}
+
+/// A wall exactly one resolution high is made wherever the body stands, one a hundredth lower is not and one
+/// a hundredth higher is: the rounding of the coordinates it is read from is no part of its height.
+#[test]
+fn the_least_wall_far_from_the_origin() {
+    let mut wrong = Vec::new();
+    for (high, outer, hollow) in [
+        (6.0, 3.0, 3.0),
+        (5.0, 3.0, 3.0),
+        (4.0, 1.0, 3.0),
+        (3.0, 1.0, 3.0),
+    ] {
+        let s = Shape::Step.section(high, outer, hollow);
+        let home = Shape::Step.body(&s);
+        let was = Shape::Step.faces(&home, &s);
+        for angle in [0.0, 0.3, 1.3] {
+            for x in [0.0, 100.0, 10_000.0, 100_000.0] {
+                let b = placed(&home, &turn_and_shift(angle, x));
+                for lower in [true, false] {
+                    for (part, more) in [(1.0, 1), (0.99, 0), (1.01, 1)] {
+                        let d = outer + hollow - high + part * 1.0e-5;
+                        let up = if lower { -d } else { d };
+                        let case = format!("{s:?} turned {angle} shifted {x} lower {lower} {part}");
+                        let made = offset(&b, &[(was[usize::from(!lower)], up)]);
+                        let new = made.map(|(m, _)| counts(&m)[0] - counts(&b)[0]);
+                        if !matches!(new, Ok(n) if n == more) {
+                            wrong.push(format!("{case}: {new:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// A round picked with its flat and moved along its own axis too is where the normal move puts it: the slide
+/// changes neither. Asked to go across its axis, it is refused, and not moved by the normal part alone.
+#[test]
+fn a_picked_round_is_not_moved_by_less_than_was_asked() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 0.7), 0.9).unwrap();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(1.0, 0.3, 0.2)).unwrap();
+    let maps = [Affine::translation(Vec3::ZERO), turn, mirror, mirror * turn];
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        let s = shape.section(6.0, 3.0, 3.0);
+        let home = shape.body(&s);
+        let was = shape.faces(&home, &s);
+        for (which, map) in maps.iter().enumerate() {
+            let b = placed(&home, map);
+            for lower in [true, false] {
+                let (flat, round) = if lower {
+                    (was[0], was[2])
+                } else {
+                    (was[1], was[3])
+                };
+                let go = |picks: &[FaceId], by: Vec3| {
+                    let by = scx_local::Motion::Translate(map.apply_vec(by));
+                    with_cx(|cx| scx_offset::direct::move_faces(&b, picks, by, cx))
+                };
+                for d in [-1.0, 0.0, 1.0] {
+                    let case = format!("{shape:?} map {which} lower {lower} by {d}");
+                    if shape == Shape::Step {
+                        for along in [-6.0, 6.0] {
+                            let made = go(&[flat, round], Vec3::new(0.0, along, d));
+                            let made = made.unwrap_or_else(|e| panic!("{case} along: {e:?}"));
+                            sound(&case, &made.body);
+                            let want = shape.volume(&s.moved(lower, d, 0.0));
+                            assert!((vol(&made.body) - want).abs() < 1e-7, "{case} along");
+                        }
+                    }
+                    for across in [-6.0, -1.0e-5, 1.0e-5, 6.0] {
+                        for picks in [[flat, round], [round, flat]] {
+                            let made = go(&picks, Vec3::new(across, 0.0, d));
+                            println!(
+                                "A|{case} across {across}|{}",
+                                match &made {
+                                    Ok(m) => format!("MADE by {:.6}", vol(&m.body) - vol(&b)),
+                                    Err(e) => format!("{e:?}").chars().take(150).collect(),
+                                }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A round boss on a round plate, turned in two pieces that meet in the joint, the seams of the upper one
+/// `turn` round from those of the lower.
+fn turned_in_two(s: &Section, turn: f64) -> Brep {
+    let up = s.low + s.hollow;
+    let line = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
+    let arc = |c: [f64; 2], a: [f64; 2], b: [f64; 2], sense| {
+        Segment::arc(p2(c[0], c[1]), p2(a[0], a[1]), p2(b[0], b[1]), sense)
+    };
+    let about = |profile: Vec<Segment>, turn: f64| {
+        let (sin, cos) = fmath::sin_cos(turn);
+        let on = frame([0.0; 3], [sin, -cos, 0.0], [cos, sin, 0.0]);
+        with_cx(|cx| {
+            let region = scx_planar::Region::new(profile, Vec::new(), cx.doc.resolution()).unwrap();
+            scx_make::revolve(&region, &on, scx_make::Turn::Full, cx)
+                .unwrap()
+                .body
+        })
+    };
+    let (x, top) = (s.at_outer + s.outer, s.low + s.high);
+    let lower = vec![
+        line([0.0, 0.0], [28.0, 0.0]),
+        line([28.0, 0.0], [28.0, s.low]),
+        line([28.0, s.low], [s.at_hollow, s.low]),
+        arc(
+            [s.at_hollow, up],
+            [s.at_hollow, s.low],
+            [x, up],
+            Sense::Reversed,
+        ),
+        line([x, up], [0.0, up]),
+        line([0.0, up], [0.0, 0.0]),
+    ];
+    let upper = vec![
+        line([0.0, up], [x, up]),
+        arc([s.at_outer, up], [x, up], [s.at_outer, top], Sense::Forward),
+        line([s.at_outer, top], [0.0, top]),
+        line([0.0, top], [0.0, up]),
+    ];
+    union(&about(lower, 0.0), &about(upper, turn))
+}
+
+/// The seams of the two rounds stand at different places round the axis: the answer is the same.
+#[test]
+fn the_two_rounds_may_have_their_seams_apart() {
+    for turn in [0.375, 1.0, PI, 4.5] {
+        for (outer, hollow) in [(3.0, 3.0), (2.0, 4.0)] {
+            let s = Shape::Boss.section(outer + hollow, outer, hollow);
+            let b = turned_in_two(&s, turn);
+            let was = Shape::Boss.faces(&b, &s);
+            let seams = [was[2], was[3]].map(|f| match b.face(f).unwrap().surface() {
+                Surface::Torus(t) => t.frame().x().as_vec(),
+                s => panic!("{s:?}"),
+            });
+            assert!((seams[0] - seams[1]).length() > 0.3, "{seams:?}");
+            for lower in [true, false] {
+                for d in [-1.5, -0.4, 0.4, 1.5] {
+                    let case = format!("seams {turn} apart, {outer} {hollow} lower {lower} by {d}");
+                    let (made, _) = offset(&b, &[(was[usize::from(!lower)], d)])
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    sound(&case, &made);
+                    let s = s.moved(lower, d, 0.0);
+                    let want = PI * 784.0 * s.low + s.over(|x| PI * x * x);
+                    assert!((vol(&made) - want).abs() < 1e-7, "{case}: {}", vol(&made));
+                }
+            }
+        }
+    }
+}
+
+/// Two rounds whose axes lean from each other count as an S only where they part by no more than the
+/// resolution over their whole length, however little that leans.
+#[test]
+fn a_long_step_whose_rounds_lean_is_judged_over_its_length() {
+    use scx_num::vector3d::Vec3;
+    let s = Shape::Step.section(6.0, 3.0, 3.0);
+    let b = Shape::Step.body(&s);
+    let [_, _, near, far] = Shape::Step.faces(&b, &s);
+    // the step is 30 long: a lean of 2e-7 is 0.6 of the resolution there, one of 5e-7 is 1.5 of it
+    for (lean, is) in [
+        (0.0, true),
+        (2.0e-7, true),
+        (5.0e-7, false),
+        (1.0e-6, false),
+    ] {
+        let mut draft = b.edit();
+        let Surface::Cylinder(c) = b.face(near).unwrap().surface() else {
+            panic!("a cylinder");
+        };
+        let f = c.frame();
+        let z = f.z().as_vec() + Vec3::new(0.0, 0.0, lean);
+        let f = scx_num::frame::Frame::new(f.origin(), z, f.x().as_vec()).unwrap();
+        let leans = scx_surface::Cylinder::new(f, c.radius(), c.sense()).unwrap();
+        draft.face_mut(near).unwrap().surface = Surface::Cylinder(leans);
+        let b = draft.finish(&Document::default()).unwrap().0;
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for (f, g) in [(near, far), (far, near)] {
+            let meter = &mut scx_local::Meter::new(&mut budget, &stop);
+            let met = scx_local::s_joint(&b, f, g, meter).unwrap();
+            assert_eq!(met.is_some(), is, "{lean}");
+        }
+    }
+}
+
+/// The outer round cut off before it comes level: the hollow one rolls up to the cut, and past it the
+/// refusal says so, where flats that close up on the rounds use the radius up.
+#[test]
+fn past_an_end_is_told_from_used_up() {
+    let s = Shape::Step.section(6.0, 3.0, 3.0);
+    let whole = Shape::Step.body(&s);
+    let b = cut(&whole, &block([-1.0, -1.0, 14.5], [50.0, 40.0, 10.0]));
+    let low = face_at(&b, [39.0, 15.0, LOW]);
+    let (made, _) = offset(&b, &[(low, 2.0)]).unwrap();
+    sound("up to the cut", &made);
+    let why = |b: &Brep, f: FaceId, d: f64| match offset(b, &[(f, d)]) {
+        Err(OffsetError::Unsupported(OffsetUnsupported::Blend { why, .. })) => why,
+        other => panic!("{:?}", other.map(|m| vol(&m.0))),
+    };
+    assert_eq!(why(&b, low, 3.5), BlendWhy::PastEnd);
+    let low = face_at(&whole, [39.0, 15.0, LOW]);
+    assert_eq!(why(&whole, low, 6.0), BlendWhy::Size);
 }

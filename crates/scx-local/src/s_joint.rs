@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -51,8 +51,12 @@ impl Opening {
 /// Why a near round does not come to rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoRoll {
-    /// The flats have closed up, or the joint has run past an end of a round.
+    /// The flats have closed up on the rounds.
     UsedUp,
+    /// The joint would run past an end of the far round.
+    PastEnd,
+    /// Something else than the near round meets the far one along the joint too.
+    Shared,
     /// Both flats move and the rounds would have to shift sideways: nothing says which of them holds.
     WhichHolds,
     /// The section is not read as one S, or its new surface is none.
@@ -79,6 +83,10 @@ pub struct SJoint {
     ends: Vec<[f64; 2]>,
     /// The faces across the near round's other rails.
     beside: Vec<FaceId>,
+    /// How far along the rounds, from the section's origin, they reach; round an axis, how far from it.
+    long: f64,
+    /// The sizes of the coordinates the section is read from, added up.
+    read: f64,
     plane: Plane2,
     zone: f64,
 }
@@ -101,6 +109,10 @@ struct Plane2 {
     y: Vec3,
     /// About an axis, `y`.
     turned: bool,
+    /// The sine of the angle between the two rounds' axes.
+    lean: f64,
+    /// How far apart their origins are, and their radii.
+    apart: f64,
 }
 
 impl Plane2 {
@@ -140,11 +152,20 @@ fn plus(a: [f64; 2], b: [f64; 2], by: f64) -> [f64; 2] {
 struct Line2 {
     n: [f64; 2],
     h: f64,
+    /// The size of the coordinates it is read from.
+    read: f64,
+}
+
+/// What a look at an edge costs: a unit, and one more for each fin past the second.
+#[must_use]
+pub fn edge_look(edge: Edge<'_>) -> usize {
+    edge.fins().len().max(2) - 1
 }
 
 /// The two rounds `near` and `far` read as an S: parallel cylinders or coaxial tori, smooth into each
 /// other from outside along one ruling. `None` for any other pair, two rounds that bend the same way
-/// among them.
+/// among them. Parallel means over their whole length: the axes lean from each other by no more than the
+/// zone between the ends of their rails.
 ///
 /// # Errors
 ///
@@ -169,8 +190,17 @@ pub fn met(
     }
     let mut joint = Vec::new();
     let mut ends = Vec::new();
+    let along = plane.x.cross(plane.y);
+    let mut long = first.0[0].max(second.0[0]);
+    let mut reach = |curve: &scx_curve::Curve, ends: [f64; 2]| {
+        if !plane.turned {
+            for t in ends {
+                long = long.max((curve.point(t) - plane.o).dot(along).abs());
+            }
+        }
+    };
     for u in b.uses() {
-        meter.spend(1)?;
+        meter.spend(edge_look(u.edge()))?;
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
@@ -178,6 +208,7 @@ pub fn met(
         if !is_rail(b.surface(), curve, zone) {
             continue;
         }
+        reach(curve, [interval.min(), interval.max()]);
         if edge.fins().any(|f| f.face == near) {
             joint.push(edge.id());
         } else if edge.fins().any(|f| f.face != far) {
@@ -189,16 +220,27 @@ pub fn met(
     }
     let mut beside = Vec::new();
     for u in a.uses() {
-        meter.spend(1)?;
+        meter.spend(edge_look(u.edge()))?;
         let edge = u.edge();
-        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
         if is_rail(a.surface(), curve, zone) {
+            reach(curve, [interval.min(), interval.max()]);
             let across = edge.fins().map(|f| f.face);
             beside.extend(across.filter(|&g| g != near && g != far));
         }
     }
+    // (measured from the one origin to the other already, [`sections`])
+    if plane.lean * long > zone - plane.lean * plane.apart {
+        return Ok(None);
+    }
+    let size = |s: &Surface| match s {
+        Surface::Cylinder(c) => c.frame().origin().to_vec().length(),
+        Surface::Torus(t) => t.frame().origin().to_vec().length() + t.major().mm(),
+        _ => 0.0,
+    };
+    let coordinates = size(a.surface()) + size(b.surface()) + sum;
     let read = |face, s: &Surface, (centre, radius)| Section {
         face,
         surface: s.clone(),
@@ -211,6 +253,8 @@ pub fn met(
         joint,
         ends,
         beside,
+        long,
+        read: coordinates,
         plane,
         zone,
     }))
@@ -228,7 +272,8 @@ fn sections(
             let (f, g) = (p.frame(), q.frame());
             let (z, x) = (f.z().as_vec(), f.x().as_vec());
             let off = (g.origin() - f.origin()).length() + p.radius().mm() + q.radius().mm();
-            if z.cross(g.z().as_vec()).length() * off > zone {
+            let lean = z.cross(g.z().as_vec()).length();
+            if lean * off > zone {
                 return None;
             }
             let plane = Plane2 {
@@ -236,6 +281,8 @@ fn sections(
                 x,
                 y: z.cross(x),
                 turned: false,
+                lean,
+                apart: off,
             };
             let of = |c: &Cylinder| (plane.put(c.frame().origin()), c.radius().mm());
             Some((plane, of(p), of(q)))
@@ -253,6 +300,8 @@ fn sections(
                 x: f.x().as_vec(),
                 y: z,
                 turned: true,
+                lean: turn,
+                apart: d.length(),
             };
             let of = |t: &Torus| {
                 let up = (t.frame().origin() - f.origin()).dot(z);
@@ -308,8 +357,9 @@ impl SJoint {
             _ => return None,
         };
         let n = out_of(flat, n)?;
-        // no part of the normal along the round, or round the axis
-        let reach = self.zone / (self.near.radius + self.far.radius);
+        // no part of the normal along the round, over its whole length, or round the axis
+        let reach =
+            self.zone / (self.near.radius + self.far.radius + self.long + (at - p.o).length());
         if n.dot(along).abs() > reach {
             return None;
         }
@@ -319,7 +369,8 @@ impl SJoint {
             return None;
         }
         let h = dot(n, [(at - p.o).dot(p.x), (at - p.o).dot(p.y)]);
-        Some(Line2 { n, h })
+        let read = at.to_vec().length();
+        Some(Line2 { n, h, read })
     }
 
     /// The near round where it comes to rest: of radius `to`, `flat` beside it moved by `by` along its normal
@@ -345,7 +396,7 @@ impl SJoint {
                 .and_then(|f| self.line(f))
                 .ok_or(NoRoll::Unread)
         };
-        let Line2 { n, h } = line(flat)?;
+        let Line2 { n, h, read } = line(flat)?;
         let (c1, c2) = (self.near.centre, self.far.centre);
         // the side of the flat its centre is on: over it for a hollow round
         let over = dot(n, c1) - h;
@@ -364,6 +415,7 @@ impl SJoint {
         let sum = to.mm() + self.far.radius;
         let lift = h + by + side * to.mm() - dot(n, c1);
         let near = plus(c1, n, lift);
+        let slack = self.slack(read + by.abs() + to.mm());
         let (centre, high, held) = match far {
             Some((g, d)) if d != 0.0 => {
                 let Line2 { n: m, .. } = line(g)?;
@@ -377,7 +429,7 @@ impl SJoint {
                 let level = dot(t, m).abs() * d.abs() <= zone * 1e-3 && was.abs() <= zone;
                 if same {
                     (near, 0.0, shift)
-                } else if level && high >= -zone * 1e-3 {
+                } else if level && high >= -slack.max(zone * 1e-3) {
                     (near, high, shift)
                 } else {
                     return Err(NoRoll::WhichHolds);
@@ -385,7 +437,7 @@ impl SJoint {
             }
             _ => {
                 let high = beyond(near, c2);
-                let wide = if self.opens(high) {
+                let wide = if high >= zone - slack {
                     sum
                 } else {
                     let left = (sum - high.abs()) * (sum + high.abs());
@@ -404,7 +456,7 @@ impl SJoint {
         };
         let surface = self.placed(centre, to)?;
         let way = plus([0.0; 2], t, aside.signum());
-        let walls = if self.opens(high) {
+        let walls = if high >= zone - slack {
             let far = self.plane.at(plus(held, way, self.far.radius));
             let near = self.plane.at(plus(centre, way, -to.mm()));
             let rails = [(self.near.face, near), (self.far.face, far)];
@@ -426,20 +478,28 @@ impl SJoint {
         let turn = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
         for &end in &self.ends {
             let (before, after) = (turn(end, old), turn(end, now));
-            let size = dot(end, end).sqrt() * dot(now, now).sqrt();
+            let size = |a: [f64; 2]| (dot(end, end) * dot(a, a)).sqrt() * zone;
+            // the end is where the joint is
+            if before.abs() * self.far.radius <= size(old) && dot(end, old) > 0.0 {
+                return Err(NoRoll::Shared);
+            }
             // (less than half a turn from it, as before)
-            if before * after <= 0.0 || after.abs() * self.far.radius <= size * zone {
-                return Err(NoRoll::UsedUp);
+            if before * after <= 0.0 || after.abs() * self.far.radius <= size(now) {
+                return Err(NoRoll::PastEnd);
             }
         }
         Ok(Rolled { surface, walls })
     }
 
-    /// Whether a wall `high` is one: the resolution, but for the rounding of the heights it is read from.
-    fn opens(&self, high: f64) -> bool {
-        let read = [self.near.centre, self.far.centre];
-        let most = read.iter().flatten().fold(1.0, |m: f64, x| m.max(x.abs()));
-        high >= self.zone - most * 8.0 * f64::EPSILON
+    /// What rounding may take from a height in the section: a wall of the resolution stays (row D190) wherever
+    /// the body stands. `more` is the size of the flat's coordinates and of the move.
+    ///
+    /// A height is a difference of products of the stored origins and unit directions. Each coordinate of
+    /// those is rounded where the body was last placed, and each product and sum once more: 16 roundings of
+    /// the sizes added up are more than all of them. At 100 m from the origin that is under a thousandth of
+    /// the resolution. What a body lost farther out before it came back can't be told from its numbers.
+    fn slack(&self, more: f64) -> f64 {
+        16.0 * f64::EPSILON * (self.read + more)
     }
 
     /// The near round's surface about `centre`, of radius `to`.
@@ -473,7 +533,7 @@ impl SJoint {
     /// from an outside edge; `None` where it is not tangent to it.
     #[must_use]
     pub fn rests_on(&self, flat: Face<'_>) -> Option<bool> {
-        let Line2 { n, h } = self.line(flat)?;
+        let Line2 { n, h, .. } = self.line(flat)?;
         let over = dot(n, self.near.centre) - h;
         ((over.abs() - self.near.radius).abs() <= self.zone).then_some(over > 0.0)
     }

@@ -522,18 +522,17 @@ pub(super) fn s_of(
     cx: &mut Cx<'_>,
 ) -> Result<Option<(SJoint, FaceId)>, OffsetError> {
     let before = budget.used();
-    let mut found = None;
+    let mut found = Ok(None);
     for (far, flat) in [(on[0], on[1]), (on[1], on[0])] {
-        let mut meter = Meter::new(budget, cx.stop);
-        if let Some(s) =
-            scx_local::s_joint(body, f, far, &mut meter).map_err(OffsetError::of_read)?
-        {
-            found = Some((s, flat));
+        found = scx_local::s_joint(body, f, far, &mut Meter::new(budget, cx.stop))
+            .map(|s| s.map(|s| (s, flat)));
+        if !matches!(found, Ok(None)) {
             break;
         }
     }
+    // (a look that ended early is noted too)
     cx.scratch.note_charged(budget.used() - before);
-    Ok(found)
+    found.map_err(OffsetError::of_read)
 }
 
 /// `body` with its nets read as the planes and rounds they are ([`scx_boolean::with_rounds`]), where a net
@@ -580,10 +579,15 @@ fn nets_in_s(
     // each round beside an asked face with a round beside it, one of the two a net; an asked round stands
     // in the asked face's place too
     let mut pairs: BTreeSet<[FaceId; 3]> = BTreeSet::new();
+    let pay = |edge, budget: &mut Budget, cx: &mut Cx<'_>| {
+        (0..scx_local::edge_look(edge)).try_for_each(|_| step(budget, cx))
+    };
     for flat in asked {
+        // one walk round each round, however many edges it shares with the flat
+        let mut walked: BTreeSet<FaceId> = BTreeSet::new();
         if curved(flat) {
             for v in body.face(flat).into_iter().flat_map(Face::uses) {
-                step(budget, cx)?;
+                pay(v.edge(), budget, cx)?;
                 for far in v.edge().fins().map(|n| n.face) {
                     if far != flat && curved(far) && (net(flat) || net(far)) {
                         pairs.insert([flat, flat, far]);
@@ -592,13 +596,13 @@ fn nets_in_s(
             }
         }
         for u in body.face(flat).into_iter().flat_map(Face::uses) {
-            step(budget, cx)?;
+            pay(u.edge(), budget, cx)?;
             for r in u.edge().fins().map(|n| n.face) {
-                if r == flat || !curved(r) {
+                if r == flat || !curved(r) || !walked.insert(r) {
                     continue;
                 }
                 for v in body.face(r).into_iter().flat_map(Face::uses) {
-                    step(budget, cx)?;
+                    pay(v.edge(), budget, cx)?;
                     for far in v.edge().fins().map(|n| n.face) {
                         if far != r && far != flat && curved(far) && (net(r) || net(far)) {
                             pairs.insert([flat, r, far]);
@@ -638,8 +642,9 @@ fn nets_in_s(
 ///
 /// # Errors
 ///
-/// [`BlendWhy::WhichHolds`], [`BlendWhy::Size`] where the flats close up on the rounds or the joint runs
-/// off one, [`BlendWhy::Supports`] where the section is not read; stopped or exhausted.
+/// [`BlendWhy::WhichHolds`]; [`BlendWhy::Size`] where the flats close up on the rounds; [`BlendWhy::PastEnd`]
+/// where the joint would run off the far one; [`BlendWhy::Supports`] where the section is not read, or one of
+/// the two rounds rests on something else beside the other along their joint; stopped or exhausted.
 fn in_an_s(
     body: &Brep,
     s: &Stays,
@@ -655,7 +660,7 @@ fn in_an_s(
         return bad(BlendWhy::WhichHolds);
     }
     if !joint.free(body, flat, |g| by(asked, g) == by(asked, flat)) {
-        return bad(BlendWhy::WhichHolds);
+        return bad(BlendWhy::Supports);
     }
     // the far round's own flat, where that round stays too
     let on = stays.get(&joint.far()).copied();
@@ -665,7 +670,8 @@ fn in_an_s(
         Ok(made) => Ok(Some(made)),
         Err(NoRoll::WhichHolds) => bad(BlendWhy::WhichHolds),
         Err(NoRoll::UsedUp) => bad(BlendWhy::Size),
-        Err(NoRoll::Unread) => bad(BlendWhy::Supports),
+        Err(NoRoll::PastEnd) => bad(BlendWhy::PastEnd),
+        Err(NoRoll::Unread | NoRoll::Shared) => bad(BlendWhy::Supports),
     }
 }
 

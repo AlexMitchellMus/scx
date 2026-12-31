@@ -430,9 +430,9 @@ pub fn with_flat_nets(
     lined(draft, body, *doc)
 }
 
-/// [`with_analytics`], and each of `faces` still on a net then, of any degree and any number of points,
-/// written as the cylinder or torus it is proved to be over its whole domain within the approximation
-/// tolerance: for an operation that reads two rounds together, and makes on nets of them what it makes on
+/// [`with_analytics`] first, by its own rules. Then each of `faces` still on a net, of any degree and any
+/// number of points, is written as a cylinder or torus where the net is certified to lie within the
+/// approximation tolerance of one over its whole domain, and on the side the face needs: for an operation that reads two rounds together, and makes on nets of them what it makes on
 /// the surfaces themselves. A net without a kind's structure, or of a torus, is left by [`with_analytics`]
 /// as it is.
 ///
@@ -453,7 +453,8 @@ pub fn with_rounds(
     let Some(acc) = Accuracy::new(doc.resolution().approx()) else {
         return Ok(first);
     };
-    let mut draft = at.edit();
+    // the copy to write in, made for the first face there is to write
+    let mut draft: Option<Draft> = None;
     let mut written = false;
     for &f in faces {
         stop.check()?;
@@ -477,13 +478,20 @@ pub fn with_rounds(
         read.surface = at_net_seam(read.surface, net);
         if read.side_holds(domain, || face.uv_enclosure()) {
             let with = (*doc, proofs);
-            written |= put(&mut draft, f, read.surface, Gaps::Told, with, budget, stop)?.is_some();
+            if draft.is_none() {
+                stop.check()?;
+                budget
+                    .charge(at.edges().len() as u64)
+                    .map_err(BooleanError::of_budget)?;
+            }
+            let draft = draft.get_or_insert_with(|| at.edit());
+            written |= put(draft, f, read.surface, Gaps::Told, with, budget, stop)?.is_some();
         }
     }
-    if !written {
-        return Ok(first);
+    match draft {
+        Some(draft) if written => lined(draft, at, *doc),
+        _ => Ok(first),
     }
-    lined(draft, at, *doc)
 }
 
 /// `body` with each face of `nets`, on an analytic surface, put on the net given for it, every id kept:

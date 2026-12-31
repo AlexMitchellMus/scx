@@ -4,14 +4,17 @@
 //! The round has no edge to be taken off to, so the move is the offset of the flats, which keeps such a
 //! round on the body ([`crate::blends`]). A round picked with its flat goes with it at its radius, as one
 //! that is not: moved apart both slide down the wall that opens, moved together it rolls on the next round.
+//! That is what was asked only where the move is the flat's normal move and a slide of the round along its
+//! own axis, which changes neither. Asked to go across its axis too, the round is not ours: the move goes
+//! the general way, which puts it there or refuses.
 //! Each face moved along its own normal ([`Motion::Offset`]), a round picked without the one it runs into
 //! would part from that; as beside a wall, where it would part from the wall, that is refused by name.
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, FaceId};
-use scx_local::{LocalError, Meter, Motion, MoveRefusal, Moved};
+use scx_brep::{Brep, Face, FaceId};
+use scx_local::{LocalError, Meter, Motion, MoveRefusal, Moved, edge_look};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
@@ -21,7 +24,7 @@ use crate::join::{Join, offset_unsaid};
 use crate::thin::outward_plane;
 
 /// The move `by` of `faces`, flats and rounds beside them, where one of the flats rests on a round of an S;
-/// `None` for any other pick.
+/// `None` for any other pick, and where a picked round is asked to go across its axis too.
 ///
 /// **Cost.** A step for each use of a picked flat and of a round beside it.
 ///
@@ -71,7 +74,7 @@ fn asked(
     let mut picked: BTreeSet<FaceId> = BTreeSet::new();
     let mut others = false;
     let round = |f: FaceId| {
-        let s = body.face(f).map(scx_brep::Face::surface);
+        let s = body.face(f).map(Face::surface);
         matches!(s, Some(Surface::Cylinder(_) | Surface::Torus(_)))
     };
     for &f in faces {
@@ -89,8 +92,10 @@ fn asked(
     }
     if along {
         for &r in &picked {
-            for u in body.face(r).into_iter().flat_map(scx_brep::Face::uses) {
-                meter.spend(1).map_err(OffsetError::of_read)?;
+            for u in body.face(r).into_iter().flat_map(Face::uses) {
+                meter
+                    .spend(edge_look(u.edge()))
+                    .map_err(OffsetError::of_read)?;
                 for far in u.edge().fins().map(|n| n.face) {
                     if far == r || !round(far) || picked.contains(&far) {
                         continue;
@@ -116,11 +121,20 @@ fn asked(
         let Some(face) = body.face(flat) else {
             continue;
         };
+        // one walk round each round, however many edges it shares with the flat
+        let mut walked: BTreeSet<FaceId> = BTreeSet::new();
         for u in face.uses() {
-            meter.spend(1).map_err(OffsetError::of_read)?;
+            meter
+                .spend(edge_look(u.edge()))
+                .map_err(OffsetError::of_read)?;
             for r in u.edge().fins().map(|n| n.face).filter(|&r| round(r)) {
-                for v in body.face(r).into_iter().flat_map(scx_brep::Face::uses) {
-                    meter.spend(1).map_err(OffsetError::of_read)?;
+                if !walked.insert(r) {
+                    continue;
+                }
+                for v in body.face(r).into_iter().flat_map(Face::uses) {
+                    meter
+                        .spend(edge_look(v.edge()))
+                        .map_err(OffsetError::of_read)?;
                     for far in v.edge().fins().map(|n| n.face) {
                         if far == r || !round(far) || !read.insert([flat, r, far]) {
                             continue;
@@ -128,6 +142,10 @@ fn asked(
                         let s = scx_local::s_joint(body, r, far, meter);
                         let s = s.map_err(OffsetError::of_read)?;
                         if s.is_some_and(|s| s.rests_on(face).is_some()) {
+                            // (the general move answers for a round it asks elsewhere)
+                            if picked.contains(&r) && across(body, r, face, by) {
+                                return Ok(None);
+                            }
                             near.insert(r);
                         }
                     }
@@ -137,4 +155,21 @@ fn asked(
     }
     let ours = !near.is_empty() && picked.is_subset(&near);
     Ok(ours.then_some(asks))
+}
+
+/// Whether the translation `by` takes the round `r` elsewhere than the move of `flat` along its normal does:
+/// what is left of it runs across the round's axis, by the resolution or more. True where that is not read.
+fn across(body: &Brep, r: FaceId, flat: Face<'_>, by: Motion) -> bool {
+    let axis = match body.face(r).map(Face::surface) {
+        Some(Surface::Cylinder(c)) => c.frame().z().as_vec(),
+        Some(Surface::Torus(t)) => t.frame().z().as_vec(),
+        _ => return true,
+    };
+    let (Some(t), Some((_, n))) = (by.translation(), outward_plane(flat)) else {
+        return true;
+    };
+    let left = t - n * n.dot(t);
+    let off = (left - axis * axis.dot(left)).length();
+    // (a move of exactly the resolution is one: row D190; the rest is the rounding of the products)
+    off >= body.resolution().zone().mm() - 8.0 * f64::EPSILON * t.length()
 }

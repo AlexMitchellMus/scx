@@ -571,6 +571,8 @@ pub enum BlendWhy {
     /// Two rounds that run into each other in an S, with both their flats or both of them asked, would
     /// have to shift sideways, and nothing says which of the two holds its place (#3771).
     WhichHolds,
+    /// The round runs into the next one in an S, and would roll past the end of that one (#3771).
+    PastEnd,
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -1595,6 +1597,7 @@ impl scx_brep::Located for BlendWhy {
             | Self::Chain
             | Self::WhichEdge
             | Self::WhichHolds
+            | Self::PastEnd
             | Self::Supports
             | Self::Size
             | Self::NoEdge
