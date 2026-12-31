@@ -210,7 +210,8 @@ fn closing_the_wall_reports_its_distance_and_work() {
             .unwrap();
             assert!(budget.used() >= 12);
             if asks.len() == 1 {
-                assert_eq!(done.report.work, deleted.report.work + 12);
+                // Two of the 14 read whether the bore stops at an end: the pick, and that its wall is curved.
+                assert_eq!(done.report.work, deleted.report.work + 14);
             }
             let mut events = done
                 .report

@@ -1,0 +1,619 @@
+// Written for solidcorex. Apache-2.0.
+//! Whether a face beside a moved one surely has no end where the moved one goes ([`Sweep::clears`]), told by its own edges.
+//!
+//! Each kind of surface has a *height*: how far a point stands off the surface as it is, on the side given. A flat face moved
+//! along its normal, and a round one made larger or smaller, sweep the points whose height lies between two numbers. A round one that
+//! is shifted sweeps no point farther off than the shift is long.
+//!
+//! An edge is read in pieces, by the control points of each: over a plane the height lies between theirs. Over a cylinder, a cone and a
+//! sphere it is convex, so it is nowhere above the largest of them, and below its least along the chord by no more than they
+//! stand off the chord. Over a torus it changes no faster than the place does. A piece that these bounds leave open is halved.
+//! So a circle and its spline, and an arc drawn from another start, are read alike.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Edge, FaceId, Flat, Goes, LocalError, Meter, Point3, Vec3};
+use scx_bodyq::BodyqError;
+use scx_brep::{Brep, EdgeShape, VertexId};
+use scx_num::units::{Accuracy, Length};
+use scx_nurbs::bezier::{bezier_spans_paid, split};
+use scx_surface::{RecognizeKinds, Surface};
+
+/// The most pieces one edge is read in. An edge that takes more runs along the border of what is swept, and is not settled.
+const PIECES: usize = 1 << 10;
+
+/// The control points of a piece, weighted, with the weight.
+type Hull = Vec<[f64; 4]>;
+
+/// A surface to stand off from.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Kind {
+    Flat,
+    /// About the axis: `cos` times the distance from it, less `sin` times the way along it.
+    Turned {
+        cos: f64,
+        sin: f64,
+    },
+    Ball,
+    /// The distance of the tube's middle from the axis.
+    Tube(f64),
+}
+
+/// How far a point stands off a surface.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Height {
+    kind: Kind,
+    at: Point3,
+    axis: Vec3,
+    /// Taken off, so that the surface has the height zero.
+    base: f64,
+}
+
+impl Height {
+    fn of(surface: &Surface) -> Option<Self> {
+        let of = |kind, frame: &scx_num::frame::Frame, base| Self {
+            kind,
+            at: frame.origin(),
+            axis: frame.z().as_vec(),
+            base,
+        };
+        Some(match surface {
+            Surface::Plane(p) => of(Kind::Flat, p.frame(), 0.),
+            Surface::Cylinder(c) => of(
+                Kind::Turned { cos: 1., sin: 0. },
+                c.frame(),
+                c.radius().mm(),
+            ),
+            Surface::Cone(c) => {
+                let k = c.slope_along_z();
+                let cos = 1. / (1. + k * k).sqrt();
+                let kind = Kind::Turned { cos, sin: k * cos };
+                of(kind, c.frame(), c.radius().mm() * cos)
+            }
+            Surface::Sphere(s) => of(Kind::Ball, s.frame(), s.radius().mm()),
+            Surface::Torus(t) => of(Kind::Tube(t.major().mm()), t.frame(), t.minor().mm()),
+            _ => return None,
+        })
+    }
+
+    /// The height at which all of the surface of `other`, a round one, lies; `None` where it lies at no one height.
+    fn to_level(&self, other: &Self, zone: f64) -> Option<f64> {
+        let off = other.at - self.at;
+        let slant = self.axis.cross(other.axis).length();
+        match (self.kind, other.kind) {
+            (Kind::Ball, Kind::Ball) => (off.length() <= zone).then(|| other.base - self.base),
+            (Kind::Tube(p), Kind::Tube(q)) => {
+                (off.length() <= zone && slant * (p + self.base) <= zone && (p - q).abs() <= zone)
+                    .then(|| other.base - self.base)
+            }
+            (Kind::Turned { sin: s, .. }, Kind::Turned { sin: t, .. }) => {
+                let side = self.axis.dot(other.axis).signum();
+                (slant <= super::EFF_ZERO_RAD
+                    && (off - self.axis * off.dot(self.axis)).length() <= zone
+                    && (s - t * side).abs() <= super::EFF_ZERO_RAD)
+                    // On the axis the other stands as far under its surface as its base says.
+                    .then(|| self.value(other.at) + other.base)
+            }
+            _ => None,
+        }
+    }
+
+    fn value(&self, p: Point3) -> f64 {
+        let v = p - self.at;
+        let h = v.dot(self.axis);
+        let off = (v - self.axis * h).length();
+        let d = match self.kind {
+            Kind::Flat => h,
+            Kind::Turned { cos, sin } => off * cos - h * sin,
+            Kind::Ball => v.length(),
+            Kind::Tube(major) => (off - major).hypot(h),
+        };
+        d - self.base
+    }
+
+    /// The least along the chord from `p` to `q`, not for a torus.
+    fn least(&self, p: Point3, q: Point3) -> f64 {
+        let ends = self.value(p).min(self.value(q));
+        let (v, d) = (p - self.at, q - p);
+        let (a, b, c, cos, along) = match self.kind {
+            Kind::Turned { cos, sin } => {
+                let (vh, dh) = (v.dot(self.axis), d.dot(self.axis));
+                let (v, w) = (v - self.axis * vh, d - self.axis * dh);
+                (w.dot(w), v.dot(w), v.dot(v), cos, -sin * dh)
+            }
+            Kind::Ball => (d.dot(d), v.dot(d), v.dot(v), 1., 0.),
+            Kind::Flat | Kind::Tube(_) => return ends,
+        };
+        // cos * sqrt(a t^2 + 2 b t + c) + along * t is level where t is this.
+        let steep = cos * cos * a - along * along;
+        if a <= 0. || steep <= 0. {
+            return ends;
+        }
+        let near = (c / a - (b / a).powi(2)).max(0.).sqrt();
+        let t = -b / a - along * near / steep.sqrt();
+        if t > 0. && t < 1. {
+            ends.min(self.value(p + d * t))
+        } else {
+            ends
+        }
+    }
+
+    /// Bounds of it over the curve with the control points `hull`; `None` where one has no place.
+    fn over(&self, hull: &Hull) -> Option<[f64; 2]> {
+        let mut points = Vec::with_capacity(hull.len());
+        for &[x, y, z, w] in hull {
+            let p = Point3::new(x / w, y / w, z / w);
+            if w <= 0. || !p.is_finite() {
+                return None;
+            }
+            points.push(p);
+        }
+        let (&p, &q) = (points.first()?, points.last()?);
+        if let Kind::Tube(_) = self.kind {
+            let mid = p + (q - p) * 0.5;
+            let far = points.iter().map(|&x| (x - mid).length());
+            let (far, at) = (far.fold(0., f64::max), self.value(mid));
+            return Some([at - far, at + far]);
+        }
+        let most = (points.iter()).fold(f64::NEG_INFINITY, |m, &x| m.max(self.value(x)));
+        if let Kind::Flat = self.kind {
+            let least = (points.iter()).fold(f64::INFINITY, |m, &x| m.min(self.value(x)));
+            return Some([least, most]);
+        }
+        let d = q - p;
+        let off = |x: Point3| {
+            let long = d.dot(d);
+            let t = if long > 0. {
+                ((x - p).dot(d) / long).clamp(0., 1.)
+            } else {
+                0.
+            };
+            (x - (p + d * t)).length()
+        };
+        let bulge = points.iter().fold(0_f64, |m, &x| m.max(off(x)));
+        Some([self.least(p, q) - bulge, most])
+    }
+}
+
+/// Where a piece of an edge lies.
+enum Lies {
+    Off,
+    Swept,
+    Open,
+}
+
+/// What a moved face goes over.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Way {
+    /// The heights from one to another over the face as it is.
+    Heights { height: Height, from: f64, to: f64 },
+    /// What lies between its plane and the one it is turned to, by less than a right angle.
+    Between([Height; 2]),
+}
+
+/// What moved pieces of one face sweep, and the faces that move along.
+pub(super) struct Sweep<'a> {
+    way: Way,
+    zone: f64,
+    /// The moved pieces and their corners.
+    faces: &'a BTreeSet<FaceId>,
+    ends: BTreeSet<VertexId>,
+    /// How far each moved face goes at most; `None` for one that turns or isn't told.
+    travels: &'a BTreeMap<FaceId, Option<f64>>,
+}
+
+/// `surface`, that of `face` or one with its parameters: as it is, or for a spline the plane or round surface that it is proved to
+/// be within the resolution over the face's box.
+fn known<'s>(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    surface: &'s Surface,
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Cow<'s, Surface>>, LocalError> {
+    if !matches!(surface, Surface::Nurbs(_)) {
+        return Ok(Some(Cow::Borrowed(surface)));
+    }
+    let Some(within) = Accuracy::new(Length::from_mm(zone)) else {
+        return Ok(None);
+    };
+    meter.spend(1)?;
+    let over = match scx_bodyq::face_surface(body, face.id()).and_then(|s| s.box_read()) {
+        Ok(over) => over,
+        Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let kinds = RecognizeKinds::All;
+    let read =
+        scx_surface::recognize_kinds(surface, &over, within, kinds, meter.budget, meter.stop)
+            .map_err(|e| BodyqError::of_surface(e, face.id()));
+    match read {
+        Ok(Some(r)) if r.owed.is_empty() => Ok(Some(Cow::Owned(r.surface))),
+        Ok(_) | Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => Ok(None),
+        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(e) => Err(crate::LocalDefect::Query(e).into()),
+    }
+}
+
+/// `goes`, a spline to go onto read as [`known`].
+pub(super) fn told<'g>(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    goes: &'g Goes,
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Cow<'g, Goes>, LocalError> {
+    let Goes::Onto(surface @ Surface::Nurbs(_)) = goes else {
+        return Ok(Cow::Borrowed(goes));
+    };
+    let read = known(body, face, surface, zone, meter)?;
+    Ok(read.map_or(Cow::Borrowed(goes), |s| {
+        Cow::Owned(Goes::Onto(s.into_owned()))
+    }))
+}
+
+/// How far `goes` takes a face at most, `flat` its plane where it is flat.
+pub(super) fn travel(goes: &Goes, flat: Option<Flat>) -> Option<f64> {
+    match goes {
+        Goes::Out(d) => Some(d.abs()),
+        Goes::By(v) => Some(v.length()),
+        Goes::Onto(_) | Goes::Somewhere => {
+            let (at, out) = flat?;
+            let to = goes.plane((at, out))?;
+            (out.cross(to.1).length() <= super::EFF_ZERO_RAD).then(|| (to.0 - at).dot(out).abs())
+        }
+    }
+}
+
+impl Way {
+    /// That of a flat face to `to`, level with it; `None` where it turns by a right angle or more.
+    pub(super) fn flat((at, out): Flat, to: Flat) -> Option<Self> {
+        let height = |(at, axis): Flat| Height {
+            kind: Kind::Flat,
+            at,
+            axis,
+            base: 0.,
+        };
+        if out.cross(to.1).length() <= super::EFF_ZERO_RAD {
+            let d = (to.0 - at).dot(out);
+            let (from, to) = (d.min(0.), d.max(0.));
+            let height = height((at, out));
+            return Some(Self::Heights { height, from, to });
+        }
+        (out.dot(to.1) > 0.).then(|| Self::Between([height((at, out)), height(to)]))
+    }
+
+    /// That of a flat face that `goes` turns. A turn past a right angle isn't told from one short of it by the planes alone, but by
+    /// the sides of the surfaces.
+    pub(super) fn turned(
+        body: &Brep,
+        face: scx_brep::Face<'_>,
+        flat: Flat,
+        goes: &Goes,
+        zone: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Self>, LocalError> {
+        let was = known(body, face, face.surface(), zone, meter)?;
+        if let (Some(Surface::Plane(p)), Goes::Onto(Surface::Plane(q))) = (was.as_deref(), goes)
+            && p.frame().z().as_vec().dot(q.frame().z().as_vec()) > 0.
+        {
+            return Ok(goes.plane(flat).and_then(|to| Self::flat(flat, to)));
+        }
+        Ok(None)
+    }
+
+    /// That of the round `face`, a spline read as the surface it is proved to be; `None` for another surface or another move.
+    pub(super) fn round(
+        body: &Brep,
+        face: scx_brep::Face<'_>,
+        goes: &Goes,
+        zone: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Self>, LocalError> {
+        let known = known(body, face, face.surface(), zone, meter)?;
+        let height = known.as_deref().and_then(Height::of);
+        let Some(height) = height.filter(|h| !matches!(h.kind, Kind::Flat)) else {
+            return Ok(None);
+        };
+        // On which side the material is, asked where the normal is told.
+        let mut out = None;
+        for u in face.uses() {
+            meter.spend(1)?;
+            let p = u.start().point();
+            // The far side of a cone past its tip has another height.
+            if height.value(p).abs() > zone * 2. {
+                return Ok(None);
+            }
+            if out.is_none()
+                && let Some(n) = meter.normal(body, face.id(), p)?
+            {
+                let step = (height.base.abs() * 1e-3).max(zone);
+                let up = height.value(p + n * step) - height.value(p - n * step);
+                out = (up.abs() > step).then(|| up.signum());
+            }
+        }
+        let Some(out) = out else { return Ok(None) };
+        let (from, to) = match goes {
+            Goes::Out(d) => ((out * d).min(0.), (out * d).max(0.)),
+            Goes::By(v) => {
+                let by = match height.kind {
+                    Kind::Turned { sin: 0., .. } => *v - height.axis * v.dot(height.axis),
+                    _ => *v,
+                };
+                (-by.length(), by.length())
+            }
+            Goes::Onto(surface) => {
+                let Some(d) = Height::of(surface).and_then(|to| height.to_level(&to, zone)) else {
+                    return Ok(None);
+                };
+                (d.min(0.), d.max(0.))
+            }
+            Goes::Somewhere => return Ok(None),
+        };
+        Ok(Some(Self::Heights { height, from, to }))
+    }
+
+    /// Whether `other` is that of a piece of the same face that goes the same way.
+    pub(super) fn one_with(&self, other: &Self, zone: f64) -> bool {
+        match (self, other) {
+            (
+                Self::Heights { height, from, to },
+                Self::Heights {
+                    height: h,
+                    from: f,
+                    to: t,
+                },
+            ) => {
+                height.to_level(h, zone).is_some_and(|d| d.abs() <= zone)
+                    && (from - f).abs() <= zone
+                    && (to - t).abs() <= zone
+            }
+            (Self::Between(a), Self::Between(b)) => (a.iter().zip(b))
+                .all(|(a, b)| super::one_plane((a.at, a.axis), (b.at, b.axis), zone)),
+            _ => false,
+        }
+    }
+}
+
+impl<'a> Sweep<'a> {
+    /// That of the moved pieces `faces`, which go `way`.
+    pub(super) fn of(
+        body: &Brep,
+        way: Way,
+        faces: &'a BTreeSet<FaceId>,
+        travels: &'a BTreeMap<FaceId, Option<f64>>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Self, LocalError> {
+        let mut ends = BTreeSet::new();
+        for u in (faces.iter().filter_map(|&g| body.face(g))).flat_map(scx_brep::Face::uses) {
+            meter.spend(1)?;
+            ends.extend([u.start().id(), u.end().id()]);
+        }
+        Ok(Self {
+            way,
+            zone: body.resolution().zone().mm(),
+            faces,
+            ends,
+            travels,
+        })
+    }
+
+    /// Whether the neighbour `f` surely has no end in what is swept: each edge of its own stays off it, or runs from the moved
+    /// face out of it and stays out, or out of it and back. One that moves too may lie as far off as that goes.
+    pub(super) fn clears(
+        &self,
+        body: &Brep,
+        f: FaceId,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            meter.spend(1)?;
+            let e = u.edge();
+            if self.on(e) {
+                continue;
+            }
+            let mut more = Some(0_f64);
+            for x in e.fins() {
+                if let Some(&by) = self.travels.get(&x.face) {
+                    more = more.zip(by).map(|(a, b)| a.max(b));
+                }
+            }
+            let Some(more) = more else { return Ok(false) };
+            if !self.edge(e, more, meter)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether all that `walls`, the faces round a hole in the moved face, lead to lies short of where that one goes: a pocket in it, or a
+    /// boss on it, that is passed whole. None of it moves.
+    pub(super) fn holds(
+        &self,
+        body: &Brep,
+        walls: impl IntoIterator<Item = FaceId>,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let mut seen: BTreeSet<FaceId> = walls.into_iter().collect();
+        let mut todo: Vec<FaceId> = seen.iter().copied().collect();
+        while let Some(f) = todo.pop() {
+            let Some(face) = body.face(f).filter(|_| !self.travels.contains_key(&f)) else {
+                return Ok(false);
+            };
+            for u in face.uses() {
+                meter.spend(1)?;
+                let e = u.edge();
+                if self.on(e) {
+                    continue;
+                }
+                if !self.passes(e, meter)? {
+                    return Ok(false);
+                }
+                for x in e.fins() {
+                    if seen.insert(x.face) {
+                        todo.push(x.face);
+                    }
+                }
+            }
+            // One that bulges may stand out past its edges.
+            if meter.flat(face)?.is_none() {
+                let Some(held) = face.surface_box() else {
+                    return Ok(false);
+                };
+                let of = |p: Point3| [p.x, p.y, p.z, 1.];
+                if !self.short(&held.corners().iter().copied().map(of).collect()) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether `e` is of a moved piece.
+    fn on(&self, e: Edge<'_>) -> bool {
+        e.fins().any(|x| self.faces.contains(&x.face))
+    }
+
+    fn lies(&self, hull: &Hull, more: f64) -> Lies {
+        let off = self.zone + more;
+        match self.way {
+            Way::Heights { height, from, to } => match height.over(hull) {
+                Some([least, _]) if least > to + off => Lies::Off,
+                Some([_, most]) if most < from - off => Lies::Off,
+                Some([least, most]) if least >= from - off && most <= to + off => Lies::Swept,
+                _ => Lies::Open,
+            },
+            Way::Between([p, q]) => {
+                let Some(([a, b], [c, d])) = p.over(hull).zip(q.over(hull)) else {
+                    return Lies::Open;
+                };
+                if (a > off && c > off) || (b < -off && d < -off) {
+                    Lies::Off
+                } else if (a >= -off && d <= off) || (b <= off && c >= -off) {
+                    Lies::Swept
+                } else {
+                    Lies::Open
+                }
+            }
+        }
+    }
+
+    /// Whether all of `hull` lies over what is swept, short of where the moved face goes by more than the resolution.
+    fn short(&self, hull: &Hull) -> bool {
+        let Way::Heights { height, from, to } = self.way else {
+            return false;
+        };
+        let zone = self.zone;
+        let (from, to) = if to > -from {
+            (from - zone, to - zone)
+        } else {
+            (from + zone, to + zone)
+        };
+        (height.over(hull)).is_some_and(|[least, most]| least > from && most < to)
+    }
+
+    /// The edge `e` in pieces, from its start on; `None` where it has no such form.
+    fn hulls(e: Edge<'_>, meter: &mut Meter<'_>) -> Result<Option<Vec<Hull>>, LocalError> {
+        let of = |p: Point3| [p.x, p.y, p.z, 1.];
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Ok(Some(vec![vec![of(e.start().point())]]));
+        };
+        if super::straight(e) {
+            return Ok(Some(vec![vec![of(e.start().point()), of(e.end().point())]]));
+        }
+        if let scx_curve::Curve::Nurbs(n) = curve {
+            meter.spend(n.points().len())?;
+        }
+        let Ok(form) = curve.nurbs_form(*interval) else {
+            return Ok(None);
+        };
+        let weighted = |span: Vec<([f64; 3], f64)>| {
+            span.into_iter()
+                .map(|([x, y, z], w)| [x, y, z, w])
+                .collect()
+        };
+        let spans = bezier_spans_paid(&form.curve, &mut |n| meter.spend(n))?;
+        Ok(spans.map(|all| all.into_iter().map(weighted).collect()))
+    }
+
+    /// Whether all of `e` is passed ([`Sweep::short`]).
+    fn passes(&self, e: Edge<'_>, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+        let Some(mut hulls) = Self::hulls(e, meter)? else {
+            return Ok(false);
+        };
+        for _ in 0..PIECES {
+            let Some(hull) = hulls.pop() else {
+                return Ok(true);
+            };
+            meter.spend(hull.len())?;
+            if self.short(&hull) {
+                continue;
+            }
+            // The bounds of a straight edge are exact.
+            if hull.len() < 3 || self.ends_meet(&hull) {
+                return Ok(false);
+            }
+            let Ok((first, second)) = split(&hull, 0.5) else {
+                return Ok(false);
+            };
+            hulls.extend([second, first]);
+        }
+        Ok(false)
+    }
+
+    /// Whether the ends of a piece are no farther apart than the resolution.
+    fn ends_meet(&self, hull: &Hull) -> bool {
+        let at = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+        let ends = hull.first().zip(hull.last());
+        ends.is_some_and(|(p, q)| (at(p) - at(q)).length() <= self.zone)
+    }
+
+    /// Whether `e` has no end in what is swept ([`Sweep::clears`]).
+    fn edge(&self, e: Edge<'_>, more: f64, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+        let held = [e.start(), e.end()].map(|v| self.ends.contains(&v.id()));
+        let Some(mut hulls) = Self::hulls(e, meter)? else {
+            return Ok(false);
+        };
+        // From the moved face on, the next piece last.
+        if held == [false, true] {
+            hulls.iter_mut().for_each(|h| h.reverse());
+        } else {
+            hulls.reverse();
+        }
+        // Over what is swept it may be as it leaves the moved face, and as it comes back to it.
+        let mut leaves = held != [false, false];
+        let mut comes = held == [true, true];
+        let mut within = leaves;
+        for _ in 0..PIECES {
+            let Some(hull) = hulls.pop() else {
+                return Ok(!leaves && within == (held == [true, true]));
+            };
+            meter.spend(hull.len())?;
+            let swept = match self.lies(&hull, more) {
+                Lies::Off => {
+                    // Off again after it came back.
+                    if !leaves && within {
+                        return Ok(false);
+                    }
+                    (leaves, within) = (false, false);
+                    continue;
+                }
+                Lies::Swept => true,
+                Lies::Open => self.ends_meet(&hull),
+            };
+            if !swept {
+                let Ok((first, second)) = split(&hull, 0.5) else {
+                    return Ok(false);
+                };
+                hulls.extend([second, first]);
+            } else if !within {
+                if !comes {
+                    return Ok(false);
+                }
+                (comes, within) = (false, true);
+            }
+        }
+        Ok(false)
+    }
+}

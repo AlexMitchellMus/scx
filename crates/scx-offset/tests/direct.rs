@@ -3599,9 +3599,10 @@ fn the_two_ends_of_a_ruling_extend_the_same_branch() {
 }
 
 /// The bevel runs off the flat side of a step and continues on its
-/// perpendicular return. Both rails must retrace the same path.
+/// perpendicular return. Both rails must retrace the same path. So it is in a saved feature.
 #[test]
 fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
+    const BEFORE: scx_offset::PastEnd = scx_offset::PastEnd::AsBefore;
     let d = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&d);
@@ -3626,9 +3627,9 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
         for prepared in [false, true] {
             let start = cx.scratch.charged();
             let out = if prepared {
-                plan.apply(small, cx)
+                plan.apply_with(small, BEFORE, cx)
             } else {
-                direct::move_faces(&solid, &[id], small, cx)
+                direct::move_faces_with(&solid, &[id], small, BEFORE, cx)
             }
             .unwrap();
             assert_eq!(out.report.work, cx.scratch.charged() - start);
@@ -3642,10 +3643,19 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
             (0.9, 10806.025451145437),
         ] {
             let spent = cx.scratch.charged();
-            let out = direct::move_faces(&solid, &[id], Motion::Offset(mm(by)), cx).unwrap();
+            let out =
+                direct::move_faces_with(&solid, &[id], Motion::Offset(mm(by)), BEFORE, cx).unwrap();
             assert_eq!(out.report.work, cx.scratch.charged() - spent);
             assert!((valid(&out.body, cx) - want).abs() < 1e-6);
             no_tool(&out.changes);
+            // A new move stops on the plane of the flat wall, which ends at the corner: the lip beyond the return is a
+            // triangle by 10.75, `high` along the wall.
+            let high = (by - hit) / 0.654537509398902;
+            let lip = 10.75 * 0.5 * high * high * 0.654537509398902 / 0.7560295290462419;
+            let spent = cx.scratch.charged();
+            let stops = direct::move_faces(&solid, &[id], Motion::Offset(mm(by)), cx).unwrap();
+            assert_eq!(stops.report.work, cx.scratch.charged() - spent);
+            assert!((valid(&stops.body, cx) - want - lip).abs() < 1e-6, "{by}");
             let kept = out.changes.faces.kept(id);
             let &[new] = kept.as_slice() else { panic!() };
             let face = out.body.face(new).unwrap();
@@ -3656,7 +3666,13 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
             if by == 0.5 {
                 let mut low = PlainCx::with_budget(1);
                 assert!(matches!(
-                    direct::move_faces(&solid, &[id], Motion::Offset(mm(by)), &mut low.cx(&d)),
+                    direct::move_faces_with(
+                        &solid,
+                        &[id],
+                        Motion::Offset(mm(by)),
+                        BEFORE,
+                        &mut low.cx(&d)
+                    ),
                     Err(scx_offset::OffsetError::Exhausted)
                 ));
                 assert!(low.charged() > 0);
@@ -3673,7 +3689,8 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
                         .unwrap();
                         let target = Surface::Plane(scx_surface::Plane::new(turned));
                         let moved =
-                            direct::replace_faces(body, &[(old, target.clone())], cx).unwrap();
+                            direct::replace_faces_with(body, &[(old, target.clone())], BEFORE, cx)
+                                .unwrap();
                         let kept = moved.changes.faces.kept(old);
                         assert_eq!(kept.len(), 1);
                         assert_eq!(moved.body.face(kept[0]).unwrap().surface(), &target);
@@ -3683,7 +3700,8 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
                 }
             }
             let back =
-                direct::move_faces(&out.body, &[new], Motion::Translate(n * -by), cx).unwrap();
+                direct::move_faces_with(&out.body, &[new], Motion::Translate(n * -by), BEFORE, cx)
+                    .unwrap();
             assert!((valid(&back.body, cx) - before).abs() < 1e-6);
             no_tool(&back.changes);
             assert_eq!(back.body.faces().len(), solid.faces().len());
@@ -3723,7 +3741,8 @@ fn a_bevel_passes_the_end_of_a_flat_wall_on_a_round_post() {
         let mut old = 0.;
         for by in steps {
             let out =
-                direct::move_faces(&body, &[picked], Motion::Offset(mm(by - old)), cx).unwrap();
+                direct::move_faces_with(&body, &[picked], Motion::Offset(mm(by - old)), BEFORE, cx)
+                    .unwrap();
             valid(&out.body, cx);
             let kept = out.changes.faces.kept(picked);
             assert_eq!(kept.len(), 1);
@@ -4454,9 +4473,17 @@ fn carry_a_mixed_corner_on_a_post() {
     ) if face == id)
     };
     let count = old.points().points().len() as u64;
-    let mut small = PlainCx::with_budget(count);
+    // Beside the reading of where the wall stops, which comes first.
+    let mut look = PlainCx::new();
+    scx_local::move_reach(&b, &picks, by, &mut look.cx(&doc)).unwrap();
+    let grant = count + look.charged();
+    let mut small = PlainCx::with_budget(grant);
     let err = direct::move_faces(&b, &picks, by, &mut small.cx(&doc)).unwrap_err();
-    assert!(refused(err) && small.charged() <= count);
+    assert!(
+        refused(err) && small.charged() <= grant,
+        "{} of {grant}",
+        small.charged()
+    );
     assert!(refused(direct::replace_faces(&b, &with, cx).unwrap_err()));
     let prepared = direct::prepare(&b, &picks, cx).unwrap();
     assert!(refused(prepared.apply(by, cx).unwrap_err()));

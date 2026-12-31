@@ -116,10 +116,11 @@ pub use faces::{FaceOffset, offset_surfaces};
 /// controls only.
 #[doc(hidden)]
 pub use join::contact_kept;
-pub use join::{Join, Offset, offset_faces};
+pub use join::{Join, Offset, offset_faces, offset_faces_with};
 pub use mid_surface::{MidSurface, MidSurfaceError, mid_surface};
 pub use net::{OffsetNet, OffsetNetError, certified_offset_net};
 pub use outline::{OutlineTouch, outline_touch};
+pub use scx_local::{MoveOptions, PastEnd};
 pub use sheets::{
     DefectCause, EdgeImage, NotJoined, OffsetSheets, OffsetSheetsError, Rail, SheetCorners,
     SheetFace, offset_sheets, offset_sheets_with,

@@ -666,6 +666,7 @@
 | `Hit::work` | `const fn work(&self) -> u64` | [op.rs](../../crates/scx-brep/src/op.rs) | The work the entry's fill charged. |
 | `Hit::charge` | `fn charge<E>(self, charge: impl FnOnce(u64) -> Result<(), E>) -> Result<V, E>` | [op.rs](../../crates/scx-brep/src/op.rs) | Charges the recorded work with `charge` (the caller's budget, with its stop check and any allowance) and then gives the answer. |
 | `scx_brep::op::LawUnmapped` | `enum LawUnmapped` | [op.rs](../../crates/scx-brep/src/op.rs) | Why a changing radius does not run along its edge's length (`WarningKind::LawByParameter`). |
+| `scx_brep::op::LeftAtEnd` | `enum LeftAtEnd` | [op.rs](../../crates/scx-brep/src/op.rs) | What a moved face left past the end of the face beside it (`WarningKind::StoppedAtEnd`). |
 | `scx_brep::op::LeftUnderRise` | `enum LeftUnderRise` | [op.rs](../../crates/scx-brep/src/op.rs) | What a blend that stops below a rising top leaves (`WarningKind::BlendStoppedUnderRise`). |
 | `scx_brep::op::Limits` | `struct Limits` | [op.rs](../../crates/scx-brep/src/op.rs) | How much a `Scratch` keeps between passes (`Scratch::end_pass`). |
 | `Limits::DEFAULT` | `const DEFAULT: Self` | [op.rs](../../crates/scx-brep/src/op.rs) | Eight idle passes and 256 MiB: an edit session's recent rebuilds, well inside a desktop's memory. |

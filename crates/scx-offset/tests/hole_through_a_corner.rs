@@ -334,6 +334,7 @@ fn a_short_grant_ends_the_look_at_a_cut_corner() {
     // up to and with the grant that the look takes whole, the filling not begun
     for (at, q, look) in [([36.0, 4.0], 3.0, 20), ([30.0, 4.0], 4.5, 31)] {
         let past = read(&cut(&plain, &bore(at, q, -5.0)), look, &format!("{q}"));
-        assert!(past[0] == 0 && past[1] <= most, "{q}: {past:?}, {most}");
+        // Whether the side stops at an end is read first: it pays for the edges of a face at once, 5 units at most.
+        assert!(past[0] <= 4 && past[1] <= most, "{q}: {past:?}, {most}");
     }
 }

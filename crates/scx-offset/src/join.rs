@@ -61,8 +61,8 @@ use scx_brep::{
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LeastGap, LocalCause, LocalDefect, LocalError, LocalRefusal, Meter, MoveRefusal, Offsetting,
-    ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
+    EndsPassed, LeastGap, LocalCause, LocalDefect, LocalError, LocalRefusal, Meter, MoveOptions,
+    MoveRefusal, Offsetting, PastEnd, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
@@ -133,6 +133,11 @@ impl scx_brep::op::NoSkips for Offset {
 /// at their new radius about the moved edge, not offset to its parallel, also where every face moves in by
 /// less than that radius ([`shell`](crate::shell)).
 ///
+/// Where a flat face goes past the end of one beside it, it stops there: it reaches no further than the plane of
+/// that one, and `StoppedAtEnd` names what stays ([`PastEnd::Stop`]). **To make a saved feature again that was made
+/// before there was a choice, call [`offset_faces_with`] with [`PastEnd::AsBefore`]:** this function may give it
+/// another shape.
+///
 /// # Errors
 ///
 /// - [`OffsetError::NoFaces`], [`OffsetError::OtherDocument`];
@@ -155,18 +160,49 @@ pub fn offset_faces(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    offset_faces_with(body, asks, join, PastEnd::Stop, cx)
+}
+
+/// [`offset_faces`], a flat face that goes past the end of one beside it reaching there as far as the
+/// [`PastEnd`] of `options` says; its choice at a plate has no say in an offset. A feature saves the choice with it; one saved before there was a choice is [`PastEnd::AsBefore`].
+///
+/// # Errors
+///
+/// As [`offset_faces`], and [`MoveRefusal::PastFold`](scx_local::MoveRefusal::PastFold) where the cut through past an
+/// end ([`PastEnd::CutThrough`]) is not made.
+pub fn offset_faces_with(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    options: impl Into<MoveOptions>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
+    let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
+    let mut ends = match join {
+        Join::Extend => {
+            let ask = |i: usize| asks.get(i).map(goes);
+            EndsPassed::read(body, (asks.len(), ask), options.into().past_end, cx)
+                .map_err(OffsetError::of_read)?
+        }
+        // A ball round the body has no neighbour's plane to end on.
+        Join::Round => EndsPassed::default(),
+    };
     let before = cx.scratch.charged();
-    let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
+    let make = |cx: &mut Cx<'_>| offset_unsaid(body, asks, join, cx);
+    let done = ends
+        .settle(body, make, OffsetError::may_stop, cx)
+        .map_err(OffsetError::of_step)??;
+    let done = something_left(done)?;
     let done = crate::shells_meet::apart(body, done, cx)?;
     let done = in_all(crate::blends::no_foot_left(body, done, cx)?, cx)?;
     note_said(&done, before, cx);
     let done = done.say_used_up(body, &picked, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
-    let goes = |&(f, d): &(FaceId, Length)| (f, scx_local::Goes::Out(d.mm()));
     let goes: Vec<_> = asks.iter().map(goes).collect();
     let done = scx_local::say_left_standing(done, body, &goes, cx);
+    let done = ends.said(done);
     let done = scx_local::say_runs_on(done, body, &goes, cx).map_err(OffsetError::of_read)?;
     // A result that touches itself at one point alone says so, as a Boolean's does (PF9027).
     Ok(done.say_pinched(&[body]))

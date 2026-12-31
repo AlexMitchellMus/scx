@@ -1,0 +1,129 @@
+// Written for solidcorex. Apache-2.0.
+//! What each look at a move that was made, or was not, spends, and that it ends where the grant does or the stop is set.
+use super::*;
+use crate::Moved;
+use scx_boolean::{Imprint, imprint};
+use scx_brep::Document;
+use scx_brep::op::{NoTrace, Scratch, Settings};
+use scx_num::budget::Stop;
+use scx_num::frame::Frame;
+
+type Look = fn(&mut EndsPassed, &Brep, &Done<Moved>, &mut Cx<'_>) -> Result<bool, LocalError>;
+
+fn on<T>(grant: u64, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// A slope that rises to 8 over x from 0 to 10, and a step of 10 behind it, 10 deep.
+fn step(cx: &mut Cx<'_>) -> Brep {
+    let section = [
+        [0., 0.],
+        [20., 0.],
+        [20., 10.],
+        [10., 10.],
+        [10., 8.],
+        [0., 6.],
+    ];
+    let at = |y: f64| section.map(|[x, z]| Point3::new(x, y, z));
+    let corners: Vec<Point3> = at(0.).into_iter().chain(at(10.)).collect();
+    let mut rings = vec![(0..6).collect::<Vec<_>>(), (6..12).rev().collect()];
+    rings.extend((0..6).map(|i| vec![6 + i, 6 + (i + 1) % 6, (i + 1) % 6, i]));
+    scx_make::polyhedron(&corners, &rings, cx).unwrap().body
+}
+
+/// `body` with a line drawn on it where a block's side passes.
+fn drawn(body: &Brep, cx: &mut Cx<'_>) -> Brep {
+    let at = Frame::new(Point3::new(-5., -5., -5.), Vec3::Z, Vec3::X).unwrap();
+    let block = scx_make::block(&at, [40., 9., 40.].map(Length::from_mm), cx).unwrap();
+    imprint(body, &block.body, Imprint::Edges, cx).unwrap().body
+}
+
+/// The step's top lowered by 2.5, past the slope's upper end. Each look afterwards is paid on what the reading and the move left:
+/// one unit short it ends as a spent grant, and a stop set on the way ends it as a stop.
+#[test]
+fn each_look_ends_with_its_grant_and_at_a_stop() {
+    let looks: [(&str, bool, Look); 5] = [
+        ("a hair off", false, |e, b, _, cx| e.a_hair_off(b, cx)),
+        ("round two", false, |e, b, _, cx| {
+            let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+            e.round_two(b, &all, cx)
+        }),
+        ("missed", true, |e, _, d, cx| Ok(e.missed(d, cx)?.is_some())),
+        ("stands", true, |e, _, d, cx| e.stands(d, cx)),
+        ("settled", false, |e, b, d, cx| {
+            // A move that was refused: every look before the stopped one, and that one.
+            let refused = |_: &mut Cx<'_>| {
+                Err::<Done<Moved>, LocalError>(d.body.faces().next().map_or_else(
+                    || LocalError::Stopped,
+                    |f| {
+                        MoveRefusal::PassesEnd {
+                            faces: vec![f.id()],
+                        }
+                        .into()
+                    },
+                ))
+            };
+            let made = e.settle(b, refused, EndsPassed::open, cx)?;
+            Ok(made.is_ok())
+        }),
+    ];
+    for lines in [false, true] {
+        let (body, picks, made) = on(u64::MAX, |cx| {
+            let plain = step(cx);
+            let body = if lines { drawn(&plain, cx) } else { plain };
+            let top = |f: &scx_brep::Face<'_>| {
+                f.outward_flat()
+                    .is_some_and(|(at, n)| n.z > 0.9 && (at.z - 10.).abs() < 1e-9)
+            };
+            let picks: Vec<FaceId> = body.faces().filter(top).map(scx_brep::Face::id).collect();
+            let by = Motion::Offset(Length::from_mm(-2.5));
+            let made = crate::move_faces(&body, &picks, by, cx).unwrap();
+            (body, picks, made)
+        });
+        assert_eq!(picks.len(), if lines { 2 } else { 1 });
+        let ends = || {
+            let ask = |i: usize| picks.get(i).map(|&f| (f, Goes::Out(-2.5)));
+            on(u64::MAX, |cx| {
+                EndsPassed::read(&body, (picks.len(), ask), PastEnd::Stop, cx)
+            })
+            .unwrap()
+        };
+        assert!(!ends().places.is_empty());
+        for (name, after, look) in looks {
+            let run = |grant: u64, stop_after: Option<u64>| {
+                let mut ends = ends();
+                ends.stop_after = stop_after;
+                let was = ends.work;
+                let got = on(grant, |cx| {
+                    let got = look(&mut ends, &body, &made, cx);
+                    let spent = cx.scratch.charged();
+                    (
+                        got.map_err(|e| (e.kind(), matches!(e, LocalError::Stopped))),
+                        spent,
+                    )
+                });
+                (got.0, was + if after { made.report.work } else { 0 }, got.1)
+            };
+            let (found, before, spent) = run(u64::MAX, None);
+            let case = format!("{name}, lines {lines}: {spent} after {before}");
+            assert!(found.is_ok() && spent > 0, "{case}: {found:?}");
+            assert_eq!(run(before + spent, None).0, found, "{case}");
+            let by = (spent / 200).max(1) as usize;
+            for grant in (0..spent).step_by(by).chain([spent - 1]) {
+                let got = run(before + grant, None).0;
+                assert_eq!(got, Err((ErrorKind::Exhausted, false)), "{case}, {grant}");
+            }
+            for at in [0, spent / 3, spent / 2] {
+                let (got, _, used) = run(u64::MAX, Some(before + at));
+                assert_eq!(
+                    got,
+                    Err((ErrorKind::Cancelled, true)),
+                    "{case}, stopped at {at}"
+                );
+                assert!(used < spent, "{case}, stopped at {at}: {used}");
+            }
+        }
+    }
+}

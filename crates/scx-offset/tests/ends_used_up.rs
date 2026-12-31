@@ -413,6 +413,7 @@ fn an_end_between_nets_far_out_is_used_up() {
 /// Each pays 10 for the look for a notched bevel (`PF11454`): the pick, the faces at the end's edges, and the edges of the
 /// wall that leans back from it.
 /// The two direct edits pay 67 for the look for a net near the end (issue #1252).
+/// Each pays 45 for reading whether the end goes past the end of a face beside it, to stop there (`PF12145`).
 #[test]
 fn an_end_used_up_costs_what_it_reports() {
     let end = End {
@@ -440,7 +441,7 @@ fn an_end_used_up_costs_what_it_reports() {
     // four edges twice (#3771); five more the look for a short wall on nets: the pick and its four edges (#3892)
     assert_eq!(
         costs,
-        [("move", 1220, 0), ("replace", 1206, 0), ("offset", 1011, 0)]
+        [("move", 1265, 0), ("replace", 1251, 0), ("offset", 1056, 0)]
     );
 }
 

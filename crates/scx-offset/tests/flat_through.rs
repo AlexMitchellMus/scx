@@ -501,7 +501,9 @@ fn no_offset_reports_more_work_than_its_limit() {
             _ => 8,
         };
         let look = if entry == "move" { 14 } else { 4 };
-        (name, entry, work + shelf + look, extra)
+        // The reading of the ends that the flat goes past (D211).
+        let ends = if name == "pocket past a bore" { 31 } else { 52 };
+        (name, entry, work + shelf + look + ends, extra)
     });
     assert_eq!(costs, pinned);
 }
