@@ -544,6 +544,69 @@ fn two_rings_touch_one_edge_wherever_their_seams_lie() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row `PF12884`: two rings that touch the edge from its two faces `d` apart, about the resolution. The edge
+/// has two vertices there, and an edge between them, where that is an edge: exactly the resolution long it
+/// is one (Brett's D190), only a shorter one goes. The same with the picks in either order, either
+/// ring the further along, and in both modes.
+/// Not with both seams at the touches: each ring has its own vertex there then, and the two are still
+/// made one at 1.001e-5.
+#[test]
+fn an_edge_exactly_the_resolution_long_between_two_touches_stays() {
+    let mut wrong = Vec::new();
+    for (d, two) in [
+        (0.999e-5, false),
+        (1e-5, true),
+        (1.000_000_1e-5, true),
+        (1.001e-5, true),
+    ] {
+        for d in [d, -d] {
+            for seams in [
+                [[0.0, 1.0]; 2],
+                [[-1.0, 0.0]; 2],
+                [[1.0, 0.0], [-1.0, 0.0]],
+                [[-0.96, 0.28], [0.0, -1.0]],
+                [[0.96, 0.28], [-0.8, 0.6]],
+            ] {
+                let (b, picks) = two_bosses(d, seams, false);
+                let orders = [picks.concat(), [&picks[1][..], &picks[0][..]].concat()];
+                for (k, edges) in orders.iter().enumerate() {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let case = format!("{d:e} apart, seams {seams:?}, order {k}, {proofs:?}");
+                        let got = std::panic::catch_unwind(|| {
+                            let made = blended(&b, edges, 2.0, proofs)
+                                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                            sound(&case, &made);
+                            let want = 60.0 * 42.0 * 40.0 + 2.0 * (POST + ring(2.0));
+                            let gap = vol(&made) - want;
+                            assert!(gap.abs() < 1e-7, "{case}: volume off by {gap:e}");
+                            let near = |v: &scx_brep::Vertex<'_>| {
+                                v.point().distance(p3([0.0, -SIDE, 0.0])) < 1e-3
+                            };
+                            let there: Vec<_> = made.vertices().filter(near).collect();
+                            let ids: Vec<_> = there.iter().map(|v| v.id()).collect();
+                            let between = made
+                                .edges()
+                                .filter(|e| e.ends().iter().all(|v| ids.contains(v)))
+                                .filter(|e| e.ends()[0] != e.ends()[1])
+                                .count();
+                            let counts = (there.len(), between);
+                            assert_eq!(counts, if two { (2, 1) } else { (1, 0) }, "{case}");
+                            if let [v, w] = there.as_slice() {
+                                let long = v.point().distance(w.point());
+                                assert!((long - d.abs()).abs() < 1e-12, "{case}: {long:e} long");
+                            }
+                        });
+                        if got.is_err() {
+                            wrong.push(case);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A ring that touches one side alone leaves the top one face whose outline passes the touch twice; a
 /// line drawn on the top is put back on it all the same.
 #[test]
