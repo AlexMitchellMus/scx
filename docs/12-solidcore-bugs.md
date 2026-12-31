@@ -108,7 +108,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`corner-ball-left-out-beside-a-post`](#corner-ball-left-out-beside-a-post): a room's feet and upright corners rounded together leave out the balls in the floor's corners, in this case when the feet reach a post.
 - [`mouth-chamfer-past-the-slot-s-depth-refused`](#mouth-chamfer-past-the-slot-s-depth-refused): the whole mouth of a slot in a post chamfered about as wide as the slot is deep, or wider, is refused, though every such chamfer has one clear body.
 - [`corner-round-past-a-post-refused`](#corner-round-past-a-post-refused): the upright inside edge of two walls is not rounded or chamfered where the fill runs into a post on the floor.
-- [`pin-tight-corner-not-a-ball`](#pin-tight-corner-not-a-ball): a round past a corner that is rounded smaller gets a patch there that is no ball's and cuts up to 0.13 mm too deep.
 - [`unequal-corner-on-nets-filled`](#unequal-corner-on-nets-filled): rounds of 2, 2 and 3 (or 1) at a cube's corner whose faces are stored as nets are closed by a setback fill, another solid than on planes, with nothing said.
 - [`unequal-corner-beside-equal-corner-filled`](#unequal-corner-beside-equal-corner-filled): an upright rounded in one call with a rim of its own radius at one end and a larger one at the other is refused, or its unlike corner is a setback fill, 1.03 mm3 over at 90 degrees, with nothing said.
 - [`unequal-foot-corner-beside-asked-cap-filled`](#unequal-foot-corner-beside-asked-cap-filled): the foot corner of a concave upright rounded larger than its foot edges is a setback fill, 0.0532 mm3 over at 1 and 0.5, where the upright's top corner is asked too.
@@ -1214,23 +1213,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: 13326.966128 mm3, the fill in plan less what lies in the post, by its height. The fill only adds material, so the post keeps its place and parts it. With the post 5 high the fill goes on over it, 12319.978744; a chamfer of 8 gives 13884.133831.
 - solidcore (58b1877ee3): refuses `NoRoom`, all three.
 - scx: the three volumes, on planes and on nets (row PF10803).
-
-### `pin-tight-corner-not-a-ball`
-
-**A round of radius `R` past a corner of its two walls that is rounded `r < R` is closed there by an interpolated patch that is no ball's and cuts deeper than the ball would.**
-
-- Input: a 40 x 20 x 20 block with its four upright edges rounded 2, then its top loop 5; the same block with a 20 x 10 x 10 pocket, its two upright edges rounded 2, then its floor's edges 4 or 5 (the pin's own #17346 cases). The same corner is reached in one blend of three unequal edges.
-- Truth: the ball of `R` does not fit the corner, so the two larger rounds run on to their crease and the corner's own ball of `r` rolls on along it. Its centre is on an ellipse, its band exact. Two derivations that share nothing agree to 2e-8: the band's own integral, and slices of the space the balls leave in the corner.
-
-| case | truth | solidcore |
-|---|---|---|
-| pocket, 4 over 2 | 14139.827006997 | 14139.952832593 |
-| pocket, 5 over 2 | 14204.752302347 | 14204.941040741 |
-| block, 5 over 2 | 15341.557264847 | 15341.179788058 |
-
-- solidcore: a rational biquadratic on the right border (`blend_corner/tight_corner.rs`). At `R` 5 and `r` 2 each corner is 0.0944 mm3 over and up to 0.019 mm inside the ball where the walls turn 90 degrees, 0.589 mm3 and 0.078 mm at 120. At `R` 2 and `r` 1 it is 0.131 mm inside at 150. Its test holds the patch's own closed form.
-- scx: the ball's band itself, an exact rational patch of degree (2, 6) on the same border.
-- Evidence: `crates/scx-blend/tests/tight_ball.rs`, `crates/scx-testkit/src/tight_corner.rs`; research 88, "PF7558 as built". Current pin.
 
 ### `variable-law-corner-stretched-law`
 
@@ -5810,6 +5792,7 @@ Found by us or held by our tests, and fixed at or before the current pin. Kept s
 | A round wider than the narrow flat strip it stands on took too much off beside the hollow round next to the strip (strip 0.2, hollow 3, round 0.8 on a part 17 long: 2845.69921; truth 2846.15154, built now) | #42951, checked at ad0b97bd24 beside 6589c047a1 on 20 rounds, 16 of them wrong before | scx-blend `tests/sc_repin_c42_blends.rs` `a_round_wider_than_a_strip_with_slanted_ends_rests_on_the_hollow_beside_it` |
 | A pin whose side is split by a ring, in a hole wider by 1.05e-5 to 1.5e-5: each less the other, or what they share, came out as the other body, or with its sign turned (a pin of radius 7 and 20 long less its plate: -6714.553; truth 3078.761, built now) | #40196, checked at ad0b97bd24 beside 6589c047a1 | scx had them right; scx-offset `tests/repin_c42.rs` `a_ball_a_hair_wider_than_a_rod_with_a_parted_side_joins_it` holds the parted side |
 | A round or chamfer of an upright inside corner left a ledge where the top beside it starts to rise within the blend (a bar 50 x 10 x 10 from x = -20, its top rising at 45 degrees from x = 1, a block 20 x 20 x 10 at its side up to x = 0, the inside corner between them chamfered 5: 13330; truth 13340.666667, built now) | #41954, checked at 1cc827a823 beside ad0b97bd24 on 18 bodies, all 18 wrong before and right now | scx has the same fault without a message (PF12983) |
+| A round of radius `R` past a corner of its two walls rounded `r < R` was closed there by an interpolated patch that is no ball's, up to 0.019 mm inside the ball where the walls turn 90 degrees (block 40 x 20 x 20, uprights rounded 2, top loop 5: 15341.179788; truth 15341.557264847, built now; the pocket's floor 4 and 5 over 2: 14139.827006997 and 14204.752302347, built now) | #42251, checked at 1cc827a823 beside ad0b97bd24 on those three | scx had them right since PF7558: scx-blend `tests/tight_ball.rs`; research 88, "PF7558 as built" |
 | A sweep along a path with a short piece between two opposite turns lost material beside the short piece where the profile reaches further to the side than the piece is long | #43875, read; the pins were not run on it | scx has the same fault without a message, on 16 of 60 paths against the area between the path and the moved line (PF13011) |
 
 The fixes were checked only as being in the pin's history. Our own reproductions of the `issues-as-filed` ones have not been run again.
@@ -9109,7 +9092,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **Three rounds at a cube's corner, two of one size, are the exact corner between planes and a setback fill, another solid, where the same faces are stored as nets.**
 - Input: a 20 mm cube, two top edges at a corner rounded 2 and the upright 3, or 1; each face its plane, or the degree 1 by 1 net of the same rectangle.
 - Truth: the pair's ball rolled round the larger round takes 71.2569585754 (sections by lengths and Pappus); beside the smaller, the small ball rolled along the crease of the larger two, 37.7104358786 (its band's integral). How a face is stored does not change the solid.
-- solidcore (pin bce254529d, run): planes 71.2569585754 and 37.7182999784 (the second is `pin-tight-corner-not-a-ball`), 10 faces; nets 72.2757174878 and 38.0146905948, 15 faces, valid. Its `mixed_saddle_plan` takes plane faces only (`is_plane`).
+- solidcore (pin bce254529d, run): planes 71.2569585754 and 37.7182999784 (the second is the tight corner's patch, cured since by #42251), 10 faces; nets 72.2757174878 and 38.0146905948, 15 faces, valid. Its `mixed_saddle_plan` takes plane faces only (`is_plane`).
   With one face bowed (a degree 2 net, by its middle) the fill stays where the bow is small, and past it the corner is rolled: beside the larger round right, beside the smaller one not.
   Top bowed out 1e-3 mm: 2, 2 and 3 take 71.2477224670 (right to first order in the bow), 2, 2 and 1 take 37.8373878524 for 37.7012. Side bowed out 1e-3 mm, 2, 2 and 3: 71.2426683505 (right).
   Bowed in by 1.5e-5 mm, 2, 2 and 3 are the fill: 72.2758357536 (top) and 72.2758788230 (side).

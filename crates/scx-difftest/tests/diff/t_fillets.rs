@@ -577,9 +577,9 @@ const DIFFERS: [(&str, &str); 61] = [
 ///   rows): the solid's own prism, uprights and straight lengths, and at each such corner the
 ///   corner's ball rolled on along the crease of the larger rounds
 ///   (`scx_testkit::tight_corner::holds`), which slices of the space the ball leaves agree with to
-///   2e-8. The pin's patch there is no ball's (bug:pin-tight-corner-not-a-ball). With the pin
+///   2e-8. The pin's patch there was no ball's until its #42251 (repin c44). With that
 ///   patch's closed form `R ((R^2 - r^2) tan(t / 2) + r^2 t / 2) / 3` at a turn `t` in its place each
-///   sum gives the pin's recorded volume to 3e-11 mm3, so nothing else of the shape differs. They are
+///   sum gives the volume the pin had before to 3e-11 mm3, so nothing else of the shape differs. They are
 ///   the wedges, the pocket and the notched prism of
 ///   `same_convexity_valence3_unequal_radii_exact_corners`, the #17346 block and pockets, #11429's
 ///   prism and #15487's plates (whose `expected` volumes are the pin patch's).
