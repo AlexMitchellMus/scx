@@ -1194,10 +1194,51 @@ pub(crate) fn run_pairs_lifted(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    run_pairs_capped(body, pairs, touch, march, lifts, PAIR_WORK, budget, stop)
+    let room = Room::Shared { cap: PAIR_WORK };
+    run_pairs_capped(body, pairs, touch, march, lifts, room, budget, stop)
 }
 
-/// [`run_pairs_lifted`] with no pair granted over `cap` units ([`PAIR_WORK`] there).
+/// What each pair of a list may spend.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Room {
+    /// Its share of what is left of the budget, no more than `cap` units.
+    Shared {
+        /// The most.
+        cap: u64,
+    },
+    /// So many units, whatever is left of the budget and whatever the others took, so its answer
+    /// is the same on any budget that pays for it. The visit of the pair and the work done come
+    /// off the budget as they are made, and the whole list ends where that runs out.
+    Each(u64),
+}
+
+/// Pays for coming to the pair of `faces`: a unit for each loop, use and pole of the two, which
+/// every ask reads, and one for every 64 pairs of their uses, looked through for the shared edges.
+fn visit(faces: [Face<'_>; 2], budget: &mut Budget, stop: &Stop) -> Result<(), CheckError> {
+    let out = |e: scx_num::budget::Exhausted| CheckError::Exhausted { limit: e.limit };
+    let mut uses = [0_u64; 2];
+    for (f, n) in faces.into_iter().zip(&mut uses) {
+        for l in f.loops() {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
+            budget.charge(1 + l.len() as u64).map_err(out)?;
+            *n += l.len() as u64;
+        }
+        if let Surface::Nurbs(net) = f.surface() {
+            budget
+                .charge(net.points().points().len() as u64)
+                .map_err(out)?;
+        }
+    }
+    budget
+        .charge(uses[0].saturating_mul(uses[1]).div_ceil(64))
+        .map_err(out)
+}
+
+/// [`run_pairs_lifted`] with each pair granted what `room` says.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`]; [`CheckError::Exhausted`] of `budget` under [`Room::Each`] alone.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pairs_capped(
     body: &Brep,
@@ -1205,20 +1246,27 @@ pub(crate) fn run_pairs_capped(
     touch: Touching,
     march: March,
     lifts: Lifts,
-    cap: u64,
+    room: Room,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
+    let ended = |e: scx_num::budget::Exhausted| CheckError::Exhausted { limit: e.limit };
     let mut out = Found::default();
     let n = pairs.len();
     // What the crease proofs of all the pairs may spend, settled before the first is asked.
-    let mut creases = budget.remaining() / CREASE_SHARE;
+    let mut creases = match room {
+        Room::Shared { .. } => budget.remaining() / CREASE_SHARE,
+        Room::Each(_) => u64::MAX,
+    };
     // Each face's surface as the general intersector is asked it ([`as_asked`]), made at its
     // first pair that asks and kept for the rest (row PF3955): the same net in every pair, so
     // `cells` keeps a net's cells for its other pairs as it keeps a face's own surface's.
     let mut asked = AskedNets::new();
     for &(a, b) in pairs {
         stop.check().map_err(|_| CheckError::Cancelled)?;
+        if let Room::Each(_) = room {
+            budget.charge(1).map_err(ended)?;
+        }
         asked.extend([a, b].map(|f| (f, OnceCell::new())));
     }
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
@@ -1255,8 +1303,17 @@ pub(crate) fn run_pairs_capped(
         let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
             continue;
         };
-        let grant = Grant::of(budget.remaining() / (n - i) as u64, cap);
-        let mut sub = Budget::new(grant.units);
+        let grant = match room {
+            Room::Shared { cap } => Grant::of(budget.remaining() / (n - i) as u64, cap),
+            Room::Each(units) => {
+                visit([fa, fb], budget, stop)?;
+                Grant {
+                    units,
+                    limit: Why::Ceiling,
+                }
+            }
+        };
+        let mut sub = budget.part(grant.units);
         let (before, found, owing) = (out.undecided.len(), out.list.len(), out.owed.len());
         let crease = (grant.units / CREASE_SHARE).min(creases);
         out.asked = crate::gaps::PairAsked {
@@ -1298,7 +1355,7 @@ pub(crate) fn run_pairs_capped(
             && (out.undecided.iter().skip(before))
                 .any(|u| !matches!(u, Undecided::FacesTangent { .. }));
         if let Some((_, shared)) = out.asked.last.take().filter(|_| open) {
-            let mut own = Budget::new(left);
+            let mut own = budget.part(left);
             let from = (before, owing);
             let ended = settled_last(
                 [fa, fb],
@@ -1312,6 +1369,10 @@ pub(crate) fn run_pairs_capped(
             );
             budget.record(own.used().min(own.limit()));
             short |= !ended?;
+        }
+        if let Room::Each(_) = room {
+            // cut short by the caller's budget it is no answer
+            budget.charge(0).map_err(ended)?;
         }
         let lost = short.then_some(grant.limit);
         for u in out.undecided.iter_mut().skip(before) {
@@ -1330,7 +1391,7 @@ fn on_share<T>(
     proof: impl FnOnce(&mut Budget) -> T,
 ) -> T {
     let share = asked.crease.min(budget.remaining());
-    let mut own = Budget::new(share);
+    let mut own = budget.part(share);
     let proved = proof(&mut own);
     asked.short |= own.used() > share;
     let spent = own.used().min(share);
@@ -1423,7 +1484,7 @@ fn keep_for_last(
     let share = halves::SHARE
         .min(budget.limit() / HALVES_SHARE)
         .min(budget.remaining() / 2);
-    budget.charge(share).map_err(|_| HalvesEnd::Exhausted)?;
+    budget.hold(share).map_err(|_| HalvesEnd::Exhausted)?;
     asked.last = Some((share, Arc::clone(shared)));
     Ok(())
 }
@@ -2016,7 +2077,7 @@ fn read_as(
         Read::Plane => RecognizeKinds::Plane,
         Read::Cylinder => RecognizeKinds::Cylinder,
     };
-    let mut own = Budget::new(budget.remaining());
+    let mut own = budget.part(budget.remaining());
     let found = recognize_kinds(face.surface(), &over, accuracy, kinds, &mut own, stop);
     // Whole, so a charge that failed on it has failed on the pair's budget too.
     budget.record(own.used());
@@ -2065,7 +2126,7 @@ fn on_partner(
     let Some(tol) = Accuracy::new(Length::from_mm(bound)) else {
         return false;
     };
-    let mut own = Budget::new(budget.remaining());
+    let mut own = budget.part(budget.remaining());
     let proof = on_analytic(&net, &kind, tol, &mut own, stop);
     // Whole, so a charge that failed on it has failed on the pair's budget too.
     budget.record(own.used());
@@ -2322,7 +2383,7 @@ fn crossing_planes(
     let mut read = |f: Face<'_>| match f.surface() {
         s @ Surface::Plane(_) => Some(s.clone()),
         s @ Surface::Nurbs(_) => {
-            let mut own = Budget::new(budget.remaining());
+            let mut own = budget.part(budget.remaining());
             let kinds = RecognizeKinds::Plane;
             let found = recognize_kinds(s, &inside_box(f)?, within, kinds, &mut own, stop);
             // Whole, so a charge that failed on it has failed on the pair's budget too.
@@ -2401,7 +2462,7 @@ fn ball_section(
         return None;
     }
     let within = Accuracy::new(Length::from_mm(0.5 * allowed * WITHIN))?;
-    let mut own = Budget::new(budget.remaining());
+    let mut own = budget.part(budget.remaining());
     let kinds = RecognizeKinds::UpToCylinder;
     let found = recognize_kinds(net, &inside_box(ball)?, within, kinds, &mut own, stop);
     // Whole, so a charge that failed on it has failed on the pair's budget too.
@@ -2631,7 +2692,7 @@ fn as_proved(
         return Some((net.clone(), 0.0));
     }
     let within = Accuracy::new(Length::from_mm(0.5 * allowed * WITHIN))?;
-    let mut own = Budget::new(budget.remaining());
+    let mut own = budget.part(budget.remaining());
     let found = recognize_kinds(net, &inside_box(face)?, within, kinds, &mut own, stop);
     // Whole, so a charge that failed on it has failed on the pair's budget too.
     budget.record(own.used());

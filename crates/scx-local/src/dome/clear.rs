@@ -18,7 +18,7 @@
 //!   stays ([`Least`]). A flat floor is told from the cap's depth alone, either way
 //!   ([`Hollow::is_over`], [`is_thin_at_apex`]);
 //! - a face at the outline touches the cap there, so it is asked first whether the two cross
-//!   ([`scx_check::faces_cross_of`]), then how near it comes to the cap less a strip along the
+//!   ([`scx_check::faces_cross_each`]), then how near it comes to the cap less a strip along the
 //!   outline ([`returns`]): a waist in a wall may touch the cap far below the face and not cross it.
 //!
 //! **Upright walls.** Every section of an elliptical hollow, and of a spherical one no deeper than
@@ -48,6 +48,12 @@
 //! has the same floor, however far it goes. Under the cap's lowest point the gap is one measure. What
 //! a search answers has more rounding in it far from the origin, so there a gap near the resolution
 //! is owed rather than told.
+//!
+//! **How a face is written.** The origin of a plane, or of an axis, may stand anywhere along it and
+//! says nothing about the solid. So a flat floor's depth is read at its own corners and not at its
+//! plane's origin ([`Hollow::is_over`]). What such an origin adds is only the rounding of the
+//! surface's places along the gap. Where that is more than the hollow's own places have it is a
+//! doubt ([`Reading`]): it never makes a gap wide enough, and what it leaves open is owed.
 //!
 //! **Work.** Every walk, table and search is paid for from the operation's one budget before it is
 //! made, and polls the stop.
@@ -105,6 +111,10 @@ const ROUND: f64 = 1e-9;
 /// How many resolutions an upright line is from the cap where the strip along the outline ends.
 const CLEAR: f64 = 100.0;
 
+/// How many times the rounding of the hollow's own places a reading may be off and still be read as
+/// one of them: the corner, the plane's origin and the subtractions of the two.
+const ALIKE: f64 = 4.0;
+
 /// The most work one part of the cap may take of the search for a wall that comes back to it. Past
 /// it the question is owed: a cap that stands off its wall by little all the way down (an
 /// ellipsoid nearly as deep as a half ball is round) takes many times this to prove.
@@ -115,10 +125,10 @@ const MOST: u64 = 100_000;
 /// there are millions. The dearest answer seen took 1.4 million.
 const MOST_APART: u64 = 2_000_000;
 
-/// The work set aside for each pair asked whether it crosses. The check shares out what it is given and
-/// may come to another answer on less, so it has the same whatever the operation has left: all of it
-/// is paid for before, and counts as spent. What it leaves open on it is owed. The dearest pair seen to
-/// be decided took 216 thousand.
+/// The most work each pair asked whether it crosses may take. The check shares it out over its steps,
+/// so every pair is given the same whatever the operation has left, and the operation pays for the
+/// work done ([`scx_check::faces_cross_each`]). What a pair leaves open on it is owed. The dearest
+/// pair seen to be decided took 216 thousand.
 const MOST_CROSSING: u64 = 1 << 20;
 
 /// How many strips from the outline a gap within the resolution is no longer the wall leaving it.
@@ -147,18 +157,64 @@ fn rounding(m: Vec3, a: Point3, b: Point3) -> f64 {
             .sum::<f64>()
 }
 
-/// Whether the unit way `m` runs along an axis, and so is stored as it is.
-fn is_on_axis(m: Vec3) -> bool {
-    m.to_array().iter().filter(|x| **x != 0.0).count() == 1
+/// `v` less what of it runs along `way`.
+fn across(v: Vec3, way: Vec3) -> Vec3 {
+    way.normalized().map_or(v, |w| v - *w * v.dot(*w))
+}
+
+/// How far off along the unit way `m` the place `p` of `on`, a face or an edge of `body`, may be read
+/// by the rounding of the origin its surface or curve is written from. Zero where it is written by
+/// its own places (a spline, a vertex); without bound for a kind not known here.
+fn written(body: &Brep, on: Entity, m: Vec3, p: Point3) -> f64 {
+    match on {
+        Entity::Face(f) => match body.face(f).map(|f| f.surface().clone()) {
+            // the sideways place on a plane or along an axis is no part of the distance to it
+            Some(Surface::Plane(s)) => rounding(*s.frame().z(), p, s.frame().origin()),
+            Some(Surface::Cylinder(s)) => {
+                let m = across(m, *s.frame().z());
+                rounding(m, p, s.frame().origin())
+            }
+            Some(Surface::Cone(s)) => {
+                let o = s.frame().origin();
+                // the radius at `p` is the one at the origin and the slope's share of the way there
+                let way = (p - o).dot(*s.frame().z()).abs();
+                let round = s.radius().mm().abs() + fmath::tan(s.half_angle()).abs() * way;
+                rounding(m, p, o) + 4.0 * f64::EPSILON * round
+            }
+            Some(Surface::Sphere(s)) => rounding(m, p, s.frame().origin()),
+            Some(Surface::Torus(s)) => rounding(m, p, s.frame().origin()),
+            Some(Surface::Nurbs(_) | Surface::Procedural(_)) | None => 0.0,
+            Some(_) => f64::INFINITY,
+        },
+        Entity::Edge(e) => match body.edge(e).map(|e| e.geometry().shape.clone()) {
+            Some(EdgeShape::Curve { curve, .. }) => written_curve(&curve, m, p),
+            _ => 0.0,
+        },
+        _ => 0.0,
+    }
+}
+
+/// [`written`] for a curve.
+fn written_curve(curve: &Curve, m: Vec3, p: Point3) -> f64 {
+    let origin = match curve {
+        Curve::Line(l) => return rounding(across(m, l.direction()), p, l.origin()),
+        Curve::Circle(c) => c.frame().origin(),
+        Curve::Ellipse(c) => c.frame().origin(),
+        Curve::Parabola(c) => c.frame().origin(),
+        Curve::Hyperbola(c) => c.frame().origin(),
+        Curve::Nurbs(_) => return 0.0,
+        _ => return f64::INFINITY,
+    };
+    rounding(m, p, origin)
 }
 
 /// Whether the cap's lowest point is nearer than the resolution to `on`, a face or an edge of `body`:
 /// one measure, where a search far from the origin leaves a gap near the resolution open. What the
-/// measure does not take is left to the search.
+/// measure does not take, and what is short by no more than `doubt`, is left to the search.
 fn is_thin_at_apex(
     hollow: &Hollow<'_>,
     body: &Brep,
-    on: Entity,
+    (on, doubt): (Entity, f64),
     least: &Least,
     meter: &mut Meter<'_>,
 ) -> Result<bool, LocalError> {
@@ -171,9 +227,11 @@ fn is_thin_at_apex(
     let apex = hollow.apex();
     let (budget, stop) = meter.parts();
     match closest_to_point(body, face.as_slice(), edge.as_slice(), apex, budget, stop) {
-        Ok(near) => {
-            Ok(near.is_some_and(|n| least.is_thinner(n.distance.mm(), Some([apex, n.point]))))
-        }
+        Ok(near) => Ok(near.is_some_and(|n| {
+            least.is_thinner(n.distance.mm() + doubt, Some([apex, n.point]), |m| {
+                written(body, n.member, m, n.point)
+            })
+        })),
         Err(e @ (BodyqError::Cancelled | BodyqError::Exhausted { .. })) => Err(query(e)),
         Err(_) => Ok(false),
     }
@@ -264,50 +322,48 @@ impl Hollow<'_> {
         Point3::from_array(self.outline.centre) + down * self.depth
     }
 
-    /// Whether `p` is the resolution or more deeper than the cap goes anywhere.
-    fn is_under(&self, p: Point3, zone: f64) -> bool {
+    /// Whether `p` is the resolution or more deeper than the cap goes anywhere. `off` is how far off `p` itself may be read along the depth.
+    fn is_under(&self, p: Point3, off: f64, least: &Least) -> Depth {
         let c = Point3::from_array(self.outline.centre);
         let down = -Vec3::from_array(self.outline.normal);
-        // a normal off the axes is itself rounded, which tells by as much as `p` is off to the side
-        let wide = if is_on_axis(down) {
-            0.0
-        } else {
-            (p - c).length()
-        };
-        let off = rounding(down, p, c) + f64::EPSILON * (8.0 * self.depth + 4.0 * wide);
-        (p - c).dot(down) - self.depth >= zone - off.min(zone / 2.0)
+        let read = least.read(rounding(down, c, self.apex()), rounding(down, p, c) + off);
+        least.depth((p - c).dot(down) - self.depth, read)
     }
 
     /// Whether the depth alone tells that `floor`, a face with no vertex of the outline, is the
     /// resolution or more below the cap.
     ///
     /// No point of the cap is deeper than `h` or further from the axis than `far`. So with a plane's
-    /// unit normal `m` on the side away from the hollow, its origin `o` and `s` the sine between `m`
-    /// and the axis, the cap is at least `(o - C) . m - h - far s` off the whole plane. A flat net
-    /// lies in the hull of its control points, so it is as deep as the least deep of them.
+    /// unit normal `m` on the side away from the hollow, a corner `q` of the floor and `s` the sine
+    /// between `m` and the axis, the cap is at least `(q - C) . m - h - far s` off the whole plane. A
+    /// corner off its plane, or not told to be on it, is in doubt by as much. Each corner tells that
+    /// for itself, so one is enough. A flat net lies in the hull of its control points, so it is as
+    /// deep as the least deep of them.
     fn is_over(
         &self,
         floor: Face<'_>,
         far: f64,
-        zone: f64,
+        least: &Least,
         meter: &mut Meter<'_>,
-    ) -> Result<bool, LocalError> {
+    ) -> Result<Depth, LocalError> {
         let plane = match floor.surface() {
             Surface::Plane(plane) => plane,
             Surface::Nurbs(net) => {
                 // on its net alone: past an end of it the control points say nothing
                 if (meter.flat(floor)?).is_none_or(|(_, _, past)| past > 0.0) {
-                    return Ok(false);
+                    return Ok(Depth::Less(0.0));
                 }
+                let mut least_deep = Depth::Enough;
                 for block in net.points().points().chunks(BLOCK) {
                     meter.spend(block.len())?;
-                    if !(block.iter()).all(|p| self.is_under(Point3::from_array(*p), zone)) {
-                        return Ok(false);
+                    for p in block {
+                        let one = self.is_under(Point3::from_array(*p), 0.0, least);
+                        least_deep = least_deep.max(one);
                     }
                 }
-                return Ok(true);
+                return Ok(least_deep);
             }
-            _ => return Ok(false),
+            _ => return Ok(Depth::Less(0.0)),
         };
         let down = -Vec3::from_array(self.outline.normal);
         let m = plane.normal(Point2::new(0.0, 0.0)).as_vec();
@@ -320,16 +376,18 @@ impl Hollow<'_> {
             _ => far,
         };
         let o = plane.frame().origin();
-        let lean = m.cross(down).length();
-        let tilt = if is_on_axis(m) && lean == 0.0 {
-            0.0
-        } else {
-            (o - c).length() + far
-        };
-        let off = rounding(m, o, c) + f64::EPSILON * (8.0 * self.depth + 4.0 * tilt);
-        // where the numbers hold no resolution any more, no less than half of it
-        let least = zone - off.min(zone / 2.0);
-        Ok((o - c).dot(m) - self.depth - far * lean >= least)
+        let below = self.depth + far * m.cross(down).length();
+        let own = rounding(m, c, self.apex());
+        let mut told: Option<Depth> = None;
+        pay_uses(floor, meter)?;
+        for u in floor.uses() {
+            let q = u.start().point();
+            let beside = (q - o).dot(m).abs() + rounding(m, q, o);
+            let read = least.read(own, rounding(m, q, c) + beside);
+            let one = least.depth((q - c).dot(m) - below, read);
+            told = Some(told.map_or(one, |t| t.min(one)));
+        }
+        Ok(told.unwrap_or(Depth::Less(0.0)))
     }
 
     /// The section's scale at the depth `y`, above zero and below the hollow's; `None` where it
@@ -649,6 +707,8 @@ fn ruled_along(net: &NurbsSurface<3>, n: Vec3, small: f64) -> Option<ParamAxis> 
 /// a hollow, where a gap is most often drawn as the resolution, needs no search
 /// ([`Hollow::is_over`]).
 struct Least {
+    /// [`SHORT`] roundings of the hollow's own size.
+    size: f64,
     aim: Aim,
     /// What is proved wider than this is the resolution or more: the resolution less [`SHORT`]
     /// roundings of the hollow's own size, which no move of the body changes. A search's lower end
@@ -660,8 +720,10 @@ struct Least {
 impl Least {
     /// For a hollow `size` deep and wide.
     fn of(zone: f64, size: f64) -> Self {
-        let sure = zone - (SHORT * f64::EPSILON * size).min(SHARE * zone);
+        let size = SHORT * f64::EPSILON * size;
+        let sure = zone - size.min(SHARE * zone);
         Self {
+            size,
             // closer to the resolution than this a search costs far more than the answer is worth
             aim: Aim::Decide {
                 allowance: sure,
@@ -676,24 +738,98 @@ impl Least {
         near.lower() > self.sure
     }
 
+    /// What a depth read `off` by the rounding of its places says, `own` being the rounding of the
+    /// hollow's: like that, it may be short by it, and by no more than [`SHARE`] of the resolution
+    /// past it; else it is in doubt.
+    fn read(&self, own: f64, off: f64) -> Reading {
+        let share = SHARE * self.zone;
+        if off <= ALIKE * own + share {
+            // where the numbers hold no resolution any more, no less than half of it
+            let short = (own + (off + self.size).min(share)).min(self.zone / 2.0);
+            Reading { short, doubt: 0.0 }
+        } else {
+            Reading {
+                short: 0.0,
+                doubt: off,
+            }
+        }
+    }
+
+    /// What a `gap` read so says.
+    fn depth(&self, gap: f64, read: Reading) -> Depth {
+        if gap - read.doubt >= self.zone - read.short {
+            Depth::Enough
+        } else if read.doubt <= self.zone / 2.0 && gap + read.doubt >= self.zone {
+            Depth::Doubt
+        } else {
+            Depth::Less(read.doubt)
+        }
+    }
+
     /// Whether a gap no longer than `upper`, found between `ends`, is thinner than the resolution by
-    /// more than those are rounded; not told without them.
-    fn is_thinner(&self, upper: f64, ends: Option<[Point3; 2]>) -> bool {
+    /// more than those are rounded, and than the doubt in `written`, how far off the second end may be
+    /// along the way between them by how its face or edge is written; not told without the ends.
+    fn is_thinner(
+        &self,
+        upper: f64,
+        ends: Option<[Point3; 2]>,
+        written: impl FnOnce(Vec3) -> f64,
+    ) -> bool {
         ends.is_some_and(|[a, b]| {
             let way = (b - a).normalized();
             // two that meet have no way: every one, then
             let m = way.map_or(Vec3::new(1.0, 1.0, 1.0), |m| *m);
-            upper + rounding(m, a, b).min(self.zone / 2.0) < self.zone
+            let own = rounding(m, a, b);
+            let off = written(m);
+            // where the places are as coarse themselves, it is in `own`
+            let off = if off <= SHARE * self.zone {
+                off
+            } else {
+                self.read(own, off).doubt
+            };
+            upper + own.min(self.zone / 2.0) + off.min(self.zone / 2.0) < self.zone
         })
     }
 
-    /// [`Least::is_thinner`] of two sets of faces.
-    fn are_thinner(&self, near: &BoundaryGap) -> bool {
+    /// [`Least::is_thinner`] of two sets of faces, the second of them of `made`.
+    fn are_thinner(&self, near: &BoundaryGap, made: &Brep) -> bool {
         self.is_thinner(
             near.gap.upper(),
             near.witness.map(|w| [w.a.point, w.b.point]),
+            |m| (near.witness).map_or(0.0, |w| written(made, w.b.entity, m, w.b.point)),
         )
     }
+}
+
+/// What the depth of a floor, a point or a straight edge under the cap tells, the best first.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+enum Depth {
+    /// It is the resolution or more below the cap.
+    Enough,
+    /// It is, or is not, by less than the doubt it is read with: no search reads it better, so it is
+    /// owed.
+    Doubt,
+    /// Not told: the doubt.
+    Less(f64),
+}
+
+impl Depth {
+    fn min(self, other: Self) -> Self {
+        if other < self { other } else { self }
+    }
+
+    fn max(self, other: Self) -> Self {
+        if other > self { other } else { self }
+    }
+}
+
+/// How a depth is read ([`Least::read`]).
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    /// How much short of the resolution it may be and still be it.
+    short: f64,
+    /// How far off it may be either way, where that is more than the hollow's own places are.
+    doubt: f64,
 }
 
 /// The faces of `body` but the domed one, each asked by a point of it whether it lies in the
@@ -786,11 +922,18 @@ pub(super) fn reached(
             rim.from.contains(&e.start().id()) || rim.from.contains(&e.end().id())
         });
         if !at_rim {
-            if near.next().is_some() && !hollow.is_over(f, far, zone, meter)? {
-                if is_thin_at_apex(hollow, made, Entity::Face(f.id()), &least, meter)? {
-                    return Err(DomeRefusal::HollowReaches { face: f.id() }.into());
+            if near.next().is_some() {
+                match hollow.is_over(f, far, &least, meter)? {
+                    Depth::Enough => {}
+                    Depth::Doubt => told = false,
+                    Depth::Less(doubt) => {
+                        let on = (Entity::Face(f.id()), doubt);
+                        if is_thin_at_apex(hollow, made, on, &least, meter)? {
+                            return Err(DomeRefusal::HollowReaches { face: f.id() }.into());
+                        }
+                        others.push(f.id());
+                    }
                 }
-                others.push(f.id());
             }
             continue;
         }
@@ -811,7 +954,7 @@ pub(super) fn reached(
         }
     }
     let apart = others.is_empty() || apart(made, caps, &others, &least, meter)?;
-    let uncrossed = beside.is_empty() || uncrossed(made, &own, &beside, meter, cx)?;
+    let uncrossed = beside.is_empty() || uncrossed(made, &own, &beside, meter)?;
     let returned = returns(made, &at_outline, rim, &least, meter, cx)?;
     let free = loose([body, made], caps, rim, &least, meter)?;
     Ok(told && apart && uncrossed && returned && free)
@@ -849,13 +992,19 @@ fn loose(
                 clear = false;
                 continue;
             };
-            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-            if matches!(curve, Curve::Line(_))
-                && ends.iter().all(|p| hollow.is_under(*p, least.zone))
-            {
-                continue;
+            let deep = |t: f64| {
+                let p = curve.point(t);
+                let down = -Vec3::from_array(hollow.outline.normal);
+                hollow.is_under(p, written_curve(curve, down, p), least)
+            };
+            if matches!(curve, Curve::Line(_)) {
+                let deep = deep(interval.min()).max(deep(interval.max()));
+                if !matches!(deep, Depth::Less(_)) {
+                    clear &= deep == Depth::Enough;
+                    continue;
+                }
             }
-            if is_thin_at_apex(hollow, body, Entity::Edge(edge.id()), least, meter)? {
+            if is_thin_at_apex(hollow, body, (Entity::Edge(edge.id()), 0.0), least, meter)? {
                 return Err(refused());
             }
             // one that starts at the outline meets the cap there, so its nearness tells nothing
@@ -881,8 +1030,12 @@ fn loose(
                 }
                 Err(ContactError::Query(e)) => return Err(query(e)),
             };
-            let ends = near.witness.map(|w| [w.on_curve, w.on_body.point]);
-            if least.is_thinner(near.gap.upper(), ends) {
+            let ends = near.witness.map(|w| [w.on_body.point, w.on_curve]);
+            let off = |m| {
+                near.witness
+                    .map_or(0.0, |w| written_curve(curve, m, w.on_curve))
+            };
+            if least.is_thinner(near.gap.upper(), ends, off) {
                 return Err(refused());
             }
             clear &= least.is_wider(near.gap);
@@ -890,7 +1043,9 @@ fn loose(
         for vertex in shell.lone_vertices() {
             meter.spend(1)?;
             let p = vertex.point();
-            if hollow.is_under(p, least.zone) {
+            let deep = hollow.is_under(p, 0.0, least);
+            if !matches!(deep, Depth::Less(_)) {
+                clear &= deep == Depth::Enough;
                 continue;
             }
             meter.spend(caps.len())?;
@@ -898,7 +1053,7 @@ fn loose(
             let near = closest_to_point(made, caps, &[], p, budget, stop).map_err(query)?;
             let thin = near
                 .as_ref()
-                .is_some_and(|n| least.is_thinner(n.distance.mm(), Some([p, n.point])));
+                .is_some_and(|n| least.is_thinner(n.distance.mm(), Some([p, n.point]), |_| 0.0));
             let held = hollow.holds(body, p, meter)?;
             if held == Some(true) || thin {
                 let vertex = vertex.id();
@@ -974,7 +1129,7 @@ fn apart(
     if least.is_wider(near.gap) {
         return Ok(true);
     }
-    if !least.are_thinner(&near) {
+    if !least.are_thinner(&near, made) {
         return Ok(false);
     }
     // a witness always names one; without it any of them would be a guess, so it is owed
@@ -1039,7 +1194,7 @@ fn returns(
                 continue;
             }
             clear = false;
-            let within = |n: &BoundaryGap| least.are_thinner(n);
+            let within = |n: &BoundaryGap| least.are_thinner(n, made);
             if !near.as_ref().is_some_and(within) {
                 continue;
             }
@@ -1113,28 +1268,24 @@ fn uncrossed(
     caps: &BTreeSet<FaceId>,
     beside: &BTreeSet<(FaceId, FaceId)>,
     meter: &mut Meter<'_>,
-    cx: &mut Cx<'_>,
 ) -> Result<bool, LocalError> {
-    let room = MOST_CROSSING.saturating_mul(beside.len() as u64);
-    meter.pay(room)?;
-    let found = cx.metered(&mut Budget::new(room), |cx| {
-        scx_check::faces_cross_of(made, beside, cx)
-    });
-    let found = match found {
+    let (budget, stop) = meter.parts();
+    let found = scx_check::faces_cross_each(made, beside, MOST_CROSSING, budget, stop);
+    let (list, open, owed) = match found {
         Ok(found) => found,
-        Err(CheckError::Exhausted { .. }) => return Ok(false),
+        Err(CheckError::Exhausted { .. }) => return Err(spent(budget)),
         Err(_) => return Err(LocalError::Stopped),
     };
-    for f in &found.list {
+    for f in &list {
         if let Finding::FacesCross { a, b, .. } = *f {
             let face = if caps.contains(&a) { b } else { a };
             return Err(DomeRefusal::HollowReaches { face }.into());
         }
     }
     // Any open answer is owed, of whatever kind, and a pair taken on samples too. An open touch
-    // (`ShellsTouch`) isn't given here, as `faces_cross_of` doesn't ask for touches; were it
+    // (`ShellsTouch`) isn't given here, as `faces_cross_each` doesn't ask for touches; were it
     // given, it would be what `returns` is to rule out.
-    Ok(found.is_proved())
+    Ok(open.is_empty() && owed.is_empty())
 }
 
 /// A body query's error as the operation's.

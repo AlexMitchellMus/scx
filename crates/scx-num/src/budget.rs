@@ -45,13 +45,41 @@ use crate::error::ErrorKind;
 pub struct Budget {
     limit: u64,
     used: u64,
+    /// What whoever pays has for it, no more than `limit`: past it a charge fails ([`Budget::within`]).
+    paid: u64,
 }
 
 impl Budget {
     /// A budget of `limit` units, none used.
     #[must_use]
     pub const fn new(limit: u64) -> Self {
-        Self { limit, used: 0 }
+        Self::within(limit, limit)
+    }
+
+    /// A budget of `limit` units for a step whose shares are worked out from its limit, of which
+    /// the caller has `left` to pay. [`limit`] and [`remaining`] say the same whatever `left` is,
+    /// so the step goes the same way; it ends at the first charge past `left`.
+    ///
+    /// The caller records what was used and asks its own budget: where that ran out, the step's
+    /// answer is none.
+    ///
+    /// [`limit`]: Budget::limit
+    /// [`remaining`]: Budget::remaining
+    #[must_use]
+    pub const fn within(limit: u64, left: u64) -> Self {
+        let paid = if left < limit { left } else { limit };
+        Self {
+            limit,
+            used: 0,
+            paid,
+        }
+    }
+
+    /// A budget of `limit` units for a part of this one's work, which ends where this one's
+    /// payer has no more ([`Budget::within`]). Its work is recorded here afterwards.
+    #[must_use]
+    pub const fn part(&self, limit: u64) -> Self {
+        Self::within(limit, self.paid.saturating_sub(self.used))
     }
 
     /// A budget that never runs out (`u64::MAX` units).
@@ -85,14 +113,26 @@ impl Budget {
     ///
     /// # Errors
     ///
-    /// [`Exhausted`] when the running sum passes the limit. A limit of `n` admits `n`
-    /// charges of one unit and refuses the next.
+    /// [`Exhausted`] when the running sum passes the limit, or what its payer has
+    /// ([`Budget::within`]). A limit of `n` admits `n` charges of one unit and refuses the next.
     pub const fn charge(&mut self, work: u64) -> Result<(), Exhausted> {
         self.used = self.used.saturating_add(work);
-        if self.used > self.limit {
+        if self.used > self.paid {
             return Err(Exhausted { limit: self.limit });
         }
         Ok(())
+    }
+
+    /// Sets `units` of the limit aside for a later step: they count as used here, and nothing is
+    /// asked of the payer for them ([`Budget::within`]), as no work was done.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where the limit does not hold them.
+    pub const fn hold(&mut self, units: u64) -> Result<(), Exhausted> {
+        let paid = self.paid.saturating_add(units);
+        self.paid = if paid < self.limit { paid } else { self.limit };
+        self.charge(units)
     }
 
     /// Records `work` units already done, as [`charge`](Budget::charge) does, without asking
@@ -234,6 +274,28 @@ mod tests {
         assert_eq!(b.charge(0), Err(Exhausted { limit: 10 }));
         b.record(u64::MAX);
         assert_eq!(b.used(), u64::MAX);
+    }
+
+    #[test]
+    fn a_step_reads_its_limit_and_ends_where_its_payer_does() {
+        let mut b = Budget::within(100, 10);
+        assert_eq!((b.limit(), b.remaining()), (100, 100));
+        assert_eq!(b.charge(4), Ok(()));
+        assert_eq!(b.remaining(), 96);
+        // a part ends with the payer too, whatever its own limit
+        let mut part = b.part(50);
+        assert_eq!((part.limit(), part.charge(6)), (50, Ok(())));
+        assert_eq!(part.charge(1), Err(Exhausted { limit: 50 }));
+        // what is set aside is off the limit, not off what the payer has
+        assert_eq!(b.hold(40), Ok(()));
+        assert_eq!((b.used(), b.remaining()), (44, 56));
+        assert_eq!(b.charge(6), Ok(()));
+        assert_eq!(b.charge(1), Err(Exhausted { limit: 100 }));
+        assert_eq!(b.hold(60), Err(Exhausted { limit: 100 }));
+        // a payer with more than the limit adds nothing
+        assert_eq!(Budget::within(3, 9), Budget::new(3));
+        assert_eq!(Budget::new(7).part(3), Budget::new(3));
+        assert_eq!(Budget::new(3).hold(4), Err(Exhausted { limit: 3 }));
     }
 
     #[test]

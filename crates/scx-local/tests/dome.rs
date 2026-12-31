@@ -1841,6 +1841,176 @@ fn a_floor_stored_as_a_spline_is_as_thin_as_a_plane() {
     }
 }
 
+/// `body` with its face `f` on the same surface, written from an origin `by` further on.
+fn written_from(body: &Brep, f: FaceId, by: Vec3) -> Brep {
+    let doc = doc();
+    let moved = |g: &Frame| Frame::from_axes(g.origin() + by, *g.x(), *g.z()).unwrap();
+    let surface = match body.face(f).unwrap().surface() {
+        Surface::Plane(s) => Surface::Plane(scx_surface::Plane::new(moved(s.frame()))),
+        Surface::Cylinder(s) => {
+            let s = scx_surface::Cylinder::new(moved(s.frame()), s.radius(), s.sense());
+            Surface::Cylinder(s.unwrap())
+        }
+        _ => panic!("a plane or a cylinder"),
+    };
+    let mut d = body.edit();
+    d.face_mut(f).unwrap().surface = surface;
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    d.write_pcurves_fitting(f, &doc, scx_brep::op::Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The cylinder of radius 10 and height 20 along `z`.
+fn a_cylinder_along(z: [f64; 3]) -> (scx_make::Made<scx_make::CylinderFaces>, Frame) {
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::from_array(z),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let frame = frame.unwrap();
+    let c = cylinder(&frame, mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    (c, frame)
+}
+
+/// What a hollow down to `f` resolutions over the depth `whole` says: made and nothing owed, made and
+/// owed, or refused for reaching something.
+fn said(body: &Brep, top: FaceId, whole: f64, f: f64) -> &'static str {
+    let shape = DomeShape::Inward(Profile::Elliptical);
+    let h = mm(whole - f * 1e-5);
+    match dome(body, top, h, shape, &mut PlainCx::new().cx(&doc())) {
+        Ok(d) if d.report.warnings.is_empty() => "made",
+        Ok(_) => "owed",
+        Err(LocalError::Refused(LocalRefusal::Dome(
+            DomeRefusal::HollowReaches { .. } | DomeRefusal::HollowReachesEdge { .. },
+        ))) => "refused",
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+/// How thin a floor may be says nothing of where on it the origin of its plane stands: the solid is
+/// the same. Moved where the plane's normal has no part, the stored plane is the same to the bit, and
+/// so is every answer, as far as 1e8 off.
+#[test]
+fn a_floor_is_as_thin_however_its_plane_is_written() {
+    for (z, along) in [
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        ([0.0, 0.3, 1.0], [1.0, 0.0, 0.0]),
+        ([0.0, 1.0, -0.3], [1.0, 0.0, 0.0]),
+    ] {
+        let (c, frame) = a_cylinder_along(z);
+        for by in [0.0, 1e6, 1e8, -1e8] {
+            let body = written_from(&c.body, c.faces.bottom, Vec3::from_array(along) * by);
+            let what = format!("{z:?} written {by} along {along:?}");
+            let got = [1.0, 0.99999, 0.995, 0.5].map(|f| said(&body, c.faces.top, 20.0, f));
+            assert_eq!(got, ["made", "refused", "refused", "refused"], "{what}");
+            let h = 20.0 - 0.99999e-5;
+            let floor = reached(&body, c.faces.top, h, Profile::Elliptical);
+            assert_eq!(floor, c.faces.bottom, "{what}");
+            let made = run(
+                &body,
+                c.faces.top,
+                20.0 - 1e-5,
+                DomeShape::Inward(Profile::Elliptical),
+            )
+            .unwrap();
+            let up = |p: Point3| frame.to_local(p).z;
+            let pole = made.vertices().map(|v| up(v.point()));
+            let pole = pole.filter(|z| *z > 1e-7).fold(f64::INFINITY, f64::min);
+            assert!((pole - 1e-5).abs() < 1e-13, "{what}: {pole}");
+            let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc()), Scope::Full);
+            assert!(found.unwrap().is_clean(), "{what}");
+        }
+    }
+}
+
+/// Along the slope of a leaning plane its origin is rounded across it too, so the stored plane itself
+/// moves: 1e3 off by nothing that counts, 1e6 off by 1e-10 and 1e8 off by 1e-8. A gap that near the
+/// resolution is owed then, never made without a word, and a wider one than that is told as before.
+/// A straight loose edge written from far along itself, and a bore from far along its axis, are read
+/// the same way.
+#[test]
+fn a_plane_rounded_by_its_far_origin_is_in_doubt_by_no_more() {
+    let fs = [1.0, 0.99999, 0.9999, 0.9, 0.5];
+    let near = ["made", "refused", "refused", "refused", "refused"];
+    let far = ["owed", "owed", "refused", "refused", "refused"];
+    let further = ["owed", "owed", "owed", "refused", "refused"];
+    let (c, frame) = a_cylinder_along([0.0, 0.3, 1.0]);
+    let slope = *frame.y();
+    for (by, want) in [(1e3, near), (1e6, far), (1e8, further), (-1e8, further)] {
+        let body = written_from(&c.body, c.faces.bottom, slope * by);
+        let got = fs.map(|f| said(&body, c.faces.top, 20.0, f));
+        assert_eq!(got, want, "the floor written {by} off");
+        // a loose edge from -4 to 3 at the height 10
+        let ends = [-4.0, 3.0].map(|y| frame.to_world(Point3::new(0.0, y, 10.0)));
+        let line = Line::new(ends[0] + slope * by, slope).unwrap();
+        let mut d = c.body.edit();
+        let region = c.body.regions().find(|r| r.is_solid()).unwrap().id();
+        let mut shell = ShellRecord::new(region);
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval: Extent1d::new(-by, 7.0 - by).unwrap(),
+        };
+        let ends = ends.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        shell
+            .wires
+            .push(d.add_edge(EdgeGeom::new(shape, ends)).unwrap());
+        d.add_shell(shell).unwrap();
+        let body = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+        let got = fs.map(|f| said(&body, c.faces.top, 10.0, f));
+        assert_eq!(got, want, "the edge written {by} off");
+    }
+    // a bore of radius 2 whose highest ruling is at 10
+    let from = Frame::new(
+        frame.to_world(Point3::new(0.0, -20.0, 8.0)),
+        slope,
+        *frame.x(),
+    );
+    let bore = cylinder(
+        &from.unwrap(),
+        mm(2.0),
+        mm(40.0),
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let cut = scx_boolean::BooleanOp::Subtract;
+    let bored = scx_boolean::boolean(
+        &c.body,
+        &bore.unwrap().body,
+        cut,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let bored = bored.unwrap().body;
+    let of = |is: &dyn Fn(&scx_brep::Face<'_>) -> bool| bored.faces().find(is).unwrap().id();
+    let wall =
+        of(&|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 2.0).abs() < 0.1));
+    let top = of(&|f| {
+        let high = |u: scx_brep::Use<'_>| frame.to_local(u.start().point()).z > 19.0;
+        matches!(f.surface(), Surface::Plane(_)) && f.uses().all(high)
+    });
+    // it is not refused at the resolution itself, and is below it
+    for (by, f, want) in [
+        (1e3, 1.0, "owed"),
+        (1e3, 0.9, "refused"),
+        (1e8, 0.9, "refused"),
+    ] {
+        let body = written_from(&bored, wall, slope * by);
+        assert_eq!(said(&body, top, 10.0, f), want, "{f} from {by}");
+    }
+}
+
+/// A leaning floor stored as a spline is as thin as its plane, on a net ten times as wide as the floor and
+/// on one a thousand times as wide.
+#[test]
+fn a_leaning_floor_stored_as_a_spline_is_as_thin_as_its_plane() {
+    let (c, _) = a_cylinder_along([0.0, 0.3, 1.0]);
+    for pad in [1e2, 1e4] {
+        let body = crate::common::with_nurbs_image_over(&c.body, c.faces.bottom, pad);
+        let got = [1.0, 0.99999, 0.995].map(|f| said(&body, c.faces.top, 20.0, f));
+        assert_eq!(got, ["made", "refused", "refused"], "{pad}");
+    }
+}
+
 /// An upright post of `n` sides, the circle through its corners of radius 14 at z = 0 and 10 at z = 20:
 /// every wall leans out below the top.
 fn a_leaning_post(n: u32) -> (Brep, FaceId) {
@@ -1886,6 +2056,8 @@ fn the_work_reported_is_enough_and_one_less_is_not() {
         of(prism(an_egg().0, 20.0), 9.0, ell),
         of(a_leaning_post(4), 5.0, ell),
         of(a_leaning_post(7), 5.0, ell),
+        of(a_leaning_post(32), 5.0, ell),
+        of(a_leaning_post(128), 5.0, ell),
         of(prism(pentagon(10.0), 20.0), 5.0, ell),
     ];
     for (i, (body, top, h, profile)) in cases.iter().enumerate() {
@@ -1909,4 +2081,20 @@ fn the_work_reported_is_enough_and_one_less_is_not() {
             }
         }
     }
+}
+
+/// A post's hollow is asked against each leaning wall it comes near, and pays for what that took: four
+/// times the walls cost less than eight times the work, and a wall some tens of thousands of units.
+#[test]
+fn leaning_walls_cost_the_work_they_took() {
+    let doc = doc();
+    let work = [4_u32, 7, 32, 128].map(|n| {
+        let (body, top) = a_leaning_post(n);
+        let shape = DomeShape::Inward(Profile::Elliptical);
+        let done = dome(&body, top, mm(5.0), shape, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert!(done.report.warnings.is_empty(), "{n}");
+        assert!(done.report.work < 50_000 * u64::from(n), "{n}");
+        done.report.work
+    });
+    assert!(work[3] < 8 * work[2], "{work:?}");
 }
