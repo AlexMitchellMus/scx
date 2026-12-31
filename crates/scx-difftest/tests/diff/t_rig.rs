@@ -724,11 +724,23 @@ struct Allowed {
 /// bevel cut by the front bevel's plane, integrated apart from both kernels; scx-blend
 /// `rails_cross`). Ruled 12-06 (PF1480): "together" has no unique truth.
 /// `bug:chamfer-corner-together-fill`.
-const ALLOWED: &[Allowed] = &[Allowed {
-    case: "fillets/report-peg-front-and-concave-chamfers-together-d2",
-    volume: 9374.142833,
-    row: "PF1480",
-}];
+///
+/// The lid with a rib's side open, wall 0.5: the recorded body, 3983.7295, has the skirt's wall only 0.15 thick
+/// under the ledge beside the opening. The whole wall up to that ledge is 0.35 x 0.5 x 5 more, 3984.604465599, summed
+/// on the grid of the lid's boxes apart from both kernels. The case's own upper value, 3985.4795, counts the corner over
+/// the ledge too, by distances through the opening. `bug:shell-thin-wall-under-a-ledge`.
+const ALLOWED: &[Allowed] = &[
+    Allowed {
+        case: "fillets/report-peg-front-and-concave-chamfers-together-d2",
+        volume: 9374.142833,
+        row: "PF1480",
+    },
+    Allowed {
+        case: "shell/616-shell-open-a-rib-side-face-of-a-lid",
+        volume: 3_984.604_465_599,
+        row: "PF13047",
+    },
+];
 
 /// A case whose expected refusal or volume a ruling replaced with the volume of the body one
 /// call builds.
