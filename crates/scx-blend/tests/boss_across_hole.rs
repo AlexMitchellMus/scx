@@ -6,15 +6,21 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
-use scx_num::error::ErrorKind;
 
-use scx_brep::Brep;
+use scx_blend::BlendOptions;
+use scx_brep::op::Settings;
+use scx_brep::{Brep, Document};
+use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::vector3d::Vec3;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::sc::b3::{
-    block, close, cut, fillet, frame, full_clean, mm, p3, shells, union, vol, with_cx,
+    block, close, cut, edge_near, fillet, frame, full_clean, mm, p3, round_ask, shells, union, vol,
+    with_cx,
 };
+use crate::sc::b5::with_settings;
 
 /// A plate 60 by 60 by 20 under `z = 0` with a wall 20 high on `y > 0`.
 const STEP: f64 = 60.0 * 60.0 * 20.0 + 60.0 * 20.0 * 20.0;
@@ -573,5 +579,234 @@ fn a_round_short_of_the_mouth_under_an_arm_goes_round_the_boss() {
         // what the round adds: beside the boss, not in it
         let added = want(r, 2.0, 0.0, none, boss) - want(0.0, 2.0, 0.0, none, boss);
         right(&b, r, vol(&b) + added, &format!("round {r}"));
+    }
+}
+
+/// A turn about a leaning axis off the origin.
+fn turn() -> Affine {
+    Affine::rotation(p3(3.0, -5.0, 2.0), Vec3::new(0.3, -0.5, 0.8), 1.1).unwrap()
+}
+
+/// `b` moved by `turn`, and where that takes a point.
+fn moved(b: &Brep, turn: Affine) -> (Brep, impl Fn(Point3) -> Point3 + use<>) {
+    let doc = Document::default();
+    let mut draft = b.edit();
+    draft.transform(&turn, &doc).unwrap();
+    let made = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let to = move |p: Point3| {
+        Point3::ORIGIN
+            + turn.x_axis() * p.x
+            + turn.y_axis() * p.y
+            + turn.z_axis() * p.z
+            + turn.translation_part()
+    };
+    (made, to)
+}
+
+/// `b` as it stands and turned, rounded with each of `sizes` under both kinds of proofs: `want`, or
+/// refused by name where `may_refuse`.
+fn right_both_ways(
+    b: &Brep,
+    sizes: &[f64],
+    may_refuse: bool,
+    want: impl Fn(f64) -> f64,
+    what: &str,
+) {
+    full_clean(b, what);
+    let (turned, to) = moved(b, turn());
+    let pick = p3(2.0, 0.0, 0.0);
+    for &r in sizes {
+        for (b, at, how) in [(b, pick, "as it stands"), (&turned, to(pick), "turned")] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{what}, {how}, round {r}, {proofs:?}");
+                let ask = round_ask(vec![edge_near(b, at, 1e-6)], r);
+                let settings = Settings::new().with_proofs(proofs);
+                let made = with_settings(&settings, |cx| {
+                    scx_blend::blend_with(b, &[ask], &BlendOptions::default(), cx)
+                });
+                match made {
+                    Ok(made) => {
+                        full_clean(&made.done.body, &what);
+                        assert_eq!(shells(&made.done.body), 1, "{what}");
+                        close(vol(&made.done.body), want(r), 2e-9, &what);
+                    }
+                    Err(e) => assert!(
+                        may_refuse
+                            && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                        "{what}: {e}"
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// The round's edge on the plate runs along a straight side of the loop: exactly on it, and 1e-5 to
+/// either side. On it the trace has no contact, and the hole was closed with no word of it: the bar's
+/// 96259.2425 where 96258.2828 is right.
+#[test]
+fn a_round_whose_edge_runs_along_a_straight_side_of_the_mouth_leaves_it_open() {
+    let touch = |at: f64| [at - 1e-5, at, at + 1e-5];
+    // a bar across a round hole, its end 5 from the wall
+    let holed = cut(&step(), &post([30.0, -3.0], 1.0, [-30.0, 1.0], 0.0));
+    let hole = |y: f64| [30.0 - half(y, -3.0, 1.0), 30.0 + half(y, -3.0, 1.0)];
+    // the strips end where the bar does
+    let bar = |y: f64| {
+        if (-5.0..=-1.0).contains(&y) {
+            [29.7, 30.2]
+        } else {
+            [0.0, 0.0]
+        }
+    };
+    for top in [0.3, 5.0] {
+        let b = union(&holed, &block([29.7, -5.0, 0.0], [30.2, -1.0, top]));
+        let volume = |r: f64| want(r, top, 20.0, hole, bar);
+        right_both_ways(&b, &touch(5.0), false, volume, &format!("bar {top} high"));
+    }
+    // a pocket through the plate and one 4 deep, their far side 4 from the wall, alone and with a block
+    // across the near side: all of it boxes, by the area under the round's arc
+    let under = |r: f64, y: f64| {
+        let t = (y + r).max(0.0);
+        r * t - 0.5 * (t * (r * r - t * t).sqrt() + r * r * fmath::asin(t / r))
+    };
+    let round = |r: f64| STEP + 60.0 * r * r * (1.0 - PI / 4.0);
+    for (floor, deep) in [(-30.0, 20.0), (-4.0, 4.0)] {
+        let open = cut(&step(), &block([28.0, -4.0, floor], [32.0, -2.0, 1.0]));
+        let taken = |r: f64| 4.0 * (2.0 * deep + under(r, -2.0) - under(r, -4.0));
+        let volume = |r: f64| round(r) - taken(r);
+        right_both_ways(
+            &open,
+            &touch(4.0),
+            false,
+            volume,
+            &format!("pocket {deep} deep"),
+        );
+        for top in [0.3, 5.0] {
+            let b = union(&open, &block([29.5, -3.0, 0.0], [30.5, -1.2, top]));
+            // the block is 1 wide: with a top under the fill, what stands out of the fill is up to where
+            // the fill is as high
+            let volume = |r: f64| {
+                let above = (r - top).max(0.0);
+                let level = -r + (r * r - above * above).sqrt();
+                let to = if top < r {
+                    level.clamp(-3.0, -1.2)
+                } else {
+                    -1.2
+                };
+                let out = top * (to + 3.0) - (under(r, to) - under(r, -3.0));
+                round(r) - taken(r) + out + under(r, -2.0) - under(r, -3.0)
+            };
+            let what = format!("pocket {deep} deep, a block {top} high across it");
+            right_both_ways(&b, &touch(4.0), false, volume, &what);
+        }
+    }
+}
+
+/// `b` 100 times as large, rounded along the wall's foot with `r` 100 times as large: `want` a million times.
+fn right_when_large(b: &Brep, r: f64, want: f64, what: &str) {
+    let what = format!("{what}, round {r}, 100 times as large");
+    let (large, _) = moved(b, Affine::uniform_scaling(Point3::ORIGIN, 100.0).unwrap());
+    let made =
+        fillet(&large, &[p3(200.0, 0.0, 0.0)], 100.0 * r).unwrap_or_else(|e| panic!("{what}: {e}"));
+    full_clean(&made, &what);
+    assert_eq!(shells(&made), 1, "{what}");
+    close(vol(&made) * 1e-6, want, 2e-9, &what);
+}
+
+/// The boss over the mouth's near side, over its far side and only touching it, on a part of six metres:
+/// what the mouth is moved out by is a part of the lengths there, not one length for all parts, which
+/// left a plate of 0.0006 beside a boss of 200 and no Boolean that finishes.
+#[test]
+fn a_round_goes_round_a_boss_across_a_hole_on_a_large_part() {
+    for (at, top) in [
+        ([30.0, -1.6], 0.3),
+        ([30.5, -1.8], 2.0),
+        ([31.0, -3.0], 5.0),
+    ] {
+        let b = bossed(at, top, [0.0, 0.0]);
+        for r in [2.0, 2.5, 4.0, 6.0] {
+            let what = format!("boss at {at:?}, {top} high");
+            right_when_large(&b, r, bossed_volume(at, top, r), &what);
+        }
+    }
+    let beside = 0.5_f64.sqrt() * 2.0;
+    let at = [30.0 + beside, -3.0 + beside];
+    let b = bossed(at, 0.3, [0.0, 0.0]);
+    for r in [1.0, 2.0] {
+        right_when_large(
+            &b,
+            r,
+            bossed_volume(at, 0.3, r),
+            "a boss that touches the hole",
+        );
+    }
+}
+
+/// A wall longer than the hole is wide stands over its mouth, on both sides of it, and two bosses stand
+/// across one hole. The wall's sides lie between two strips of the sum.
+#[test]
+fn a_round_goes_round_a_wall_over_a_hole_and_two_bosses_across_one() {
+    let holed = cut(&step(), &post([30.0, -3.0], 1.0, [-30.0, 1.0], 0.0));
+    let hole = |y: f64| [30.0 - half(y, -3.0, 1.0), 30.0 + half(y, -3.0, 1.0)];
+    for top in [0.3, 5.0] {
+        let b = union(&holed, &block([28.0, -2.91, 0.0], [32.0, -1.2, top]));
+        let over = |y: f64| {
+            let on = (-2.91..=-1.2).contains(&y);
+            if on { [28.0, 32.0] } else { [0.0, 0.0] }
+        };
+        let volume = |r: f64| want(r, top, 20.0, hole, over);
+        right_both_ways(&b, &[2.5, 4.5], false, volume, &format!("wall {top} high"));
+
+        let posts = [29.0, 31.0].map(|x| post([x, -3.0], 0.6, [0.0, top], 0.0));
+        let b = union(&union(&holed, &posts[0]), &posts[1]);
+        let one = |x: f64| move |y: f64| [x - half(y, -3.0, 0.6), x + half(y, -3.0, 0.6)];
+        let volume = |r: f64| {
+            want(r, top, 20.0, hole, one(29.0)) + want(r, top, 20.0, hole, one(31.0))
+                - want(r, top, 20.0, hole, |_| [0.0, 0.0])
+        };
+        right_both_ways(
+            &b,
+            &[3.0, 5.0],
+            false,
+            volume,
+            &format!("bosses {top} high"),
+        );
+    }
+}
+
+/// The wall ends over the middle of the hole and of the boss: the fill ends there, flat.
+#[test]
+fn a_round_along_a_wall_that_ends_over_a_hole_goes_round_the_boss_across_it() {
+    let wall = |to: f64| {
+        union(
+            &block([0.0, -40.0, -20.0], [60.0, 20.0, 0.0]),
+            &block([0.0, 0.0, -20.0], [to, 20.0, 20.0]),
+        )
+    };
+    for to in [30.0, 30.5, 31.0] {
+        let holed = cut(&wall(to), &post([30.0, -3.0], 1.0, [-30.0, 1.0], 0.0));
+        for top in [0.3, 5.0] {
+            let b = union(&holed, &post([31.0, -3.0], 1.0, [0.0, top], 0.0));
+            let clip = |c: f64| {
+                move |y: f64| {
+                    let h = half(y, -3.0, 1.0);
+                    [(c - h).min(to), (c + h).min(to)]
+                }
+            };
+            let volume = |r: f64| {
+                // what of the boss and of the hole lies past the wall's end has no fill over it
+                let past = |c: f64| {
+                    let d = (to - c).clamp(-1.0, 1.0);
+                    fmath::acos(d) - d * (1.0 - d * d).sqrt()
+                };
+                want(r, top, 20.0, clip(30.0), clip(31.0))
+                    - (60.0 - to) * 400.0
+                    - (60.0 - to) * r * r * (1.0 - PI / 4.0)
+                    + top * past(31.0)
+                    - 20.0 * past(30.0)
+            };
+            let what = format!("wall to {to}, boss {top} high");
+            right_both_ways(&b, &[2.5, 4.5], false, volume, &what);
+        }
     }
 }

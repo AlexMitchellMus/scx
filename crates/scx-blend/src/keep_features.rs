@@ -119,10 +119,9 @@
 //! rim edges of both kinds: a boss's foot, and the mouth of the cut it stands across. Kept by
 //! `(R0 \ M) ∪ D`, with `M` the cut's void run on up through the fill from the part of its mouth the
 //! boss leaves open ([`open_beside`]), and `D` the boss alone. So the cut stays open under the
-//! boss, and where the boss is lower than the fill, the fill lies on it. Where the pair is not kept so
-//! (a boss that leans or has a bore), the blend is made with the two on the body, but for an open
-//! mouth the fill reaches ([`mouth`]): the insert would close it or count part of the fill twice, so that
-//! is refused.
+//! boss, and where the boss is lower than the fill, the fill lies on it. Where the pair is not kept so (a boss that leans or has a bore),
+//! the blend is made with the two on the body only where the fill is told to keep off the open mouth
+//! ([`mouth`]): over it the insert would close it or count part of the fill twice, so that is refused.
 //!
 //! **Once only** (row `PF9565`, Brett). A boss's walls end where they first meet the round. Further
 //! down a round is steeper than a leaning wall, or turns back under an upright one where the edge's
@@ -703,10 +702,10 @@ struct Feature {
 /// ([`beside`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mouth {
-    /// It does not, or that is not read.
+    /// It is told to keep off it.
     Clear,
-    /// It does, that of the round of this edge. The insert, with the two on the body, would close the cut
-    /// there or count part of the fill twice, with no word of either.
+    /// It does, or that is not told, that of the round of this edge. The insert, with the two on the body,
+    /// would close the cut there or count part of the fill twice, with no word of either.
     Under(scx_brep::EdgeId),
 }
 
@@ -813,22 +812,6 @@ impl Kept {
     pub(crate) fn at_feet(mut self) -> Option<Self> {
         let feet: Vec<FaceId> = self.past.drain(..).map(|(_, f)| f).collect();
         (self.features).retain(|k| !k.faces.iter().any(|f| feet.contains(f)));
-        (!self.features.is_empty()).then_some(self)
-    }
-}
-
-impl Kept {
-    /// Whether the blend may be asked again with the cuts that have a boss across their mouth
-    /// ([`beside`]) left on the body: there are some, and the fill reaches the mouth of none.
-    pub(crate) fn may_leave_beside(&self) -> bool {
-        let mut mouths = self.features.iter().filter_map(|f| f.beside).peekable();
-        mouths.peek().is_some() && mouths.all(|m| m == Mouth::Clear)
-    }
-
-    /// The features left without the cuts that have a boss across their mouth: those stay on the
-    /// body. `None` where that is all of them.
-    pub(crate) fn without_beside(mut self) -> Option<Self> {
-        self.features.retain(|f| f.beside.is_none());
         (!self.features.is_empty()).then_some(self)
     }
 }
@@ -1013,6 +996,17 @@ pub(crate) fn ahead(
                     cx.doc.resolution().approx().mm(),
                 )
                 .map(|feet| ([fa.face, fb.face], feet)),
+                // the trace has no station where a rail rests on an edge of its face, as on the straight
+                // side of a slot that far from the edge: the loop is in the band all the same
+                None if !matches!(ask.size, Size::Law(_)) => flat_feet(
+                    body,
+                    edge,
+                    along,
+                    [(fa.face, &sa), (fb.face, &sb)],
+                    (&ask.size, ask.section),
+                    curve.point(station.unwrap_or_else(|| interval.mid())),
+                )
+                .map(|feet| ([fa.face, fb.face], feet)),
                 None => None,
             };
             let Some((faces, feet)) = feet else {
@@ -1176,7 +1170,15 @@ pub(crate) fn ahead(
                             Some(wide) => in_band(l, wide, zone, budget, cx)?,
                             None => false,
                         };
-                    let Some(footbox) = loop_box(l).filter(|_| whole || touches || astride) else {
+                    // a cut with a boss across its mouth that the fill may reach, and that runs on past an end
+                    // of the edge: the insert has no word for it either
+                    let past_end = concave
+                        && normal.is_some()
+                        && !(whole || touches || astride)
+                        && reached(body, l, (band, size, zone), budget, cx)?;
+                    let Some(footbox) =
+                        loop_box(l).filter(|_| whole || touches || astride || past_end)
+                    else {
                         continue;
                     };
                     // a footprint is an inner loop: the face's outline round a hole whose rim is
@@ -1274,7 +1276,7 @@ pub(crate) fn ahead(
                     {
                         continue;
                     }
-                    if astride && !kept {
+                    if (astride || past_end) && !kept {
                         continue;
                     }
                     // a boss at the contact line is read as one astride it: under
@@ -1319,6 +1321,18 @@ pub(crate) fn ahead(
                     let bores = std::mem::take(&mut feature.bores);
                     let all = || core::iter::once(&feature).chain(&bores);
                     if all().any(|f| f.faces.iter().any(|f| taken.contains(f))) {
+                        // a cut with a boss across its mouth in the bands of two rounds: open through
+                        // the fill where either goes over the mouth
+                        if let Some(under @ Mouth::Under(_)) = feature.beside {
+                            for k in &mut features {
+                                if k.support == support
+                                    && k.beside == Some(Mouth::Clear)
+                                    && k.faces == feature.faces
+                                {
+                                    k.beside = Some(under);
+                                }
+                            }
+                        }
                         // not kept, so nothing would open it: refused as it is
                         all().try_for_each(carried_or_refused)?;
                         continue;
@@ -1326,6 +1340,7 @@ pub(crate) fn ahead(
                     taken.extend(all().flat_map(|f| f.faces.iter().copied()));
                     of_edge.extend(all().map(|_| edge));
                     if contact.is_none()
+                        && !concave
                         && feature.column.is_some()
                         && goes_round(&face, at, foot_at, zone, budget, cx)?
                     {
@@ -1365,7 +1380,10 @@ pub(crate) fn ahead(
     let ending = at_end::ending_on(body, asks, &supports, &mut lines, budget, cx)?;
     let mut adding = BTreeSet::new();
     let alone = |f: &Feature| f.column.as_ref().is_some_and(|c| c.alone.is_some());
-    if features.iter().any(|f| f.through.is_some() || alone(f)) {
+    if features
+        .iter()
+        .any(|f| f.through.is_some() || f.beside.is_some() || alone(f))
+    {
         for ask in asks {
             let size = ask.size.scale().mm();
             for &e in &ask.edges {
@@ -1784,6 +1802,55 @@ fn still_feet(
     }))
 }
 
+/// The feet of a concave blend of `size` along a straight edge between two planes, in the section at `p`
+/// on it, by the wedge there. `None` for any other edge, and where a foot lies off its
+/// face: there the ball rolls on past the face, and its feet are others.
+fn flat_feet(
+    body: &Brep,
+    edge: scx_brep::EdgeId,
+    along: Along,
+    faces: [(FaceId, &Surface); 2],
+    (size, section): (&Size, scx_surface::blend::Section),
+    p: Point3,
+) -> Option<[Point3; 2]> {
+    let Along::Line(_) = along else {
+        return None;
+    };
+    let ids = faces.map(|(f, _)| f);
+    let up = [
+        crate::runout::outward(body, ids[0])?,
+        crate::runout::outward(body, ids[1])?,
+    ];
+    // in the open wedge each face runs from the edge to the side the other one looks to
+    let cos = up[0].dot(up[1]);
+    let into = [
+        (up[1] - up[0] * cos).normalized()?,
+        (up[0] - up[1] * cos).normalized()?,
+    ]
+    .map(Vec3::from);
+    let wedge = fmath::acos(into[0].dot(into[1]).clamp(-1.0, 1.0));
+    let at = size.at_wedge(edge, ids, wedge, section).ok()?;
+    let foot = |(id, surface): (FaceId, &Surface), into: Vec3, back: f64| {
+        let Surface::Plane(plane) = surface else {
+            return None;
+        };
+        let foot = p + into * back;
+        let (o, f) = (foot - plane.frame().origin(), plane.frame());
+        let uv = Point2::new(o.dot(*f.x()), o.dot(*f.y()));
+        let face = body.face(id)?;
+        // a net proved a plane has parameters of its own
+        // on its edge too: the ball of a round as high as its wall
+        let on = matches!(face.surface(), Surface::Plane(_))
+            && !matches!(
+                face.record().contains_uv(uv),
+                None | Some(scx_brep::UvSide::Outside)
+            );
+        on.then_some(foot)
+    };
+    let ([a, b], [to_a, to_b], [back_a, back_b]) = (faces, into, at.setbacks);
+    Some([foot(a, to_a, back_a)?, foot(b, to_b, back_b)?])
+}
+
 /// The band on a support (a plane where `plane`, else `surface`) of a round running `along`
 /// the edge `a`..`b` with its contact there at `foot` (module docs): a strip or a ring on a
 /// plane, an arc on a cylinder along a straight edge, a slab on a cylinder or cone about a
@@ -2068,13 +2135,6 @@ impl LawWidth {
         let [t0, t1] = along.map(|s| self.t0 + s * self.dt);
         let range = self.law.range(t0.min(t1), t0.max(t1))?;
         Some((range.lo * self.per).max(range.hi * self.per))
-    }
-
-    /// The least width over `along`, as [`Self::greatest`].
-    fn least(&self, along: [f64; 2]) -> Option<f64> {
-        let [t0, t1] = along.map(|s| self.t0 + s * self.dt);
-        let range = self.law.range(t0.min(t1), t0.max(t1))?;
-        Some((range.lo * self.per).min(range.hi * self.per))
     }
 }
 
@@ -2404,25 +2464,23 @@ impl Band {
         }
     }
 
-    /// Whether the round's fill goes over some of what `reach` was read of, by more than the `zone`. A
-    /// law's fill is as narrow here as anywhere over the footprint, and `false` where that is not read.
-    fn touches(&self, reach: &Reach, zone: f64) -> bool {
-        let over = |[lo, hi]: [f64; 2], r: &[f64; 2]| r[1] > lo + zone && r[0] < hi - zone;
+    /// Whether the round's fill is told to keep off all of what `reach` was read of, but for the `zone`:
+    /// across from the edge or past an end of it. A law's fill is read at its widest over the footprint, so
+    /// `false` says that it may go over some.
+    fn clears(&self, reach: &Reach, zone: f64) -> bool {
+        let off = |[lo, hi]: [f64; 2], r: &[f64; 2]| r[1] <= lo + zone || r[0] >= hi - zone;
         match self {
             Self::Slabs { slabs, across, .. } => {
-                let (Some((_, [lo, hi])), Some(r)) = (slabs.last(), reach.0.last()) else {
-                    return false;
-                };
-                let width = match across {
-                    Across::Whole => Some(*hi),
-                    Across::Law(l) => reach.0.first().and_then(|s| l.least(*s)),
-                    Across::Near(_) | Across::Cap => None,
-                };
-                width.is_some_and(|w| over([*lo, w], r))
+                let last = slabs.len().saturating_sub(1);
+                (slabs.iter().zip(&reach.0).enumerate()).any(|(i, (&(_, [lo, hi]), r))| {
+                    let hi = match across {
+                        Across::Law(l) if i == last => reach.0.first().and_then(|s| l.greatest(*s)),
+                        _ => Some(hi),
+                    };
+                    hi.is_some_and(|hi| off([lo, hi], r))
+                })
             }
-            Self::Ring { radii, near, .. } => {
-                near.is_none() && reach.0.first().is_some_and(|r| over(*radii, r))
-            }
+            Self::Ring { radii, .. } => reach.0.first().is_some_and(|r| off(*radii, r)),
         }
     }
 }
@@ -2597,6 +2655,48 @@ fn in_band(
         }
     }
     Ok(band.holds(&reach, zone))
+}
+
+/// Whether the loop `l`, not whole in `band`, has rim edges of both bends ([`beside`]) and the fill of a
+/// concave round of `size` is not told to keep off it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn reached(
+    body: &Brep,
+    l: scx_brep::Loop<'_>,
+    (band, size, zone): (&Band, f64, f64),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut reach = Reach::of(band);
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(false);
+        };
+        let ends = (u.start().point(), u.end().point());
+        if reaches(band, (curve, *interval), ends, zone, &mut reach, budget, cx)?.is_none() {
+            return Ok(false);
+        }
+    }
+    if band.clears(&reach, zone) {
+        return Ok(false);
+    }
+    let mut bends = BTreeSet::new();
+    for u in l.uses() {
+        match crate::plan::character(body, u.edge().id(), size, budget, cx.stop)
+            .map_err(InsertError::Plan)?
+        {
+            Character::Sharp(bend) => bends.insert(bend == Bend::Convex),
+            Character::Smooth => return Ok(false),
+        };
+        if bends.len() > 1 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The footprint loop `l`, of a support of normal `normal`, as segments in `frame` (on the
@@ -2942,7 +3042,7 @@ fn feature(
         let mouth = mouth(body, (support, at), &risers, under, budget, cx)?;
         let kept = beside(
             body,
-            (support, mouth),
+            (support, mouth, (under.1.frame_at().1, size)),
             (&walls, &risers, rim),
             asked,
             budget,
@@ -3253,8 +3353,12 @@ fn feature(
     }))
 }
 
-/// Whether the fill of the round of `edge`, of `band`, goes over the open mouth in loop `at` of `support`, the rim of
-/// a cut with a boss across its mouth whose walls at the foot are `risers`.
+/// How many pieces an edge of a mouth is read in under a law's fill ([`mouth`]), whose width is
+/// taken at its greatest over each.
+const LAW_PIECES: u32 = 32;
+
+/// Whether the fill of the round of `edge`, of `band`, may go over the open mouth in loop `at` of `support`,
+/// the rim of a cut with a boss across its mouth whose walls at the foot are `risers`. What is not read may.
 ///
 /// # Errors
 ///
@@ -3268,8 +3372,16 @@ fn mouth(
     cx: &Cx<'_>,
 ) -> Result<Mouth, InsertError> {
     let zone = body.resolution().zone().mm();
+    let under = Ok(Mouth::Under(edge));
     let Some(l) = body.face(support).and_then(|f| f.loops().nth(at)) else {
-        return Ok(Mouth::Clear);
+        return under;
+    };
+    let pieces = match band {
+        Band::Slabs {
+            across: Across::Law(_),
+            ..
+        } => LAW_PIECES,
+        _ => 1,
     };
     for u in l.uses() {
         budget.charge(1)?;
@@ -3277,16 +3389,176 @@ fn mouth(
             continue;
         }
         let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-            return Ok(Mouth::Clear);
+            return under;
         };
-        let ends = (u.start().point(), u.end().point());
-        let mut reach = Reach::of(band);
-        let read = reaches(band, (curve, *interval), ends, zone, &mut reach, budget, cx)?;
-        if read.is_some() && band.touches(&reach, zone) {
-            return Ok(Mouth::Under(edge));
+        let cut = |k: u32| interval.min() + interval.length() * f64::from(k) / f64::from(pieces);
+        for k in 0..pieces {
+            let (over, ends) = if pieces == 1 {
+                (*interval, (u.start().point(), u.end().point()))
+            } else {
+                let (a, b) = (cut(k), cut(k + 1));
+                let Some(over) = Extent1d::new(a, b) else {
+                    return under;
+                };
+                (over, (curve.point(a), curve.point(b)))
+            };
+            let mut reach = Reach::of(band);
+            let read = reaches(band, (curve, over), ends, zone, &mut reach, budget, cx)?;
+            if read.is_none() || !band.clears(&reach, zone) {
+                return under;
+            }
         }
     }
     Ok(Mouth::Clear)
+}
+
+/// How high the `fills` of `made` stand over the plane through `o` square to `up`: read on their edges, as a
+/// concave round only rises from the one support to the other. `None` where an edge is not read, or there
+/// is none.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn height_of(
+    made: &Brep,
+    fills: &[FaceId],
+    (o, up): (Point3, Vec3),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<f64>, InsertError> {
+    let Some(x) = up.normalized().map(|u| Vec3::from(u.any_perp())) else {
+        return Ok(None);
+    };
+    let along = Band::Slabs {
+        at: o,
+        x,
+        slabs: vec![(up, [0.0, f64::INFINITY])],
+        across: Across::Whole,
+    };
+    let zone = made.resolution().zone().mm();
+    let mut reach = Reach::of(&along);
+    for &f in fills {
+        let Some(face) = made.face(f) else {
+            return Ok(None);
+        };
+        for u in face.uses() {
+            budget.charge(1)?;
+            let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                continue;
+            };
+            let ends = (u.start().point(), u.end().point());
+            if reaches(
+                &along,
+                (curve, *interval),
+                ends,
+                zone,
+                &mut reach,
+                budget,
+                cx,
+            )?
+            .is_none()
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Ok((reach.0.first()).and_then(|r| r[1].is_finite().then_some(r[1])))
+}
+
+/// How many entities the range of `face` along a line reads: its uses, their stored poles and its net's.
+fn range_work(face: scx_brep::Face<'_>) -> usize {
+    let net = match face.surface() {
+        Surface::Nurbs(n) => n.points().points().len(),
+        Surface::Procedural(p) => p.net().points().points().len(),
+        _ => 0,
+    };
+    net + face.uses().map(|u| 1 + stored(u.record())).sum::<usize>()
+}
+
+/// What [`stands_over`] finds.
+struct Overhead {
+    /// The top of the faces it is over.
+    top: f64,
+    /// How high each face begins, and whether it is a flat one that looks up.
+    found: Vec<(f64, bool)>,
+}
+
+/// What stands clear above the plane of `support` over the faces `under`, seen along `x` and across it, one
+/// of them too, and is none of `but`. `None` where a place is not read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn stands_over(
+    body: &Brep,
+    support: FaceId,
+    [x, up]: [Vec3; 2],
+    (under, but): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
+    walk: &mut Walk<'_>,
+) -> Result<Option<Overhead>, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let Some(o) = (body.face(support)).and_then(|s| s.uses().map(|u| u.start().point()).next())
+    else {
+        return Ok(None);
+    };
+    let along = [x, up.cross(x), up];
+    let of = |f: scx_brep::Face<'_>, d: Vec3| {
+        let range = scx_bodyq::face_range_along(f, d).ok()?;
+        let round = scx_bodyq::round_range_along(f, d);
+        let range = round.map_or(range, |r| Ivl::new(range.lo.max(r.lo), range.hi.min(r.hi)));
+        Some(range - Ivl::from(o.to_vec().dot(d)))
+    };
+    let mut held: Option<[Ivl; 3]> = None;
+    for &f in under {
+        let Some(face) = body.face(f) else {
+            return Ok(None);
+        };
+        walk.steps(range_work(face))?;
+        let [Some(a), Some(b), Some(c)] = along.map(|d| of(face, d)) else {
+            return Ok(None);
+        };
+        held = Some(held.map_or([a, b, c], |h| [h[0].hull(a), h[1].hull(b), h[2].hull(c)]));
+    }
+    let Some([along_x, across, high]) = held else {
+        return Ok(None);
+    };
+    let top = high.hi;
+    let mut found = Vec::new();
+    for face in body.faces() {
+        walk.step()?;
+        if face.id() == support || but.contains(&face.id()) {
+            continue;
+        }
+        walk.steps(range_work(face))?;
+        let Some(high) = of(face, up) else {
+            return Ok(None);
+        };
+        let over =
+            |d: Vec3, held: Ivl| of(face, d).is_none_or(|r| r.lo <= held.hi && r.hi >= held.lo);
+        if high.lo > zone && over(along[0], along_x) && over(along[1], across) {
+            let looks_up = crate::runout::outward(body, face.id()).is_some_and(|n| n.dot(up) > 0.0);
+            found.push((high.lo, looks_up));
+        }
+    }
+    Ok(Some(Overhead { top, found }))
+}
+
+/// Whether something of `body` hangs over the cut's `faces` and the `boss`, clear above the `support` and
+/// lower than the boss's top or the blend's `size`. What is not read does.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn hung_over(
+    body: &Brep,
+    (support, size): (FaceId, f64),
+    on: [Vec3; 2],
+    (faces, boss): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
+    walk: &mut Walk<'_>,
+) -> Result<bool, InsertError> {
+    let pair = faces | boss;
+    let read = stands_over(body, support, on, (&pair, &pair), walk)?;
+    Ok(read.is_none_or(|r| r.found.iter().any(|&(low, _)| low < r.top.max(size))))
 }
 
 /// A cut with a boss across its mouth, whose rim is the loop `rim` of the plane face `support`: the
@@ -3304,7 +3576,7 @@ fn mouth(
 /// A spent budget and a stop.
 fn beside(
     body: &Brep,
-    (support, mouth): (FaceId, Mouth),
+    (support, mouth, (x, size)): (FaceId, Mouth, (Vec3, f64)),
     (walls, risers, rim): (&BTreeSet<FaceId>, &BTreeSet<FaceId>, &[scx_brep::EdgeId]),
     asked: &BTreeSet<scx_brep::EdgeId>,
     budget: &mut Budget,
@@ -3323,14 +3595,12 @@ fn beside(
         let Some(face) = body.face(f) else {
             return Ok(None);
         };
-        let fits = if risers.contains(&f) {
-            runs_along(face.surface(), up, SQUARE)
-        } else {
-            // its flat ends, with no bore in them
-            matches!(face.surface(), Surface::Plane(p)
+        // upright walls, one that stands over the mouth alone among them, and its flat ends with no bore
+        let fits = runs_along(face.surface(), up, SQUARE)
+            || !risers.contains(&f)
+                && matches!(face.surface(), Surface::Plane(p)
                 if Vec3::from(p.frame().z()).cross(up).length() <= SQUARE)
-                && face.loops().count() == 1
-        };
+                && face.loops().count() == 1;
         if !fits {
             return Ok(None);
         }
@@ -3358,6 +3628,22 @@ fn beside(
     } else {
         faces
     };
+    // where the fill keeps off the mouth the blend can go round the boss by itself: it does where the boss
+    // only touches the mouth, no edge between the two, and under what hangs over the pair, which can't be
+    // taken off the body there
+    let mut touch = true;
+    for &f in &boss {
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            walk.step()?;
+            touch &= !(u.edge().fins())
+                .any(|fin| faces.contains(&fin.face) && !boss.contains(&fin.face));
+        }
+    }
+    if mouth == Mouth::Clear
+        && (touch || hung_over(body, (support, size), [x, up], (&faces, &boss), &mut walk)?)
+    {
+        return Ok(None);
+    }
     Ok(Some(Feature {
         support,
         faces: faces.into_iter().collect(),
@@ -5730,9 +6016,9 @@ fn opened_void(
 /// The largest sine between two directions read as one in [`open_beside`] and [`beside`].
 const SQUARE: f64 = 1e-9;
 
-/// What of the fill the cut of `f` opens where a boss stands across its mouth ([`beside`]): its void
-/// `without \ body`, the part of the mouth the boss leaves open moved out past the `fills`' box,
-/// the walls running on to it, less what of the body stands there.
+/// What of the round the cut of `f` opens where a boss stands across its mouth ([`beside`]): its void
+/// `without \ body`, the part of the mouth the boss leaves open moved out past the `fill`'s height over the
+/// support, the walls running on to it, less what of the body stands there.
 ///
 /// # Errors
 ///
@@ -5741,7 +6027,7 @@ const SQUARE: f64 = 1e-9;
 fn open_beside(
     body: &Brep,
     without: &Brep,
-    fills: Extent3d,
+    fill: f64,
     f: &Feature,
     cx: &mut Cx<'_>,
 ) -> Result<Void, InsertError> {
@@ -5764,10 +6050,6 @@ fn open_beside(
         return Err(not_told());
     };
     let out = PAST_MOUTH * body.resolution().zone().mm();
-    let height = (fills.corners().into_iter())
-        .map(|c| (c - o).dot(up))
-        .fold(0.0, f64::max)
-        + 2.0 * out;
     let void = op(since, without, body, BooleanOp::Subtract, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let zone = body.resolution().zone().mm();
@@ -5797,14 +6079,38 @@ fn open_beside(
     if on.is_empty() {
         return Err(not_told());
     }
-    // first a step out that every boss is higher than: there its end has the boss's outline cut out
-    // of it, and what that end sweeps on its way up lies beside the boss, never over it
+    // first a step out that every boss is higher than, and that ends below all that hangs over the mouth:
+    // there its end has the boss's outline cut out of it, and what that end sweeps on its way up lies beside
+    // the boss, never over it. Its end then goes past the fill, but not up to what hangs above that. Both
+    // are parts of the lengths there, so that no thin plate is left on a large part
+    let read = reading(since, cx, |budget, cx| {
+        // the pair: the boss's own tops and lips count
+        let own: BTreeSet<FaceId> = f.faces.iter().copied().collect();
+        let mut walk = Walk::new(budget, cx.stop);
+        let Some(x) = up.normalized().map(|u| Vec3::from(u.any_perp())) else {
+            return Ok(None);
+        };
+        stands_over(
+            body,
+            f.support,
+            [x, up],
+            (&own, &BTreeSet::new()),
+            &mut walk,
+        )
+    })?;
+    // what is not read may stand anywhere: by the least there is
+    let part = if read.is_some() { fill / 8.0 } else { 0.0 };
+    let found = read.map_or_else(Vec::new, |r| r.found);
+    let low = found.iter().map(|&(l, _)| l / 2.0).fold(part, f64::min);
+    let above = found.iter().filter(|&&(l, looks_up)| !looks_up && l > fill);
+    let past = above.map(|&(l, _)| (l - fill) / 2.0).fold(part, f64::min);
+    let (rise, end) = (low.max(out), fill.max(0.0) + past.max(2.0 * out));
     let run = |from: &Brep, ends: &[FaceId], by: f64, cx: &mut Cx<'_>| {
         let far = scx_local::Motion::Offset(Length::from_mm(by));
         step(since, cx, |cx| scx_local::move_faces(from, ends, far, cx))
             .map_err(|e| refuse(KeepError::Mouth(e)))
     };
-    let first = run(&cut, &on, out, cx)?;
+    let first = run(&cut, &on, rise, cx)?;
     let low = op(since, &first.body, body, BooleanOp::Subtract, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let ends: Vec<FaceId> = low
@@ -5813,7 +6119,7 @@ fn open_beside(
         .filter(|g| {
             plane(g).is_some_and(|p| {
                 Vec3::from(p.z()).cross(up).length() <= SQUARE
-                    && ((p.origin() - o).dot(up) - out).abs() <= zone
+                    && ((p.origin() - o).dot(up) - rise).abs() <= zone
             })
         })
         .map(scx_brep::Face::id)
@@ -5821,7 +6127,7 @@ fn open_beside(
     if ends.is_empty() {
         return Err(not_told());
     }
-    let open = run(&low.body, &ends, height - out, cx)?;
+    let open = run(&low.body, &ends, end - rise, cx)?;
     // what of the body stands in the way hangs over the mouth: how far the cut goes up is not told
     let met = op(since, &open.body, body, BooleanOp::Intersect, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
@@ -6204,7 +6510,9 @@ fn standing_out(
 ) -> Result<Option<(Kit, FaceId)>, InsertError> {
     let first = reading(since, cx, |budget, cx| {
         let mut walk = Walk::new(budget, cx.stop);
-        for f in kept.features.iter().filter(|f| f.column.is_none()) {
+        // a cut with a boss across its mouth has put back all that stood in it with the boss
+        let alone = |f: &&Feature| f.column.is_none() && f.beside.is_none();
+        for f in kept.features.iter().filter(alone) {
             if !keeps_behind(body, f, &mut walk)? {
                 return Ok(Some(f.support));
             }
@@ -6859,25 +7167,34 @@ fn kept_in_steps(
         rounded.get_or_insert(before);
     }
     // the cuts with a boss across their mouth: each open beside its boss, then the boss
+    // perf: scx issue 2834: up to seven Booleans and two moves for each such pair, where the round went
+    // round the boss by itself before (a round short of the mouth, with proofs): 4.0G to 5.5G instructions
+    // with the checks after it, debug build. Sampled, and past the mouth, nothing right came out before
     for f in kept.features.iter().filter(|f| f.beside.is_some()) {
         let refuse = refuse(f.support);
-        let mut fills = scx_num::extent3d::Hull3d::EMPTY;
-        for m in made.iter().filter(|m| reaching(m, f.support)) {
-            if let Some(b) = at.face(m.face).and_then(scx_brep::Face::bounding_box) {
-                fills.add_extent(b);
-            }
-        }
         // the cut and the boss are off the body by now: neither may be left out
-        let Some(fills) = fills.finish() else {
-            return Err(refuse(KeepError::SidesNotTold {
+        let not_told = || {
+            refuse(KeepError::SidesNotTold {
                 support: f.support,
                 sides: f.faces.clone(),
-            }));
+            })
         };
+        let fills: Vec<FaceId> = (made.iter().filter(|m| reaching(m, f.support)))
+            .map(|m| m.face)
+            .collect();
+        let flat = crate::runout::outward(body, f.support).zip(
+            body.face(f.support)
+                .and_then(|s| s.uses().map(|u| u.start().point()).next()),
+        );
+        let (up, o) = flat.ok_or_else(not_told)?;
+        let fill = reading(since, cx, |budget, cx| {
+            height_of(&at, &fills, (o, up), budget, cx)
+        })?
+        .ok_or_else(not_told)?;
         let void = noted(
             since,
             cx,
-            |cx| open_beside(body, &deleted.body, fills, f, cx),
+            |cx| open_beside(body, &deleted.body, fill, f, cx),
             |v| v.work,
         )?;
         let step = op(since, &at, &void.body, BooleanOp::Subtract, cx)
@@ -6889,14 +7206,16 @@ fn kept_in_steps(
         at = step.body;
         let bosses = op(since, body, &deleted.body, BooleanOp::Subtract, cx)
             .map_err(|e| refuse(KeepError::Boolean(e)))?;
-        let told = with_boss(&bosses.body, &f.faces, &bosses.changes, cx)?;
+        // one across the mouth, or more
+        let held = solids_of(&bosses.body, &f.faces, &bosses.changes);
+        let others = apart_from(&bosses.body, &held);
+        let told = if held.is_empty() {
+            None
+        } else {
+            crate::carry_on::without(&bosses.body, &others, cx)?
+        };
         let boss = Kit {
-            body: told.ok_or_else(|| {
-                refuse(KeepError::SidesNotTold {
-                    support: f.support,
-                    sides: f.faces.clone(),
-                })
-            })?,
+            body: told.ok_or_else(not_told)?,
             changes: bosses.changes,
         };
         let step = op(since, &at, &boss.body, BooleanOp::Union, cx)
@@ -7241,19 +7560,20 @@ fn with_boss(
     c: &Changes,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
-    let held: BTreeSet<scx_brep::RegionId> = walls
-        .iter()
-        .flat_map(|&w| c.faces.kept(w))
-        .filter_map(|w| part.face(w))
-        .flat_map(|w| [FaceSide::Front, FaceSide::Back].map(|s| w.shell(s).region()))
-        .filter(|r| r.is_solid())
-        .map(scx_brep::Region::id)
-        .collect();
-    let mut held = held.into_iter();
+    let mut held = solids_of(part, walls, c).into_iter();
     match (held.next(), held.next()) {
         (Some(one), None) => crate::carry_on::piece(part, one, cx),
         _ => Ok(None),
     }
+}
+
+/// The solid regions of `part` beside what is left of the body's faces `walls`, the changes from the body
+/// being `c`.
+fn solids_of(part: &Brep, walls: &[FaceId], c: &Changes) -> BTreeSet<scx_brep::RegionId> {
+    (walls.iter().flat_map(|&w| c.faces.kept(w)))
+        .filter_map(|w| part.face(w))
+        .flat_map(solids)
+        .collect()
 }
 
 /// The body without the features, and its changes from the body.
