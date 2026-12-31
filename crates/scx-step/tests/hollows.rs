@@ -1299,7 +1299,12 @@ fn a_void_listed_twice_counts_once() {
         for (a, b) in [(true, true), (true, false), (false, true)] {
             let read = with_voids(&outer, &[(void, a), (void, b)]);
             let (first, shell) = (skin(1, void), skin(2, void));
-            let note = Note::RepeatedVoidLeftOut { shell, first };
+            let turned = a != b;
+            let note = Note::RepeatedVoidLeftOut {
+                shell,
+                first,
+                turned,
+            };
             assert_eq!(read.notes[0], note);
             assert_eq!(read.notes.len(), if a { 1 } else { 2 });
             sound(&read.body);
@@ -1315,6 +1320,7 @@ fn a_void_listed_twice_counts_once() {
         let note = Note::RepeatedVoidLeftOut {
             shell,
             first: shell,
+            turned: false,
         };
         assert_eq!(read.notes, [note]);
         sound(&read.body);
@@ -1364,7 +1370,13 @@ fn a_void_listed_again_in_other_words_counts_once() {
             assert_ne!(other, text);
             let b = imported(&other, &ReadOptions::default()).built.remove(0);
             let (first, shell) = (skin(1, &void), skin(2, &void));
-            assert_eq!(b.notes, [Note::RepeatedVoidLeftOut { shell, first }]);
+            let turned = false;
+            let note = Note::RepeatedVoidLeftOut {
+                shell,
+                first,
+                turned,
+            };
+            assert_eq!(b.notes, [note]);
             sound(&b.body);
             close(measured(&b.body).0, 1000.0 - volume);
         }
@@ -1538,6 +1550,7 @@ fn what_is_left_of_the_voids_does_not_hang_on_their_order() {
                 Note::RepeatedVoidLeftOut {
                     shell: skin(again, &large),
                     first: around,
+                    turned: false,
                 },
             ];
             if again < at(1) {
@@ -1670,4 +1683,287 @@ fn a_void_again_with_another_seam_is_named() {
             assert_eq!(read.body.faces().len(), faces);
         }
     }
+}
+
+/// A file of a cube of 10 with the voids `list`, each a number in `voids` and whether it faces the
+/// solid's material: with faces of its own for each entry, or those of its first where `shared`. And
+/// the number in `voids` of each shell that a note can name.
+fn listing(voids: &[Brep], list: &[(usize, bool)], shared: bool) -> (String, BTreeMap<u64, usize>) {
+    let outer = cube(0.0, 10.0);
+    if !shared {
+        let own: Vec<(&Brep, bool)> = list
+            .iter()
+            .map(|&(v, facing)| (&voids[v], facing))
+            .collect();
+        let names = list.iter().zip(1..);
+        let names = names.map(|(&(v, _), k)| (skin(k, &voids[v]), v)).collect();
+        return (voids_file((&outer, false), &own), names);
+    }
+    let own: Vec<(&Brep, bool)> = voids.iter().map(|v| (v, false)).collect();
+    let text = voids_file((&outer, false), &own);
+    let shell = |v: usize| skin(v as u64 + 1, &voids[v]);
+    let mut entries = Vec::new();
+    let mut turned = String::new();
+    for (k, &(v, facing)) in list.iter().enumerate() {
+        if facing {
+            turned += &format!(
+                "#{}=ORIENTED_CLOSED_SHELL('',*,#{},.F.);\n",
+                10 + k,
+                shell(v)
+            );
+            entries.push(format!("#{}", 10 + k));
+        } else {
+            entries.push(format!("#{}", shell(v)));
+        }
+    }
+    let was: Vec<String> = (0..voids.len()).map(|v| format!("#{}", shell(v))).collect();
+    let was = format!(",({}))", was.join(","));
+    assert_eq!(text.matches(&was).count(), 1);
+    let text = text.replace(&was, &format!(",({}))", entries.join(",")));
+    let text = text.replacen("DATA;\n", &format!("DATA;\n{turned}"), 1);
+    (text, (0..voids.len()).map(|v| (shell(v), v)).collect())
+}
+
+/// Every order of `list`.
+fn orders<T: Copy>(list: &[T]) -> Vec<Vec<T>> {
+    if list.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for k in 0..list.len() {
+        let mut rest = list.to_vec();
+        let one = rest.remove(k);
+        out.extend(orders(&rest).into_iter().map(|mut o| {
+            o.insert(0, one);
+            o
+        }));
+    }
+    out
+}
+
+/// What the notes of `b` say, the voids by their numbers in `names`, in no order. Which of two copies
+/// that face opposite ways is kept, and so turned or not, is the first of the list.
+fn said(b: &Built, names: &BTreeMap<u64, usize>) -> Vec<String> {
+    let of = |shell: &u64| names[shell];
+    let mut out: Vec<String> = (b.notes.iter())
+        .filter_map(|n| match n {
+            Note::TurnedShell { .. } => None,
+            Note::RepeatedVoidLeftOut {
+                shell,
+                first,
+                turned,
+            } => {
+                assert_eq!(of(shell), of(first));
+                Some(format!("{} again, turned {turned}", of(shell)))
+            }
+            Note::VoidInVoidLeftOut { shell, around } => {
+                Some(format!("{} in {}", of(shell), of(around)))
+            }
+            Note::VoidsNotApart { shell, other, why } => {
+                Some(format!("{} and {}: {why:?}", of(shell), of(other)))
+            }
+            n => panic!("{n:?}"),
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Voids by number and whether each faces the solid's material, the volume left and what is said.
+type Family = (&'static [(usize, bool)], f64, &'static [&'static str]);
+
+/// Voids from 2 to 8, 3 to 7 and 4 to 6 in a cube of 10, each written either way round and some of
+/// them twice. In every order of the list, with faces of their own or with the same ones again, and
+/// with every one of them the other way round, the volume, the faces and what is said are the same.
+/// A void that may be a hollow in a piece of material stays, and so does one in a void that the file
+/// has both ways round.
+#[test]
+fn voids_that_face_opposite_ways_are_told_alike_in_every_order() {
+    const A: usize = 0;
+    const B: usize = 1;
+    const C: usize = 2;
+    let voids = [cube(2.0, 8.0), cube(3.0, 7.0), cube(4.0, 6.0)];
+    let families: [Family; 7] = [
+        (
+            &[(A, true), (B, true), (C, true)],
+            784.0,
+            &["1 in 0", "2 in 0"],
+        ),
+        (
+            &[(A, true), (B, false), (C, true)],
+            712.0,
+            &[
+                "1 and 0: FacesOutward",
+                "2 and 0: AroundUntold",
+                "2 and 1: FacesOutward",
+            ],
+        ),
+        (
+            &[(A, true), (A, false), (C, true)],
+            776.0,
+            &["0 again, turned true", "2 and 0: FacesOutward"],
+        ),
+        (
+            &[(A, true), (A, true), (C, true)],
+            784.0,
+            &["0 again, turned false", "2 in 0"],
+        ),
+        (
+            &[(A, true), (B, true), (B, false)],
+            720.0,
+            &["1 again, turned true", "1 and 0: FacesOutward"],
+        ),
+        (
+            &[(A, true), (B, true), (B, true)],
+            784.0,
+            &["1 again, turned false", "1 in 0"],
+        ),
+        (
+            &[(A, true), (B, true), (B, false), (C, true)],
+            712.0,
+            &[
+                "1 again, turned true",
+                "1 and 0: FacesOutward",
+                "2 and 0: AroundUntold",
+                "2 and 1: FacesOutward",
+            ],
+        ),
+    ];
+    for (list, volume, want) in families {
+        let kept = ((1000.0 - volume) / 8.0) as usize;
+        // 216 is 27 eighths, 64 is 8 and 8 is 1.
+        let faces = 6 * (1 + usize::from(kept >= 27) + usize::from(kept % 27 >= 8) + kept % 27 % 8);
+        for order in orders(list) {
+            for (turned, shared) in [(false, false), (true, false), (false, true), (true, true)] {
+                let order: Vec<_> = order.iter().map(|&(v, f)| (v, f != turned)).collect();
+                let (text, names) = listing(&voids, &order, shared);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("{order:?} shared {shared} {proofs:?}");
+                    let b = on_budget(&text, proofs, 50_000_000, &Stop::new());
+                    let b = b.unwrap_or_else(|e| panic!("{case}: {e}"));
+                    assert_eq!(said(&b, &names), want, "{case}");
+                    let v = measured(&b.body).0;
+                    assert!((v - volume).abs() < 1e-6, "{case}: {v}");
+                    assert_eq!(b.body.faces().len(), faces, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// What a void in a void is hangs on one that faces the other way only where that one is round it or
+/// meets it: voids from 2 to 8 and 4 to 6 the one way, and the other way one from 3 to 5, which
+/// crosses the inner, one in the inner, and one beside it.
+#[test]
+fn a_void_that_faces_the_other_way_counts_where_it_meets_the_inner_one() {
+    for (odd, volume, want) in [
+        (
+            cube(3.0, 5.0),
+            768.0,
+            &[
+                "1 and 0: AroundUntold",
+                "1 and 2: Meets",
+                "2 and 0: FacesOutward",
+            ][..],
+        ),
+        (cube(4.5, 5.5), 783.0, &["1 in 0", "2 and 0: FacesOutward"]),
+        (cube(6.5, 7.5), 783.0, &["1 in 0", "2 and 0: FacesOutward"]),
+    ] {
+        let voids = [cube(2.0, 8.0), cube(4.0, 6.0), odd];
+        for order in orders(&[(0, true), (1, true), (2, false)]) {
+            let (text, names) = listing(&voids, &order, false);
+            let b = on_budget(&text, Proofs::Prove, 50_000_000, &Stop::new()).unwrap();
+            let mut said = said(&b, &names);
+            for s in &mut said {
+                // Of two that cross the first of the list is named first.
+                *s = s.replace("2 and 1: Meets", "1 and 2: Meets");
+            }
+            said.sort_unstable();
+            assert_eq!(said, want, "{order:?}");
+            close(measured(&b.body).0, volume);
+        }
+    }
+}
+
+/// `text` with one face of the solid's outer shell on edges and vertices of its own, as an exporter
+/// writes that shares none: the shell is open until it is sewn.
+fn with_a_loose_face(text: &str) -> String {
+    let of = entities(text);
+    let (_, shell) = of
+        .iter()
+        .find(|(id, e)| *id / STEP == 1 && e.starts_with("CLOSED_SHELL("))
+        .unwrap();
+    let listed = shell.rsplit(['(', ',']).next().unwrap();
+    let face: u64 = listed.trim_matches(['#', ')', ';']).parse().unwrap();
+    let copy = |id: u64| id + STEP / 2;
+    let mut lines = String::new();
+    let (mut todo, mut done) = (vec![face], BTreeSet::new());
+    while let Some(id) = todo.pop() {
+        if done.insert(id) {
+            let e = renumbered(&of[&id], |r| {
+                todo.push(r);
+                copy(r)
+            });
+            lines += &format!("#{}={};\n", copy(id), e.trim_end_matches(';'));
+        }
+    }
+    let loose = shell.replace(&format!("#{face})"), &format!("#{})", copy(face)));
+    assert_ne!(&loose, shell);
+    let text = text.replace(shell.as_str(), &loose);
+    text.replacen("DATA;\n", &format!("DATA;\n{lines}"), 1)
+}
+
+/// The voids of a solid that is sewn from its faces are not asked whether they are voids of it, and one
+/// note says how many. One in the solid is. One in another void, or outside the solid, is made a solid
+/// of its own and adds its volume; two that cross are refused. Only one that lists the faces of another
+/// again is told there. The same files as written, their edges shared, get the check and not the note.
+#[test]
+fn the_voids_of_a_solid_closed_by_its_gaps_are_said_not_to_be_held() {
+    let voids = [
+        cube(3.0, 7.0),
+        cube(4.0, 6.0),
+        cube(20.0, 22.0),
+        cube(5.0, 8.0),
+    ];
+    let outer = skin(0, &cube(0.0, 10.0));
+    let closing = ReadOptions::default().closing_gaps();
+    for (list, sewn, solids, whole) in [
+        (&[(1, true)][..], 992.0, 1, 992.0),
+        (&[(0, true), (1, true)], 944.0, 2, 936.0),
+        (&[(1, true), (1, false), (0, true)], 944.0, 2, 928.0),
+        (&[(2, true)], 1008.0, 2, 1000.0),
+    ] {
+        let (text, _) = listing(&voids, list, true);
+        let mut read = imported(&with_a_loose_face(&text), &closing);
+        assert!(read.unbuilt.is_empty(), "{:?}", read.unbuilt);
+        let b = read.built.remove(0);
+        assert!(b.stitch.is_some());
+        let kept = list.len().min(2);
+        let note = Note::VoidsNotHeld { outer, voids: kept };
+        let told = |n: &&Note| {
+            matches!(
+                n,
+                Note::VoidsNotHeld { .. }
+                    | Note::VoidsNotPlaced { .. }
+                    | Note::VoidsNotApart { .. }
+                    | Note::VoidInVoidLeftOut { .. }
+            )
+        };
+        assert_eq!(b.notes.iter().filter(told).collect::<Vec<_>>(), [&note]);
+        let again = |n: &&Note| matches!(n, Note::RepeatedVoidLeftOut { turned: true, .. });
+        assert_eq!(b.notes.iter().filter(again).count(), list.len() - kept);
+        close(measured(&b.body).0, sewn);
+        let solid = b.body.regions().filter(|r| r.is_solid()).count();
+        assert_eq!(solid, solids);
+        let b = imported(&text, &closing).built.remove(0);
+        assert!(b.stitch.is_none() && !b.notes.contains(&note));
+        close(measured(&b.body).0, whole);
+    }
+    let (text, _) = listing(&voids, &[(0, true), (3, true)], true);
+    let read = imported(&with_a_loose_face(&text), &closing);
+    assert_eq!((read.built.len(), read.unbuilt.len()), (0, 1));
+    // A solid without voids has none to name.
+    let text = write(&cube(0.0, 10.0));
+    let b = imported(&text, &closing).built.remove(0);
+    assert_eq!(b.notes, []);
 }

@@ -562,6 +562,8 @@ pub struct Assembler<'a> {
     /// Whether the body is a surface model's whose closed shells may be hollows of each other
     /// ([`hollows`]).
     of_model: bool,
+    /// The voids that the source lists again the other way round ([`Self::facing_both_ways`]).
+    both_ways: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -694,6 +696,7 @@ impl<'a> Assembler<'a> {
             turned_over: BTreeSet::new(),
             seated: BTreeMap::new(),
             of_model: false,
+            both_ways: BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -725,6 +728,16 @@ impl<'a> Assembler<'a> {
             kept_wide: Vec::new(),
             split: Vec::new(),
             body: None,
+        }
+    }
+
+    /// This assembly with the voids `shells`, by their places among its shells, given once though the
+    /// source lists each again with its faces the other way round: which way such a void faces is not
+    /// said, and nothing is left out for lying in it.
+    pub(crate) fn facing_both_ways(self, shells: BTreeSet<usize>) -> Self {
+        Self {
+            both_ways: shells,
+            ..self
         }
     }
 
@@ -3378,6 +3391,7 @@ impl<'a> Assembler<'a> {
                     plan,
                     pair,
                     inward: turn.binary_search(&plan).is_ok(),
+                    both: false,
                 })
                 .collect()
         } else {
@@ -3466,51 +3480,23 @@ impl<'a> Assembler<'a> {
                 ShellRole::Outer => (&mut outer, turned),
                 _ => continue,
             };
-            list.push(hollows::Closed { plan, pair, inward });
-        }
-        let told = hollows::voids(body, &outer, &voids, budget, cx)?;
-        let entity = |k: usize| voids.get(k).map(|v| self.shell_entity(v.plan));
-        let mut notes = Vec::new();
-        let mut idle = BTreeSet::new();
-        for (v, &lie) in voids.iter().zip(&told.lies) {
-            let shell = self.shell_entity(v.plan);
-            match lie {
-                hollows::Void::Kept | hollows::Void::Unasked => {}
-                hollows::Void::Outside => {
-                    idle.insert(v.plan);
-                    notes.push(Note::OutsideVoidLeftOut { shell });
-                }
-                hollows::Void::Again(first) => {
-                    if let Some(first) = entity(first) {
-                        idle.insert(v.plan);
-                        notes.push(Note::RepeatedVoidLeftOut { shell, first });
-                    }
-                }
-                hollows::Void::Within(around) => {
-                    if let Some(around) = entity(around) {
-                        idle.insert(v.plan);
-                        notes.push(Note::VoidInVoidLeftOut { shell, around });
-                    }
-                }
-                hollows::Void::Doubt(k, why) => {
-                    if let Some(o) = outer.get(k) {
-                        let outer = self.shell_entity(o.plan);
-                        notes.push(Note::VoidNotInside { shell, outer, why });
-                    }
-                }
-            }
-        }
-        for &(k, other, why) in &told.doubts {
-            if let (Some(shell), Some(other)) = (entity(k), entity(other)) {
-                notes.push(Note::VoidsNotApart { shell, other, why });
-            }
-        }
-        if let Some(o) = outer.first().filter(|_| told.unasked > 0) {
-            notes.push(Note::VoidsNotPlaced {
-                outer: self.shell_entity(o.plan),
-                voids: told.unasked,
+            let both = self.both_ways.contains(&plan);
+            list.push(hollows::Closed {
+                plan,
+                pair,
+                inward,
+                both,
             });
         }
+        let told = hollows::voids(body, &outer, &voids, budget, cx)?;
+        let entities = |of: &[hollows::Closed]| -> Vec<u64> {
+            of.iter().map(|s| self.shell_entity(s.plan)).collect()
+        };
+        let stop = cx.stop;
+        let poll = &mut || stop.check().map_err(|_| BuildError::Cancelled);
+        let (notes, gone) = told.notes(&entities(&outer), &entities(&voids), poll)?;
+        let plan = |k: usize| voids.get(k).map(|v| v.plan);
+        let idle = gone.into_iter().filter_map(plan).collect();
         self.notes.extend(notes);
         Ok(idle)
     }

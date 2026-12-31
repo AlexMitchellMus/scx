@@ -994,12 +994,15 @@ impl fmt::Display for Apart {
 #[non_exhaustive]
 pub enum HollowDoubt {
     /// It lies in a solid and faces outward, as a solid does; of two voids, in the other, and faces
-    /// the other way.
+    /// the other way, or the file has one of them both ways round
+    /// ([`Note::RepeatedVoidLeftOut`]): it may be meant as material.
     FacesOutward,
     /// It lies in a shell that faces inward itself: which of the two is material is not said.
     AroundFacesInward,
     /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
-    /// too, and [`Note::VoidNotInside`] a void): what it would be rests on what that one is.
+    /// too, and [`Note::VoidNotInside`] a void): what it would be rests on what that one is. Of two
+    /// voids that face the same way, also where what the inner one is rests on a third that faces
+    /// the other way and is round it, crosses it or was not told to be clear of it.
     AroundUntold,
     /// It meets the other shell: it touches the solid's faces from inside, or the two cross. Two
     /// voids cross, or have faces that lie on each other in part.
@@ -1543,15 +1546,21 @@ pub enum Note {
         why: HollowDoubt,
     },
     /// The void has the faces of one listed before it: the same void, listed again. It counts once,
-    /// and this one is left out.
+    /// and this one is left out. Where the file has it both ways round, which way it faces is not
+    /// said: no void is left out for lying in it, nor it for lying in another
+    /// ([`HollowDoubt::FacesOutward`]).
     RepeatedVoidLeftOut {
         /// The void's shell.
         shell: u64,
-        /// The shell of the one that is kept, the same number where the file lists one shell twice.
+        /// The shell of the first one, the same number where the file lists one shell twice. It
+        /// stands for both: kept, unless a note of its own leaves it out.
         first: u64,
+        /// Whether this one faces the other way than the first, or a face of it does.
+        turned: bool,
     },
-    /// The void lies wholly in the space of another void of the solid, facing the way that one does:
-    /// that space is empty already, and it is left out.
+    /// The void lies wholly in the space of another void of the solid, facing the way that one does,
+    /// and no void that faces the other way is round it or meets it: that space is empty already, and
+    /// it is left out.
     VoidInVoidLeftOut {
         /// The void's shell.
         shell: u64,
@@ -1578,6 +1587,17 @@ pub enum Note {
         /// The solid's outer shell.
         outer: u64,
         /// How many of its voids were not placed, to the solid or to another of them.
+        voids: usize,
+    },
+    /// The solid was closed by its gaps ([`build_closing_gaps`](crate::build_closing_gaps)), and
+    /// whether its voids lie in it, and in no other void, was not asked: a solid sewn from its faces
+    /// does not get that check, on any budget. A void in the solid and in no other is one all the
+    /// same. One that lies outside the solid or in another void became a solid of its own, which
+    /// adds its volume: the body then has more than one solid region, and is possibly wrong.
+    VoidsNotHeld {
+        /// The solid's outer shell.
+        outer: u64,
+        /// How many voids it has.
         voids: usize,
     },
     /// The solid's voids are triangles each written twice, and some reach outside its outer
@@ -1733,7 +1753,8 @@ pub struct Built {
     /// Each `VERTEX_POINT` and its vertex, in the order first used.
     pub vertices: Vec<(u64, VertexId)>,
     /// What closing gaps joined, cut and left (SP4); `None` for a body built as the file
-    /// wrote it. A stitched body's [`edges`](Built::edges) and [`vertices`](Built::vertices)
+    /// wrote it. Whether the voids of a solid so closed are voids of it was not asked
+    /// ([`Note::VoidsNotHeld`]). A stitched body's [`edges`](Built::edges) and [`vertices`](Built::vertices)
     /// list each file entity once for every entity of the body that stands for it: each
     /// face was built on its own, so an entity two faces share has one copy per face, and
     /// the stitch merged the copies (the survivor is listed for each file entity it took
