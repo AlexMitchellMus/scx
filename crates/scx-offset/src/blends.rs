@@ -266,6 +266,8 @@ fn found_each(
     let mut out: Vec<Carried> = Vec::new();
     // The one balance of the reading of picked rounds and chains, and of the walks over them.
     let mut balance = cx.budget();
+    // Which openings are flat, each read once however many rounds roll on it.
+    let mut flats: BTreeMap<FaceId, bool> = BTreeMap::new();
     // The rounds of chains, carried together.
     let mut linked = Links::default();
     // The rounds alone beside a face in pieces.
@@ -366,7 +368,7 @@ fn found_each(
             continue;
         }
         match (moves == Moves::Offset && !comes_off)
-            .then(|| in_place(body, own, f, &asked, cx))
+            .then(|| in_place(body, own, f, (&asked, open), (&mut flats, &mut balance), cx))
             .transpose()?
             .flatten()
         {
@@ -1232,11 +1234,17 @@ enum InPlace {
 /// A collapsing round is not offset in place: it is taken off and the edge made again (the
 /// routes above). Decided from the asks and the round's own offset radius, before any face
 /// is built.
+///
+/// A stored constant circle that rolls on a shell's flat opening ([`flat_opening`]) and on a wall
+/// asked at `d`, inward, is moved in place too: the opening stays, so there are no two moved walls to
+/// remake it on, and the replacement steps from the opening's edge to the moved round's
+/// (`scx_local`'s `replace::step`, row `PF13061`).
 fn in_place(
     body: &Brep,
     own: &OwnSurfaces,
     f: FaceId,
-    asked: &BTreeMap<FaceId, Length>,
+    (asked, open): (&BTreeMap<FaceId, Length>, &BTreeSet<FaceId>),
+    (flats, balance): (&mut BTreeMap<FaceId, bool>, &mut Budget),
     cx: &mut Cx<'_>,
 ) -> Result<Option<InPlace>, OffsetError> {
     let (Some(face), Some(&d)) = (body.face(f), asked.get(&f)) else {
@@ -1262,13 +1270,27 @@ fn in_place(
                 if blend.section() == Section::Circle && matches!(blend.size(), Size::Constant(_)) {
                     // Alone on smooth walls, the exact route remakes it at `r'`; one that
                     // meets another round (a corner of a chain), runs over a crease of a
-                    // wall's offset, or rolls on more than its wall, is moved in place.
-                    matched(body, own, f, b)?
-                        .filter(|walls| walls.iter().all(|&(g, _)| at_d(g)))
-                        .filter(|walls| {
-                            meets_round(body, f, walls.map(|(g, _)| g), at_d)
-                                || (walls.iter())
-                                    .any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g))
+                    // wall's offset, or rolls on more than its wall, is moved in place. So is
+                    // one that rolls on a shell's flat opening: that stays, and there are no two
+                    // moved walls to remake it on (row `PF13061`).
+                    let walls = matched(body, own, f, b)?;
+                    let mut rests = false;
+                    for (g, _) in walls.into_iter().flatten() {
+                        rests |= d.mm() < 0.0
+                            && !at_d(g)
+                            && open.contains(&g)
+                            && !asked.contains_key(&g)
+                            && flat_opening(body, g, flats, balance, cx)?;
+                    }
+                    walls
+                        .filter(|walls| match walls.each_ref().map(|&(g, _)| at_d(g)) {
+                            [true, true] => {
+                                meets_round(body, f, walls.map(|(g, _)| g), at_d)
+                                    || (walls.iter())
+                                        .any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g))
+                            }
+                            [false, false] => false,
+                            _ => rests,
                         })
                         .map(|walls| stored_on(f, b, walls.map(|(g, _)| g)))
                         .transpose()?
@@ -1284,6 +1306,30 @@ fn in_place(
     };
     let Some(how) = how else { return Ok(None) };
     Ok(exact_radius(body, f, d, cx)?.map(|_| how))
+}
+
+/// Whether the opening `g` of a shell lies on a plane, a net's own included: a round that rolls on it
+/// leaves it as it moves in. Read once for all the rounds on it, from `flats`, and paid from `balance`,
+/// the read that ends in an error too.
+fn flat_opening(
+    body: &Brep,
+    g: FaceId,
+    flats: &mut BTreeMap<FaceId, bool>,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    if let Some(&flat) = flats.get(&g) {
+        return Ok(flat);
+    }
+    let Some(face) = body.face(g) else {
+        return Ok(false);
+    };
+    let before = balance.used();
+    let read = crate::between::flat_face(face, body.resolution().zone().mm(), balance, cx.stop);
+    cx.scratch.note_charged(balance.used() - before);
+    let flat = read?.is_some();
+    flats.insert(g, flat);
+    Ok(flat)
 }
 
 /// Whether the round `f` rolls over a knot line of its support `g` where the net of `g`'s
@@ -5829,6 +5875,56 @@ mod pf9762 {
     fn with_stop<R>(stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
         f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace))
+    }
+
+    /// An opening held as a net is read for its plane once, however many rounds roll on it, and from
+    /// the one balance: that is enough at exactly what the read takes, on any less it runs out with
+    /// what it charged told, and a stop ends it before a unit is paid.
+    #[test]
+    fn a_flat_opening_is_read_once_on_the_balance() {
+        let body = block([0.0; 3], [40.0, 30.0, 20.0]);
+        let top = body
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().z > 19.0))
+            .unwrap();
+        let g = top.id();
+        let net = top.surface().to_nurbs(&top.uv_box().unwrap()).unwrap();
+        let (doc, mut free) = (Document::default(), Budget::unlimited());
+        let mut draft = body.edit();
+        draft.face_mut(g).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        draft
+            .write_pcurves_fitting(
+                g,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut free,
+                &Stop::new(),
+            )
+            .unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        let on = |limit: u64, stopped: bool| {
+            let (stop, mut balance) = (Stop::new(), Budget::new(limit));
+            if stopped {
+                stop.set();
+            }
+            let mut flats = BTreeMap::new();
+            let made = with_stop(&stop, |cx| {
+                let first = flat_opening(&body, g, &mut flats, &mut balance, cx)?;
+                let once = balance.used();
+                let second = flat_opening(&body, g, &mut flats, &mut balance, cx)?;
+                assert_eq!((second, balance.used()), (first, once));
+                Ok::<_, OffsetError>(first)
+            });
+            (made, balance.used())
+        };
+        let (made, all) = on(u64::MAX, false);
+        assert_eq!(made, Ok(true));
+        assert!(all > 4);
+        assert_eq!(on(all, false), (Ok(true), all));
+        for short in 0..all {
+            assert_eq!(on(short, false).0, Err(OffsetError::Exhausted), "{short}");
+        }
+        assert_eq!(on(all, true), (Err(OffsetError::Stopped), 0));
     }
 
     /// Two balls at the ends of one round, each with two rounds of its own: each ball is found

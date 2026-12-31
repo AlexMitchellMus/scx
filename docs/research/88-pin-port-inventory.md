@@ -180842,3 +180842,21 @@ gaps in those tables, in the newest format only.
 - sampled: none. retries: none. splits: none.
 - `perf:` a sweep already cut at its corners reads its lines once more, and once for each piece lost.
 - Tests: `scx-make/tests/sweep_past_short_pieces.rs`.
+
+## PF13061 as built (2026-12-31): a box with rounded uprights and a rounded foot, shelled open at the foot (#3782)
+
+**Seen.** A box 60 x 40 x 20, its uprights rounded by 5 and its foot by 2, shelled inward by 0.5 or 1.5 with the foot open. Upright sides: `TopologyChanges`, `Gap(NoPoint)`. Sides leaning by 2 degrees: `Blend`, `Distance`. With sharp uprights the same shell built.
+
+**Cause.** The foot's round is tangent to the opening, so moved in it stops a wall short of it, and a step has to close the gap. `scx_local`'s `replace::step` made that step along a straight edge beside a cylinder and along a closed circle beside a torus. It had none along an open arc, where the round turns the corner of a rounded upright. Leaning, that corner's round is a stored blend. `blends.rs` moved such a round in place only where both faces it rolls on move, and the opening does not.
+
+**Cure.** `Work::opening_rails`: along an edge where a wall runs smoothly into a flat opening, every point moves along the opening's one normal, so the wall's new edge is the old one slid by the thickness, whatever the wall's surface is. The step between the two is a plane, a cylinder, a slid conic or a ruled net, and its ends are mitres with the next step of the opening. It is read from the asks and the edge, before any section is traced; edges the straight step already reads are left to it. The slid edge has to lie on the moved wall: it does where the wall and the opening turn from each other by less than a pcurve's allowance over the thickness, and else its own distance is proved (`replace::line_off`). A foot cut off flat just above where it ends (by `h`, a round of `R`) meets the cut at `acos(1 - h/R)`, still under half a degree at `h = 6e-5`, and there the slid edge is off the wall by `h d / (R - d)`: no step then, and the shell stays refused by name. An opening held as a flat net is read by `flat_face`, once for all the rounds on it and on their one balance. `blends::in_place` moves a stored constant circle in place where it rolls on a wall that moves and on a flat opening (`flat_opening`). A wall grown outward gets no step: it ends on the opening's own plane (D195), as before.
+
+**Volumes.** Integrated from the sections, without a kernel (`tests/rounded_foot_open.rs`, `Part::area`): 3105.92057 and 8731.97106 upright, 3012.00927 narrowing by 2 degrees at a wall of 0.5, 9012.08198 widening by 2 degrees at 1.5. The pin gives the same to 1e-4.
+
+**Pin.** `edgeuse_offset`'s `shell_tangent_gap` bridges every wall tangent to an opening, whatever its surface, with a ruled wall (`create_step_wall`); 42 faces, as here.
+
+**Not covered.** A foot round wider than the uprights' (the corner is a patch that meets the opening in one point): refused, `Collapsed`. Smooth (G2) rounds, refused in every shell. Spline copies of the leaning part with geometry promotion off: refused, as with the top open.
+
+**Cost.** Upright: 0.3 s against the pin's 3 to 10 s on one loaded host. Leaning, Sample: 30 s against 9 to 32 s, most of it the fold test PF12041 cures. Leaning, Prove: from seconds to 32 minutes on that host, in the sections of the nets the Boolean traces between the body and its cavity, and some are refused there after 15 to 34 minutes (`SsiPair`, `Refuted`) that Sample builds: widening by 2 degrees at a wall of 0.5, narrowing by 2 degrees with a foot of 4. With the top open the wall is written directly and takes seconds.
+
+**Tests.** `scx-offset/tests/rounded_foot_open.rs`: upright sides at both walls and leaning sides (one upright rounded, for the time) against their integrals, one and two uprights rounded, turned, spline copies with promotion on and off, an outward wall, a short budget and a stop, a foot cut just above its end, and a stop inside the slow cut.
