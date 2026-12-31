@@ -487,12 +487,16 @@ fn march_joined(
     // a sampled march has a joint only where a support turns across a line, a certified one at each
     // line it crosses. The net cuts a support at the last joint on a line, so a first link traced
     // certified keeps, before a sampled leg, only the joints its support turns at: at one more,
-    // the leg's part of the net is on the wrong side of it (0.49 off the rails, issue 3391)
+    // the leg's part of the net is on the wrong side of it (0.49 off the rails, issue 3391). At those
+    // left out the net keeps its exact row, uncut ([`Run::stations`]): the support is less smooth across a
+    // knot line it doesn't turn at, and a span over one stood farther off (a drum's rim round of 2 on nets
+    // lost 3.5e-4 of its volume for 2.1e-4)
     let certified = run.sampled.is_none() && !run.blend.held_along();
     // perf: one turn test per joint of the first link, only where the leg is sampled and it is not
     let turning;
+    let mut passed = Vec::new();
     let own_joints = if certified && tracer.sampled() {
-        turning = turning_joints(&tracer.blend, &run.joints, tol, budget, stop)?;
+        (turning, passed) = turning_joints(&tracer.blend, &run.joints, tol, budget, stop)?;
         turning.iter()
     } else {
         run.joints.iter()
@@ -592,8 +596,9 @@ fn march_joined(
         // the first link may keep its edge's curve where a later one runs on its faces' meeting
         rim: tracer.rim,
         unrolled,
-        // row PF2811: a run's stations are on its own spine, not the joined one
-        stations: Vec::new(),
+        // row PF2811: a run's stations are on its own spine, not the joined one; the first link's joints
+        // left out are on both
+        stations: passed,
         contacts: Vec::new(),
         valleys: valleys_on(run, &leg, end),
         wedge_unkept,
@@ -602,7 +607,8 @@ fn march_joined(
     Ok(Some(out))
 }
 
-/// Those of `joints` at which `blend`'s support turns ([`Blend::turns_at_joint`]). A unit each before
+/// Those of `joints` at which `blend`'s support turns ([`Blend::turns_at_joint`]), and the spine
+/// parameters of the others. A unit each before
 /// it is asked, and one for each [`ITEMS`] items read of a blend's own net (its spans, and the points
 /// of its sides where a span turns), counted over all the joints together. The stop is asked at each
 /// joint and each time the reading is told of; the points of one turning span are read without it.
@@ -612,14 +618,14 @@ fn turning_joints(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<NetJoint>, TraceError> {
+) -> Result<(Vec<NetJoint>, Vec<f64>), TraceError> {
     let mut pay = |units: u64| {
         if stop.is_set() {
             return Err(TraceError::Stopped);
         }
         budget.charge(units).map_err(TraceError::Exhausted)
     };
-    let mut kept = Vec::new();
+    let (mut kept, mut passed) = (Vec::new(), Vec::new());
     let mut read = 0;
     for j in joints {
         pay(1)?;
@@ -631,9 +637,11 @@ fn turning_joints(
         };
         if blend.turns_at_joint(j, tol, told)? {
             kept.push(*j);
+        } else {
+            passed.push(j.t());
         }
     }
-    Ok(kept)
+    Ok((kept, passed))
 }
 
 /// The items of a net read for a unit of work ([`turning_joints`]).
@@ -1216,7 +1224,11 @@ mod tests {
         let kept = |b: &Blend, joints: &[NetJoint], grant: Option<u64>, stop: &Stop| {
             let mut budget = grant.map_or_else(Budget::unlimited, Budget::new);
             let kept = turning_joints(b, joints, 1e-5, &mut budget, stop);
-            (kept.map(|k| k.len()), budget.used())
+            let told = kept.map(|(k, passed)| {
+                assert_eq!(k.len() + passed.len(), joints.len());
+                k.len()
+            });
+            (told, budget.used())
         };
         let go = Stop::new();
         let stopped = Stop::new();

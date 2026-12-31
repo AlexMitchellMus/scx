@@ -1263,7 +1263,9 @@ impl Run {
 
     /// The spine parameters, inside the run, where its net takes the exact station (row
     /// PF2811): at a turn of two rounds on a support they share, where the two rails cross
-    /// on it ([`rails_cross`]). The mitre of the two rounds ends there, on both nets.
+    /// on it ([`rails_cross`]). The mitre of the two rounds ends there, on both nets. On a group's run
+    /// also where its first link crossed a knot line at which the support doesn't turn
+    /// ([`joined_run`]).
     #[must_use]
     pub(crate) fn stations(&self) -> &[f64] {
         &self.stations
