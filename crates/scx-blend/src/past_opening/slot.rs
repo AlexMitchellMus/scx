@@ -85,7 +85,7 @@ pub(crate) struct Slot {
     /// past it; `None` at a closed or capped end.
     cut_levels: [Option<f64>; 2],
     /// The faces of the part that the opening comes out through at its open ends.
-    exits: Vec<FaceId>,
+    exits: BTreeSet<FaceId>,
     /// The faces it comes out through, each with a point of it.
     lids: Vec<(FaceId, Point3)>,
     /// The opening's flat faces across from its floors, or leaning to the run: the filling stops
@@ -2183,7 +2183,7 @@ impl Reader<'_> {
         // an opening low over the face is on it, not under it
         let wholly_under = |[lo, hi]: [f64; 2]| hi <= near && hi <= fine.max(-lo);
         let mut exit_sides: Vec<Sided> = Vec::new();
-        let mut exits: Vec<FaceId> = Vec::new();
+        let mut exits: BTreeSet<FaceId> = BTreeSet::new();
         for (&f, &(q, n)) in a.faces.iter().zip(faces) {
             let [lo, hi] = out_of(&q, (o, n), &all);
             if wholly_under([lo, hi]) {
@@ -2192,9 +2192,7 @@ impl Reader<'_> {
                     && (bend == Bend::Concave || n.dot(run).abs() >= n.dot(up).abs())
                 {
                     exit_sides.push((q, n));
-                    if !exits.contains(&f) {
-                        exits.push(f);
-                    }
+                    exits.insert(f);
                 }
                 continue;
             }
@@ -2250,8 +2248,8 @@ impl Reader<'_> {
                     s.same(&q, near, size) && lo >= -fine && hi <= fine
                 };
                 if faces.iter().any(goes_on) {
-                    if exit_sides.iter().any(goes_on) && !exits.contains(&g) {
-                        exits.push(g);
+                    if exit_sides.iter().any(goes_on) {
+                        exits.insert(g);
                     }
                     continue;
                 }
@@ -2371,11 +2369,7 @@ impl Reader<'_> {
                 level
             } else {
                 lids.extend(stop.out.iter().chain(&stop.past).copied());
-                for &(g, _) in stop.out.iter().chain(&stop.past) {
-                    if !exits.contains(&g) {
-                        exits.push(g);
-                    }
-                }
+                exits.extend(stop.out.iter().chain(&stop.past).map(|&(g, _)| g));
                 if let Some(slot) = cut_levels.get_mut(k) {
                     *slot = Some(farthest * way);
                 }

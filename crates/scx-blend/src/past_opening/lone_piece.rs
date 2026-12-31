@@ -2451,7 +2451,7 @@ impl LoneEnd {
             profile,
             levels,
             cut_levels: [None; 2],
-            exits: Vec::new(),
+            exits: BTreeSet::new(),
             stands: stands.into_iter().collect(),
             supports,
             lids,

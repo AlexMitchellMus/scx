@@ -72,6 +72,7 @@
 //! comes on one of them, or beside it, no body is given ([`super::untouched`]), so a column too
 //! small, or an exit the stations missed, is refused and not shaped by the column.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -1370,7 +1371,7 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         profile,
         levels: [foot, top],
         cut_levels: [None; 2],
-        exits: Vec::new(),
+        exits: BTreeSet::new(),
         stands: stands.into_iter().collect(),
         supports: [wall(a)?, wall(b)?],
         lids: Vec::new(),

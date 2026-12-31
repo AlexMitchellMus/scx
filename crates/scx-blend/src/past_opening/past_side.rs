@@ -1389,7 +1389,7 @@ fn column_of(
         profile,
         levels: [0.0, top],
         cut_levels: [None; 2],
-        exits: Vec::new(),
+        exits: BTreeSet::new(),
         stands: Vec::new(),
         supports: [held.clone(), held],
         lids,
