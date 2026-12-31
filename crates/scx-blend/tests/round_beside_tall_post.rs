@@ -388,18 +388,105 @@ fn a_round_wall_that_runs_on_flatter_is_kept_whole() {
     all_give(&b, r, [round_to(&b, r, wall); 3]);
 }
 
-/// A wall in front of the plate runs on smoothly into the circle on it, flat or as an arc of 12: neither that
-/// wall carried on nor its tangent plane is the post's, and the blend is refused, not ended there.
+/// A crease is one however slight, on either side of straight on: turned by 0.001 degrees the wall is already
+/// further off over the round than the body tells apart.
 #[test]
-fn a_front_that_runs_on_rounder_is_refused() {
+fn at_a_slight_crease_the_choice_decides() {
     let [v, _] = at_the_pick();
     let n = (v - AXIS) * (1.0 / POST);
-    let flat = Point2::new(v.x - 5.0 * 6.0 / chord(6.0), -5.0);
+    for (big, turn) in [11.0, 8.0]
+        .into_iter()
+        .flat_map(|big| [0.51, 0.48, 0.01, 0.001].map(|t| (big, t)))
+        .flat_map(|(big, t)| [(big, t), (big, -t)])
+    {
+        let (s, c) = f64::to_radians(turn).sin_cos();
+        let centre = v - Vec2::new(c * n.x - s * n.y, s * n.x + c * n.y) * big;
+        let end = Point2::new(centre.x + big, centre.y);
+        let b = part_with(5.2, circle_then_arc(centre, end, Sense::Forward), 40.0);
+        let wall = |y: f64| centre.x + (big * big - (y - centre.y).powi(2)).sqrt();
+        let r = 4.0;
+        let flat = round_to(&b, r, |y| tangent(y).max(wall(y)));
+        let follow = round_to(&b, r, |y| circle(y).max(wall(y)));
+        assert!(flat - follow > 0.1);
+        all_give(&b, r, [flat, follow, follow]);
+    }
+}
+
+/// What a blend that may be refused gives, where it gives anything.
+fn gives_only(b: &Brep, r: f64, end: SurfaceExtension, proofs: Proofs, want: f64) {
+    let ask = BlendAsk {
+        edges: vec![picked(b, Pick::Side, 5.2)],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        surface_extension: end,
+        ..BlendOptions::default()
+    };
+    let made = with_cx(proofs, |cx| {
+        blend_with(b, std::slice::from_ref(&ask), &opts, cx)
+    });
+    match made {
+        Ok(made) => {
+            let got = volume_of(&made.done.body);
+            assert!(
+                (got - want).abs() < 2e-4,
+                "{end:?} {proofs:?}: {got} for {want}"
+            );
+        }
+        Err(e) => println!("{end:?} {proofs:?}: {e}"),
+    }
+}
+
+/// The circle runs on smoothly into a parabola, no plane and no cylinder. How that bends isn't read, so no
+/// flat end is made for the post; asked to follow, the round does.
+#[test]
+fn a_wall_that_is_not_read_gets_no_made_end() {
+    let [v, _] = at_the_pick();
+    let slope = 6.0 / chord(6.0);
+    let wall = |y: f64| v.x + slope * y - 0.07 * y * y;
+    let left = Point2::new(2.0 * AXIS.x - v.x, 0.0);
+    let (far, back) = (Point2::new(wall(9.0), 9.0), Point2::new(left.x, 9.0));
+    let apex = Point2::new(v.x + slope * 4.5, 4.5);
+    let post = vec![
+        Segment::arc(AXIS, left, v, Sense::Forward),
+        Segment::conic(v, apex, far, 1.0).unwrap(),
+        Segment::line(far, back),
+        Segment::line(back, left),
+    ];
+    let b = part_with(5.2, post, 40.0);
+    let want = round_to(&b, 4.0, wall);
+    assert!(round_to(&b, 4.0, tangent) - want > 0.1);
+    for proofs in MODES {
+        for end in CHOICES {
+            gives_only(&b, 4.0, end, proofs, want);
+        }
+        let got = volume_of(&rounded(
+            &b,
+            picked(&b, Pick::Side, 5.2),
+            4.0,
+            SurfaceExtension::Follow,
+            proofs,
+        ));
+        assert!((got - want).abs() < 2e-4, "{proofs:?}: {got} for {want}");
+    }
+}
+
+/// A wall in front of the plate runs on into the circle on it, flat or as an arc of 12, smoothly or at a slight
+/// crease: neither that wall carried on nor its tangent plane is the post's, and no blend ends there.
+#[test]
+fn a_front_that_runs_on_rounder_is_not_carried_on() {
+    let [v, _] = at_the_pick();
+    let n = (v - AXIS) * (1.0 / POST);
+    let slope = 6.0 / chord(6.0);
+    let flat = |t: f64| Point2::new(v.x - 5.0 * t * slope, -5.0);
     let big = v - n * 12.0;
     let low = Point2::new(big.x + (144.0 - 11.5_f64.powi(2)).sqrt(), big.y - 11.5);
     let top = Point2::new(AXIS.x, 14.0);
     for (from, first) in [
-        (flat, Segment::line(flat, v)),
+        (flat(1.0), Segment::line(flat(1.0), v)),
+        (flat(0.99), Segment::line(flat(0.99), v)),
+        (flat(1.01), Segment::line(flat(1.01), v)),
         (low, Segment::arc(big, low, v, Sense::Forward)),
     ] {
         let post = vec![
@@ -410,29 +497,9 @@ fn a_front_that_runs_on_rounder_is_refused() {
             Segment::line(Point2::new(-12.0, from.y), from),
         ];
         let b = part_with(5.2, post, 40.0);
-        let edge = picked(&b, Pick::Side, 5.2);
         for proofs in MODES {
             for end in CHOICES {
-                let ask = BlendAsk {
-                    edges: vec![edge],
-                    size: Size::Radius(Length::from_mm(4.0)),
-                    section: Section::Circle,
-                };
-                let opts = BlendOptions {
-                    surface_extension: end,
-                    ..BlendOptions::default()
-                };
-                let made = with_cx(proofs, |cx| {
-                    blend_with(&b, std::slice::from_ref(&ask), &opts, cx)
-                });
-                let got = made
-                    .map(|m| volume_of(&m.done.body))
-                    .map_err(|e| e.to_string());
-                println!(
-                    "{end:?} {proofs:?}: {got:?} for {}",
-                    round_to(&b, 4.0, circle)
-                );
-                assert!(got.is_err(), "{end:?} {proofs:?}: {got:?}");
+                gives_only(&b, 4.0, end, proofs, round_to(&b, 4.0, circle));
             }
         }
     }

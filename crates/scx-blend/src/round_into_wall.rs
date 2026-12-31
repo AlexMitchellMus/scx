@@ -5257,11 +5257,13 @@ fn all_into_walls(
         moved_opts.end_at = styles;
     }
     // an end on a wall that stands there keeps it, whatever is asked of a face that stops (row PF12843)
+    let cuts = each.iter().zip(&sections);
+    let reaches: Vec<f64> = cuts.map(|(p, s)| cut_reach(p, s.as_ref())).collect();
     let mut budget = cx.budget();
     let on_walls = standing::ends_on_walls(
         (body, &without),
         &columns,
-        (&each, &found),
+        (&each, &found, &reaches),
         &moved_opts,
         tolerance,
         (&mut budget, cx),

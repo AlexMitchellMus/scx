@@ -180272,11 +180272,15 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
   One wall, whole or divided there (one stored surface, or nets read as one plane, cylinder or cone): the wall stands there and the
   round follows it under every choice. A crease between them: another wall, and what was asked stands. A post level with the plate as drawn has no foot
   there, so nothing changes at it.
-- Two surfaces that join smoothly: read as planes and cylinders by how each bends beside the common line. The asked end stands where it lies
-  within the wall over the face; else the round follows the lower wall where that one does. Where neither does (a flat or a flatter front that runs on
-  into a rounder wall), or a surface is no plane or cylinder, or an edge is not told smooth or sharp, the route is not taken, and
-  the blend is refused by name. An asked `Follow` stands where the surfaces are not told. The same holds where the front wall is cut away too and its
-  own plane would be carried on past the common line.
+- Two surfaces count as tangent only as far as the end needs it: their tilt at the common line comes to no more than the body's zone over
+  the reach of the blend's cut. More is a crease, however slight, and what was asked stands. Where the recorded accuracy of the edge or its faces
+  could hide a crease, it is not told. Faces read from nets as one surface are one wall whatever their nets' tilt.
+- Two tangent surfaces: read as planes and cylinders by how each bends beside the common line. The asked end stands where it lies
+  within the wall over the face to the zone; else the round follows the lower wall where that one does. Where neither does (a flat or a flatter
+  front that runs on into a rounder wall), or a surface is no plane or cylinder, or the join is not told, this route is not taken. The
+  routes after it answer as they did; in the tests they refuse. An asked `Follow` stands where the surfaces are not told.
+- Where the front wall is cut away too, its own surface is carried on past the common line. The route is not taken where that comes to lie
+  out of the wall over the face, at a tangent join or at a crease of less than half a degree. A sharper crease there is not looked at.
 - `FollowUnlessLevel` follows such a wall too, so a saved round that had the flat end here is built again with another volume, the right one.
 - The walk at the ends has a grant of its own, paid step by step and stoppable. It is not one balance over the whole blend, and at a vertex
   of many edges its cost grows faster than their number.
