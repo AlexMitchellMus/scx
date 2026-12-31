@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`part-a-sheet-misses-given-on-both-sides`](#part-a-sheet-misses-given-on-both-sides): a body of several parts split by a sheet that misses one of them gives that part twice, once with each side.
 - [`foot-left-over-a-side-moved-in`](#foot-left-over-a-side-moved-in): a plate's side moved in under the chamfered foot of a post leaves the foot whole, out over the edge.
 - [`ring-pin-chamfer-beside-where-the-seams-cross`](#ring-pin-chamfer-beside-where-the-seams-cross): the chamfer between a pin and a ring comes out too narrow, 12.8 mm3 short, where the ring's two seams cross just beside it.
 - [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
@@ -11204,3 +11205,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
 - Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
 - Row: none.
+
+### `part-a-sheet-misses-given-on-both-sides`
+
+**A body of several parts split by a sheet that misses one of them gives that part twice, once with each side.**
+- Input: boxes of 10 at the origin and at (30, 0, 0) in one body, split by the plane x = 5 over y and z from -5 to 15. Also the plane at x = 35, and at x = 20 between the two. Also a box of 30 with a void of 20 and a box of 10 loose in the void, split at x = 7.
+- Truth: by hand, the parts add up to the body. 500, 500 and the second box's 1000 make 2000. A sheet between the boxes cuts nothing.
+- solidcore (pin ad0b97bd24, `solidcore_ops::split::split_body`, own probe, every fix on): 1500 behind and 1500 in front at x = 5 and at x = 35, 2000 and 2000 at x = 20, and 6500 and 14500 of a body of 20000 for the loose box. Its own check finds each half valid. A sheet that touches the second box's face gives 500 and 1500.
+- scx (PR #4224): the part once, in a list of its own (`Sides::clear`). A sheet that reaches no part is refused, `DoesNotDivide`.
+- Evidence: scx-boolean `tests/split.rs` `the_parts_a_sheet_does_not_reach_are_given_apart` and `a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it`.
+- Row: PF13615.
