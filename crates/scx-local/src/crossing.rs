@@ -1804,8 +1804,8 @@ fn lens_kind(
         return Ok(None);
     }
     let runs = [one, two];
-    // Each run's walls in its order: a wall the run comes back to after another is not
-    // built (the pin's `LoopCrossing::Unmerged`, #26597).
+    // Each run's walls in its order, and whether a run comes back to one after another.
+    let mut again = false;
     let mut walls: [Vec<FaceId>; 2] = [Vec::new(), Vec::new()];
     let mut sides: [Option<f64>; 2] = [None; 2];
     for (r, run) in runs.iter().enumerate() {
@@ -1852,9 +1852,8 @@ fn lens_kind(
             if let (Some(sd), Some(w)) = (sides.get_mut(r), walls.get_mut(r)) {
                 *sd = Some(side);
                 if w.last() != Some(&fin.face) {
-                    if w.contains(&fin.face) {
-                        return Ok(None);
-                    }
+                    pay(budget, stop, units(w.len()))?;
+                    again |= w.contains(&fin.face);
                     w.push(fin.face);
                 }
             }
@@ -1870,8 +1869,11 @@ fn lens_kind(
     // One side, or walled: each stretch along its walls, no wall on both. A stretch along
     // several walls in turn (a lens across their corner, #26597, one stretch or both) is
     // built on one side ([`meet_along`]); a walled lens along several is not built yet.
+    // A run that comes back to a wall after another is not cut (the pin's `LoopCrossing::Unmerged`,
+    // #26597). A lens kept turned over cuts no wall, so it may: the foot of a rib open at three
+    // sides that all stand past the outer loop starts and ends on the rib's fourth side.
     let [wa, wb] = &walls;
-    if wa.is_empty() || wb.is_empty() || wa.iter().any(|w| wb.contains(w)) {
+    if again || wa.is_empty() || wb.is_empty() || wa.iter().any(|w| wb.contains(w)) {
         return Ok(None);
     }
     if (wa.len() > 1 || wb.len() > 1) && a != b {
