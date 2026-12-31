@@ -4219,7 +4219,10 @@ fn ready(
     let open = !law_varies(blend)
         && !run.closes().iter().any(Option::is_some)
         && run.closed().and_then(|c| c.pole).is_none();
-    let crestable = open && (run.exact().is_some() || revolves);
+    // A straight round between flat faces is a net where a face is written as a spline: its sections are plane
+    // there too, each square to the edge.
+    let flat = open && run.exact().is_none() && !revolves && between_flats(blend, tol, budget)?;
+    let crestable = open && (run.exact().is_some() || revolves || flat);
     // an end whose rail crossed the end face's surface beyond the face (row TB16)
     let mut crossed_past = [false; 2];
     let mut mixed = [false; 2];
@@ -14122,6 +14125,20 @@ pub(crate) fn foot(run: &Run, s: &Support, t: f64, reach: f64) -> Point3 {
         .and_then(|round| crate::closed::contact(run.blend(), round, s.surface(), traced))
         .filter(|p| p.distance(traced) <= reach)
         .unwrap_or(traced)
+}
+
+/// Whether `blend` runs along a line between supports that are planes within `tol`, however they are written.
+fn between_flats(blend: &Blend, tol: f64, budget: &mut Budget) -> Result<bool, GeomError> {
+    if blend.spine().single().and_then(Curve::as_line).is_none() {
+        return Ok(false);
+    }
+    for s in blend.supports() {
+        budget.charge(1).map_err(GeomError::Exhausted)?;
+        if crate::flat_end::plane_of(s.surface(), tol).is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The rail on support `s` of an analytic round over `over`: the spine moved rigidly through the traced foot
