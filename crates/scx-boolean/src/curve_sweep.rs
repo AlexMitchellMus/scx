@@ -44,7 +44,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::bezier::{HomogeneousSpan, bezier_spans};
+use scx_nurbs::bezier::{HomogeneousSpan, bezier_spans, split};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::{PlanarError, Region, Segment, nurbs_segments};
 use scx_surface::{Cylinder, Extrusion, Plane, Procedural, ProceduralError, Surface};
@@ -1171,7 +1171,7 @@ fn nurbs_piece<E: Halts>(
     match flat_across(&form, dir, i)? {
         Some(w) => {
             // From here on the curve is read, cut and measured on its own even knots only.
-            let (even, parts) = net_parts(&form, w, i, pay)?;
+            let (even, parts) = net_parts(&form, w, res, i, pay)?;
             match run {
                 Run::Past(_) => Ok(fold_strips(&even, w, &parts, dir, res, i, out)?),
                 Run::Between { .. } => {
@@ -1299,24 +1299,126 @@ fn fold_strips(
     Ok(())
 }
 
-/// A turn no further than this part of a span from its end is cut at the end: `2^-30`. The curve
-/// passes the turn there by the square of it, `2^-60`, times the span's bend: far below the
-/// rounding of its points. Cut at the turn itself, a sliver would be left between the two that
-/// runs across by nothing, and the strips beside it would not meet.
-const AT_KNOT: f64 = 1.0 / (1_u64 << 30) as f64;
+/// How much of the resolution a flat curve may run back at a knot: `1e-4`. Where the whole of the
+/// curve between a turn and the end of its span stays within this of that end ([`within`]), it is cut
+/// at the end instead. Cut at the turn, a sliver would be left between the two that runs across by
+/// no more than rounding, and the strips beside it would not meet. No point of a strip moves by
+/// more than this for it, across the sweep or along it.
+const RUN_BACK: f64 = 1e-4;
+
+/// Turns nearer the end of a span than this part of it are found again from that end: `2^-20`.
+const NEAR_END: f64 = 1.0 / (1_u64 << 20) as f64;
+
+/// A place inside a Bezier span as its distances from the span's start and from its end, parts of
+/// the span: the smaller one is exact to its own last digits, however small it is.
+type Place = (f64, f64);
+
+/// The roots inside the span of the polynomial with Bernstein coefficients `c`, in order; `None`
+/// where they are not told apart.
+fn turns(c: &[f64]) -> Option<Vec<Place>> {
+    let found = bernstein_roots(c, 0.0, 1.0, RootLimits::DEFAULT);
+    if !found.isolated {
+        return None;
+    }
+    let mut places: Vec<Place> = found.places.iter().map(|s| (*s, 1.0 - s)).collect();
+    if places.last().is_some_and(|p| p.1 < NEAR_END) {
+        // Near 1 the numbers are too far apart to say how far from the end a root is.
+        let back: Vec<f64> = c.iter().rev().copied().collect();
+        let back = bernstein_roots(&back, 0.0, 1.0, RootLimits::DEFAULT);
+        let mut ends = back.places.iter().copied();
+        for p in places.iter_mut().rev().take_while(|p| p.1 < NEAR_END) {
+            let end = ends.next()?;
+            if (end - p.1).abs() > 8.0 * f64::EPSILON {
+                return None;
+            }
+            p.1 = end;
+        }
+        // One seen from the end only.
+        if !back.isolated || ends.next().is_some_and(|e| e < 0.5 * NEAR_END) {
+            return None;
+        }
+    }
+    places.retain(|p| p.0 > 0.0 && p.1 > 0.0);
+    Some(places)
+}
+
+/// Whether the Bezier piece `span` (positive weights) lies within `reach` of `at`: its control
+/// points do, so all of it does.
+fn within(span: &HomogeneousSpan<3>, at: Option<&([f64; 3], f64)>, reach: f64) -> bool {
+    let point = |(q, w): &([f64; 3], f64)| Point3::from(q.map(|x| x / w));
+    at.map(point)
+        .is_some_and(|at| span.iter().all(|c| point(c).distance(at) <= reach))
+}
+
+/// The Bezier piece `span` cut in two at the place `at` of it.
+fn cut_in_two(span: &HomogeneousSpan<3>, at: Place) -> Option<[HomogeneousSpan<3>; 2]> {
+    let row = |c: &([f64; 3], f64)| [c.0[0], c.0[1], c.0[2], c.1];
+    let back = |half: Vec<[f64; 4]>| -> HomogeneousSpan<3> {
+        half.iter().map(|&[x, y, z, w]| ([x, y, z], w)).collect()
+    };
+    if at.0 <= at.1 {
+        let points: Vec<[f64; 4]> = span.iter().map(row).collect();
+        let (first, last) = split(&points, at.0).ok()?;
+        return Some([back(first), back(last)]);
+    }
+    // Counted from the nearer end.
+    let points: Vec<[f64; 4]> = span.iter().rev().map(row).collect();
+    let (mut last, mut first) = split(&points, at.1).ok()?;
+    first.reverse();
+    last.reverse();
+    Some([back(first), back(last)])
+}
+
+/// The Bezier piece `span` cut at `turns`, its pieces added to `out`; not at one that only a
+/// sliver within `reach` of an end of the span lies beyond. `None` where two turns are not apart.
+fn cut_at_turns(
+    span: HomogeneousSpan<3>,
+    turns: &[Place],
+    reach: f64,
+    out: &mut Vec<HomogeneousSpan<3>>,
+) -> Option<()> {
+    let (mut rest, mut done, mut uncut) = (span, (0.0, 1.0), true);
+    for &(from, to) in turns {
+        // The place in what is left, each distance taken from the end it is exact at.
+        let on = if from <= 0.5 {
+            from - done.0
+        } else {
+            done.1 - to
+        };
+        let at = (on / done.1, to / done.1);
+        if !(at.0 > 0.0 && at.1 > 0.0) {
+            return None;
+        }
+        let [first, last] = cut_in_two(&rest, at)?;
+        if within(&last, last.last(), reach) {
+            break;
+        }
+        if uncut && within(&first, first.first(), reach) {
+            continue;
+        }
+        out.push(first);
+        (rest, done, uncut) = (last, (from, to), false);
+    }
+    out.push(rest);
+    Some(())
+}
 
 /// A stretch of a flat curve that runs across the sweep one way: its start, its end and which way.
 type OneWay = (f64, f64, bool);
 
 /// The parts of the NURBS piece `net` (index `i`), flat in the plane of the sweep and the unit
 /// `w`, on each of which it runs across the sweep one way, with that way ([`fold_strips`]); and
-/// the curve they are parts of, `net` on even knots ([`evenly_knotted`]). A turn between two
-/// knots of `net` a few floats apart, or none, has no parameter near enough on `net` itself: the
-/// curve cut there would run on past its turn and come back.
-/// Paid for: the net cut into its spans, each span's turns, and each stretch between two.
+/// the curve they are parts of, `net` cut at its turns and on even knots ([`evenly_knotted`]). So
+/// every part starts and ends at a knot, a whole number, and no turn is written as a parameter: a
+/// turn between two knots of `net` a few floats apart, or none, has none near enough on `net`, and
+/// one next to the end of a late span has none near enough on even knots either.
+/// `res` is the document's resolution, which says how near a knot a turn is left uncut
+/// ([`RUN_BACK`]).
+/// Paid for: the net cut into its spans, each span's turns, each cut and each stretch between two.
 fn net_parts<E: Halts>(
     net: &NurbsCurve<3>,
     w: Vec3,
+    res: Resolution,
     i: usize,
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<(NurbsCurve<3>, Vec<OneWay>), E> {
@@ -1324,11 +1426,10 @@ fn net_parts<E: Halts>(
     let order = net.degree() as u64 + 1;
     pay(net_units(net).saturating_mul(order))?;
     let spans = bezier_spans(net).ok_or(SweepRefusal::NotFinite(i))?;
-    let even = evenly_knotted(net, &spans).ok_or(SweepRefusal::NotFinite(i))?;
-    let mut cuts: Vec<f64> = vec![0.0];
-    for (k, span) in spans.iter().enumerate() {
-        let from = k as f64;
-        pay(order.saturating_mul(order))?;
+    let mut pieces: Vec<HomogeneousSpan<3>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        // Its turns are looked for from its start, and where one is near its end from there too.
+        pay(order.saturating_mul(order).saturating_mul(2))?;
         let degree = span.len().saturating_sub(1);
         let run: Vec<f64> = span
             .iter()
@@ -1346,28 +1447,22 @@ fn net_parts<E: Halts>(
         };
         let c = slope.coefficients();
         // A span running exactly along the sweep has no turn: its piece is left out below.
-        if c.iter().any(|x| *x != 0.0) {
-            let found = bernstein_roots(c, 0.0, 1.0, RootLimits::DEFAULT);
-            if !found.isolated {
-                return Err(unsupported().into());
-            }
-            cuts.extend(
-                found
-                    .places
-                    .iter()
-                    .filter(|s| **s > AT_KNOT && **s < 1.0 - AT_KNOT)
-                    .map(|s| from + s),
-            );
-        }
-        cuts.push(from + 1.0);
+        let turns = if c.iter().any(|x| *x != 0.0) {
+            turns(c).ok_or_else(unsupported)?
+        } else {
+            Vec::new()
+        };
+        pay(order
+            .saturating_mul(order)
+            .saturating_mul(turns.len() as u64))?;
+        cut_at_turns(span, &turns, RUN_BACK * res.zone().mm(), &mut pieces)
+            .ok_or_else(unsupported)?;
     }
+    let even = evenly_knotted(net, &pieces).ok_or(SweepRefusal::NotFinite(i))?;
     // The parts, each with its start, its end and which way it runs across.
     let mut parts: Vec<OneWay> = Vec::new();
-    for ends in cuts.windows(2) {
-        let [from, to] = *ends else { continue };
-        if to <= from {
-            continue;
-        }
+    for k in 0..pieces.len() {
+        let (from, to) = (k as f64, (k + 1) as f64);
         pay(order.saturating_mul(order))?;
         let (s, e) = (net_point(&even, from, i)?, net_point(&even, to, i)?);
         let across = (e - s).dot(w);
@@ -1383,9 +1478,8 @@ fn net_parts<E: Halts>(
     Ok((even, parts))
 }
 
-/// The curve `net` with every span one unit long: its Bezier spans `spans` ([`bezier_spans`]) on
-/// the knots 0, 1, 2 and on, so the point a fraction `s` into span `k` is at `k + s`, however
-/// near two knots of `net` are.
+/// The curve `net` as its Bezier pieces `spans`, in order from its start, each one unit long: on
+/// the knots 0, 1, 2 and on, however near two knots of `net` are.
 fn evenly_knotted(net: &NurbsCurve<3>, spans: &[HomogeneousSpan<3>]) -> Option<NurbsCurve<3>> {
     let degree = net.degree();
     let mut knots = vec![0.0; degree + 1];
@@ -1407,8 +1501,8 @@ fn evenly_knotted(net: &NurbsCurve<3>, spans: &[HomogeneousSpan<3>]) -> Option<N
     }
 }
 
-/// The part of the curve `net` over `span`, on the same parameter, cut out of the spans it lies
-/// on alone; `net` is on even knots ([`evenly_knotted`]). `pay` is asked for those spans first.
+/// The part of the curve `net` over `span`, on the same parameter; `net` is on even knots
+/// ([`evenly_knotted`]) and `span` runs from one of them to another. `pay` is asked for that part.
 fn even_part<E: Halts>(
     net: &NurbsCurve<3>,
     span: Extent1d,
@@ -1416,7 +1510,7 @@ fn even_part<E: Halts>(
     pay: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<NurbsCurve<3>, E> {
     let degree = net.degree();
-    let (from, to) = (span.min().floor(), span.max().ceil());
+    let (from, to) = (span.min(), span.max());
     // Whole numbers no larger than the number of spans.
     let (first, last) = (from as usize * degree, to as usize * degree);
     let range = first..last + 1;
@@ -1433,12 +1527,7 @@ fn even_part<E: Halts>(
             Some(w) => Some(w.get(range)?.to_vec()),
             None => None,
         };
-        let whole = NurbsCurve::new(knots, points, weights).ok()?;
-        if whole.domain() == span {
-            Some(whole)
-        } else {
-            whole.trimmed(span).ok()
-        }
+        NurbsCurve::new(knots, points, weights).ok()
     };
     Ok(part().ok_or(SweepRefusal::NotFinite(i))?)
 }

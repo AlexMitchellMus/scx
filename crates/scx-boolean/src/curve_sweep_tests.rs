@@ -2005,6 +2005,75 @@ fn a_flat_spline_s_turn_between_two_neighbouring_numbers_is_cut_there() {
     }
 }
 
+/// One parabola written with the weights 1, K and K^2 turns at the part `1 / (2 K + 1)` of its span,
+/// as near its start as K is large, but always 1/3 across from it and 2/3 along: the turn is cut.
+/// So too where the curve is run the other way, and at the end of a spline of many spans.
+#[test]
+fn a_turn_near_a_knot_by_its_parameter_only_is_cut() {
+    let reach = Extent3d::from_corners(p(-10.0, -10.0, -10.0), p(10.0, 10.0, 10.0)).unwrap();
+    let arch = [[0.0, 0.0], [1.0, -1.0], [2.0, 1.0]];
+    let check = |chain: &[Piece], first: [f64; 2], back: bool, case: &str| {
+        // Each strip's run across, and along between its two ends' heights 3 apart.
+        let mut want = [first, [4.0 / 3.0, 3.0 + 4.0 / 3.0]];
+        if back {
+            want.reverse();
+        }
+        let swept = sweep(chain, UnitVec3::X, &reach, RES).unwrap();
+        let strips = between(chain, Vec3::X, 1.0, 2.0).unwrap();
+        assert_eq!((swept.len(), strips.len()), (4, 4), "{case}");
+        for (k, [across, along]) in want.into_iter().enumerate() {
+            let near = |x: Option<Extent1d>, y: f64| (x.unwrap().length() - y).abs() < 1e-9;
+            assert!(near(swept[k].v, across), "{case}: {:?}", swept[k]);
+            let s = &strips[k];
+            assert!(near(s.swept.v, across), "{case}: {:?}", s.swept);
+            assert!(near(s.swept.u, along), "{case}: {:?}", s.swept);
+            let area = s.region.as_ref().unwrap().area();
+            assert!((area - 3.0 * across).abs() < 1e-8, "{case}: area {area}");
+        }
+    };
+    let ks = [1.0, 1e6, 1e8, 5e8, 6e8, 1e9, 2e9, 1e10];
+    for k in ks {
+        for back in [false, true] {
+            let mut net = arch.map(|[x, z]| [x, 0.0, z]).to_vec();
+            let mut weights = vec![1.0, k, k * k];
+            if back {
+                net.reverse();
+                weights.reverse();
+            }
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let curve = NurbsCurve::new(knots, net, Some(weights)).unwrap();
+            let chain = closed_off_plane(Piece {
+                curve: Curve::Nurbs(Arc::new(curve)),
+                span: span(0.0, 1.0),
+            });
+            let case = format!("K {k:e}, back {back}");
+            check(&chain, [1.0 / 3.0, 3.0 + 2.0 / 3.0], back, &case);
+        }
+    }
+    // A straight run of 2000 spans up to the same arch, 4 across and 4 along.
+    let many = 2000;
+    for k in ks {
+        let mut net: Vec<[f64; 3]> = (0..2 * many)
+            .map(|j| f64::from(2 * many - j) * 2.0 / f64::from(many))
+            .map(|d| [-d, 0.0, d])
+            .collect();
+        net.extend(arch.map(|[x, z]| [x, 0.0, z]));
+        let mut weights = vec![1.0; 2 * many as usize + 1];
+        weights.extend([k, k * k]);
+        let mut knots = vec![0.0];
+        knots.extend((0..=many + 1).flat_map(|j| [f64::from(j); 2]));
+        knots.push(f64::from(many + 1));
+        let knots = KnotVector::new(2, knots).unwrap();
+        let curve = NurbsCurve::new(knots, net, Some(weights)).unwrap();
+        let chain = closed_off_plane(Piece {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            span: span(0.0, f64::from(many + 1)),
+        });
+        let first = [4.0 + 1.0 / 3.0, 3.0 + 4.0 + 2.0 / 3.0];
+        check(&chain, first, false, &format!("K {k:e} after {many} spans"));
+    }
+}
+
 /// A smooth spline that turns at a knot, or a rounding beside it, is cut at the knot: its strips
 /// meet there.
 #[test]
