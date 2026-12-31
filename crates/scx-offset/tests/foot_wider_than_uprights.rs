@@ -243,6 +243,21 @@ fn a_spline_copy_is_shelled_alike() {
     holds("a copy", &nets, open, 0.5, want, &settings);
 }
 
+/// Grown outward the walls would hang under the opening's plane, where they must end (D195): that is
+/// not made, and the shell is refused by name.
+#[test]
+fn an_outward_wall_does_not_hang_under_the_opening() {
+    let body = part(3.0, 4.0);
+    let open = face_at(&body, [0.0; 3]);
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let made = shelled(&body, open, -0.5, (&settings, &Stop::new()));
+    assert!(
+        matches!(&made, Err(e) if e.kind() == ErrorKind::Unsupported),
+        "{:?}",
+        made.map(|(b, _)| vol(&b))
+    );
+}
+
 /// What the shell charges is enough for it and nothing is not; a stop ends it as a stop.
 #[test]
 fn a_short_budget_and_a_stop_come_out_as_themselves() {

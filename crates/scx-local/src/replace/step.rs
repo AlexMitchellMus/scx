@@ -2552,7 +2552,9 @@ impl Work<'_, '_> {
                         })
                     }) =>
                 {
-                    let Some(found) = self.ball_corner(rest, ca.faces)? else {
+                    let Some(found) =
+                        self.ball_corner(rest, ca.faces, self.moves.slid.contains_key(&e))?
+                    else {
                         return Ok(None);
                     };
                     found
@@ -2636,12 +2638,14 @@ impl Work<'_, '_> {
     /// The mitre end of the step between a shell's open ball, or an opening of any other kind that
     /// stays, and a round beside it (`faces`) at a vertex whose other edges are `rest`: the edge
     /// between the opening and another round, a step too, and two edges from the two rounds to one
-    /// face between them (rows `PF7517`, `PF13178`). With it, the step's faces, the opening first;
+    /// face between them (rows `PF7517`, `PF13178`). `flat` says that an opening that is no ball is
+    /// flat and that the round moves in off it. With it, the step's faces, the opening first;
     /// `None` where the vertex is no such corner.
     fn ball_corner(
         &self,
         rest: &[EdgeId],
         faces: [FaceId; 2],
+        flat: bool,
     ) -> Result<Option<(ArcEnd, [FaceId; 2])>, LocalError> {
         let [Some(a), Some(b)] = faces.map(|f| self.body.face(f)) else {
             return Ok(None);
@@ -2650,8 +2654,8 @@ impl Work<'_, '_> {
         let (g, k) = match (a.surface(), b.surface()) {
             (Surface::Sphere(_), Surface::Cylinder(_)) => (faces[0], faces[1]),
             (Surface::Cylinder(_), Surface::Sphere(_)) => (faces[1], faces[0]),
-            _ if opens(faces[0]) && !opens(faces[1]) => (faces[0], faces[1]),
-            _ if opens(faces[1]) && !opens(faces[0]) => (faces[1], faces[0]),
+            _ if flat && opens(faces[0]) && !opens(faces[1]) => (faces[0], faces[1]),
+            _ if flat && opens(faces[1]) && !opens(faces[0]) => (faces[1], faces[0]),
             _ => return Ok(None),
         };
         let mut arc = None;
@@ -2698,7 +2702,7 @@ impl Work<'_, '_> {
     /// The corner of a shell's flat opening that a patch between two rounds meets in the one
     /// point `v` (module docs, row `PF13178`): the opening's next edge there, a step too, and the
     /// patch's two edges with the rounds. With it, the faces of the step across `e`, the opening
-    /// first. `None` where the end is no such corner.
+    /// first. `None` where the end is no such corner, or the wall does not move in.
     fn point_corner(
         &mut self,
         e: EdgeId,
@@ -2713,7 +2717,40 @@ impl Work<'_, '_> {
         if rest.len() != 3 || !own.is_empty() {
             return Ok(None);
         }
-        self.ball_corner(&rest, faces)
+        if !self.moves_in(e, faces)? {
+            return Ok(None);
+        }
+        self.ball_corner(&rest, faces, true)
+    }
+
+    /// Whether `e` lies between a shell's flat opening, which stays, and a wall that moves into the
+    /// material off it. A wall that grows past the opening ends on the opening's own plane (D195).
+    fn moves_in(&mut self, e: EdgeId, faces: [FaceId; 2]) -> Result<bool, LocalError> {
+        let body = self.body;
+        let [open, wall] = if self.open.contains(&faces[0]) {
+            faces
+        } else {
+            [faces[1], faces[0]]
+        };
+        let (Some(&by), Some(on)) = (
+            self.moves.along.get(&wall),
+            (body.edge(e)).and_then(|x| x.uses().find(|u| u.face().id() == wall)),
+        ) else {
+            return Ok(false);
+        };
+        let UseGeom::Pcurve { curve, interval } = on.geom() else {
+            return Ok(false);
+        };
+        let uv = curve.point(interval.min());
+        let Some(out) = on.face().surface().normal(uv, [Approach::Above; 2]) else {
+            return Ok(false);
+        };
+        let face = body.face(open).ok_or_else(|| absent(open.into()))?;
+        let tol = self.tol;
+        let paid = |n: u64| self.pay(usize::try_from(n).unwrap_or(usize::MAX));
+        // (the flat's normal points away from the material)
+        let flat = crate::loops::flat_face_by(face, tol, paid)?;
+        Ok(flat.is_some_and(|(_, z)| by * out.dot(z).signum() < 0.0))
     }
 
     /// The end `v` of a straight step at such a corner: both walls stand on the opening and meet
