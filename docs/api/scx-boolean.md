@@ -5,7 +5,7 @@
 
 **Purpose:** The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4).
 
-**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 146 (146 with a doc comment)
+**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 150 (150 with a doc comment)
 
 ### Entry-point functions
 
