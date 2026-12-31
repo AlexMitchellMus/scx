@@ -590,8 +590,9 @@ fn wrong_at(stand: Stand<'_>, more: &[f64]) -> Vec<String> {
                 }
             };
             // the two bodies are 1 apart per mm of height; the outline is some 100 round, its corners held to
-            // the rounding of their place where the part leans
-            let known = 1e-7 + 100.0 * f64::EPSILON * (from * s + x.abs());
+            // the rounding of their place where the part leans, and a round on nets is traced to 5e-6
+            let traced = if nets { 1e-6 } else { 1e-7 };
+            let known = traced + 100.0 * f64::EPSILON * (from * s + x.abs());
             let off = vol(&made.body) / high - (area(&outline) - took);
             if off.abs() > known {
                 out.push(format!("{what}: off by {off:e} per mm"));
@@ -642,11 +643,20 @@ fn the_switch_does_not_move_with_an_edge_s_direction() {
             bad.extend(wrong_at(at, &more));
         }
     }
-    for turned in [&[][..], &[d], &[c], &[c, d]] {
+    for (nets, turned) in [
+        (false, &[][..]),
+        (false, &[d]),
+        (false, &[c]),
+        (false, &[c, d]),
+        (true, &[]),
+        (true, &[d]),
+        (true, &[c]),
+    ] {
         let more = [-1e-6, 0.0, 1e-6, 1e-4];
         let at = Stand {
             turn: 0.372,
             high: 1e6,
+            nets,
             turned,
             ..Stand::HOME
         };
@@ -831,6 +841,55 @@ fn the_switch_does_not_move_with_the_height_of_a_leaning_net() {
             ..Stand::HOME
         };
         bad.extend(wrong_at(at, &[-1e-6, 0.0, 1e-6, 1e-4]));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The same on a corner whose faces are both wide: rounds of 5 and 1.875 take the flat of 3.125 exactly, and a
+/// long leaning net gives two of them as its planes do.
+#[test]
+fn an_ordinary_corner_on_a_long_leaning_net_keeps_two_rounds_that_fit() {
+    let at: At = [[0.0, 3.5], [1.875, 1.0], [10.0, 1.0]];
+    let outline = [[25.0, 2.0], [25.0, 25.0], [0.0, 25.0], at[0], at[1], at[2]];
+    // what a round of `r` takes where half the turn has the tangent `t`
+    let took = |r: f64, t: f64| r * r * (t - fmath::atan(t));
+    let flat = 0.5 * 1.875 * 2.5;
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        for (turn, high) in [(0.0_f64, HIGH), (0.372, 1e5), (0.6131, 1e5), (0.785, 1e4)] {
+            let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+            let f = frame([0.0; 3], [s, 0.0, c], [c, 0.0, -s]);
+            let mut solid = extrude_in(&f, polygon(&outline), Vec::new(), 0.0, high);
+            if nets {
+                let all: Vec<_> = solid.faces().map(scx_brep::Face::id).collect();
+                solid = scx_bodyq::nurbs_twin_of(&solid, &all).unwrap().body;
+            }
+            let mid = 0.5 * high;
+            let find = |p: P| edge_at(&solid, [p[0] * c + mid * s, p[1], mid * c - p[0] * s]);
+            let (at_c, at_b) = (find(at[1]), find(at[0]));
+            for by in [-1e-6, 0.0, 1e-6, 1e-4] {
+                let r = 1.875 + by;
+                let off = if by > 0.0 {
+                    took(5.0, 1.0) - flat
+                } else {
+                    took(5.0, 0.5) + took(r, 1.0 / 3.0)
+                };
+                let picks = [(at_c, 5.0), (at_b, r)];
+                for picks in [picks, [picks[1], picks[0]]] {
+                    let what = format!("nets {nets}, {turn}, {high:e}, {by:e}");
+                    match rounded(&solid, &picks, EdgeOverflow::KeepEdges, Proofs::Sample) {
+                        Ok(made) => {
+                            let off = vol(&made.body) / high - (area(&outline) - off);
+                            let one = made.said.iter().any(|&(on, _)| on == Entity::Edge(at_b));
+                            if off.abs() > 1e-6 || one != (by > 0.0) {
+                                bad.push(format!("{what}: off by {off:e}, {:?}", made.said));
+                            }
+                        }
+                        Err(e) => bad.push(format!("{what}: {e:.160}")),
+                    }
+                }
+            }
+        }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

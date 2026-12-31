@@ -181364,6 +181364,10 @@ is narrower than the round. The kept round of one pick was cut first, and the ot
 - A far edge in pieces is read by the line from the first end of them all to the last.
 - The flat's normal is taken square to the way between its own edges in the section (`flat_corner::in_section`). The plane
   read from a net leans off that, on a leaning flat 10 m long by enough to move the comparison by 1e-10.
+- Nets are read as planes set on their faces' own corners (`flat_corner::set_on_vertices`), where the corners lie on one
+  plane to the rounding of the coordinates. The plane recognized from a net need not pass through them: on a part 100 m
+  high leaning by 0.6131 the flat's leaned by 5.2e-8 rad, the edges put on it moved, and the flat read 3.6e-8 too wide.
+  Two rounds that take the flat exactly then became one. Set on the corners the comparison is off by 4e-13 there.
 - Of two sizes the larger is built, however near they are, and the smaller pick is named.
 - The lines read for it are paid for by the pole, each spline once (`flat_corner::Lines`).
 - Under `EdgeOverflow::RollPast` nothing changes.
