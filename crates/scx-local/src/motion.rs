@@ -88,7 +88,7 @@ mod steps_off;
 mod tests;
 mod unread;
 pub use at_plate::AtPlate;
-pub(crate) use at_plate::{Tilt, Tilted, stop_named, tilted};
+pub(crate) use at_plate::{Tilt, Tilted, plane_by, stop_named, tilted};
 pub use cap::clip_end;
 pub(crate) use cap::closing_end;
 pub use unread::replace_faces_unread;
@@ -96,8 +96,8 @@ pub use unread::replace_faces_unread;
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::op::{Cx, Done, Event, Report, Warning, WarningKind};
+use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
@@ -1276,19 +1276,49 @@ fn met_around(
             // A turn asked to stop at the plate takes nothing out of a face it passes.
             Swept::Made(done) if at == AtPlate::Stop => {
                 let before = search.budget.used();
+                cx.trace.event(Event::Phase("swept.feet"));
                 let mut meter = Meter::new(&mut search.budget, cx.stop);
-                let tilts = tilts(body, &sweeps, &mut meter);
+                // Nor does one that only used up a wall of the block, down to its foot.
+                let past = match tilts(body, &sweeps, &mut meter) {
+                    Ok(true) => crate::swept::past_the_plate(body, &done.body, &sweeps, &mut meter),
+                    told => told.map(|_| None),
+                };
                 (cx.scratch).note_unreported(search.budget.used().saturating_sub(before));
-                if matches!(tilts, Ok(false)) {
+                if matches!(past, Ok(None)) {
                     return Ok(Some(*done));
                 }
                 // No report carries the space that is not taken.
                 cx.scratch.note_unreported(done.report.work);
-                tilts?;
-                let face = sweeps.first().map(|w| w.0).ok_or(LocalDefect::Boundary)?;
+                let face = past?.ok_or(LocalDefect::Boundary)?;
                 return Err(MoveUnsupported::StopAtPlate { face }.into());
             }
-            Swept::Made(done) => return Ok(Some(*done)),
+            Swept::Made(mut done) => {
+                // Such a turn was refused before there was a choice, and is told as `tilted` tells its own.
+                if at == AtPlate::AsBefore
+                    && matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. })
+                {
+                    let before = search.budget.used();
+                    cx.trace.event(Event::Phase("swept.feet"));
+                    let mut meter = Meter::new(&mut search.budget, cx.stop);
+                    let cuts =
+                        crate::swept::cuts_inside_feet(body, &done.body, &sweeps, &mut meter);
+                    (cx.scratch).note_unreported(search.budget.used().saturating_sub(before));
+                    if cuts.is_err() {
+                        // No report carries the space made.
+                        cx.scratch.note_unreported(done.report.work);
+                    }
+                    let cuts = cuts?;
+                    if !cuts.is_empty() {
+                        let warnings = &mut done.report.warnings;
+                        warnings.extend(cuts.into_iter().map(|(face, plate)| Warning {
+                            entity: Entity::Face(face),
+                            kind: WarningKind::CutIntoPlate { plate },
+                        }));
+                        warnings.sort();
+                    }
+                }
+                return Ok(Some(*done));
+            }
             Swept::Clear => true,
             Swept::Unread if sweep == Sweep::Known => return Ok(None),
             Swept::Unread => false,
@@ -1337,7 +1367,7 @@ fn met_around(
 
 /// Whether one of the planes `with` leans against the face it is given to: no push does. One unit
 /// for each, and the points of a net.
-fn tilts(
+pub(crate) fn tilts(
     body: &Brep,
     with: &[(FaceId, Surface)],
     meter: &mut Meter<'_>,
@@ -1350,7 +1380,7 @@ fn tilts(
             Some(f) => crate::loops::flat_face_by(f, zone, &mut pay)?,
             None => None,
         };
-        let leans = match (from, at_plate::plane_by(to, zone, &mut pay)?) {
+        let leans = match (from, plane_by(to, zone, &mut pay)?) {
             (Some((_, a)), Some((_, b))) => a.cross(b).length() > 1e-12,
             _ => true,
         };
