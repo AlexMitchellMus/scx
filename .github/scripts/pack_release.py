@@ -10,8 +10,8 @@
 A crate whose version is on crates.io with the same contents is not packed again: the program takes it from there. When
 that is so for every crate, there is nothing to release and no SUMS. One that is there with other contents is a fault:
 its version has to be raised, if the commit is a release commit, one whose subject begins with "Release ". Any other
-commit still has the version of the release before it: that is no release, and the script stops there without SUMS.
-Standard library only.
+commit still has the version of the release before it: that is no release, and the script stops there. Such a commit
+never gets SUMS, also when its version is not on crates.io yet and its packages are right. Standard library only.
 """
 import hashlib
 import http.client
@@ -224,6 +224,9 @@ def main():
         return
     sums = pack(todo, target)
     check(todo, every, target)
+    if not is_release():
+        print("no release: the packages are right, but this is no release commit")
+        return
     there_file.write_text(lines(there))
     sums_file.write_text(f"{sha}  commit\n" + lines(sums))
 

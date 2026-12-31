@@ -27,7 +27,7 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
 ### Checks on the packages
 
-CI's `pack` job makes most of these checks on every merge gate and on `main` ([02 §8a](02-testing.md)), and keeps the packages with their checksums for 7 days, as the run's artifact `packages`. A green run without that artifact is no release: every version is on crates.io already, or a crate changed since the last release and the commit is no release commit. Between releases `main` carries the last release's version, and the next release commit ("Release X.Y.Z") raises it by the breaks since. The publisher needs the artifact of the exact commit, packs that commit again and uploads only when the checksums are the same.
+CI's `pack` job makes most of these checks on every merge gate and on `main` ([02 §8a](02-testing.md)), and keeps a release commit's packages with their checksums for 7 days, as the run's artifact `packages`. A release commit is one whose subject begins with "Release "; the packages of any other commit are checked but never kept, even when its version is not on crates.io yet. A green run without that artifact is no release: every version is on crates.io already, or the commit is no release commit. Between releases `main` carries the last release's version, and the next release commit ("Release X.Y.Z") raises it by the breaks since. The publisher needs the artifact of the exact commit, packs that commit again and uploads only when the checksums are the same.
 
 - `cargo package --list` holds only what belongs in the crate, with `LICENSE` and `NOTICE`.
 - `cargo publish --dry-run` passes, no path into the workspace is left in the packed manifest, and the crate is under crates.io's 10 MB limit.

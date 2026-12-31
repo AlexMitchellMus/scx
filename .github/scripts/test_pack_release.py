@@ -90,7 +90,7 @@ class Whole(unittest.TestCase):
     EVERY = [("scx-base", "0.1.1"), ("scx-cadir-model", "0.1.0")]
 
     def leaves(self, there, same, release):
-        """(SUMS, PUBLISHED, the crates checked)"""
+        """(SUMS, PUBLISHED, the crates checked). The files come together, and only after a check."""
         def pack(todo, _):
             self.assertTrue(todo)
             return {f"{n}-{v}.crate": "new" for n, v in todo}
@@ -113,16 +113,20 @@ class Whole(unittest.TestCase):
                     left = [f.read_text() if f.exists() else None for f in files]
                     if None in left:
                         self.assertEqual(left, [None, None])
-                        check.assert_not_called()
+                    else:
+                        check.assert_called_once()
             return (*left, [n for n, _ in check.call_args[0][0]] if check.called else [])
 
     def test_a_release_commit_and_another_one(self):
         base, model = (n for n, _ in self.EVERY)
+        self.assertEqual(self.leaves([], True, True),
+                         ("c  commit\nnew  scx-base-0.1.1.crate\nnew  scx-cadir-model-0.1.0.crate\n", "", [base, model]))
+        self.assertEqual(self.leaves([model], True, True),
+                         ("c  commit\nnew  scx-base-0.1.1.crate\n", "old  scx-cadir-model-0.1.0.crate\n", [base]))
+        # another commit's packages are checked too, but it leaves nothing that could be published
+        self.assertEqual(self.leaves([], True, False), (None, None, [base, model]))
+        self.assertEqual(self.leaves([model], True, False), (None, None, [base]))
         for release in (True, False):
-            self.assertEqual(self.leaves([], True, release),
-                             ("c  commit\nnew  scx-base-0.1.1.crate\nnew  scx-cadir-model-0.1.0.crate\n", "", [base, model]))
-            self.assertEqual(self.leaves([model], True, release),
-                             ("c  commit\nnew  scx-base-0.1.1.crate\n", "old  scx-cadir-model-0.1.0.crate\n", [base]))
             self.assertEqual(self.leaves([base, model], True, release), (None, None, []))
 
     def test_a_changed_crate_is_a_fault_of_a_release_commit_only(self):
