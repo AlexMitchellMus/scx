@@ -181093,7 +181093,7 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
   `scx_local::wall_used_up` tells it from the section, before anything is made: less than the resolution is left of the
   wall, by the bar the S law has for a wall that opens. The round may be picked with its flat or not.
 - **Many picks:** the picked flats are listed once, in their order and by face, a step paid for each before it is read. A wall is
-  asked of that index, so its cost doesn't grow with the other picks.
+  asked of that index, so the wall pays the same number of units however many others are picked.
 - **Round a rounded corner of the plan** (corner 7, outer round 5, hollow round 3): 8 table rows, refused before, now have the
   corner Offset Face makes. Two of its edges are sampled, with the warning (`TraceAtSeam`), and the volume is 2.4e-5 to
   1.4e-4 mm3 off. They are not among the 408 rows that are right now.
