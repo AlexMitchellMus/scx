@@ -2433,14 +2433,18 @@ fn any_near(
 /// corners `flat`, the chord's middle `foot` and the arc's lowest point `low`, turned about the axis as
 /// the round is. Where the ball reaches past the axis the section ends on it: a section holds less beyond the axis
 /// than the one opposite holds before it, the centre being on this side. It may reach past the axis between its two
-/// ends alone, as over a boss thinner than the ball: its side is then on the axis there. An open arc's ends are planes
-/// and cut the part, each read on this section, which may stand farther out than the round's.
+/// ends alone, as over a boss thinner than the ball: its side is then on the axis there. What is past the axis may then
+/// reach farther out than the chord, over a boss thinner still, and an open arc may have no section opposite: it is
+/// turned with the round on the axis's other side and compared by itself. An open arc's ends are planes and cut the
+/// part, each read on this section, which may stand farther out than the round's; they do not cut what is past the
+/// axis, so a wall there refuses the round where a face is near.
 ///
 /// A face of the round's own is clear of the part where it is a plane, as in [`at_rest`], or a cylinder about the axis
 /// inside or outside all of the part.
 ///
 /// perf: as [`at_rest`], a revolve in the extrude's place: none for a boss or a bore with nothing else about its foot;
 /// where a box is near, 1.1 ms of the 6.4 ms such a round takes, against 5 us (PF12186, a boss beside a post, CI).
+/// Two revolves and two Booleans where what is past the axis is compared by itself.
 ///
 /// # Errors
 ///
@@ -2481,6 +2485,8 @@ fn rim_at_rest(
     let up = (t.r * t.r - t.c.x * t.c.x).max(0.0).sqrt();
     let crossing = [t.c.y - up, t.c.y + up].map(|y| Point2::new(0.0, y));
     let across = !past_axis && least <= tol;
+    // the axis only touched: by how far the arc goes past it, not by the chord it leaves there, which is far longer
+    let touched = across && t.r - t.c.x <= tol;
     let clear = |_: FaceId, s: &Surface| match s {
         Surface::Plane(_) => true,
         Surface::Cylinder(c) if crate::meridian::coaxial(s, o, a, tol) => {
@@ -2509,14 +2515,13 @@ fn rim_at_rest(
     // the arc, forward about the ball's centre, in the pieces the axis leaves of it
     let (from, to) = if forward { (q, end) } else { (end, q) };
     let [low_at, high_at] = crossing;
-    let mut segs = if across && high_at.y - low_at.y > tol {
+    let mut segs = if across && !touched {
         vec![
             Segment::arc(t.c, from, high_at, Sense::Forward),
             Segment::line(high_at, low_at),
             Segment::arc(t.c, low_at, to, Sense::Forward),
         ]
-    } else if across {
-        // the axis only touched
+    } else if touched {
         let at = Point2::new(0.0, t.c.y);
         vec![
             Segment::arc(t.c, from, at, Sense::Forward),
@@ -2580,7 +2585,42 @@ fn rim_at_rest(
     let Some(part) = part else {
         return Ok(false);
     };
-    Ok(matches!(met_by(body, &part, budget, cx)?, Met::Nothing))
+    if !matches!(met_by(body, &part, budget, cx)?, Met::Nothing) {
+        return Ok(false);
+    }
+    // what is past the axis, turned to this side: within the part, unless it reaches out past the chord or the turn
+    // is an open arc's, which has no section opposite
+    // (its ends are planes through the axis here: `ArcEnd::past` has no answer on the axis for another)
+    let opposite = match t.turn {
+        Turn::Full => Turn::Full,
+        Turn::Partial { from, to } => Turn::Partial {
+            from: from + core::f64::consts::PI,
+            to: to + core::f64::consts::PI,
+        },
+    };
+    let whole = matches!(t.turn, Turn::Full);
+    if !across || touched || whole && t.r - t.c.x <= q.x.min(q2.x) {
+        return Ok(true);
+    }
+    let over = vec![
+        Segment::arc(Point2::new(-t.c.x, t.c.y), low_at, high_at, Sense::Forward),
+        Segment::line(high_at, low_at),
+    ];
+    let Ok(over) = Region::new(over, Vec::new(), res) else {
+        return Ok(false);
+    };
+    walk(1, budget, cx.stop)?;
+    let turned = Share::One.run(
+        budget,
+        cx,
+        |cx| revolve(&over, &t.sect.frame, opposite, cx),
+        |_| 0,
+    )?;
+    let over = match turned {
+        Ok(m) => m.body,
+        Err(e) => return Ok(refused::<()>(e.kind(), cx)?.is_some()),
+    };
+    Ok(matches!(met_by(body, &over, budget, cx)?, Met::Nothing))
 }
 
 /// One end of the ball's part beyond the far edge ([`at_rest`]).
