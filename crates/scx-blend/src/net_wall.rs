@@ -8,8 +8,9 @@
 //! the wall carried on through the floor ([`crate::round_into_wall`], which builds it from the
 //! floor's plane and the wall's ruling). Here, on nets:
 //!
-//! 1. the floor's net is carried on past its face and the part split by it ([`split`]): what is
-//!    under it is the part without the wall;
+//! 1. the part is cut down to a box round the edges where much of it lies past their reach
+//!    ([`near_picks`]), the floor's net is carried on past its face and that piece split by it
+//!    ([`split`]): what is under it is the part without the wall;
 //! 2. the edges, found again there, are blended as asked, and what the blend took is that part
 //!    less the blended one. Where a wall's foot only touches the edges, the blend's face ends there
 //!    ([`BlendOptions`]): the wall takes the whole of its width, and the face runs on over the seams
@@ -53,6 +54,8 @@ use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
@@ -76,6 +79,14 @@ pub(crate) enum Route {
     /// owing [`Owed::ScxRetry`] (row PF12754).
     ScxRetry,
 }
+
+/// How far past the picked edges' boxes, in blend sizes, the piece of the part goes that the blend is
+/// built on ([`near_picks`]): twice as far as a foot is looked for ([`floors`]).
+const ROUND_PICKS: f64 = 4.0;
+
+/// The faces a part may have past that box and still be worked on whole: the cut would cost more
+/// than it saves.
+const FAR_FACES: usize = 32;
 
 /// A NURBS face beside picked edges, and what stands on it.
 struct Floor {
@@ -555,9 +566,14 @@ fn taken(
         )
         .flat_map(|x| x.walls.iter().copied())
         .collect();
-    let Some(low) = side_of(&part, (&net, floor.under), first, left, cx)? else {
+    let near = near_picks(body, &part, each, left, cx)?;
+    let from = near.as_ref().map_or(&part, |(piece, _)| piece);
+    let Some(mut low) = side_of(from, (&net, floor.under), first, left, cx)? else {
         return Ok(None);
     };
+    if let Some((_, cut)) = near {
+        low.changes = cut.then_by(low.changes, &low.body, |o| o, |n| pay(n, left, cx))?;
+    }
     let picked: BTreeSet<VertexId> = (each.iter().filter_map(|p| body.edge(p.edge)))
         .flat_map(scx_brep::Edge::ends)
         .collect();
@@ -897,6 +913,64 @@ fn on_surfaces(body: &Brep, with: &[(FaceId, Surface)], cx: &Cx<'_>) -> Option<B
     d.finish(cx.doc).ok().map(|(b, _)| b)
 }
 
+/// The piece of `part`, which is `body` with some faces on longer nets, in the box round the picks
+/// ([`ROUND_PICKS`]), and what changed. The split by the floor's net and what the blend took are both
+/// read off faces that lie on each other, at a cost that grows with the square of what is on them, and
+/// nothing past the box has a say in either. `None`, the part worked on whole, where at most
+/// [`FAR_FACES`] faces are past the box or it does not cut.
+///
+/// A blend that reached the box's own faces would leave a face of theirs on the part: that is not
+/// built ([`Taken::holds`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: the boxes of the faces are read already; one Boolean with a block of six faces, only in a part of
+// many
+fn near_picks(
+    body: &Brep,
+    part: &Brep,
+    each: &[Pick],
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, InsertError> {
+    let mut round: Option<Extent3d> = None;
+    for p in each {
+        let held = edge_box(body, p.edge, left, cx)?;
+        let Some(held) = held.and_then(|held| held.expanded(ROUND_PICKS * p.reach)) else {
+            return Ok(None);
+        };
+        round = Some(round.map_or(held, |r| r.union(held)));
+    }
+    let Some(round) = round else { return Ok(None) };
+    pay(body.faces().len(), left, cx)?;
+    let past = |f: &scx_brep::Face<'_>| {
+        (f.bounding_box()).is_some_and(|held| held.min_distance_squared(&round) > 0.0)
+    };
+    if body.faces().filter(past).count() <= FAR_FACES {
+        return Ok(None);
+    }
+    let Some(at) = Frame::new(round.min(), Vec3::Z, Vec3::X) else {
+        return Ok(None);
+    };
+    let size = [round.x_length(), round.y_length(), round.z_length()].map(Length::from_mm);
+    let mark = cx.scratch.owed_mark();
+    let block = on_balance(left, cx, |cx| scx_make::block(&at, size, cx), |_| 0)?;
+    let Ok(block) = block else {
+        return Ok(None);
+    };
+    let work = |r: &Result<Done<NoItems>, _>| r.as_ref().map_or(0, |d| d.report.work);
+    let cut = |cx: &mut Cx<'_>| boolean(part, &block.body, BooleanOp::Intersect, cx);
+    match on_balance(left, cx, cut, work)? {
+        Ok(cut) => Ok(Some((cut.body, cut.changes))),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => {
+            cx.scratch.take_owed(mark);
+            Ok(None)
+        }
+    }
+}
+
 /// The part of a body on one side of a surface ([`side_of`]).
 struct Part {
     body: Brep,
@@ -1008,8 +1082,6 @@ mod tests {
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings, WarningKind};
     use scx_brep::{Document, Origins};
     use scx_num::budget::Stop;
-    use scx_num::frame::Frame;
-    use scx_num::units::Length;
 
     use super::*;
     use crate::{Chamfer, Size};

@@ -25,10 +25,11 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_bodyq::nurbs_twin;
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId};
 use scx_check::{Scope, Undecided, Why};
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
@@ -333,9 +334,9 @@ fn blended_on_nets(
 /// finds nothing on, every face still a net or the blend's own, and as many of them as the same blend
 /// of `b` itself has: a seam under the blend parts none of its faces.
 ///
-/// The check may leave open how a round stands to a wall it touches: the round's face then meets
-/// itself at the touch, at either end of a net that records no period, and the check reads a face there
-/// on one sheet only (`scx-check`, "One chart for both passes"). A chamfer crosses the wall there.
+/// The check may leave open how a round stands to a wall it touches, that one pair and no other: the
+/// round's face then meets itself at the touch, at either end of a net that records no period, and the
+/// check reads a face there on one sheet only (`scx-check`, "One chart for both passes"). A chamfer crosses the wall there.
 fn nets_leave(
     at: &str,
     b: &Brep,
@@ -385,6 +386,7 @@ fn nets_leave_with(
             rounded && (own(a) || own(b)) && *why == Why::AtAllowance
         };
         assert!(report.undecided.iter().all(open), "{at}: {report:?}");
+        assert!(report.undecided.len() <= 1, "{at}: {report:?}");
         if proofs == Proofs::Prove {
             assert!(report.unchecked.is_empty(), "{at}: {report:?}");
         }
@@ -676,6 +678,101 @@ fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
     }
 }
 
+/// A plate 40 wide with `holes` square holes through it in rows of 38 in front of the hole at (20, `y`), and
+/// a wall behind its foot at y = 20 that leans away by `lean`.
+fn beside_holes(holes: u32, y: f64, lean: f64) -> Brep {
+    let rows = f64::from(holes.div_ceil(38));
+    let holes = (0..holes).map(|k| {
+        let (x, y) = (2.0 + f64::from(k % 38), -30.0 - 2.0 * f64::from(k / 38));
+        polygon(&[[x, y], [x + 0.5, y], [x + 0.5, y + 0.5], [x, y + 0.5]])
+    });
+    let front = -32.0 - 2.0 * rows;
+    let outline = polygon(&[[0.0, front], [40.0, front], [40.0, 30.0], [0.0, 30.0]]);
+    let up = frame([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let plate = extrude_in(&up, outline, holes.collect(), 0.0, 10.0);
+    let across = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let side = polygon(&[
+        [20.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 8.0],
+        [20.0 + 8.0 * lean, 8.0],
+    ]);
+    let wall = extrude_in(&across, side, vec![], 0.0, 40.0);
+    cut(&union(&plate, &wall), &hole([20.0, y], [0.6, 0.31]))
+}
+
+/// On a part with many faces far from the rim the blend is as on the part without them, built and
+/// refused, and a refused one does not cost more than its share of them: it was read off the whole part
+/// twice, face on face, and with four times the holes it took over six times the work.
+#[test]
+fn a_rim_blend_on_nets_beside_a_wall_does_not_go_by_what_stands_far_off() {
+    let rim = |y| on_circle([20.0, y], 5.0);
+    let b = beside_holes(40, 15.0, 0.0);
+    let want = taken_beside_flat(5.0, 4.0, true, 5.0);
+    nets_leave("touching", &b, rim(15.0), (true, 4.0), (want, 1e-4));
+    let b = beside_holes(40, 14.0, 0.0);
+    let want = taken_beside_flat(5.0, 3.0, false, 6.0);
+    nets_leave("1 off", &b, rim(14.0), (false, 3.0), (want, 1e-4));
+    let [few, many] = [100, 400].map(|holes| {
+        let b = beside_holes(holes, 15.0, 0.4);
+        let nets = nurbs_twin(&b, &[]).unwrap().body;
+        let ask = BlendAsk {
+            edges: on_floor(&nets, rim(15.0)),
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let (made, work) = unpromoted(Proofs::Sample, |cx| {
+            (blend(&nets, &[ask], cx), cx.scratch.charged())
+        });
+        let e = made.map(|_| ()).unwrap_err();
+        assert!(matches!(e, InsertError::FaceClosesToPoint { .. }), "{e:?}");
+        work
+    });
+    assert!(many < 4 * few, "{few} units, then {many}");
+}
+
+/// What the full check leaves open of a round of 4 on the rim that touches the upright wall, built with
+/// exact proofs: whether its face crosses the wall by more than their records allow, one pair and no
+/// other. The volume is right. The result says of the round's face that it was built on a second try; no warning
+/// is of the pair.
+#[test]
+fn a_rim_round_touching_a_wall_on_nets_leaves_one_pair_undecided() {
+    let nets = nurbs_twin(&step(15.0, [1.0, 0.0]), &[]).unwrap().body;
+    let ask = BlendAsk {
+        edges: on_floor(&nets, on_circle([20.0, 15.0], 5.0)),
+        size: Size::Radius(mm(4.0)),
+        section: Section::Circle,
+    };
+    let made = unpromoted(Proofs::Prove, |cx| blend(&nets, &[ask], cx)).unwrap();
+    let body = &made.done.body;
+    let took = vol(&nets) - vol(body);
+    let want = taken_beside_flat(5.0, 4.0, true, 5.0);
+    assert!((took - want).abs() < 1e-4, "took {took}, not {want}");
+    // one face, though the rim is two edges
+    let round = made.made.first().unwrap().face();
+    assert!(made.made.iter().all(|m| m.face() == round));
+    let report = unpromoted(Proofs::Prove, |cx| scx_check::check(body, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{report:?}");
+    let [Undecided::FacesCross { a, b, why, .. }] = report.undecided.as_slice() else {
+        panic!("{:?}", report.undecided);
+    };
+    assert_eq!(*why, Why::AtAllowance);
+    let other = if *a == round { *b } else { *a };
+    assert!([*a, *b].contains(&round), "{:?}", report.undecided);
+    // the wall, all of it at y = 20
+    let held = body.face(other).unwrap().bounding_box().unwrap();
+    assert!(
+        (held.min().y - 20.0).abs() < 1e-4 && (held.max().y - 20.0).abs() < 1e-4,
+        "{held:?}"
+    );
+    let owed = Owed::ScxRetry;
+    let of_round = |w: &Warning| {
+        let edges = body.face(round).unwrap().uses().map(|u| u.edge().id());
+        w.kind == WarningKind::Sampled { owed } && edges.map(Entity::Edge).any(|e| e == w.entity)
+    };
+    assert!(made.done.report.warnings.iter().any(of_round));
+}
+
 /// A round on a rim that touches a wall leaning away from it: the wall, carried on through the floor,
 /// comes back under the rim and would end on the hole's side where the round runs out tangent on it.
 /// Refused wherever the hole's seam is: built at some places of the seam, two edges of the hole's side
@@ -683,7 +780,7 @@ fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
 /// the same rim is built.
 #[test]
 fn a_rim_round_on_nets_over_a_wall_that_comes_back_under_it_is_refused() {
-    for (lean, size) in [(0.003, 3.0), (0.01, 1.0), (0.03, 0.5)] {
+    for (lean, size) in [(0.003, 3.0), (0.01, 1.0), (0.03, 0.5), (0.4, 2.0)] {
         let with_wall = leaning_step(lean);
         let rim = || on_circle([20.0, 15.0], 5.0);
         for a in [SEAM_ANGLE, 0.5 * PI, 1.9] {
