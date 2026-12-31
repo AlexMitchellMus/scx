@@ -181320,16 +181320,27 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - **Now** two loops that pass one vertex pinch there (`shared_vertices`), a hole is placed by its point farthest from its
   pinches (`clear_probe`), and a drawn line and arc, or two arcs, within the resolution touch at one point (`touch`).
 - **Cubics** (`boolean/beside.rs`) are arranged as chords, whose sag can be far above the resolution. Each is cut where its
-  gap to a line, an arc or a circle of the other operand is stationary: within the resolution that point is the
-  contact, deeper it is kept beside its foot on the side, with the two crossings.
+  gap to a line, an arc or a circle of the other operand is stationary. A gap proved thinner than the resolution there,
+  with what the stored coordinates leave open of it, is the contact. Exactly the resolution is not thinner: the point is
+  kept beside its foot on the side, with the two crossings, and so is one that rounding leaves open. A coordinate counts
+  by its part across the side only, so `x` has none in the depth below a level side.
+- **A flat curve** has many even chord ends within the resolution of the side, and each glued the side to it. A run of them
+  is one meeting now, and they are left out of it. A run with two lowest points apart is undecided. A run that holds an
+  end of the curve or of the side meets there; one that holds two such ends is a shared stretch and is left as it was.
 - **Far from the origin** a crossing settles to the rounding of its coordinates (`profiles.rs`), not to a fixed 1e-13 that
   they can't hold; the cut stayed where the chord had crossed, 4.3e-4 of area off for a dip of 1e-3.
 - **Callers.** `boolean` and `boolean_chorded` give the pinched region too, which research 79 (SK12) had left open. Who makes
-  a solid or a face of one refuses it by name as before: a sheet's Boolean (`PlanarUndecided`), a shell and a thickening
-  (`WallsTouch`, by the general route), a round's column, a joint's sheet, and the sweeps (`Pinched`). Two discs that touch
+  a solid or a face of one takes no pinched region: a sheet's Boolean (`PlanarUndecided`), a round's column, a joint's
+  sheet and the sweeps (`Pinched`) refuse it; a shell and a thickening leave it to their general route, which answers. Two discs that touch
   from outside are two faces now, and a prism of them names the two regions (`RegionsTouch`).
-- **Left:** a dip that is the resolution to within rounding can be undecided, and so can a side with a joint of its own
-  up to 1e-3 from the touch, but not at it. Some of both built before; none is wrong.
+- **Checked** by the number and the places of the meetings as well as the area, against main 5ee4dd327b: 32,736 operations
+  with circles and cubics of radius 1 to 27, 4,007 won and none lost; 7,992 with one flat cubic, none wrong, 201 refused.
+- **Left:** a circle that dips the resolution to within rounding is built as one touch or refused, as on main (106 of the
+  32,736). A cubic held off by the resolution to within rounding can be refused (28), and so can a pinched region whose
+  two sides stay within the resolution of each other for some 100 mm (183 of the 7,992). A side with a joint of its own
+  within some 1e-2 of the curve's own joint is still often built with one meeting missing or misplaced, up to 4e-4 of
+  area: 4,471 of 51,840 operations, 4,465 of them wrong on main too. There 3,648 are won and 15 lost, 6 of these wrong.
 - sampled: none new. retries: none.
 - Tests: scx-planar `tests/touch_beside_a_line.rs`: circles and runs of cubics, on a joint and between two, from inside and
-  outside, both operand orders, turned and far from the origin, areas by the segment's closed form.
+  outside, both operand orders, turned and far from the origin, areas by the segment's closed form; flat cubics with the
+  places of their meetings; a row of bumps. A shell and a sweep whose section the Boolean itself pinches.

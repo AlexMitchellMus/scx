@@ -961,7 +961,13 @@ fn chord_cuts(
         below_lines(seg, n, other, near, res, &mut cuts);
     }
     if let Some(beside) = beside {
-        cuts.retain(|(s, _)| !beside.less.contains(s));
+        let even = |i: usize| i as f64 / n as f64;
+        cuts.retain(|&(s, _)| {
+            beside
+                .less
+                .binary_search_by(|&i| even(i).total_cmp(&s))
+                .is_err()
+        });
         cuts.extend(&beside.more);
     }
     // At one parameter, the curve's own point wins (a vertex read onto the line, PF4970).
@@ -1942,8 +1948,19 @@ pub(crate) enum Touches {
 enum AtLimit {
     /// Refused by name, [`RegionBooleanError::TouchAtResolution`].
     Refuse,
-    /// No touch: the certified crossings are asked.
+    /// No touch: the certified crossings are asked. Exactly the zone is no touch either.
     Apart,
+}
+
+/// What a distance measured along `across` can be off by as the points `at` and the radius `r`
+/// it is measured between are stored: a few units in the last places, each coordinate counted
+/// by its part along `across` only. No `x` has a part in the distance to a level line, however
+/// far from the origin it is.
+fn stored(across: Vec2, at: &[Point2], r: f64) -> f64 {
+    let most = |of: fn(&Point2) -> f64| at.iter().map(|p| of(p).abs()).fold(0.0, f64::max);
+    let (x, y) = (across.x.abs(), across.y.abs());
+    let len = fmath::hypot(x, y);
+    scx_num::certified::gamma(16) * ((x * most(|p| p.x) + y * most(|p| p.y)) / len + r)
 }
 
 /// Whether two atoms, a line and an arc or two arcs, touch within `zone`: the sliver
@@ -1970,18 +1987,14 @@ fn touch(
     use scx_num::interval::Ivl;
     let iv = Ivl::from;
     let abs = |x: Ivl| Ivl::new(x.mig(), x.mag());
-    // Some(true) within the zone, Some(false) beyond it, None not certified.
-    let within = |g: Ivl| {
+    // Some(true) within the zone, Some(false) beyond it, None not certified. `rounded` is what
+    // the stored coordinates leave open of the gap.
+    let within = |g: Ivl, rounded: f64| {
         let g = abs(g);
-        if g.hi <= zone {
-            Some(true)
-        } else if g.lo > zone {
-            Some(false)
-        } else {
-            match at_limit {
-                AtLimit::Refuse => None,
-                AtLimit::Apart => Some(false),
-            }
+        match at_limit {
+            AtLimit::Apart => Some(g.hi + rounded < zone),
+            AtLimit::Refuse if g.hi <= zone => Some(true),
+            AtLimit::Refuse => (g.lo > zone).then_some(false),
         }
     };
     match (p.geo, q.geo) {
@@ -1991,7 +2004,7 @@ fn touch(
             let (wx, wy) = (iv(c.x) - iv(l.a.x), iv(c.y) - iv(l.a.y));
             let len = (dx * dx + dy * dy).sqrt();
             let off = abs(dx * wy - dy * wx) / len;
-            match within(off - iv(r)) {
+            match within(off - iv(r), stored((l.b - l.a).perp(), &[l.a, l.b, c], r)) {
                 None => Err(RegionBooleanError::TouchAtResolution),
                 Some(false) => Ok(None),
                 Some(true) => {
@@ -2009,8 +2022,9 @@ fn touch(
             if d.lo <= 2.0 * zone {
                 return Ok(None);
             }
-            let outside = within(d - (iv(r1) + iv(r2)));
-            let inside = within(d - abs(iv(r1) - iv(r2)));
+            let rounded = stored(c2 - c1, &[c1, c2], r1 + r2);
+            let outside = within(d - (iv(r1) + iv(r2)), rounded);
+            let inside = within(d - abs(iv(r1) - iv(r2)), rounded);
             let along = match (outside, inside) {
                 (None, _) | (_, None) => return Err(RegionBooleanError::TouchAtResolution),
                 (Some(false), Some(false)) => return Ok(None),

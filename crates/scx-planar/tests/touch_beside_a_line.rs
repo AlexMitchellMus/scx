@@ -301,3 +301,170 @@ fn the_work_is_paid_and_stopped() {
     let (few, many) = (cost(16), cost(64));
     assert!(many <= 5 * few, "{few} {many}");
 }
+
+/// A sheet 600 wide whose level side is at y = `side`, moved by `x` and turned end for end where
+/// `back`, and a cutter whose bottom is one cubic, `y = 12 w (t - 1/2)^2` over x from 120 to 480.
+fn shallow(w: f64, side: f64, x: f64, back: bool) -> [Region; 2] {
+    let p = |u: f64, v: f64| Point2::new(x + if back { 600.0 - u } else { u }, v);
+    let line = |q: &[Point2]| -> Vec<Segment> {
+        q.windows(2).map(|e| Segment::line(e[0], e[1])).collect()
+    };
+    let sheet = [
+        p(0.0, side),
+        p(600.0, side),
+        p(600.0, 25.0),
+        p(0.0, 25.0),
+        p(0.0, side),
+    ];
+    let (first, last) = (p(120.0, 3.0 * w), p(480.0, 3.0 * w));
+    let mut cutter = vec![Segment::cubic(first, p(240.0, -w), p(360.0, -w), last)];
+    cutter.extend(line(&[last, p(480.0, 6.0), p(120.0, 6.0), first]));
+    [region(line(&sheet)), region(cutter)]
+}
+
+/// Where the answer's outlines have a vertex on the sheet's side, from its left end, corners left
+/// out.
+fn meetings(pieces: &[RegionPiece], side: f64, x: f64, back: bool) -> Vec<f64> {
+    let mut at: Vec<f64> = pieces
+        .iter()
+        .flat_map(|p| core::iter::once(p.region.outer()).chain(p.region.holes()))
+        .flat_map(|l| l.segments().iter().map(Segment::start))
+        .filter(|p| (p.y - side).abs() < 1.5e-5)
+        .map(|p| if back { 600.0 - (p.x - x) } else { p.x - x })
+        .filter(|u| (1.0..599.0).contains(u))
+        .collect();
+    at.sort_by(f64::total_cmp);
+    at.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    at
+}
+
+/// A flat curve stays within the resolution of the side for tens of mm about its lowest point, over
+/// several of its chords' ends. Less than the resolution past the side or short of it, that is one
+/// touch, at the lowest point. A dip of the resolution or more is two crossings where the curve
+/// crosses, and a gap of it or more is none. The same far along the side, where only `x` is
+/// rounded, turned end for end, and with the operands in either order.
+#[test]
+fn a_flat_curve_meets_the_side_once_or_twice_where_it_does() {
+    let zone = Resolution::DEFAULT.zone().mm();
+    let mut wrong = Vec::new();
+    for w in [1.0 / 512.0, 1.0 / 4096.0] {
+        for dip in [
+            0.0,
+            5e-6,
+            -5e-6,
+            zone - 1e-10,
+            1e-10 - zone,
+            zone,
+            -zone,
+            zone + 1e-10,
+            -zone - 1e-10,
+            2e-5,
+            1e-4,
+        ] {
+            for (x, back) in [(0.0, false), (0.0, true), (1e6, false), (1e6, true)] {
+                let [sheet, cutter] = shallow(w, dip, x, back);
+                let case = format!("w {w} dip {dip:e} x {x} back {back}");
+                let half = 360.0 * f64::sqrt(dip.max(0.0) / (12.0 * w));
+                let past = 4.0 / 3.0 * half * dip.max(0.0);
+                let (want, holes, pinches) = if dip >= zone {
+                    (vec![300.0 - half, 300.0 + half], 0, 0)
+                } else if dip > -zone {
+                    (vec![300.0], 1, 1)
+                } else {
+                    (vec![], 1, 0)
+                };
+                // Rounding of `x` moves an area by its last place times the height.
+                let most = if x > 0.0 { 1e-5 } else { 1e-9 }
+                    + if pinches == 1 {
+                        300.0 * f64::abs(dip)
+                    } else {
+                        0.0
+                    };
+                let got = run(&sheet, &cutter, RegionOp::Subtract).expect(&case);
+                let one = &got[0].region;
+                let places = meetings(&got, dip, x, back);
+                let off = area(&got) - (sheet.area() - cutter.area() + past);
+                if got.len() != 1
+                    || (one.holes().len(), one.pinches().len()) != (holes, pinches)
+                    || places.len() != want.len()
+                    || places.iter().zip(&want).any(|(a, b)| (a - b).abs() > 1e-3)
+                    || off.abs() > most
+                {
+                    wrong.push(format!("{case}: at {places:?}, want {want:?}, off {off:e}"));
+                }
+                for (a, b) in [(&sheet, &cutter), (&cutter, &sheet)] {
+                    let shared = area(&run(a, b, RegionOp::Intersect).expect(&case));
+                    let both = area(&run(a, b, RegionOp::Union).expect(&case));
+                    if (shared - (cutter.area() - past)).abs() > most
+                        || (both - (sheet.area() + past)).abs() > most
+                    {
+                        wrong.push(format!("{case}: shared {shared}, joined {both}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// A cutter whose bottom is `n` flat bumps in a row, each touching the side: `n` meetings, none
+/// taken for another, so the sheet comes apart into the part round the cutter and the `n - 1`
+/// pieces between two touches. The work grows with the number of bumps, and a stop set while it
+/// runs ends it as a stop.
+#[test]
+fn a_row_of_flat_bumps_touches_once_each() {
+    let bumps = |n: usize| {
+        let (w, wide) = (1.0 / 512.0, 24.0);
+        let end = 10.0 + wide * n as f64;
+        let p = Point2::new;
+        let mut cutter: Vec<Segment> = (0..n)
+            .map(|i| {
+                let u = 10.0 + wide * i as f64;
+                let on = |k: f64, v: f64| p(u + k * wide / 3.0, v * w);
+                Segment::cubic(on(0.0, 3.0), on(1.0, -1.0), on(2.0, -1.0), on(3.0, 3.0))
+            })
+            .collect();
+        let (first, last) = (cutter[0].start(), cutter[n - 1].end());
+        let up = [last, p(end, 6.0), p(10.0, 6.0), first];
+        cutter.extend(up.windows(2).map(|e| Segment::line(e[0], e[1])));
+        let q = [
+            p(0.0, 0.0),
+            p(end + 10.0, 0.0),
+            p(end + 10.0, 25.0),
+            p(0.0, 25.0),
+        ];
+        let sheet = (0..4)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
+            .collect();
+        [region(sheet), region(cutter)]
+    };
+    let ask = |[sheet, cutter]: &[Region; 2], budget: &mut Budget, stop: &Stop| {
+        boolean_with_sources(
+            &[sheet],
+            &[cutter],
+            RegionOp::Subtract,
+            Resolution::DEFAULT,
+            budget,
+            stop,
+        )
+    };
+    let cost = |n: usize| {
+        let both = bumps(n);
+        let mut budget = Budget::unlimited();
+        let got = ask(&both, &mut budget, &Stop::new()).unwrap();
+        assert_eq!(got.len(), n);
+        assert!((area(&got) - (both[0].area() - both[1].area())).abs() < 1e-8);
+        budget.used()
+    };
+    let (few, many) = (cost(4), cost(16));
+    assert!(many <= 5 * few, "{few} {many}");
+    let long = bumps(1500);
+    let stop = Stop::new();
+    let ended = std::thread::scope(|s| {
+        let work = s.spawn(|| ask(&long, &mut Budget::unlimited(), &stop));
+        std::thread::sleep(core::time::Duration::from_millis(30));
+        stop.set();
+        work.join().unwrap()
+    });
+    assert!(matches!(ended, Err(RegionBooleanError::Stopped)));
+}
