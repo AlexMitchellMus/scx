@@ -18,18 +18,29 @@
 //!
 //! Past a turn it can come close to the edge again without
 //! passing the joint. Nothing of the part ends there, so it cuts nothing.
+//!
+//! **A round's flat end** ([`crate::SurfaceExtension::Tangent`], #3729) is carried on alike: the plane ends
+//! every region it comes to over a joint, as it would end the edge in one piece. Past a turn it may no
+//! longer lead away from the edge ([`leads_away`]). Then it would take a whole strip of the next region as soon
+//! as it touches the joint, a jump over the size, and may leave part of a picked edge sharp. So that
+//! is refused by name ([`InsertError::EndPlaneStays`]), from the same depth on from which the plane cuts at all.
+//! A blend by the rule before D166 ([`crate::EndStyle::AsBefore`]) keeps the body it had, the plane ending the
+//! first piece only, and says so ([`Dropped`]).
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
-    Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, in_one_piece, on_round, unit,
+    Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, in_one_piece, keep_side, on_round,
+    unit,
 };
 use crate::InsertError;
 use crate::crease_end::EndWall;
 use crate::overflow::RollWhy;
+use crate::plan::Plan;
+use crate::{EndStyle, SurfaceExtension};
 
 /// The steps of a search along one line: the last is `0.618^40`, under `1e-8`, of its length.
 /// It is a search by numbers: where the depth is just the resolution it encloses nothing.
@@ -37,36 +48,124 @@ const STEPS: usize = 40;
 /// The points such a search reads.
 const READS: usize = STEPS + 4;
 
+/// What ends a round at an open end and is carried on past the joints.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one for each open end of a chain, never many"
+)]
+pub(super) enum Carried {
+    /// A curved end face.
+    Wall(EndWall),
+    /// The tangent plane a round ends on, its unit normal into the round's region.
+    Flat(Plane),
+}
+
+impl Carried {
+    /// What the cut of `r` at its end `v` carries on. The plane of a chamfer's end, and of a round's
+    /// that follows its end face, is not carried.
+    fn of(plan: &Plan, (r, v): (&Round, VertexId), cut: &Cut) -> Option<Self> {
+        if let Some(wall) = cut.end_wall {
+            return wall.foot().is_none().then_some(Self::Wall(wall));
+        }
+        let asked = plan.extension(r.edge, v) == Some(SurfaceExtension::Tangent);
+        if !cut.ledge || !asked || plan.chamfered(r.edge) {
+            return None;
+        }
+        Some(Self::Flat((cut.at, unit(cut.normal)?)))
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Wall(a), Self::Wall(b)) => a.solid == b.solid && a.inside == b.inside,
+            (Self::Flat(a), Self::Flat(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// Whether it takes something of the section with these corners, `tol` deep or more.
+    fn stands_in(
+        &self,
+        section: &[Point3],
+        tol: f64,
+        pay: &mut impl FnMut(usize) -> Result<(), InsertError>,
+    ) -> Result<bool, InsertError> {
+        match self {
+            Self::Wall(w) => stands_in(w, section, tol, pay),
+            Self::Flat(p) => Ok(section.len() > 2 && depth(*p, section) >= tol),
+        }
+    }
+}
+
+/// How deep behind the plane the farthest point of `section` lies: 0 where none does.
+fn depth((at, n): Plane, section: &[Point3]) -> f64 {
+    section
+        .iter()
+        .map(|p| -(*p - at).dot(n))
+        .fold(0.0, f64::max)
+}
+
+/// Whether the plane a round ends on leads away from the next edge, which runs in the unit direction
+/// `d` from the joint: it leaves every line of that round's region for good. Running alike is no
+/// leading away, to the rounding of the two directions.
+fn leads_away((_, n): Plane, d: Vec3) -> bool {
+    const ROUNDING: f64 = 1e-12;
+    d.dot(n) > ROUNDING
+}
+
+/// A plane that ends a round at `end` and would go on past `joint`, where the rule before D166 drops it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Dropped {
+    /// The edge past which it is dropped.
+    pub(super) edge: EdgeId,
+    /// Where the round ends on it.
+    pub(super) end: VertexId,
+    /// The far end of `edge`.
+    pub(super) joint: VertexId,
+    /// How deep it stands in the section there.
+    pub(super) by: f64,
+}
+
+/// What [`passed`] finds.
+pub(super) struct Passed {
+    /// What ends the regions of rounds past its own, by round.
+    pub(super) ends: Vec<Vec<Carried>>,
+    /// The planes left off at a joint.
+    pub(super) dropped: Vec<Dropped>,
+}
+
 /// The end walls that stand in the regions of rounds past their own, by round.
 ///
 /// What a wall takes less deep than `tol`, the resolution, is nothing: the region stays whole, as it
 /// does for a blend just too small to reach the wall.
 ///
 /// Refused as [`RollWhy::Crowded`] where such a wall does not end that region alone: it stands on
-/// the round's edge too, or the round turns.
+/// the round's edge too, or the round turns. A plane past a turn it does not lead away from the next edge at,
+/// or before a round that turns: [`InsertError::EndPlaneStays`].
 // perf: a unit for each round, and as many again for each wall; then one search by arithmetic over a section
 // for each joint a wall comes to and the next one, and a clip of four points for each after that; a chain of
 // one round, or without a curved end face, pays the first only
 pub(super) fn passed(
-    body: &Brep,
+    (body, plan): (&Brep, &Plan),
     rounds: &[Round],
     ends_of: &[[Option<Cut>; 2]],
     tol: f64,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<Check<Vec<Vec<EndWall>>>, InsertError> {
+) -> Result<Check<Passed>, InsertError> {
     let mut pay = |units: usize| -> Result<(), InsertError> {
         stop.check()?;
         Ok(budget.charge(units as u64)?)
     };
     pay(rounds.len())?;
     let mut out = vec![Vec::new(); rounds.len()];
+    let mut dropped = Vec::new();
     for (i, (r, cuts)) in rounds.iter().zip(ends_of).enumerate() {
         // (a turned round's wall is carried on by [`super::carry_wall_on`])
         if r.turned.is_some() {
             continue;
         }
         for ((k, cut), &start) in cuts.iter().enumerate().zip(&r.ends) {
-            let Some(wall) = cut.and_then(|c| c.end_wall).filter(|w| w.foot().is_none()) else {
+            let Some(wall) = cut.and_then(|c| Carried::of(plan, (r, start), &c)) else {
                 continue;
             };
             // the wall stands where the rounds end
@@ -91,11 +190,9 @@ pub(super) fn passed(
                     break;
                 };
                 // the same face stands at the chain's other end, and ends that region there
-                let same = |w: &EndWall| w.solid == wall.solid && w.inside == wall.inside;
-                if ours
-                    .iter()
-                    .flatten()
-                    .filter_map(|c| c.end_wall)
+                let same = |w: &Carried| w.same(&wall);
+                if (ours.iter().zip(&o.ends))
+                    .filter_map(|(c, &v)| Carried::of(plan, (o, v), c.as_ref()?))
                     .any(|w| same(&w))
                 {
                     break;
@@ -107,12 +204,27 @@ pub(super) fn passed(
                         .zip(r_end(rounds, at))
                         .zip(ends_of.get(at.0))
                         .and_then(|((a, &v), cuts)| Part::of(a, v, cuts, at.1));
-                    let stands = match near {
-                        Some(p) => stands_in(&wall, &before(&p.near, &clear), tol, &mut pay)?,
-                        None => false,
+                    let Some(section) = near.map(|p| before(&p.near, &clear)) else {
+                        break;
                     };
-                    if stands {
-                        return Ok(Err(RollWhy::Crowded { vertex: v }));
+                    if wall.stands_in(&section, tol, &mut pay)? {
+                        let Carried::Flat(p) = wall else {
+                            return Ok(Err(RollWhy::Crowded { vertex: v }));
+                        };
+                        if !by_the_old_rule(plan, (r.edge, start)) {
+                            return Err(InsertError::EndPlaneStays {
+                                edge: o.edge,
+                                joint: v,
+                                end: start,
+                                most: None,
+                            });
+                        }
+                        dropped.push(Dropped {
+                            edge: from.0.edge,
+                            end: start,
+                            joint: v,
+                            by: depth(p, &section),
+                        });
                     }
                     break;
                 };
@@ -123,17 +235,48 @@ pub(super) fn passed(
                 } else {
                     met(from, (o, v), tol)
                 };
+                let own = shared.is_none();
                 let (near, joint) = shared.unwrap_or((part.near, part.joint));
-                if !stands_in(&wall, &before(&near, &clear), tol, &mut pay)? {
+                let section = before(&near, &clear);
+                if !wall.stands_in(&section, tol, &mut pay)? {
                     clear.push(joint);
                     continue;
                 }
+                match &wall {
+                    Carried::Wall(w) => {
+                        pay(READS)?;
+                        if !part.ended_by(w, body, o, tol) {
+                            return Ok(Err(RollWhy::Crowded { vertex: v }));
+                        }
+                    }
+                    Carried::Flat(p) if by_the_old_rule(plan, (r.edge, start)) => {
+                        dropped.push(Dropped {
+                            edge: from.0.edge,
+                            end: start,
+                            joint: v,
+                            by: depth(*p, &section),
+                        });
+                        break;
+                    }
+                    Carried::Flat(p) => {
+                        // how far the joint itself is before the plane
+                        let clear_by = body.vertex(v).map(|x| (x.point() - p.0).dot(p.1));
+                        if !(leads_away(*p, part.d) && clear_by.is_some_and(|c| c > 0.0)) {
+                            // the section grows from the joint with the size
+                            let most = (clear_by.filter(|&c| own && clear.is_empty() && c > 0.0))
+                                .zip(o.circle.filter(|_| o.taper.is_none()))
+                                .map(|(c, (_, radius))| radius * c / (c + depth(*p, &section)));
+                            return Err(InsertError::EndPlaneStays {
+                                edge: o.edge,
+                                joint: v,
+                                end: start,
+                                most,
+                            });
+                        }
+                    }
+                }
                 clear.clear();
                 from = (o, v);
-                pay(READS)?;
-                if !part.ended_by(&wall, body, o, tol) {
-                    return Ok(Err(RollWhy::Crowded { vertex: v }));
-                }
                 if let Some(slot) = out.get_mut(next.0)
                     && !slot.iter().any(same)
                 {
@@ -142,13 +285,18 @@ pub(super) fn passed(
             }
         }
     }
-    Ok(Ok(out))
+    Ok(Ok(Passed { ends: out, dropped }))
+}
+
+/// Whether the end of the round of an edge at a vertex keeps the rule before D166.
+fn by_the_old_rule(plan: &Plan, at: (EdgeId, VertexId)) -> bool {
+    plan.style_at(at) == EndStyle::AsBefore
 }
 
 /// `made`, the region of `r` and the face of it on the round, ended on `walls` too.
 pub(super) fn end(
     made: (Brep, FaceId),
-    walls: &[EndWall],
+    walls: &[Carried],
     (r, body): (&Round, &Brep),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -157,9 +305,22 @@ pub(super) fn end(
     let tol = cx.doc.resolution().approx().mm();
     let short = RollWhy::Short { edge: r.edge };
     for e in walls {
-        w = match ended_on(&w, e, body, cx)? {
-            Ok(w) => w,
-            Err(why) => return Ok(Err(why)),
+        w = match e {
+            Carried::Wall(e) => match ended_on(&w, e, body, cx)? {
+                Ok(w) => w,
+                Err(why) => return Ok(Err(why)),
+            },
+            Carried::Flat((at, n)) => {
+                let far = |b: scx_num::extent3d::Extent3d| {
+                    (b.corners().iter().map(|q| (*q - *at).length())).fold(0.0, f64::max)
+                };
+                // any direction in the plane does
+                let side = if n.z.abs() < 0.5 { Vec3::Z } else { Vec3::X };
+                let Some((far, along)) = w.bounding_box().map(far).zip(unit(n.cross(side))) else {
+                    return Ok(Err(short));
+                };
+                keep_side(&w, *at, *n, along, 1.0 + 2.0 * far, cx)?
+            }
         };
         if !in_one_piece(&w, budget, cx.stop)? {
             return Ok(Err(short));
