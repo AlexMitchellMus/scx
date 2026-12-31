@@ -151,6 +151,8 @@ struct Corner {
     centre: Point3,
     /// The ways out of its two sides.
     sides: [Vec3; 2],
+    /// A point of each of these that moves, where it comes to rest.
+    moved: [Option<Point3>; 2],
     radius: f64,
 }
 
@@ -171,7 +173,7 @@ impl Corner {
             return None;
         }
         let [n, m] = c.supports.map(|s| body.face(s).and_then(outward_plane));
-        let ((_, n), (_, m)) = (n?, m?);
+        let ((p, n), (q, m)) = (n?, m?);
         // (a corner of the plate, its round full: not one between a side and a wall that stands on it)
         let axis = round.frame().z().as_vec();
         if axis.cross(up).length() > scx_local::TANGENT_ANGLE
@@ -188,26 +190,30 @@ impl Corner {
         Some(Self {
             centre: round.frame().origin() + n * ((d - g * e) / det) + m * ((e - g * d) / det),
             sides: [n, m],
+            moved: [(p, n, d), (q, m, e)].map(|(p, n, d)| (d != 0.0).then(|| p + n * d)),
             radius: radius.mm(),
         })
     }
 
     /// Whether the round, at rest, lies under the foot `f` of a round post by more than the resolution: the
     /// circle the foot ends in runs out past it. It is farthest out on the line from the round's axis through
-    /// the post's, and there it is past the round where that line leaves between the two sides.
+    /// the post's, and there it is past the round where that line leaves between the two sides. Or whether a
+    /// side that moved lies under it so, the post itself still on the plate.
     fn reaches(
         &self,
         body: &Brep,
         f: FaceId,
         (balance, stop): (&mut Budget, &Stop),
     ) -> Result<bool, OffsetError> {
-        let (axis, wide) = match body.face(f).map(scx_brep::Face::surface) {
-            Some(Surface::Torus(t)) => (t.frame(), t.major().mm()),
+        let (axis, narrow, wide) = match body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Torus(t)) => (t.frame(), t.major().mm() - t.minor().mm(), t.major().mm()),
             Some(Surface::Cone(c)) => {
-                let Some(wide) = widest(body, f, c.frame().z().as_vec(), (balance, stop))? else {
+                let Some((narrow, wide)) =
+                    circles(body, f, c.frame().z().as_vec(), (balance, stop))?
+                else {
                     return Ok(false);
                 };
-                (c.frame(), wide)
+                (c.frame(), narrow, wide)
             }
             _ => return Ok(false),
         };
@@ -218,24 +224,32 @@ impl Corner {
         let [n, m] = self.sides;
         let g = n.dot(m);
         let (p, q) = (to.dot(n), to.dot(m));
-        Ok(p - g * q > 0.0
-            && q - g * p > 0.0
-            && far + wide > self.radius + body.resolution().zone().mm())
+        let zone = body.resolution().zone().mm();
+        if p - g * q > 0.0 && q - g * p > 0.0 && far + wide > self.radius + zone {
+            return Ok(true);
+        }
+        let mut under = self.sides.into_iter().zip(self.moved);
+        Ok(under.any(|(n, at)| {
+            at.is_some_and(|at| {
+                let room = (at - axis.origin()).dot(n);
+                wide > room + zone && narrow < room - zone
+            })
+        }))
     }
 }
 
-/// The radius of the widest circle about `axis` among the edges of the cone `f`: a unit an edge.
+/// The radii of the narrowest and the widest circle about `axis` among the edges of the cone `f`: a unit an edge.
 ///
 /// # Errors
 ///
 /// [`feet::pay`]'s.
-fn widest(
+fn circles(
     body: &Brep,
     f: FaceId,
     axis: Vec3,
     (balance, stop): (&mut Budget, &Stop),
-) -> Result<Option<f64>, OffsetError> {
-    let mut wide: Option<f64> = None;
+) -> Result<Option<(f64, f64)>, OffsetError> {
+    let mut found: Option<(f64, f64)> = None;
     for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
         feet::pay((&mut *balance, stop))?;
         if let EdgeShape::Curve {
@@ -244,10 +258,11 @@ fn widest(
         } = u.edge().shape()
             && c.frame().z().as_vec().cross(axis).length() <= scx_local::TANGENT_ANGLE
         {
-            wide = Some(wide.map_or(c.radius().mm(), |w| w.max(c.radius().mm())));
+            let r = c.radius().mm();
+            found = Some(found.map_or((r, r), |(a, b)| (a.min(r), b.max(r))));
         }
     }
-    Ok(wide)
+    Ok(found)
 }
 
 /// Whether the two faces `on` are a plane and the wall of a cylinder square to it.
