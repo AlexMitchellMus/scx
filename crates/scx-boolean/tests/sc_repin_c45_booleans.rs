@@ -114,7 +114,7 @@ fn cap(big: f64, small: f64, lean: f64, level: f64) -> f64 {
     let (sn, cs) = (fmath::sin(lean), fmath::cos(lean));
     let slice = |u: f64| {
         let across = sn * fmath::cos(u);
-        let size = across.hypot(cs);
+        let size = (across * across + cs * cs).sqrt();
         let h = (level - big * across) / size;
         if h >= small {
             return 0.0;
@@ -131,9 +131,9 @@ fn cap(big: f64, small: f64, lean: f64, level: f64) -> f64 {
         for _ in 0..80 {
             let mid = 0.5 * (on + off);
             if slice(mid) > 0.0 {
-                on = mid
+                on = mid;
             } else {
-                off = mid
+                off = mid;
             }
         }
         end = on;
