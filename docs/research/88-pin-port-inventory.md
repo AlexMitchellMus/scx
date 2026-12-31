@@ -180568,8 +180568,9 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
 - The blend must end inside the column: its section, as the triangle of its two setbacks, lies in it over the far half of the length it
   runs on (3, 1.5 or 0.75 reaches). And the post must stand on all the plate the column keeps where the cut goes. Bare plate
   ends there at an edge of the part, so each edge near the face is proved, by enclosures of its whole curve, not to enter that place by
-  more than the resolution; then one point in each piece of it tells. A column with a spline side is told by its feet, for no exact
-  Boolean of regions takes one. Where any of this fails or is not told, the route is not taken and the blend's refusal stands.
+  more than the resolution; then one point in each piece of it tells. An edge that near a side can still part a piece at a narrow neck, so a
+  piece that comes within twice the resolution of itself, or has no point found that far inside, is not told; one proved to lie in a strip no
+  wider than the resolution is nothing. A column with a spline side is told by its feet, for no exact Boolean of regions takes one. Where any of this fails or is not told, the route is not taken and the blend's refusal stands.
 - Several picks: every end is decided first. A front's column goes only where the blend runs on at every pick's end that it has, by pick,
   vertex and side; an end that has to keep it does not run on either.
 - The added steps are paid from one balance of what the blend has left. The rest of the route is not yet held to its grant.

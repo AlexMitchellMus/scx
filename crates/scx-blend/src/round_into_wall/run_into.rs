@@ -35,17 +35,18 @@ use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::Budget;
 use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Place as Place2, Region, RegionBooleanError, RegionOp, Segment};
+use scx_planar::{Loop, Place as Place2, Region, RegionBooleanError, RegionOp, Segment};
 
 use super::{
     Boxed, Cut, GROW, Hull, Pick, REACH, RoundWall, WallColumn, column_above, end_vertex, ends,
     leaving, way_seen,
 };
-use crate::SurfaceExtension;
 use crate::balance::{noted, on_balance};
 use crate::carry_on::{stopped, stops};
+use crate::corner::{EdgeExtension, SurfaceExtension, extension_at_by};
 use crate::edge_reach::{Found, Framed, Piece, poles};
 use crate::fill_past_rim::{SQUARE, frame_square_to, seen};
 use crate::insert::InsertError;
@@ -143,7 +144,10 @@ impl Place {
             thick,
             zone,
         };
-        for e in body.edges() {
+        let edges = noted(left, cx, |left, cx| {
+            body.edges_by(|units| (0..units).try_for_each(|_| pay(left, cx.stop)))
+        })?;
+        for e in edges {
             pay_all(1 + column.feet.len(), left, cx)?;
             // the column's own feet are its outline
             let foot = column.feet.contains(&e.id());
@@ -156,9 +160,10 @@ impl Place {
             }
         }
         let res = cx.doc.resolution();
-        let place = Region::new(kept.place(), Vec::new(), res);
-        let region = Region::new(column.outer.clone(), column.holes.clone(), res);
-        let (Ok(place), Ok(region)) = (place, region) else {
+        let place = region_of(&kept.place(), &[], res, (&mut *left, &mut *cx))?;
+        let holes: Vec<&[Segment]> = column.holes.iter().map(Vec::as_slice).collect();
+        let region = region_of(&column.outer, &holes, res, (&mut *left, &mut *cx))?;
+        let (Some(place), Some(region)) = (place, region) else {
             return Ok(false);
         };
         let pieces = noted(left, cx, |left, cx| {
@@ -182,12 +187,23 @@ impl Place {
             Err(_) => return Ok(false),
         };
         for piece in pieces {
-            pay_all(piece.region.outer().segments().len(), left, cx)?;
-            let Some(p) = piece.region.interior_point() else {
-                // thinner than the resolution all along
-                if piece.region.area() <= zone * (self.reach + self.length + to) {
-                    continue;
-                }
+            let outer = piece.region.outer().segments();
+            if narrow(outer, zone, (&mut *left, &mut *cx))? {
+                continue;
+            }
+            // an edge may lie up to a zone within the piece's sides, so it could part the piece at a neck of
+            // two zones: a piece with one, or with no point that far within, is not told
+            let holes: Vec<&[Segment]> = piece.region.holes().iter().map(Loop::segments).collect();
+            let Some(wide) = Resolution::new(Length::from_mm(2.0 * zone)) else {
+                return Ok(false);
+            };
+            let Some(whole) = region_of(outer, &holes, wide, (&mut *left, &mut *cx))? else {
+                return Ok(false);
+            };
+            let p = noted(left, cx, |left, cx| {
+                whole.interior_point_until(|| pay(left, cx.stop))
+            })?;
+            let Some(p) = p else {
                 return Ok(false);
             };
             if bare(body, column, (p, thick), (&mut *left, &mut *cx))? != Some(false) {
@@ -233,10 +249,14 @@ impl Place {
         }
         let middle = kept.middle();
         pay_all(sides.len(), left, cx)?;
-        if !matches!(region.classify(middle), Ok(Place2::Inside)) {
-            return Ok(true);
+        match region.classify(middle) {
+            Ok(Place2::Outside) => Ok(true),
+            Ok(Place2::Inside) => {
+                Ok(bare(body, column, (middle, kept.thick), (left, cx))? == Some(false))
+            }
+            // on the outline, or not told
+            Ok(Place2::Boundary) | Err(_) => Ok(false),
         }
-        Ok(bare(body, column, (middle, kept.thick), (left, cx))? == Some(false))
     }
 
     /// [`Self::before`], made; `None` where another pick's cut lies in it, for it is given back whole.
@@ -282,6 +302,57 @@ impl Place {
         ];
         Some((frame, ring(&frame, &corners), [0.0, far]))
     }
+}
+
+/// The region of `outer` and `holes` at `res`, its copies and its checks paid; `None` where it is none.
+fn region_of(
+    outer: &[Segment],
+    holes: &[&[Segment]],
+    res: Resolution,
+    (left, cx): Paid<'_, '_, '_>,
+) -> Result<Option<Region>, InsertError> {
+    pay_all(holes.len(), left, cx)?;
+    let sides = outer.len() + holes.iter().map(|h| h.len()).sum::<usize>();
+    pay_all(sides, left, cx)?;
+    let holes = holes.iter().map(|h| h.to_vec()).collect();
+    let made = noted(left, cx, |left, cx| {
+        Region::new_until(outer.to_vec(), holes, res, || pay(left, cx.stop))
+    })?;
+    Ok(made.ok())
+}
+
+/// Whether the loop `sides` is proved to lie in a strip no wider than `zone`, along the chord of one of its sides.
+fn narrow(sides: &[Segment], zone: f64, (left, cx): Paid<'_, '_, '_>) -> Result<bool, InsertError> {
+    // a curve of length `l` over a chord `c` lies within half of `sqrt(l^2 - c^2)` of the chord, counted on both sides of it
+    let bow = |s: &Segment| {
+        if let Segment::Line { .. } = s {
+            return 0.0;
+        }
+        let (l, c) = (s.length_bound(), s.start().distance(s.end()));
+        0.5 * ((l - c) * (l + c) + 16.0 * f64::EPSILON * l * l).sqrt()
+    };
+    pay_all(sides.len(), left, cx)?;
+    let bows: Vec<f64> = sides.iter().map(bow).collect();
+    if !bows.iter().all(|b| *b <= zone) {
+        return Ok(false);
+    }
+    for s in sides {
+        let Some(along) = (s.end() - s.start()).normalized() else {
+            continue;
+        };
+        pay_all(sides.len(), left, cx)?;
+        let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+        for (q, bow) in sides.iter().zip(&bows) {
+            for p in [q.start(), q.end()] {
+                let d = Vec2::from(along).cross(p - s.start());
+                (lo, hi) = (lo.min(d - bow), hi.max(d + bow));
+            }
+        }
+        if hi - lo <= zone {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the plate lies under the point `p` of the column's face and nothing over it, each read half `thick` off it;
@@ -374,7 +445,12 @@ impl Kept<'_> {
         let Some(shape) = body.edge(e).map(scx_brep::Edge::shape) else {
             return Ok(true);
         };
+        let sides: u64 = self.rings.iter().map(|r| r.len() as u64).sum();
         let EdgeShape::Curve { curve, .. } = shape else {
+            // (its winding and its distance)
+            for _ in 0..2 * sides {
+                pay(budget, cx.stop)?;
+            }
             // a cone's tip or a ball's pole, read as its point
             let at = body.edge(e).map(|e| frame.to_local(e.start().point()));
             return Ok(at.is_none_or(|p| {
@@ -386,7 +462,6 @@ impl Kept<'_> {
         let Some(edge) = Framed::new(body, e, frame) else {
             return Ok(true);
         };
-        let sides: u64 = self.rings.iter().map(|r| r.len() as u64).sum();
         // a piece read to a quarter of the zone lies within it of any side it crosses
         let read = edge.least_priced(
             0.25 * self.zone,
@@ -657,12 +732,12 @@ fn within(solid: &Brep, less: &Brep, paid: Paid<'_, '_, '_>) -> Result<Option<bo
     Ok(gone.map(|d| d.body.faces().len() == 0))
 }
 
-/// Whether `F` carried on, as `asked` for, keeps nothing of the plate out of `W`'s column `above`: read on
+/// Whether `F` carried on, as `asked` for (`planned`: by a column of its own), keeps nothing of the plate out of `W`'s column `above`: read on
 /// the triangle that holds the blend's section. `false` where that is not told.
 fn keeps_nothing(
     body: &Brep,
     place: &Place,
-    columns: &[WallColumn],
+    planned: bool,
     above: &Brep,
     asked: Option<SurfaceExtension>,
     (left, cx): Paid<'_, '_, '_>,
@@ -680,7 +755,6 @@ fn keeps_nothing(
                 return Ok(false);
             };
             // (a planned column carries the round wall on as itself)
-            let planned = columns.iter().any(|c| c.feet.contains(&place.foot));
             if planned || asked != Some(SurfaceExtension::Tangent) {
                 on_left((&mut *left, &mut *cx), |cx| round.cut(&all, cx))?
             } else {
@@ -730,12 +804,14 @@ struct Decided {
     above: Brep,
     /// `F`'s columns, by place.
     fronts: Vec<usize>,
+    /// Whether a column on any face has `F`'s foot.
+    planned: bool,
     /// What is taken away before the pick's side, where the blend can run on.
     front: Option<Brep>,
 }
 
 /// Where the blends of the picks `each` run on into a wall at their end (module docs). `cuts` are what each
-/// can take, `asked` what a pick's end is closed with, and `alone` is unset where some picks are blended
+/// can take, `asked` what a pick's end is closed with (for all, and the ends listed), and `alone` is unset where some picks are blended
 /// already. Every step is paid from what is left.
 ///
 /// # Errors
@@ -745,7 +821,7 @@ pub(super) fn into_walls(
     body: &Brep,
     columns: &[WallColumn],
     (each, reaches, cuts): (&[Pick], &[f64], &[Cut]),
-    asked: impl Fn(EdgeId, VertexId) -> Option<SurfaceExtension>,
+    (every, listed): (SurfaceExtension, &[EdgeExtension]),
     alone: bool,
     (left, cx): Paid<'_, '_, '_>,
 ) -> Result<Into, InsertError> {
@@ -761,11 +837,14 @@ pub(super) fn into_walls(
         let Some(above) = above else {
             return Ok(Into::Untold);
         };
-        let mut fronts = Vec::new();
+        let (mut fronts, mut planned) = (Vec::new(), false);
         for (i, c) in columns.iter().enumerate() {
             pay_all(1 + c.feet.len(), left, cx)?;
-            if c.face == place.side && c.feet.contains(&place.foot) {
-                fronts.push(i);
+            if c.feet.contains(&place.foot) {
+                planned = true;
+                if c.face == place.side {
+                    fronts.push(i);
+                }
             }
         }
         let mut front = None;
@@ -778,6 +857,7 @@ pub(super) fn into_walls(
         all.push(Decided {
             above,
             fronts,
+            planned,
             front,
         });
     }
@@ -822,9 +902,12 @@ pub(super) fn into_walls(
         if column.leaning.is_none() && !place.covered(body, column, 0.0, (&mut *left, &mut *cx))? {
             return Ok(Into::Untold);
         }
-        let asked = asked(place.pick, place.vertex);
+        let asked = noted(left, cx, |left, cx| {
+            let (e, v) = (place.pick, place.vertex);
+            extension_at_by(every, listed, e, v, || pay(left, cx.stop))
+        })?;
         let paid = (&mut *left, &mut *cx);
-        if !keeps_nothing(body, place, columns, &end.above, asked, paid)? {
+        if !keeps_nothing(body, place, end.planned, &end.above, asked, paid)? {
             return Ok(Into::Untold);
         }
     }
@@ -1018,7 +1101,14 @@ mod tests {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
             let taken = (&each[..], &[2.0][..], &[][..]);
             let paid = (&mut left, &mut cx);
-            let got = into_walls(&body, &columns, taken, |_, _| None, true, paid);
+            let got = into_walls(
+                &body,
+                &columns,
+                taken,
+                (SurfaceExtension::Follow, &[]),
+                true,
+                paid,
+            );
             let got = got.map(|i| match i {
                 Into::Runs(runs, out) => (runs.iter().map(|r| r.vertex).collect(), out.len()),
                 Into::Untold => (Vec::new(), usize::MAX),
@@ -1148,7 +1238,7 @@ mod tests {
                 &body,
                 columns,
                 taken,
-                |_, _| None,
+                (SurfaceExtension::Follow, &[]),
                 true,
                 (&mut left, &mut cx),
             ) {
@@ -1218,5 +1308,337 @@ mod tests {
         assert!(read((pick, v, 4.0)).is_some());
         let far = ends(&body, pick).unwrap().into_iter().find(|w| *w != v);
         assert!(read((pick, far.unwrap(), 4.0)).is_none());
+    }
+
+    /// The solids on `parts`, each a rectangle `[x0, y0, x1, y1]` from `z` = 0 to its height, joined, with `skipped`
+    /// edge slots left empty.
+    fn blocks(parts: &[([f64; 4], f64)], skipped: u32) -> Brep {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut made: Option<Brep> = None;
+        for &([x0, y0, x1, y1], h) in parts {
+            let ring = super::super::outline_of(&corners([x0, y0, x1, y1]));
+            let region = Region::new(ring, Vec::new(), doc.resolution()).unwrap();
+            let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(h));
+            let one = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc)).unwrap();
+            made = Some(match made {
+                None => one.body,
+                Some(m) => {
+                    boolean(&m, &one.body, BooleanOp::Union, &mut plain.cx(&doc))
+                        .unwrap()
+                        .body
+                }
+            });
+        }
+        let mut body = made.unwrap();
+        if skipped > 0 {
+            let mut d = body.into_draft();
+            d.skip(scx_brep::EntityKind::Edge, skipped).unwrap();
+            body = d.finish(&doc).unwrap().0;
+        }
+        body
+    }
+
+    fn corners([x0, y0, x1, y1]: [f64; 4]) -> [Point2; 4] {
+        let p = Point2::new;
+        [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)]
+    }
+
+    fn outline(points: &[[f64; 2]]) -> Vec<Segment> {
+        let at = |i: usize| Point2::new(points[i % points.len()][0], points[i % points.len()][1]);
+        (0..points.len())
+            .map(|i| Segment::line(at(i), at(i + 1)))
+            .collect()
+    }
+
+    /// A place on the top (`z` = 1) of a block 10 by 4: the cut goes over all of it. The column stands on `outer`.
+    fn on_top(body: &Brep, outer: Vec<Segment>) -> (Place, WallColumn) {
+        let (e, f) = (
+            body.edges().next().unwrap().id(),
+            body.faces().next().unwrap().id(),
+        );
+        let column = WallColumn {
+            frame: Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap(),
+            outer,
+            holes: Vec::new(),
+            below: 1.0,
+            above: 1.0,
+            below_outline: Vec::new(),
+            tolerance: 1e-5,
+            face: f,
+            feet: Vec::new(),
+            ends: Vec::new(),
+            carried: None,
+            leaning: None,
+            standing: Vec::new(),
+        };
+        let place = Place {
+            vertex: body.vertices().next().unwrap().id(),
+            pick: e,
+            at: Point3::new(8.0, 0.0, 1.0),
+            on: Vec3::X,
+            length: 8.0,
+            up: Vec3::Z,
+            out: Vec3::Y * -1.0,
+            into: Vec3::Y,
+            down: Vec3::Z * -1.0,
+            reach: 4.0,
+            height: 2.0,
+            column: 0,
+            side: f,
+            front: f,
+            foot: e,
+        };
+        (place, column)
+    }
+
+    /// What `f` gives on a grant, with what it spent.
+    fn on<T>(
+        grant: u64,
+        stop: &Stop,
+        f: impl FnOnce(Paid<'_, '_, '_>) -> Result<T, InsertError>,
+    ) -> (Result<T, InsertError>, u64) {
+        let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+        let mut left = Budget::new(grant);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let got = f((&mut left, &mut cx));
+        assert_eq!(scratch.charged(), left.used());
+        (got, left.used())
+    }
+
+    /// Whether the column on `outer` keeps only covered plate, with the work; the same on that work alone, and with
+    /// one unit less or a stop the search ends as such.
+    fn told(body: &Brep, outer: Vec<Segment>) -> (bool, u64) {
+        let (place, column) = on_top(body, outer);
+        let run =
+            |grant, stop: &Stop| on(grant, stop, |paid| place.covered(body, &column, 2.0, paid));
+        let (got, used) = run(u64::MAX, &Stop::new());
+        let got = got.unwrap();
+        assert_eq!(run(used, &Stop::new()).0.unwrap(), got);
+        for grant in (0..16).map(|n| used * n / 16).chain([used - 1]) {
+            let short = run(grant, &Stop::new()).0;
+            assert!(
+                matches!(short, Err(InsertError::Exhausted(_))),
+                "{grant} of {used}: {short:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(run(used, &stop).0, Err(InsertError::Stopped)));
+        (got, used)
+    }
+
+    /// A bare pocket 0.005 square behind a slot `w` wide is no covered plate, however thin the slot, so that the
+    /// piece's whole area is under a zone times its length.
+    #[test]
+    fn a_bare_pocket_behind_a_thin_slot_is_told() {
+        let body = blocks(&[([0.0, 0.0, 10.0, 4.0], 1.0)], 0);
+        for w in [0.000_015, 0.000_019, 0.000_021, 0.000_03, 0.001] {
+            let ring = outline(&[
+                [2.0, -1.0],
+                [2.005, -1.0],
+                [2.005, 0.005],
+                [2.0 + w, 0.005],
+                [2.0 + w, 2.0],
+                [2.0, 2.0],
+            ]);
+            assert!(!told(&body, ring).0, "{w}");
+        }
+        // a column off the place keeps nothing of it
+        assert!(
+            told(
+                &body,
+                outline(&[[2.0, -3.0], [4.0, -3.0], [4.0, -1.0], [2.0, -1.0]])
+            )
+            .0
+        );
+    }
+
+    /// The pocket again, behind a neck that the post's own edge crosses: the post stands on the rest of the piece, and
+    /// a point there does not tell for the pocket.
+    #[test]
+    fn a_neck_does_not_tell_for_the_pocket_behind_it() {
+        let body = blocks(
+            &[([0.0, 0.0, 10.0, 4.0], 1.0), ([1.0, 0.01, 3.0, 3.0], 3.0)],
+            0,
+        );
+        for w in [0.000_015, 0.000_019, 0.000_021, 0.001] {
+            let ring = outline(&[
+                [2.0, -1.0],
+                [2.005, -1.0],
+                [2.005, 0.005],
+                [2.0 + w, 0.005],
+                [2.0 + w, 0.02],
+                [2.9, 0.02],
+                [2.9, 2.0],
+                [2.0, 2.0],
+            ]);
+            assert!(!told(&body, ring).0, "{w}");
+        }
+        // without the pocket the post stands on all of it
+        assert!(
+            told(
+                &body,
+                outline(&[[2.0, 0.02], [2.9, 0.02], [2.9, 2.0], [2.0, 2.0]])
+            )
+            .0
+        );
+    }
+
+    /// The strip that a loop is held to be is a bound: a thin wedge and a flat bow are within it, a bend and a pocket
+    /// are not, wherever the loop starts.
+    #[test]
+    fn a_thin_piece_is_thin_all_along() {
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        };
+        // an arc over the chord from (0, 0) to (2, 0), `h` high
+        let bow = |h: f64| {
+            let r = (1.0 + h * h) / (2.0 * h);
+            let (a, b) = (Point2::new(0.0, 0.0), Point2::new(2.0, 0.0));
+            let centre = Point2::new(1.0, h - r);
+            vec![
+                Segment::line(a, b),
+                Segment::arc(centre, b, a, Sense::Forward),
+            ]
+        };
+        let turned = |x: f64, y: f64| [0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y];
+        let wedge = |h: f64| {
+            let p = [turned(0.0, 0.0), turned(5.0, 0.0), turned(5.0, h)];
+            vec![line(p[0], p[1]), line(p[1], p[2]), line(p[2], p[0])]
+        };
+        let bend = outline(&[
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.999_995, 1.0],
+            [0.999_995, 0.000_005],
+            [0.0, 0.000_005],
+        ]);
+        for (sides, thin) in [
+            (bow(4e-6), true),
+            (bow(1.1e-5), false),
+            (wedge(9e-6), true),
+            (wedge(1.1e-5), false),
+            (bend, false),
+        ] {
+            for turn in 0..sides.len() {
+                let mut sides = sides.clone();
+                sides.rotate_left(turn);
+                let got = on(u64::MAX, &Stop::new(), |paid| narrow(&sides, 1e-5, paid));
+                assert_eq!(got.0.unwrap(), thin, "{sides:?}");
+            }
+        }
+    }
+
+    /// Beside a spline side the middle of the place tells only where it is proved out of the column, or proved in it
+    /// and the post stands there: on the outline nothing is told.
+    #[test]
+    fn a_middle_on_the_outline_does_not_tell() {
+        let body = blocks(&[([0.0, 0.0, 10.0, 4.0], 1.0)], 0);
+        // the middle is (5, 2); a circle of radius 1 about (`x`, 2)
+        for (x, covered) in [(5.0, false), (6.0, false), (6.000_004, false), (6.1, true)] {
+            let p = |dx: f64| Point2::new(x + dx, 2.0);
+            let ring = vec![
+                Segment::arc(p(0.0), p(1.0), p(-1.0), Sense::Forward),
+                Segment::arc(p(0.0), p(-1.0), p(1.0), Sense::Forward),
+            ];
+            let (_, column) = on_top(&body, ring.clone());
+            let region = Region::new(ring, Vec::new(), Document::default().resolution()).unwrap();
+            let kept = Kept {
+                rings: vec![&column.outer],
+                at: Point2::new(8.0, 0.0),
+                sides: [
+                    (Vec2::new(1.0, 0.0), [-8.0, 2.0]),
+                    (Vec2::new(0.0, 1.0), [0.0, 4.0]),
+                ],
+                thick: 0.25,
+                zone: 1e-5,
+            };
+            let got = on(u64::MAX, &Stop::new(), |paid| {
+                Place::by_feet(&body, &column, (&kept, &region), paid)
+            });
+            assert_eq!(got.0.unwrap(), covered, "{x}");
+        }
+    }
+
+    /// Empty edge slots are paid, 16 to a unit, and so are the sides of a column's outline and holes.
+    #[test]
+    fn slots_and_sides_are_paid_as_they_grow() {
+        let parts = [([0.0, 0.0, 10.0, 4.0], 1.0)];
+        let ring = || outline(&[[2.0, -3.0], [4.0, -3.0], [4.0, -1.0], [2.0, -1.0]]);
+        let [none, some, many] = [0, 4096, 4 * 4096].map(|n| told(&blocks(&parts, n), ring()).1);
+        assert_eq!([some - none, many - none], [256, 1024]);
+        // a comb of `n` sides, turned so that its boxes meet
+        let comb = |n: usize| {
+            let mut at: Vec<[f64; 2]> = (0..n)
+                .map(|i| {
+                    [
+                        2.0 + 0.001 * i as f64,
+                        if (i + 1) % 4 < 2 { 1.0 } else { 2.0 },
+                    ]
+                })
+                .collect();
+            at.extend([[2.0 + 0.001 * n as f64, 0.5], [1.99, 0.5]]);
+            let turned = at
+                .iter()
+                .map(|[x, y]| [0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y]);
+            outline(&turned.collect::<Vec<_>>())
+        };
+        let res = Document::default().resolution();
+        let work = |sides: &[Segment], holes: &[&[Segment]]| {
+            let (made, used) = on(u64::MAX, &Stop::new(), |paid| {
+                region_of(sides, holes, res, paid)
+            });
+            assert!(made.unwrap().is_some());
+            let short = on(used - 1, &Stop::new(), |paid| {
+                region_of(sides, holes, res, paid)
+            });
+            assert!(matches!(short.0, Err(InsertError::Exhausted(_))));
+            used
+        };
+        let [a, b, c] = [16, 64, 256].map(|n| work(&comb(n), &[]));
+        assert!(b > 4 * a && c > 4 * b, "{a} {b} {c}");
+        let around = outline(&[[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]]);
+        let [a, b, c] = [16, 64, 256].map(|n| work(&around, &[&comb(n)]));
+        assert!(b > 4 * a && c > 4 * b, "in a hole: {a} {b} {c}");
+    }
+
+    /// The choices listed for other ends are paid as they are gone through, up to the first that is this end's.
+    #[test]
+    fn listed_choices_are_paid_as_they_grow() {
+        let body = blocks(&[([0.0, 0.0, 10.0, 4.0], 1.0)], 0);
+        let mut edges = body.edges();
+        let (e, other) = (edges.next().unwrap(), edges.next().unwrap().id());
+        let [v, w] = e.ends();
+        let one = |edge, vertex, extension| EdgeExtension {
+            edge,
+            extension,
+            vertex,
+        };
+        for n in [0, 100, 400] {
+            let mut listed = vec![one(other, None, SurfaceExtension::Tangent); n];
+            listed.push(one(e.id(), Some(w), SurfaceExtension::Tangent));
+            listed.push(one(e.id(), None, SurfaceExtension::Follow));
+            listed.push(one(e.id(), Some(v), SurfaceExtension::Tangent));
+            for (at, want, paid_for) in [
+                (v, SurfaceExtension::Follow, n + 2),
+                (w, SurfaceExtension::Tangent, n + 1),
+            ] {
+                let (got, used) = paid(|budget, stop| {
+                    let every = SurfaceExtension::FollowUnlessLevel;
+                    let got = extension_at_by(every, &listed, e.id(), at, || pay(budget, stop))?;
+                    Ok(got)
+                });
+                assert_eq!((got, used), (Some(want), paid_for as u64));
+                let free = crate::corner::extension_at(
+                    SurfaceExtension::FollowUnlessLevel,
+                    &listed,
+                    e.id(),
+                    at,
+                );
+                assert_eq!(free, got);
+            }
+        }
     }
 }

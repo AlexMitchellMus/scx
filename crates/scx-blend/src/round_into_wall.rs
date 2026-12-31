@@ -6098,10 +6098,7 @@ fn all_into_walls(
     // three lengths it runs on, then one to take away and one to give back what stands before the pick's side
     let (mut runs, mut into_work) = (Vec::new(), 0);
     if opts.wall_foot == WallFoot::Stop {
-        let asked = |e: EdgeId, v: VertexId| {
-            let (all, own) = (opts.surface_extension, &opts.edge_extensions);
-            crate::corner::extension_at(all, own, e, v)
-        };
+        let asked = (opts.surface_extension, &opts.edge_extensions[..]);
         let taken = (&each[..], &reaches[..], &cut_bands[..]);
         // on what the steps before left of the grant: what they noted, and what only their reports state
         let mut left = crate::straight_on::left(since, cx);
@@ -6125,6 +6122,7 @@ fn all_into_walls(
             }
         }
     }
+    let into: BTreeSet<VertexId> = runs.iter().map(|r| r.vertex).collect();
     let mut mids = Vec::with_capacity(picked.len());
     for &e in &picked {
         let Some(m) = edge_middle_along(body, e) else {
@@ -6321,8 +6319,7 @@ fn all_into_walls(
         }
         for end in &column.ends {
             // the blend runs on there, into the wall itself (row PF13029)
-            let here = |v: VertexId| runs.iter().any(|r| r.vertex == v);
-            if end_vertex(body, end).is_some_and(here) {
+            if end_vertex(body, end).is_some_and(|v| into.contains(&v)) {
                 continue;
             }
             // a run of one foot gives its whole region back above, which may end short of the
@@ -6548,7 +6545,6 @@ fn all_into_walls(
         moved_opts.end_at = styles;
     }
     // an end on a wall that stands there keeps it, whatever is asked of a face that stops (row PF12843)
-    let into: BTreeSet<VertexId> = runs.iter().map(|r| r.vertex).collect();
     let mut budget = cx.budget();
     let on_walls = standing::ends_on_walls(
         (body, &without),
