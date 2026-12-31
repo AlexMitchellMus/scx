@@ -371,6 +371,210 @@ fn a_hole_stays_in_the_whole_cylinder_and_a_flat_face_keeps_its_box() {
     assert!(rel(total_area(&back.done.body), 800.0) < 1e-12);
 }
 
+/// `radius` round `at`'s z axis, `height` high.
+fn rod(at: &Frame, radius: f64, height: f64) -> Brep {
+    let made = with_cx(|cx| scx_make::cylinder(at, mm(radius), mm(height), cx));
+    made.unwrap().body
+}
+
+fn less(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// The frame at `o` with the axis `z`, its x turned by `turn` from the world's (or from z).
+fn turned(o: [f64; 3], z: Vec3, turn: f64) -> Frame {
+    let x = if z.z.abs() > 0.5 { Vec3::X } else { Vec3::Z };
+    let f = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+    let (s, c) = fmath::sin_cos(turn);
+    Frame::new(f.origin(), z, *f.x() * c + *f.y() * s).unwrap()
+}
+
+/// `body` without what is between the turns `a` round z and the heights `h`, out to 40.
+fn without(body: &Brep, a: [f64; 2], h: [f64; 2]) -> Brep {
+    let mut at = vec![Point2::new(0.0, 0.0)];
+    at.extend((0_u8..=8).map(|i| {
+        let t = 2.0 * PI * (a[0] + (a[1] - a[0]) * f64::from(i) / 8.0);
+        Point2::new(40.0 * fmath::cos(t), 40.0 * fmath::sin(t))
+    }));
+    let sides = (0..at.len()).map(|i| Segment::line(at[i], at[(i + 1) % at.len()]));
+    let region = Region::new(sides.collect(), vec![], doc().resolution()).unwrap();
+    let span = Span::new(mm(h[0]), mm(h[1]));
+    let tool = with_cx(|cx| extrude(&region, &plain(), span, cx)).unwrap();
+    less(body, &tool.body)
+}
+
+/// The round face of `body` of radius 10, whole with the holes kept: the Full check finds nothing, and
+/// what it lacks of `area` is `hole`.
+fn whole_lacks(body: &Brep, area: f64, hole: f64, what: &str) {
+    let round = body.faces().find(|f| match f.surface() {
+        Surface::Cylinder(c) => (c.radius().mm() - 10.0).abs() < 1e-9,
+        Surface::Plane(_) => false,
+        _ => true,
+    });
+    let f = round.unwrap().id();
+    for (keep, lacks) in [(false, 0.0), (true, hole)] {
+        let holes = if keep {
+            Holes::Kept(LoopId::holes_of(body, f).unwrap())
+        } else {
+            Holes::All
+        };
+        let back =
+            run(body, f, Untrim::Whole { holes }).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let b = &back.done.body;
+        let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Import)).unwrap();
+        assert!(found.is_clean(), "{what}: {:?}", found.list);
+        let got = area - total_area(b);
+        assert!(
+            (got - lacks).abs() < 1e-5,
+            "{what}: lacks {got}, not {lacks}"
+        );
+    }
+}
+
+/// What a bore of radius `r` square to its axis takes of a cylinder of radius `big`:
+/// `r^2 int_0^2pi sin^2 t / sqrt(1 - (r cos t / big)^2) dt`, by the trapezoid rule, which closes in on a
+/// smooth periodic function faster than any power of the step.
+fn bored(r: f64, big: f64) -> f64 {
+    let n = 64_u8;
+    let sum: f64 = (0..n)
+        .map(|i| {
+            let (sin, cos) = fmath::sin_cos(2.0 * PI * f64::from(i) / f64::from(n));
+            let across = r * cos / big;
+            sin * sin / (1.0 - across * across).sqrt()
+        })
+        .sum();
+    r * r * sum * 2.0 * PI / f64::from(n)
+}
+
+/// Pieces of solids, cut by Booleans, with a bore that stays: half a rod, and a wall in three steps that
+/// winds round by 1.3 turns, so that the bore can be over the place where the old box starts, at turn 0 or
+/// 1. The bore is in the whole face either way, wherever the surface's own seam is. The same on a ball,
+/// where the bore takes a cap of `2 pi R (R - sqrt(R^2 - r^2))`.
+#[test]
+fn a_bore_stays_in_the_whole_face_of_a_piece_that_winds_round() {
+    let area = 400.0 * PI;
+    let steps = [
+        ([0.5, 1.0], [-1.0, 7.0]),
+        ([0.9, 1.4], [7.0, 14.0]),
+        ([1.3, 1.8], [14.0, 21.0]),
+    ];
+    let cap = 20.0 * PI * (10.0 - 99.0_f64.sqrt());
+    for seam in [0.0, 0.6131, 4.0] {
+        let axis = turned([0.0; 3], Vec3::Z, seam);
+        let half = without(&rod(&axis, 10.0, 20.0), [0.25, 0.75], [-1.0, 21.0]);
+        let bore = |a: f64, z: f64| {
+            let (s, c) = fmath::sin_cos(2.0 * PI * a);
+            rod(
+                &turned([4.0 * c, 4.0 * s, z], Vec3::new(c, s, 0.0), 0.3),
+                1.0,
+                10.0,
+            )
+        };
+        let what = format!("seam {seam}");
+        whole_lacks(
+            &less(&half, &bore(0.0, 10.0)),
+            area,
+            bored(1.0, 10.0),
+            &what,
+        );
+
+        let ball =
+            with_cx(|cx| scx_make::sphere(&turned([0.0, 0.0, 10.0], Vec3::Z, seam), mm(10.0), cx));
+        for (shape, lacks, round) in [
+            (rod(&axis, 10.0, 20.0), bored(1.0, 10.0), false),
+            (ball.unwrap().body, cap, true),
+        ] {
+            let stairs = (steps.iter()).fold(shape, |b, &(a, h)| without(&b, a, h));
+            for (a, z) in [(0.25, 3.0), (0.05, 4.0), (1.0, 16.0), (1.2, 16.0)] {
+                // on the ball the bore points at the centre, so it takes a cap
+                let tool = if round {
+                    let to = Vec3::new(
+                        fmath::cos(2.0 * PI * a),
+                        fmath::sin(2.0 * PI * a),
+                        (z - 10.0) / 10.0,
+                    );
+                    let to = *to.normalized().unwrap();
+                    let o = Point3::new(0.0, 0.0, 10.0) + to * 4.0;
+                    rod(&frame_along(o, to), 1.0, 10.0)
+                } else {
+                    bore(a, z)
+                };
+                let body = less(&stairs, &tool);
+                whole_lacks(&body, area, lacks, &format!("{what}, bore at {a}, {z}"));
+            }
+        }
+    }
+}
+
+/// Reading where the holes lie is paid for: the exact work is enough, a unit less is not, and a stop is
+/// seen.
+#[test]
+fn the_holes_of_a_piece_that_winds_round_are_paid_for() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::error::ErrorKind;
+    let cut = [
+        ([0.5, 1.0], [-1.0, 7.0]),
+        ([0.9, 1.4], [7.0, 14.0]),
+        ([1.3, 1.8], [14.0, 21.0]),
+    ];
+    let stairs = (cut.iter()).fold(rod(&plain(), 10.0, 20.0), |b, &(a, h)| without(&b, a, h));
+    let body = less(
+        &stairs,
+        &rod(&turned([4.0, 0.0, 16.0], Vec3::X, 0.3), 1.0, 10.0),
+    );
+    let mut round = body.faces().filter(
+        |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 10.0).abs() < 1e-9),
+    );
+    let f = round.next().unwrap().id();
+    let on = |limit: u64, stop: &Stop| {
+        let (d, settings, mut scratch) =
+            (doc(), Settings::new().with_budget(limit), Scratch::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
+        let holes = Holes::Kept(LoopId::holes_of(&body, f).unwrap());
+        let made = untrim(&body, f, Untrim::Whole { holes }, &mut cx);
+        made.map(|u| u.done.report.work).map_err(|e| e.kind())
+    };
+    let work = on(u64::MAX, &Stop::new()).unwrap();
+    assert!(work > 0);
+    assert_eq!(on(work, &Stop::new()), Ok(work));
+    assert_eq!(on(work - 1, &Stop::new()), Err(ErrorKind::Exhausted));
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(on(u64::MAX, &stop), Err(ErrorKind::Cancelled));
+}
+
+fn frame_along(o: Point3, z: Vec3) -> Frame {
+    let x = Vec3::Z - z * z.z;
+    Frame::new(o, z, x).unwrap()
+}
+
+/// A cone up to its tip, a ring, a ball on its side and the wall of a bore, each a piece of a solid with a
+/// seam of its own: the whole faces are clean and have the closed forms' areas.
+#[test]
+fn pieces_of_a_tip_a_ring_a_leaning_ball_and_a_bore_become_whole() {
+    let quarter = |b: &Brep| without(b, [0.3, 1.1], [-30.0, 30.0]);
+    for seam in [0.0, 0.6131, 2.0] {
+        let up = turned([0.0; 3], Vec3::Z, seam);
+        let tip = with_cx(|cx| scx_make::cone(&up, [mm(10.0), mm(0.0)], mm(10.0), cx)).unwrap();
+        whole_lacks(&quarter(&tip.body), 100.0 * PI * 2.0_f64.sqrt(), 0.0, "tip");
+        let ring = with_cx(|cx| scx_make::torus(&up, mm(10.0), mm(3.0), cx)).unwrap();
+        whole_lacks(&quarter(&ring.body), 120.0 * PI * PI, 0.0, "ring");
+        for z in [Vec3::X, Vec3::Y, Vec3::new(0.6, 0.0, 0.8)] {
+            let at = frame_along(Point3::ORIGIN, z);
+            let ball = with_cx(|cx| scx_make::sphere(&at, mm(10.0), cx)).unwrap();
+            whole_lacks(&quarter(&ball.body), 400.0 * PI, 0.0, "ball");
+        }
+        let pipe = less(
+            &rod(&plain(), 20.0, 20.0),
+            &rod(&turned([0.0, 0.0, -1.0], Vec3::Z, seam), 10.0, 22.0),
+        );
+        whole_lacks(&quarter(&pipe), 400.0 * PI, 0.0, "bore");
+    }
+}
+
 /// The saddle z = x y / 10 over 0..10 x 0..10, `x = 10 u`, `y = 10 v`: a bilinear patch.
 fn saddle() -> Surface {
     let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
