@@ -30,7 +30,8 @@
 //!
 //! perf: a shell with such a ledge is two shells and their union. A shell without one pays a look at the edges of the
 //! faces beside its openings: a few units each between flat faces that stand further apart than the wall needs, 18
-//! feet and three normals at each beside others.
+//! feet and three normals at each beside others. A narrow ledge between flat faces pays for each flat face round it once
+//! for every stretch that those before it part the ledge into, and for a point in each stretch.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,7 +40,7 @@ use scx_bodyq::{
 };
 use scx_boolean::{BooleanOp, uncontacted};
 use scx_brep::op::{Cx, Done, WarningKind};
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Origin};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, Origin, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -132,13 +133,21 @@ fn rate(level: Vec3, side: Vec3, open: Vec3) -> f64 {
     (1.0 / s).max((1.0 - c) / s + cot)
 }
 
-/// A point under a ledge that a whole wall holds.
+/// A point under a ledge that a whole wall holds, if the side stands before it.
 #[derive(Clone, Copy, Debug)]
 struct Under {
     at: Point3,
-    /// Just inside and just outside the side where the point is nearest to its plane: the side has to stand
-    /// between them, or the point is past the side's end and no wall of it.
-    across: [Point3; 2],
+    /// The places where the side has to stand, or the point is past the side's end and no wall of it: the one that the
+    /// point is behind, and for a point behind none of it squarely one as deep as the wall.
+    behind: [Option<Point3>; 2],
+    /// From a place on the side out to a point clear of the resolution.
+    clear: Vec3,
+}
+
+/// How far from a side the points on either side of it are: a part of the wall `d`, and clear of the resolution `tol`,
+/// within which a point is on the side itself.
+fn off(d: f64, tol: f64) -> f64 {
+    (d / 64.0).max(2.0 * tol)
 }
 
 /// How deep under a ledge the wall is looked at, in parts of the wall: another wall may hold the piece just under it.
@@ -163,7 +172,7 @@ fn passed(d: f64, short: f64, closing: f64) -> Option<[f64; 2]> {
 /// does not: half way between the opening, carried on down to that depth, and the wall's inset. All are at depths at
 /// which the inset passes the opening ([`passed`]), and none where it does nowhere under the ledge.
 fn below(
-    d: f64,
+    [d, tol]: [f64; 2],
     [up, side, open]: [Vec3; 3],
     at_side: Point3,
     at_open: Point3,
@@ -182,18 +191,212 @@ fn below(
         let from = (width - depth * of_open).max(foot);
         let to = inset - depth * of_side;
         let at = at_side - up * depth - out * (0.5 * (from + to));
-        let near = at + side * side.dot(at_side - at);
-        let across = [-1.0, 1.0].map(|way| near + side * (way * d / 64.0));
-        (depth > 0.0 && from < to).then_some(Under { at, across })
+        let behind = [Some(at + side * side.dot(at_side - at)), None];
+        let clear = side * off(d, tol);
+        (depth > 0.0 && from < to).then_some(Under { at, behind, clear })
     })
+}
+
+/// A convex piece of space, by the corners of each of its flat sides.
+#[derive(Clone, Debug)]
+struct Cell(Vec<Vec<Point3>>);
+
+impl Cell {
+    /// The box round `at` along three axes square to each other, between two places on each.
+    fn between(at: Point3, [x, y, z]: [Vec3; 3], [a, b, c]: [[f64; 2]; 3]) -> Self {
+        // the two sides across `n`, each round the spans along the other two
+        let pair = |(n, [n0, n1]): (Vec3, [f64; 2]),
+                    (u, [u0, u1]): (Vec3, [f64; 2]),
+                    (v, [v0, v1]): (Vec3, [f64; 2])| {
+            [n0, n1].map(|d| {
+                [[u0, v0], [u0, v1], [u1, v1], [u1, v0]]
+                    .map(|[i, j]| at + n * d + u * i + v * j)
+                    .to_vec()
+            })
+        };
+        let (x, y, z) = ((x, a), (y, b), (z, c));
+        Self([pair(x, y, z), pair(y, z, x), pair(z, x, y)].concat())
+    }
+
+    fn corners(&self) -> impl Iterator<Item = Point3> {
+        self.0.iter().flatten().copied()
+    }
+
+    /// The least and the greatest of how far its corners are along `n` from `at`.
+    fn reach(&self, at: Point3, n: Vec3) -> [f64; 2] {
+        let far = self.corners().map(|p| n.dot(p - at));
+        far.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], x| {
+            [a.min(x), b.max(x)]
+        })
+    }
+
+    /// The mean of its corners, which is inside it.
+    fn middle(&self) -> Option<Point3> {
+        let first = self.corners().next()?;
+        let (sum, n) = self.corners().fold((Vec3::ZERO, 0.0), |(sum, n), p| {
+            (sum + (p - first), n + 1.0)
+        });
+        Some(first + sum / n)
+    }
+
+    /// What of it is behind the plane through `at` with the normal `n`, and what is before it. Corners within
+    /// `tiny` of the plane are on it.
+    fn parted(self, at: Point3, n: Vec3, tiny: f64) -> [Option<Self>; 2] {
+        let [least, most] = self.reach(at, n);
+        if most <= tiny {
+            return [Some(self), None];
+        }
+        if least >= -tiny {
+            return [None, Some(self)];
+        }
+        [-1.0, 1.0].map(|way| {
+            let far = |p: Point3| {
+                let x = way * n.dot(p - at);
+                if x.abs() <= tiny { 0.0 } else { x }
+            };
+            let mut cut: Vec<Point3> = Vec::new();
+            let mut sides: Vec<Vec<Point3>> = Vec::new();
+            for side in &self.0 {
+                let mut left = Vec::new();
+                for (&p, &q) in side.iter().zip(side.iter().cycle().skip(1)) {
+                    let (a, b) = (far(p), far(q));
+                    if a >= 0.0 {
+                        left.push(p);
+                    }
+                    if a == 0.0 {
+                        cut.push(p);
+                    } else if a * b < 0.0 {
+                        let x = p + (q - p) * (a / (a - b));
+                        left.push(x);
+                        cut.push(x);
+                    }
+                }
+                if left.len() > 2 && left.iter().any(|&p| far(p) > tiny) {
+                    sides.push(left);
+                }
+            }
+            sides.push(round(cut, n, tiny));
+            Some(Self(sides))
+        })
+    }
+}
+
+/// Points of a plane with the normal `n`, the corners of a convex piece of it, in their order round it, each once.
+fn round(mut points: Vec<Point3>, n: Vec3, tiny: f64) -> Vec<Point3> {
+    let Some(&first) = points.first() else {
+        return points;
+    };
+    let sum = points.iter().fold(Vec3::ZERO, |sum, &p| sum + (p - first));
+    let mid = first + sum / points.iter().fold(0.0, |n, _| n + 1.0);
+    let far = |p: &Point3| p.distance(mid);
+    let Some(&to) = points.iter().max_by(|a, b| far(a).total_cmp(&far(b))) else {
+        return points;
+    };
+    let (x, y) = (to - mid, n.cross(to - mid));
+    let angle = |p: &Point3| scx_num::fmath::atan2(y.dot(*p - mid), x.dot(*p - mid));
+    points.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
+    points.dedup_by(|a, b| a.distance(*b) <= 2.0 * tiny);
+    points
+}
+
+/// A flat face: a point of it and its normal.
+type Flat = (Point3, Vec3);
+
+/// A point in every piece of the wall `d` that the opening's plane and the insets of the ledge and its side leave
+/// lacking under a flat ledge, between a flat side and a flat opening: `level`, `side` and `open`, the first with a point
+/// of the edge with the side, the last with one of the rail. `rail` and `rim` are the ends of the two edges.
+///
+/// The piece is convex, and it ends anywhere along the ledge: where the ledge's width comes up to the wall, and at the
+/// wall behind a face at the ledge's end. So it is parted at the plane of each of the flat faces `ends`, at its
+/// inset, at the ends of the two edges, and where it is no longer squarely behind the side. Within one part each of
+/// those walls is everywhere or nowhere, however small the part is, and one point tells which. A part thinner than the
+/// resolution `tol`, but for `rounding`, along the ledge, down from it or square to the side is no lack.
+///
+/// Not parted at: the wall of a face that is not flat or has no edge with the three, and the lower end of a side that
+/// leans. A part that one of those ends in is told by one point of it, and by the readings of the edges.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], each part charged before it is parted again; [`OffsetError::Stopped`].
+fn between_flats(
+    [d, tol, rounding]: [f64; 3],
+    [level, side, open]: [Flat; 3],
+    [rail, rim]: [[Point3; 2]; 2],
+    ends: &[Flat],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Under>, OffsetError> {
+    let ((at, up), (_, side), (on_rail, way)) = (level, side, open);
+    let sine = up.cross(side).length();
+    let along = up.cross(side) / sine;
+    let out = (side - up * up.dot(side)) / sine;
+    if way.dot(out) < STEEP {
+        return Ok(Vec::new());
+    }
+    let tiny = 0.25 * rounding;
+    let place = |p: Point3| along.dot(p - at);
+    let [a, b] = rail.map(place);
+    // the side's inset at the ledge, and how much further in or out it is at the ledge's inset
+    let far = 2.0 * d * (1.0 + up.dot(side).abs()) / sine;
+    let whole = Cell::between(
+        at,
+        [along, -up, out],
+        [[a.min(b) - d, a.max(b) + d], [0.0, d], [-far, far]],
+    );
+    pay(budget, 1, stop)?;
+    let kept = whole.parted(at, side, tiny)[0].take();
+    let kept = kept.and_then(|c| c.parted(at - side * d, side, tiny)[1].take());
+    let kept = kept.and_then(|c| c.parted(on_rail, way, tiny)[0].take());
+    let mut cells: Vec<Cell> = kept.into_iter().collect();
+    let across = rail.into_iter().chain(rim).map(|p| (p, along));
+    // above this one no point is squarely behind the side
+    let across = across.chain([(at, side.cross(along))]);
+    let insets = ends.iter().flat_map(|&(p, n)| [(p, n), (p - n * d, n)]);
+    for (p, n) in across.chain(insets) {
+        let mut parts = Vec::with_capacity(cells.len());
+        for cell in cells {
+            pay(budget, 1, stop)?;
+            parts.extend(cell.parted(p, n, tiny).into_iter().flatten());
+        }
+        cells = parts;
+    }
+    let thin = |c: &Cell| {
+        [along, up, side].iter().any(|&n| {
+            let [least, most] = c.reach(at, n);
+            most - least < tol - rounding
+        })
+    };
+    let middles = cells.iter().filter(|c| !thin(c)).filter_map(Cell::middle);
+    let clear = side * off(d, tol);
+    Ok(middles
+        .map(|p| {
+            let square = p + side * side.dot(at - p);
+            let behind = if up.dot(square - at) <= 0.0 {
+                [Some(square), None]
+            } else {
+                // the side leans in and is no longer there: its inset still runs up to the ledge, if it has one. A
+                // chamfer less deep than the wall is not moved in with it, and is behind no more than it is square to
+                let level = p + out * (side.dot(at - p) / sine);
+                let foot = level - up * (d + up.dot(level - at));
+                let foot = foot + out * (side.dot(at - foot) / sine);
+                [Some(level), Some(foot)]
+            };
+            Under {
+                at: p,
+                behind,
+                clear,
+            }
+        })
+        .collect())
 }
 
 /// Those of `ledges` under which `made`, the shell of `body`, lacks a piece of the wall, and those between the same
 /// side and opening: the wall behind that side runs up to all of them.
 ///
 /// A ledge narrower than the wall alone says nothing of that: beside a rounded edge the wall is whole all
-/// the same. A point that no ray tells is no witness; one on the boundary of `made`, as where the ledge is short of the
-/// wall by about the resolution, is one if `on` and it is not on the material's side of the face there ([`within`]).
+/// the same. Where a read does not tell of a point, the wall is not taken for whole; one on the boundary of `made`, as
+/// where the ledge is short of the wall by about the resolution, is one if `on` and it is not on the material's side of
+/// the face there ([`within`]).
 ///
 /// # Errors
 ///
@@ -209,20 +412,16 @@ pub(crate) fn short(
 ) -> Result<Vec<Ledge>, OffsetError> {
     let mut lacking: BTreeSet<[FaceId; 2]> = BTreeSet::new();
     for ledge in &ledges {
-        for &Under { at: p, across } in &ledge.under {
+        for under in &ledge.under {
             pay(budget, 1, stop)?;
-            let mut at = |b: &Brep, p: Point3, solid: bool| -> Result<bool, OffsetError> {
-                let at = or_none(classify_point_under(b, p, proofs, budget, stop))?;
-                Ok(matches!(at, Some(PointClass::In(r))
-                    if b.region(r).is_some_and(|r| r.is_solid() == solid)))
+            let walled = walls(body, ledge.beside[0], under, outwards, proofs, budget, stop)?;
+            let lacks = match walled {
+                Some(true) => lacks(made, under.at, on, proofs, budget, stop)?,
+                Some(false) => Some(false),
+                None => None,
             };
-            // the wall is made of the body's material inwards, and of the space outside it outwards
-            let [inside, outside] = across;
-            if at(body, p, !outwards)?
-                && at(body, inside, !outwards)?
-                && at(body, outside, outwards)?
-                && lacks(made, p, on, proofs, budget, stop)?
-            {
+            // what cannot be read is not taken for whole
+            if lacks != Some(false) {
                 lacking.insert(ledge.beside);
                 break;
             }
@@ -233,8 +432,87 @@ pub(crate) fn short(
     Ok(ledges)
 }
 
-/// Whether the shell `made` has no material at `p`; where `p` is on its boundary, whether it is told to have it there,
-/// and `on` where it is not told.
+/// Whether `p` is inside a region of `body`, a `solid` one or an empty one, and not on its boundary; `None` where no ray
+/// tells.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`]; a defect of the read.
+fn is_in(
+    body: &Brep,
+    p: Point3,
+    solid: bool,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, OffsetError> {
+    let at = or_none(classify_point_under(body, p, proofs, budget, stop))?;
+    Ok(at.map(|at| {
+        matches!(at, PointClass::In(r) if body.region(r).is_some_and(|r| r.is_solid() == solid))
+    }))
+}
+
+/// Whether the whole wall behind the side `f` of `body` holds the point `under`: whether that is in what the wall is made
+/// of, the body's material inwards and the space outside it `outwards`, and the side stands before it. `None` where a read
+/// does not tell.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`]; a defect of the read.
+fn walls(
+    body: &Brep,
+    f: FaceId,
+    &Under { at, behind, clear }: &Under,
+    outwards: bool,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, OffsetError> {
+    // on the boundary, as at the end of a ledge that runs up to an end face, it is no point inside a wall
+    let held = is_in(body, at, !outwards, proofs, budget, stop)?;
+    if held != Some(true) {
+        return Ok(held);
+    }
+    for place in behind.into_iter().flatten() {
+        let there = stands(body, f, (place, clear), outwards, proofs, budget, stop)?;
+        if there != Some(true) {
+            return Ok(there);
+        }
+    }
+    Ok(Some(true))
+}
+
+/// Whether the side `f` of `body`, or another face that carries it on, stands at `place`, with `clear` out of it. `None`
+/// where a read does not tell.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`]; a defect of the read.
+fn stands(
+    body: &Brep,
+    f: FaceId,
+    (place, clear): (Point3, Vec3),
+    outwards: bool,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, OffsetError> {
+    pay(budget, 1, stop)?;
+    // the side's own face tells it, however narrow the space before it is
+    let foot = or_none(face_uv(body, f, place, budget, stop))?;
+    if foot.is_some_and(|x| x.gap.mm() <= clear.length() && x.side == Some(UvSide::Inside)) {
+        return Ok(Some(true));
+    }
+    // or it goes on there in another face; at the side's very end these two are on the face beside it, and it does not
+    let inside = is_in(body, place - clear, !outwards, proofs, budget, stop)?;
+    if inside != Some(true) {
+        return Ok(inside);
+    }
+    is_in(body, place + clear, outwards, proofs, budget, stop)
+}
+
+/// Whether the shell `made` has no material at `p`, `None` where no ray tells; where `p` is on its boundary, whether it
+/// is told to have it there, and `on` where it is not told.
 ///
 /// # Errors
 ///
@@ -246,13 +524,13 @@ fn lacks(
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, OffsetError> {
+) -> Result<Option<bool>, OffsetError> {
     let at = or_none(classify_point_under(made, p, proofs, budget, stop))?;
     match at {
-        Some(PointClass::In(r)) => Ok(made.region(r).is_some_and(|r| !r.is_solid())),
-        Some(PointClass::On(Entity::Face(f))) if on => Ok(!within(made, f, p, budget, stop)?),
-        Some(PointClass::On(_)) => Ok(on),
-        _ => Ok(false),
+        Some(PointClass::In(r)) => Ok(Some(made.region(r).is_some_and(|r| !r.is_solid()))),
+        Some(PointClass::On(Entity::Face(f))) if on => Ok(Some(!within(made, f, p, budget, stop)?)),
+        Some(PointClass::On(_)) => Ok(Some(on)),
+        _ => Ok(None),
     }
 }
 
@@ -375,8 +653,9 @@ impl Flats {
 /// wide for.
 ///
 /// The edges of a ledge are read at [`POINTS`] points of each. That finds the least width between straight
-/// edges, which is at an end of one of them; between curved ones a width that is under the wall only between
-/// two of the points is not seen, and the shell is as it was.
+/// edges, which is at an end of one of them, and between flat faces the places to look at are worked out from the planes
+/// ([`between_flats`]); between curved ones a width that is under the wall only between two of the points is not seen,
+/// and the shell is as it was.
 ///
 /// # Errors
 ///
@@ -482,7 +761,7 @@ pub(crate) fn narrow(
                             let holds = width / by;
                             least = Some(least.map_or(holds, |x: f64| x.min(holds)));
                             under.extend(below(
-                                d,
+                                [d, tol],
                                 [up, side, way].map(|n| n * turn),
                                 at_side,
                                 at_open,
@@ -491,6 +770,40 @@ pub(crate) fn narrow(
                     }
                 }
                 if let Some(largest) = least {
+                    let mut of = |x| flats.of(body, x, budget, stop);
+                    let planes = [of(l)?, of(f)?, of(o)?];
+                    if let [Some(level), Some(side), Some(way)] = planes {
+                        // the faces round the three: the walls behind them end the piece that is lacking
+                        let mut round: BTreeSet<FaceId> = BTreeSet::new();
+                        for u in [l, f, o]
+                            .into_iter()
+                            .filter_map(|x| body.face(x))
+                            .flat_map(Face::uses)
+                        {
+                            pay(budget, 1, stop)?;
+                            round.extend(u.edge().fins().map(|x| x.face));
+                        }
+                        let mut ends = Vec::new();
+                        for x in round.into_iter().filter(|x| ![l, f, o].contains(x)) {
+                            pay(budget, 1, stop)?;
+                            ends.extend(flats.of(body, x, budget, stop)?);
+                        }
+                        let turned = |(p, n): (Point3, Vec3)| (p, n * turn);
+                        let ends: Vec<_> = ends.into_iter().map(turned).collect();
+                        let [rail, rim] =
+                            [rail_edge, edge].map(|e| [e.start().point(), e.end().point()]);
+                        let steep = |n: Vec3| level.1.cross(n).length() >= STEEP;
+                        if steep(side.1) && steep(way.1) {
+                            under.extend(between_flats(
+                                [d, tol, rounding(rail[0], rim[0])],
+                                [(rim[0], level.1), side, (rail[0], way.1)].map(turned),
+                                [rail, rim],
+                                &ends,
+                                budget,
+                                stop,
+                            )?);
+                        }
+                    }
                     out.push(Ledge {
                         face: l,
                         beside: [f, o],
@@ -570,7 +883,7 @@ pub(crate) fn walled(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use scx_brep::op::PlainCx;
     use scx_brep::{Document, EntityKind};
@@ -600,7 +913,7 @@ mod tests {
         let body = scx_make::extrude(&region, &at, span, &mut plain.cx(&doc))
             .unwrap()
             .body;
-        let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 7.0);
+        let top = |f: &Face<'_>| f.uses().all(|u| u.start().point().z > 7.0);
         let top = body.faces().find(top).unwrap().id();
         (body, BTreeSet::from([top]))
     }
@@ -614,6 +927,90 @@ mod tests {
         let mut budget = Budget::new(grant);
         let found = narrow(body, open, -1.0, &mut budget, stop);
         (found.map(|l| l.len()), budget.used())
+    }
+
+    /// A box parted askew is two pieces, each with its middle inside it, and the whole one where the plane passes it by.
+    #[test]
+    fn a_cell_is_parted_at_a_plane() {
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        let cell = || Cell::between(Point3::ORIGIN, axes, [[0.0, 2.0], [0.0, 1.0], [0.0, 1.0]]);
+        assert_eq!(
+            cell()
+                .middle()
+                .unwrap()
+                .distance(Point3::new(1.0, 0.5, 0.5)),
+            0.0
+        );
+        let n = Vec3::new(1.0, 1.0, 1.0);
+        for (at, sides) in [(0.5, [4, 7]), (1.0, [4, 7]), (1.5, [6, 7]), (2.0, [6, 6])] {
+            let at = Point3::new(at, 0.0, 0.0);
+            let parts = cell().parted(at, n, 1e-12);
+            for ((part, way), sides) in parts.into_iter().zip([-1.0, 1.0]).zip(sides) {
+                let part = part.unwrap();
+                assert!(way * n.dot(part.middle().unwrap() - at) > 0.05);
+                assert_eq!(part.0.len(), sides, "{at:?} {way}");
+            }
+        }
+        for (at, first) in [(0.0, false), (-1.0, false), (4.0, true), (5.0, true)] {
+            let parts = cell().parted(Point3::new(at, 0.0, 0.0), n, 1e-12);
+            assert_eq!(parts.map(|p| p.is_some()), [first, !first]);
+        }
+    }
+
+    /// Every stretch between the walls behind the ends is looked at, whatever order they come in; every part is paid for
+    /// before it is parted again; one unit too few is a spent budget, and a stop ends it.
+    #[test]
+    fn a_point_in_every_stretch_between_the_ends_and_each_is_paid_for() {
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let faces = [
+            (Point3::ORIGIN, Vec3::Z),
+            (Point3::ORIGIN, -Vec3::X),
+            (at(0.4, 0.0), -Vec3::X),
+        ];
+        let edges = |long: f64| [0.4, 0.0].map(|x| [at(x, 0.0), at(x, long)]);
+        let look = |n: u32, back: bool, grant: u64, stop: &Stop| {
+            // n ends that face on along the ledge, 3 apart, each with its wall 1 thick behind it
+            let mut ends: Vec<Flat> = (1..=n)
+                .map(|i| (at(0.0, 3.0 * f64::from(i)), Vec3::Y))
+                .collect();
+            if back {
+                ends.reverse();
+            }
+            let mut budget = Budget::new(grant);
+            let long = 3.0 * f64::from(n) + 1.0;
+            let of = [1.0, 1e-5, 1e-14];
+            let found = between_flats(of, faces, edges(long), &ends, &mut budget, stop);
+            (found, budget.used())
+        };
+        let go = Stop::new();
+        for n in [2_u32, 8, 32] {
+            let mut told = Vec::new();
+            for back in [false, true] {
+                let (found, whole) = look(n, back, u64::MAX, &go);
+                let found = found.unwrap();
+                for i in 0..=n {
+                    let from = 3.0 * f64::from(i);
+                    let within = |u: &Under| {
+                        u.at.y > from && u.at.y < from + 2.0 && u.at.x > 0.4 && u.at.x < 1.0
+                    };
+                    assert!(found.iter().any(within), "{n} {i}");
+                }
+                // no more points than stretches, and no more work than each end against each stretch
+                assert!(found.len() <= 2 * n as usize + 3, "{} for {n}", found.len());
+                assert!(whole <= u64::from(2 * n + 5).pow(2), "{whole} for {n}");
+                assert!(look(n, back, whole, &go).0.is_ok());
+                let (short, used) = look(n, back, whole - 1, &go);
+                assert!(matches!(short, Err(OffsetError::Exhausted)));
+                assert_eq!(used, whole);
+                told.push(found.len());
+            }
+            assert_eq!(told[0], told[1]);
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (found, used) = look(2, false, u64::MAX, &stop);
+        assert!(matches!(found, Err(OffsetError::Stopped)));
+        assert_eq!(used, 0);
     }
 
     /// Where the wall's inset passes the opening under a ledge, for an opening that leans either way or not at all.

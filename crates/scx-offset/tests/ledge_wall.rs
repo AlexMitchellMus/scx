@@ -204,19 +204,23 @@ fn rib(s: f64, w: f64, k: f64, m: f64) -> Case {
 
 /// A rib between the base's top's `x` 12 and a side that runs from `s` at y 3 to `s + 2.5` at y 21, which is open.
 fn askew(s: f64, w: f64) -> Case {
-    let part = [[s, 3.0], [12.0, 3.0], [12.0, 21.0], [s + 2.5, 21.0]];
+    askew_by(s, w, 2.5 / 18.0)
+}
+
+/// The same with a side that runs from `s` at y 3 by `k` in for each unit along y.
+fn askew_by(s: f64, w: f64, k: f64) -> Case {
+    let part = [[s, 3.0], [12.0, 3.0], [12.0, 21.0], [s + 18.0 * k, 21.0]];
     let body = op(&base(), &upright(&part, 8.0, 14.0), BooleanOp::Union);
-    let k = 2.5 / 18.0;
     let (line, long) = ([s + k * w, k], 18.0 - 2.0 * w);
     let none = [-1e6, 0.0];
     let hollow = base_hollow(w)
         + right_of(line, none, 12.0 - w, long) * (6.0 - w)
         + right_of(line, [w, 0.0], 12.0 - w, long) * w;
     Case {
-        name: format!("askew s {s} w {w}"),
+        name: format!("askew s {s} w {w} by {k}"),
         want: vol(&body) - hollow,
         body,
-        open: vec![[s + 1.25, 12.0, 11.0]],
+        open: vec![[s + 9.0 * k, 12.0, 11.0]],
         wall: w,
     }
 }
@@ -506,7 +510,7 @@ fn cases() -> Vec<Case> {
     ] {
         all.push(rib(s, 1.0, 0.0, 0.0));
     }
-    for (w, s) in [(1.0, 0.0), (1.0, 0.4), (2.0, 0.4), (1.0, 1.5)] {
+    for (w, s) in [(1.0, 0.0), (1.0, 0.4), (2.0, 0.4), (1.0, 1.5), (1.0, 0.75)] {
         all.push(askew(s, w));
     }
     for (w, s) in [(1.0, 0.4), (1.0, 0.9), (2.0, 0.9)] {
@@ -684,6 +688,67 @@ fn the_wall_is_whole_where_the_opening_passes_it_over_a_part_of_the_depth() {
         }
         for part in [0.0, 0.01, 0.12, 0.5, 1.0] {
             hold(1.0 - k * part, -k, false);
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// Over a ledge that widens along the opening the wall may be lacking on a short stretch only, next to the wall behind the
+/// rib's end: from 0.8 long down to 0.005, to where that wall just covers it, and past that; and the other way round.
+#[test]
+fn the_wall_is_whole_where_the_ledge_widens_along_the_opening() {
+    let k = 2.5 / 18.0;
+    let mut wrong = Vec::new();
+    for long in [0.8, 0.3, 0.05, 0.005, 0.0, -0.05] {
+        // as wide as the wall at `long` past the end wall's inset
+        let s = 1.0 - k * (1.0 + long);
+        for c in [askew_by(s, 1.0, k), askew_by(s + 18.0 * k, 1.0, -k)] {
+            for (nets, proofs) in WAYS {
+                let (mark, word) = asked(&c, nets, proofs);
+                let twin = nets.then(|| on_nets(&c.body));
+                let b = twin.as_ref().unwrap_or(&c.body);
+                let open = [face_at(b, c.open[0])];
+                let got = with_cx(proofs, |cx| shell(b, &open, mm(-1.0), Join::Extend, cx))
+                    .map(|d| vol(&d.body));
+                if mark != '=' || !matches!(got, Ok(v) if (v - c.want).abs() < 1e-6) {
+                    wrong.push(format!(
+                        "{mark} {long} {} nets {nets} {proofs:?}: {word} for {}",
+                        c.name, c.want
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// Walls from 15 to 100 resolutions on parts of an ordinary size.
+#[test]
+fn a_very_thin_wall_is_whole_over_a_ledge_narrower_than_it() {
+    let mut wrong = Vec::new();
+    for w in [0.00015, 0.0003, 0.0005, 0.00055, 0.00064, 0.000_641, 0.001] {
+        for part in [0.1, 0.4, 0.9] {
+            let c = rib(part * w, w, 0.0, 0.0);
+            for (nets, proofs) in WAYS {
+                let twin = nets.then(|| on_nets(&c.body));
+                let b = twin.as_ref().unwrap_or(&c.body);
+                let open = [face_at(b, c.open[0])];
+                let made = with_cx(proofs, |cx| shell(b, &open, mm(-w), Join::Extend, cx));
+                let got = made.map(|d| {
+                    let r = with_cx(proofs, |cx| {
+                        scx_check::check(&d.body, cx, Scope::Full).unwrap()
+                    });
+                    (vol(&d.body), r.is_clean())
+                });
+                // a tenth of the piece over the ledge
+                let least = 0.1 * 18.0 * w * w * (1.0 - part);
+                if !matches!(got, Ok((v, true)) if (v - c.want).abs() < least) {
+                    wrong.push(format!(
+                        "{} nets {nets} {proofs:?}: {got:?} for {}",
+                        c.name, c.want
+                    ));
+                }
+            }
         }
     }
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
