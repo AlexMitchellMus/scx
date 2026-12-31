@@ -817,17 +817,38 @@ fn past_refusals() {
         Err(e @ PastError::Apart { .. }) => assert_eq!(e.kind(), ErrorKind::Unsupported),
         r => panic!("{r:?}"),
     }
-    // A disc hole touching the outer side pinches the loop at a point: no region holds it.
+}
+
+/// A disc hole that reaches the outer side, `3 - d = 1 + d` at a move of 1, touches it in one
+/// point: the section is pinched there, and as it narrows on the two loops go on as one, the
+/// side's halves and the disc's arc between them.
+#[test]
+fn past_a_touch_the_section_is_pinched() {
     let hole = vec![Segment::circle(p(3.0, 5.0), 1.0, Sense::Reversed)];
-    let pinch = past(&offset(
-        &region(rect(0.0, 0.0, 10.0, 10.0), vec![hole]),
-        draft(30.0),
-        Corner::Extend,
-    ));
-    match pinch {
-        Err(e @ PastError::Arrangement(_)) => assert_eq!(e.kind(), ErrorKind::Unsupported),
-        r => panic!("{r:?}"),
+    let r = region(rect(0.0, 0.0, 10.0, 10.0), vec![hole]);
+    let above = past(&offset(&r, draft(30.0), Corner::Extend)).unwrap();
+    let [a] = above.as_slice() else {
+        panic!("{above:?}")
+    };
+    let at = a.region.pinches();
+    assert!(at.len() == 1 && near(at[0], p(1.0, 5.0), 1e-12), "{at:?}");
+    assert_eq!(a.region.outer().segments().len(), 5);
+    assert_eq!(a.region.holes().len(), 1);
+    let on = offset(&a.region, draft(30.0), Corner::Extend);
+    let plan = on.plan();
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].pieces.len(), 6);
+    // at a further move of 1: the disc of radius 3 about (3, 5) across the side x = 2
+    let joints = on.joints_at(1.0 / fmath::tan(30f64.to_radians())).unwrap();
+    for y in [5.0 - 8f64.sqrt(), 5.0 + 8f64.sqrt()] {
+        assert!(
+            joints[0].iter().any(|q| near(*q, p(2.0, y), 1e-9)),
+            "{joints:?}"
+        );
     }
+    // widening from there they part, each loop its own
+    let out = offset(&a.region, draft(-30.0), Corner::Extend);
+    assert_eq!(out.plan().len(), 2);
 }
 
 /// A whole circle offset keeps its seam (PF1043): the section of a disc seamed at a quarter

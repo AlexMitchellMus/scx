@@ -149,8 +149,7 @@ pub enum TaperUnsupported {
         between: [SegmentRef; 2],
     },
     /// Walls meet below the span's end and the section at that height makes no regions to
-    /// go on from ([`PastError`]): a hole touching the outer loop at a point, which no
-    /// region holds, or a meet the arrangement cannot settle.
+    /// go on from ([`PastError`]): a meet the arrangement cannot settle.
     Past {
         /// The event's height above the span's start.
         at: Length,
