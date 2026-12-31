@@ -46,6 +46,8 @@ pub(super) fn fill(
     if !sides.iter().flatten().all(|&f| is_net(body, f)) {
         return Ok(None);
     }
+    // Beside any other net the free side is the ball's arc.
+    super::rolled_only(gap, asks)?;
     // A law is a height along two cylinders.
     if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
         return Err(BetweenError::SizeKind { ask: a.ask });

@@ -769,7 +769,7 @@ pub(super) fn first_face(
 
 /// No point of `faces` lies farther from `at`: read at the corners of their boxes, since a round
 /// edge has one vertex, which may lie at `at` itself.
-fn extent(body: &Brep, faces: &[FaceId], at: Point3) -> f64 {
+pub(super) fn extent(body: &Brep, faces: &[FaceId], at: Point3) -> f64 {
     let boxes = faces.iter().map(|&f| body.face(f)?.bounding_box());
     boxes
         .map(|b| {
@@ -1326,7 +1326,7 @@ impl Rim {
 
 impl Read {
     /// Puts the rims lowest first.
-    fn sort(&mut self) {
+    pub(super) fn sort(&mut self) {
         self.rims
             .sort_by(|a, b| a.height.total_cmp(&b.height).then(a.edge.cmp(&b.edge)));
     }
@@ -1338,7 +1338,7 @@ impl Read {
 
     /// The stretches of height over which the wall stands across the whole strip, as its rims
     /// pair up from the lowest. Rims of one height within `zone` count once.
-    fn stretches(&self, zone: f64) -> Vec<[f64; 2]> {
+    pub(super) fn stretches(&self, zone: f64) -> Vec<[f64; 2]> {
         let mut heights: Vec<f64> = Vec::new();
         for r in &self.rims {
             if heights.last().is_none_or(|h| r.height - h > zone) {
