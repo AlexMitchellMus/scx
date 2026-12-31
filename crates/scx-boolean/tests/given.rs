@@ -17,7 +17,10 @@ use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, boolean, boolean_given,
 };
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Operand};
+use scx_brep::{
+    Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, ShellRecord,
+    VertexRecord,
+};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -514,5 +517,93 @@ fn a_wire_beside_the_solid_stays_where_facts_are_stated() {
         let body = made.unwrap().body;
         assert!((volume(&body) - 992.0).abs() < 1e-6, "{}", volume(&body));
         assert_eq!(wires(&body), [1.0]);
+    }
+}
+
+/// `body` with a lone vertex at `at` in its region `region`.
+fn with_point(body: &Brep, at: [f64; 3], region: RegionId) -> Brep {
+    let mut d = body.edit();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(at[0], at[1], at[2])))
+        .unwrap();
+    let mut shell = ShellRecord::new(region);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// Where the lone vertices of `body` are, and whether each is in a hollow.
+fn points(body: &Brep) -> Vec<(Point3, bool)> {
+    let space = body.shells().filter(|s| !s.region().is_solid());
+    space
+        .flat_map(|s| {
+            let hollow = !s.region().is_outside();
+            s.lone_vertices().map(move |v| (v.point(), hollow))
+        })
+        .collect()
+}
+
+/// A cut that leaves a wall 5e-6 thick takes the wall and says so; a wire far off, which is written
+/// back into the result, changes nothing of what is said.
+#[test]
+fn what_a_cut_says_is_said_with_a_wire_beside_the_solid_too() {
+    let (cube, _) = block([0.0; 3], [10.0; 3]);
+    let (tool, _) = block([2.0, -1.0, -1.0], [8.0 - 5e-6, 12.0, 12.0]);
+    let line = Line::new(Point3::new(50.0, 50.0, 50.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let doc = Document::default();
+    let wire = made::wire(&Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap();
+    let with_wire = scx_brep::compound(&[&cube, &wire], &doc).unwrap().0;
+    let kinds =
+        |d: &Done<NoItems>| -> Vec<_> { d.report.warnings.iter().map(|w| w.kind).collect() };
+    let want = kinds(&plain(&cube, &tool, BooleanOp::Subtract).unwrap());
+    assert!(!want.is_empty());
+    for made in [
+        plain(&with_wire, &tool, BooleanOp::Subtract).unwrap(),
+        given(&with_wire, &tool, BooleanOp::Subtract, &Incidences::NONE).unwrap(),
+    ] {
+        assert_eq!(kinds(&made), want);
+        assert_eq!(wires(&made.body), [1.0]);
+        assert!((volume(&made.body) - 200.0).abs() < 1e-6);
+    }
+}
+
+/// A lone vertex beside the solid or in its hollow stays by both calls, with its hollow; one in the
+/// space the tool takes goes.
+#[test]
+fn a_lone_vertex_is_kept_or_taken_alike_by_both_calls() {
+    let (cube, _) = block([0.0; 3], [10.0; 3]);
+    let (inner, _) = block([2.0; 3], [3.0; 3]);
+    let hollow = plain(&cube, &inner, BooleanOp::Subtract).unwrap().body;
+    let void = hollow
+        .regions()
+        .find(|r| !r.is_solid() && !r.is_outside())
+        .unwrap()
+        .id();
+    let (corner, _) = block([8.0; 3], [4.0; 3]);
+    for (at, region, stays) in [
+        ([50.0; 3], RegionId::OUTSIDE, true),
+        ([3.0; 3], void, true),
+        ([11.0; 3], RegionId::OUTSIDE, false),
+    ] {
+        let body = with_point(&hollow, at, region);
+        let was = points(&body);
+        assert_eq!(was.len(), 1);
+        let id = body
+            .shells()
+            .flat_map(scx_brep::Shell::lone_vertices)
+            .next()
+            .unwrap()
+            .id();
+        let cut = plain(&body, &corner, BooleanOp::Subtract).unwrap();
+        let stated = given(&body, &corner, BooleanOp::Subtract, &Incidences::NONE).unwrap();
+        assert_eq!(cut.changes, stated.changes);
+        for made in [cut, stated] {
+            assert_eq!(points(&made.body), if stays { was.clone() } else { vec![] });
+            assert!((volume(&made.body) - 965.0).abs() < 1e-6);
+            let from = Origin::Operand(A, Entity::Vertex(id));
+            let created = &made.changes.vertices.created;
+            let told = created.iter().filter(|(_, o)| o.contains(from)).count();
+            assert_eq!(told, usize::from(stays), "{at:?}: {created:?}");
+        }
     }
 }

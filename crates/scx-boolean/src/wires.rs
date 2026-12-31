@@ -51,7 +51,7 @@ use std::collections::BTreeMap;
 
 use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, PointClass, classify_point_under, classify_witness_under};
-use scx_brep::op::{Done, Report};
+use scx_brep::op::{Done, carried};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, FaceSide,
     Operand, Origin, Region, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
@@ -251,9 +251,11 @@ impl Wires {
             return Ok(done);
         }
         let (body, changes) = write(&kept, lone, &done.body, &corners, cx)?;
+        // what the stages said stands, on what each thing it names became
+        let mut report = done.report.plus_work(budget.used());
+        report.warnings = carried(&report.warnings, None, &changes, &body);
         let changes = done.changes.then(changes, &body, |o| o);
-        let work = done.report.work + budget.used();
-        Ok(Done::new(body, changes, Report::empty(work)))
+        Ok(Done::new(body, changes, report))
     }
 
     /// Whether the selection keeps what operand `i` holds at `p`: where the other operands

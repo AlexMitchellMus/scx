@@ -4375,8 +4375,8 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
 }
 
 /// [`taken`] on the solids the asks are on: another that stands in a region is set aside meanwhile
-/// and put back as it was ([`crate::set_aside`], row `PF9243`), and so is a lone vertex in space
-/// while material is cut away. Refused by name, before any Boolean on the body, where the solid cannot
+/// and put back as it was ([`crate::set_aside`], row `PF9243`), and so is a lone vertex in space or in a
+/// hollow while material is cut away. Refused by name, before any Boolean on the body, where the solid cannot
 /// be, where a concave round's region would run into it, and where an arm of the blended solid itself
 /// stands in a region past the edge's end ([`crate::past_opening::past_bevel::arm`]).
 fn take(
@@ -4418,12 +4418,15 @@ fn take(
     let points = if ready.fill {
         None
     } else {
-        crate::set_aside::points(part, cx)?
+        crate::set_aside::points(part, budget, cx)?
     };
     let part = points.as_ref().map_or(part, |p| &p.part);
     let (mut out, mut changes, made, fills) = taken(part, plan, asks, ready, budget, cx)?;
     if let Some(points) = points {
-        out = points.put_back(&out, &mut changes, cx)?;
+        let Some(whole) = points.put_back(&out, &mut changes, chain, budget, cx)? else {
+            return Err(blocked);
+        };
+        out = whole;
     }
     if let Some(parts) = parts {
         out = parts.put_back(&out, &mut changes, cx)?;
