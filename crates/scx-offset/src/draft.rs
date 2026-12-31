@@ -621,5 +621,16 @@ mod tests {
         let made = between_nets(&nets, &picks, &foot, by, cx);
         let said = made.unwrap().unwrap().report;
         assert_eq!(said.work, work + spent.used());
+        // The work told is grant enough, and one that runs out is exhausted as such.
+        let on = |grant: u64| {
+            let mut own = scx_brep::op::PlainCx::with_budget(grant);
+            between_nets(&nets, &picks, &foot, by, &mut own.cx(&doc))
+        };
+        let enough = on(said.work).unwrap().unwrap().report;
+        assert_eq!(enough.work, said.work);
+        for grant in [1, spent.used() / 2, work] {
+            let short = on(grant).unwrap_err();
+            assert_eq!(short.kind(), ErrorKind::Exhausted, "{grant}: {short:?}");
+        }
     }
 }

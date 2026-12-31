@@ -414,4 +414,17 @@ fn a_top_closed_between_nets_tells_the_work_of_the_nets() {
     let made = super::super::bare(&nets, &[top], request, &mut edit.cx(&doc)).unwrap();
     let said = &made.report;
     assert_eq!(said.work, edit.charged());
+    // A grant that runs out in the reading, or in the edit after it, is exhausted as such.
+    for grant in [1, said.work / 2] {
+        let mut edit = PlainCx::with_budget(grant);
+        let short = super::super::bare(&nets, &[top], request, &mut edit.cx(&doc)).unwrap_err();
+        let kind = ErrorKind::Exhausted;
+        assert_eq!(short.kind(), kind, "{grant}: {short:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (settings, mut scratch) = (Settings::new(), scx_brep::op::Scratch::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let stopped = super::super::bare(&nets, &[top], request, &mut cx);
+    assert!(matches!(stopped, Err(OffsetError::Stopped)));
 }
