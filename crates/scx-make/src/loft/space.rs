@@ -89,7 +89,7 @@ use super::guide::{
     rounds, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::HeldSections;
-use super::rail_turns::{Along, COARSE};
+use super::rail_turns::{Along, COARSE, Walls};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, centroid_by, direction_at, in_slab,
     loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
@@ -614,7 +614,8 @@ fn held(
         }
         if !rules.weighted_spacing {
             rows = Along {
-                mitre_chords: rules.mitre_chords && closed && fit == RailFit::Scale,
+                mitre_chords: (rules.mitre_chords && closed && fit == RailFit::Scale)
+                    .then_some(Walls::Fitted(tol)),
                 rail,
                 met: &met,
                 planes: &planes,
@@ -658,6 +659,15 @@ fn held(
                 );
                 planes.insert(k, Some(laid.normal));
                 normals.insert(k, laid.normal);
+                // The skin's own way over the whole loft can go back along a short leg of a wide bend, and
+                // faces that leg's section backwards. Both legs lean less than a right angle from the mitre.
+                if laid.winding.is_some() {
+                    for n in &mut normals {
+                        if n.dot(laid.normal) < 0.0 {
+                            *n = -*n;
+                        }
+                    }
+                }
                 curves.insert(k, c);
             }
             v = chord_lengths(&compatible, false, rules, stop)?;

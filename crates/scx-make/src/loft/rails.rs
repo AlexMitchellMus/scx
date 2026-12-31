@@ -97,7 +97,7 @@ use super::guide::{
     turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
-use super::rail_turns::{Along, COARSE, Rows, goes_by};
+use super::rail_turns::{Along, COARSE, Rows, Walls, goes_by};
 use super::rolled::{Corner, Rolled};
 use super::rules::LoftRules;
 use super::section::{Holds, Piece, Placed, Section};
@@ -396,9 +396,10 @@ fn lay_in(
     }
     let planes: Vec<Option<Vec3>> = normals.into_iter().map(Some).collect();
     let found = Along {
-        mitre_chords: plan.rules.mitre_chords
+        mitre_chords: (plan.rules.mitre_chords
             && fit == RailFit::Scale
-            && plan.ends.iter().all(LoftEnd::is_free),
+            && plan.ends.iter().all(LoftEnd::is_free))
+        .then_some(Walls::Straight),
         rail,
         met: &met,
         planes: &planes,

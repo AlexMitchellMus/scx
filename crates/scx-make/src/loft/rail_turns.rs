@@ -127,10 +127,35 @@ const OWN: usize = 5;
 /// The least cosine between the rail and the normal of a plane that a section is carried along it to.
 const ALONG: f64 = 1e-3;
 
+/// How a wall runs between its stations, for how near a leg may come to crossing itself
+/// ([`Along::winding`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Walls {
+    /// A curve's, fitted through them to this tolerance, the whole of the one asked for.
+    Fitted(f64),
+    /// An outline's, straight from one to the next.
+    Straight,
+}
+
+impl Walls {
+    /// What a wall has to go on by at the waist of a leg of a tube of `radius`, so as not to fold over by
+    /// being off the true one. Stations stand about `sqrt(tol / radius)` of the way round apart, so a fitted
+    /// wall within `tol` leaves about `sqrt(tol radius)` off in its slope. An outline's has no stations, and is
+    /// off by the same at every tolerance. The factors are measured, on pipes of 5 with bends of 60 to 130
+    /// degrees and tolerances of 0.0003 to 0.1: the last fitted wall to fold had 0.92 of that root, the last
+    /// outline 1 / 250 of the radius.
+    fn room(self, radius: f64) -> f64 {
+        match self {
+            Self::Fitted(tol) => 1.25 * (tol * radius).sqrt(),
+            Self::Straight => radius / 160.0,
+        }
+    }
+}
+
 /// A loft's sections and its one rail.
 pub(super) struct Along<'a> {
-    /// Whether to follow the chords at a winding pipe's mitre.
-    pub(super) mitre_chords: bool,
+    /// Whether to follow the chords at a winding pipe's mitre, and then with which walls.
+    pub(super) mitre_chords: Option<Walls>,
     pub(super) rail: &'a NurbsCurve<3>,
     /// Where the rail meets each section.
     pub(super) met: &'a [f64],
@@ -2505,10 +2530,11 @@ impl Along<'_> {
         // Only the station at a known mitre changes. Its plane bisects
         // the two legs of the pipe, not the chords of the rail.
         let normals = given.map(|g| g.normal);
-        if self.mitre_chords
+        if let Some(walls) = self.mitre_chords
             && self.curves.count() == 2
             && corners == [false, true, false]
-            && let Some(winding) = self.winding(&here.stretches, normals, &ends, budget, stop)?
+            && let Some(winding) =
+                self.winding(span, walls, &here.stretches, normals, &ends, budget, stop)?
         {
             let mut run = self.laid_by(span, found, to, &normals.map(Some), least, budget, stop)?;
             if let Run::Rows(rows) = &mut run
@@ -2543,8 +2569,16 @@ impl Along<'_> {
     /// circles give the directions of the two legs. Project the rail joint
     /// along each end normal. The two radii must agree when the bend is opened
     /// out, and the rail must have wound by its share of the way on each leg.
+    ///
+    /// # Errors
+    ///
+    /// [`LoftRefusal::TurnsWithin`] where the wall that follows the chords would cross itself, or comes too
+    /// near to it to be told from one that does.
+    #[allow(clippy::too_many_arguments)] // what stands at the corner and the run's
     fn winding(
         &self,
+        span: usize,
+        walls: Walls,
         stretches: &[Stretch],
         [a, b]: [Vec3; 2],
         ends: &OnEnds,
@@ -2597,6 +2631,19 @@ impl Along<'_> {
                 .ok_or(LoftError::Defect(LoftDefect::Matching))?;
             if !circular(&curve, centre, dir, radius, self.res, budget, stop)? {
                 return Ok(None);
+            }
+        }
+        // Seen along a leg the tube is narrowest halfway, `cos(w / 2)` of its radius for a rail that winds by
+        // `w` there, and about that waist it goes on by `L - r tan(bend / 2) / cos(w / 2)` where it goes on
+        // least, for a leg `L` long along its axis. From nought down the wall crosses itself there, and with
+        // less than its `room` the wall made may, which is off that one.
+        if let Some(n) = (a + b).normalized().map(UnitVec3::as_vec) {
+            let slope = |d: Vec3| flat(n, d).length() / n.dot(d);
+            let leg = |height: f64, foot: Vec3, d: Vec3| height + foot.dot(n) / n.dot(d);
+            for (long, d, w) in [(leg(into, u, a), a, before), (leg(out, -v, b), b, after)] {
+                if long * fmath::cos(0.5 * w) - radius * slope(d) <= walls.room(radius) {
+                    return Err(LoftError::Refused(LoftRefusal::TurnsWithin { span }));
+                }
             }
         }
         Ok(Some([before.abs(), after.abs()]))
@@ -3032,7 +3079,7 @@ mod tests {
             let (rail, met, planes, curves) = (&self.rail, &self.met, &self.planes, &self.curves);
             let (tol, res) = (TOL, 1e-5);
             Along {
-                mitre_chords: false,
+                mitre_chords: None,
                 rail,
                 met,
                 planes,

@@ -1976,3 +1976,119 @@ fn check_chords(body: &scx_brep::Brep, what: &str) {
     }
     assert!(count > 0, "{what}");
 }
+
+/// Two circles of radius 5 about a pipe that turns by `bend` between legs `long`, and a rail from
+/// `start` degrees round the first that winds by `winds` degrees along each, in two chords over the
+/// mitre: the sections, the rail, and what the wall along the chords holds.
+fn wound(
+    long: [f64; 2],
+    bend: f64,
+    start: f64,
+    winds: [f64; 2],
+    seam: f64,
+) -> ([CurveSection; 2], NurbsCurve<3>, f64) {
+    let rad = |degrees: f64| degrees * PI / 180.0;
+    let (s, c) = fmath::sin_cos(rad(bend));
+    // The second section's middle and its own way across, in the plane of the bend.
+    let (x, y) = (-long[1] * s, long[0] + long[1] * c);
+    let on = |a: f64| (5.0 * fmath::cos(rad(a)), 5.0 * fmath::sin(rad(a)));
+    let (joint, end) = (start + winds[0], start + winds[0] + winds[1]);
+    let ((a, a_up), (j, j_up), (e, e_up)) = (on(start), on(joint), on(end));
+    let rail = chords(&[
+        [a, 0.0, a_up],
+        [j, long[0] + j * fmath::tan(rad(0.5 * bend)), j_up],
+        [x + e * c, y + e * s, e_up],
+    ]);
+    let holds = |k: usize| long[k] * (2.0 + fmath::cos(rad(winds[k]))) / 3.0;
+    (
+        [round([0.0, 0.0], 0.0, seam), round([x, y], rad(bend), seam)],
+        rail,
+        25.0 * PI * (holds(0) + holds(1)),
+    )
+}
+
+/// How far a rail from `start` degrees winds along each leg if it winds by `whole` in all, evenly by its
+/// way on.
+fn evenly(long: [f64; 2], bend: f64, start: f64, whole: f64) -> [f64; 2] {
+    let slope = fmath::tan(0.5 * bend * PI / 180.0);
+    let mut first = 0.5 * whole;
+    for _ in 0..200 {
+        let up = 5.0 * fmath::cos((start + first) * PI / 180.0) * slope;
+        let share = (long[0] + up) / (long[0] + long[1] + 2.0 * up);
+        first = 0.5 * (first + whole * share);
+    }
+    [first, whole - first]
+}
+
+fn wound_loft(
+    sections: &[CurveSection],
+    rail: &NurbsCurve<3>,
+    rules: LoftRules,
+) -> Result<scx_brep::Brep, MakeError> {
+    let rails = core::slice::from_ref(rail);
+    let (ends, cx) = (SpaceEnds::Capped, &mut PlainCx::new());
+    let doc = fine();
+    loft_rails_space_by(
+        sections,
+        rails,
+        RailFit::Scale,
+        accuracy(TOL),
+        ends,
+        rules,
+        &mut cx.cx(&doc),
+    )
+    .map(|m| m.body)
+}
+
+/// Round a wide bend the way from one end of the pipe to the other goes back along the shorter leg. Its
+/// section still faces along the leg, whichever leg it is and whichever section comes first.
+#[test]
+fn a_short_leg_before_or_after_a_wide_bend_follows_its_chords() {
+    let new = LoftRules::for_new_loft();
+    for (long, bend, start, whole) in [
+        ([15.0, 30.0], 120.0, -20.0, -20.0),
+        ([30.0, 15.0], 120.0, -20.0, 60.0),
+        ([12.0, 60.0], 105.0, 135.0, -120.0),
+    ] {
+        let winds = evenly(long, bend, start, whole);
+        for seam in [0.0, 0.6131, 35.13 * PI / 180.0] {
+            let (mut sections, mut rail, right) = wound(long, bend, start, winds, seam);
+            for turned in [false, true] {
+                let what = format!("legs {long:?}, bend {bend}, {whole} round, {seam}, {turned}");
+                let body = wound_loft(&sections, &rail, new).expect(&what);
+                near(volume(&body), right, 1e-3, &what);
+                sections.reverse();
+                rail = rail.reversed();
+            }
+        }
+    }
+}
+
+/// Halfway along a leg `L` long the tube that winds by `w` is `r cos(w / 2)` wide, and its wall crosses
+/// itself there where `L cos(w / 2)` is not more than `r tan(bend / 2)`. At 120 degrees with 60 round on
+/// each leg that is a leg of 10.
+#[test]
+fn a_leg_too_short_for_its_winding_is_refused_by_name() {
+    let new = LoftRules::for_new_loft();
+    for (leg, winds, builds) in [
+        (10.0, 60.0, false),
+        (10.0, 67.0, false),
+        (9.9, 60.0, false),
+        (10.5, 60.0, true),
+        (10.0, 30.0, true),
+    ] {
+        let (sections, rail, right) = wound([leg; 2], 120.0, 45.0, [winds; 2], 0.6131);
+        let what = format!("leg {leg}, {winds} round");
+        match wound_loft(&sections, &rail, new) {
+            Ok(body) => {
+                assert!(builds, "{what}");
+                near(volume(&body), right, 1e-3, &what);
+            }
+            Err(e) => {
+                let named =
+                    MakeError::from(LoftError::Refused(LoftRefusal::TurnsWithin { span: 0 }));
+                assert_eq!((builds, e), (false, named), "{what}");
+            }
+        }
+    }
+}
