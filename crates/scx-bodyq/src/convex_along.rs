@@ -108,7 +108,7 @@ enum Normal<'a> {
 /// One face across the edge: how its normal is read and the signs that turn the read normal
 /// `n` (a field's `n0`, a use's natural normal) into the face's normal into the material
 /// and into its natural normal times the edge's run along its use.
-struct Side<'a> {
+pub(crate) struct Side<'a> {
     normal: Normal<'a>,
     /// `m = into * n`.
     into: f64,
@@ -248,8 +248,9 @@ pub fn convex_along(
 ///
 /// A proof over the whole edge, by the pieces and the side of [`convex_along`] with the space from `a`
 /// to `b` for the material, and with no smooth angle: a hair past the half turn is past it. A unit and
-/// what is stored of the edge and of each image is charged to `budget` before it is read, then a unit
-/// for each piece, the stop asked first.
+/// what is stored of the edge and of each image is charged to `budget` before it is read, then what is
+/// walked to cut the edge into its first pieces, each line of a net an image may cross among it, as it
+/// is walked, and a unit for each piece; the stop is asked before each charge.
 ///
 /// # Errors
 ///
@@ -262,24 +263,9 @@ pub fn opens_under_half_turn(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, BodyqError> {
-    stop.check()?;
-    budget.charge(pair_cost(curve, a, b))?;
-    let sides = [
-        round_edge(a, 1.0, interval)?,
-        round_edge(b, -1.0, interval)?,
-    ];
-    let run = Edge::across(curve, interval.min(), interval.max(), along::Faces::Same);
-    let uses: Vec<&along::Side<'_>> = sides
-        .iter()
-        .filter_map(|s| match &s.normal {
-            Normal::Use(u) => Some(u),
-            Normal::Field(_) => None,
-        })
-        .collect();
-    let mut stack: Vec<(f64, f64, u8)> = (run.pieces_with(uses, budget, stop)?)
-        .into_iter()
-        .map(|(lo, hi)| (lo, hi, 0))
-        .collect();
+    let (run, sides, first) =
+        round_pieces(curve, interval, [a, b], &mut along::metered(budget, stop))?;
+    let mut stack: Vec<(f64, f64, u8)> = first.into_iter().map(|(lo, hi)| (lo, hi, 0)).collect();
     let mut under = None;
     while let Some((lo, hi, depth)) = stack.pop() {
         stop.check()?;
@@ -302,15 +288,48 @@ pub fn opens_under_half_turn(
     Ok(under)
 }
 
+/// An edge, two of its uses as the sides of the space from the first round to the second, and its first
+/// pieces between them.
+type Round<'a> = (Edge<'a>, [Side<'a>; 2], Vec<(f64, f64)>);
+
+/// What [`opens_under_half_turn`] reads before it proves anything, `pay` asked before each step of it.
+pub(crate) fn round_pieces<'a>(
+    curve: &'a Curve,
+    interval: Extent1d,
+    [a, b]: [&AtEdge<'a>; 2],
+    pay: along::Pay<'_>,
+) -> Result<Round<'a>, BodyqError> {
+    pay(pair_cost(curve, a, b))?;
+    let sides = [
+        round_edge(a, 1.0, interval, pay)?,
+        round_edge(b, -1.0, interval, pay)?,
+    ];
+    let run = Edge::across_metered(curve, interval.min(), interval.max(), along::Faces::Same);
+    let uses: Vec<&along::Side<'_>> = sides
+        .iter()
+        .filter_map(|s| match &s.normal {
+            Normal::Use(u) => Some(u),
+            Normal::Field(_) => None,
+        })
+        .collect();
+    let first = run.pieces_paid(uses, pay)?;
+    Ok((run, sides, first))
+}
+
 /// A use of an edge as a side of the space from it round to the next use (`round` 1) or from the last
 /// one round to it (`-1`): round the edge from a face is the side of its use's sense times its natural
-/// normal.
-fn round_edge<'a>(at: &AtEdge<'a>, round: f64, interval: Extent1d) -> Result<Side<'a>, BodyqError> {
+/// normal. `pay` is asked for the pieces of its image as they are walked.
+fn round_edge<'a>(
+    at: &AtEdge<'a>,
+    round: f64,
+    interval: Extent1d,
+    pay: along::Pay<'_>,
+) -> Result<Side<'a>, BodyqError> {
     let run = at.sense.sign();
     let (normal, sense) = if let Some((field, sense)) = Field::of(at.surface) {
         (Normal::Field(field), sense)
     } else if let (Some(net), Some((image, on))) = (Form::of(at.surface), at.image) {
-        let on = NetUse::new(net, image, interval, on, 1.0);
+        let on = NetUse::paid(net, image, interval, on, 1.0, &mut |n| pay(n))?;
         (Normal::Use(along::Side::Net(on)), 1.0)
     } else {
         let at = Entity::Face(at.face);

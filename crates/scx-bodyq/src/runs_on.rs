@@ -110,7 +110,7 @@ pub fn partners(
 
 /// What reading two uses of the edge on `curve` costs before anything is read: a unit, and what is
 /// stored of the edge and of each face's image that the reading starts from.
-pub(crate) fn pair_cost(curve: &Curve, a: &AtEdge<'_>, b: &AtEdge<'_>) -> u64 {
+pub(crate) fn pair_cost(curve: &Curve, a: &AtEdge<'_>, b: &AtEdge<'_>) -> usize {
     let held = |c: &Curve| match c {
         Curve::Nurbs(n) => n.knots().len(),
         _ => 0,
@@ -127,10 +127,9 @@ pub(crate) fn pair_cost(curve: &Curve, a: &AtEdge<'_>, b: &AtEdge<'_>) -> u64 {
         };
         Form::lines_most(u.surface).saturating_add(image)
     };
-    let cost = (size(a).saturating_add(size(b)))
+    (size(a).saturating_add(size(b)))
         .saturating_add(of_edge)
-        .saturating_add(1);
-    u64::try_from(cost).unwrap_or(u64::MAX)
+        .saturating_add(1)
 }
 
 /// [`partners`] on `budget`, and whether it reached every pair.
@@ -144,7 +143,7 @@ fn read_pairs(
     // perf: three readings for a T, six for a cross, one bracket each where two do not run on
     pair_off(uses, |a, b| {
         stop.check()?;
-        let cost = pair_cost(curve, a, b);
+        let cost = pair_cost(curve, a, b) as u64;
         if budget.remaining() < cost {
             return Ok(None);
         }
