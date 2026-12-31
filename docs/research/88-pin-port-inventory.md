@@ -3298,6 +3298,18 @@ record tag 32 (`boundary_continuity`; main's highest was 25). The ledger row is 
 - `network::fit_direction -> scx_make::patch::across::fit_across (partial: one interval, no end derivatives)`
 - `network::network_surface -> scx_make::loft_curves_across (partial: u-curves only; corrections through v-curves not ported)`
 
+**Curves with a kink in their weight** (12-31, scx#3844 by bherbruck, closes scx#3793). An arc of more pieces than one is smooth where they meet, but
+its weight isn't. Where a held loft has such a curve, its curves are brought to one weight (`one_weight`), the derivatives across are fitted without
+the weight, and their products with it are exact (`fields_across`). What holds and what doesn't:
+- *The limit is one of degrees.* Each different weight has its curve's degree, a spline with uneven weights included. All of them together and 3 are at
+  most 31, a curve's own degree (3 at most counts) coming on top where its weight isn't among them. So 14 arcs cut in as many ways are built, and
+  beside one arc a weighted spline up to degree 26 (25 with a line among the curves); past that it is refused (`HeldWeights`).
+- *A spline without weights* of a degree over 26 beside one arc is built as before, with the crease. The full check can miss that crease (scx#3934).
+- *No crease* was seen in the families measured (necks and walls on cylinders, cones, balls and rings, up to 14 weights: 0.02 degrees at most). It isn't
+  proved: joints are read at 31 places across, and the result owes `Owed::BoundaryContinuity` as before.
+- *Position* is proved: only joints of full multiplicity take another curve's place, other knots stay, and each curve as given has a finished bound
+  within the resolution from the surface, or the loft is refused (`PastTolerance`).
+
 **Work counts.** `perf stat -e instructions:u`, one pinned core, main `bc2c45ab` against the branch, two runs each, debug test binaries. `scx-features` `bridge`: every test that ran on main costs about 31k more on the branch, and so does a run of no test at all (635,303 and 634,766 on main, 665,956 and 666,742 on the branch: the harness's start, a larger binary with three more tests); less that start, the G0 lofts move by +0.02% (`curves_in_one_direction_are_skinned` 16,529,054 to 16,563,126) and -0.03% (`two_closed_rims_pair_corner_to_corner_whichever_way_they_run` 16,249,456 to 16,276,862), Coons and Gordon by under 0.1% (`a_grid_of_curves_makes_a_gordon_plane` 3,946,999 to 3,979,017). The held lofts cost 7.0M (G1, two flat sheets) and 8.7M (G1 and G2 on the cylinder) whole tests. `scx-make` `face_nurbs` (untouched code): every test within +-0.01% (`a_nurbs_cylinder_quarter_has_the_closed_form_area` 335,653,101 to 335,652,933).
 
 **Checks.** fmt, clippy `-p` scx-make scx-features scx-num scx-record `--all-targets -D warnings`, full nextest of those four crates,
