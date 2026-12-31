@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use scx_num::eft::fma;
 use scx_num::error::ErrorKind;
 use scx_nurbs::{Approach, KnotVector};
 
@@ -62,50 +63,54 @@ fn turn(net: &NurbsSurface<3>) -> Option<f64> {
         .map(|s| s.turn)
 }
 
-/// At most how far the wall of `net` seen along +Z is from the section `of`, over 17 x 17 of its points, each
-/// span of the section taken in 16 straight pieces. Both are first moved so that the net's first point is
-/// the origin, a difference of stored numbers, so that a far place costs the measure no digits.
+/// The stored control point `h` with the weight `w` less `o`, times `w`: `h - w o` rounded once. A curve or
+/// surface with weights is what its numerators say, not its points, and far from the origin that differs.
+fn less(h: [f64; 3], w: f64, o: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|k| fma(-o[k], w, h[k]))
+}
+
+/// At most how far the wall of `net` seen along +Z is from the section `of`, over 9 x 9 of its points, each
+/// span of the section taken in 8 straight pieces. Both are first moved so that the net's first point is
+/// the origin, by their stored numerators ([`less`]), so that a far place costs the measure no digits and
+/// hides none that were lost.
 fn miss(net: &NurbsSurface<3>, of: &NurbsCurve<3>) -> f64 {
     let o = *net.points().get(0, 0).unwrap();
-    let less = |q: &[f64; 3]| [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
     let (m, n) = (net.points().nrows(), net.points().ncols());
-    let near = points(m, n, |i, j| {
-        let [x, y, z] = less(net.points().get(i, j).unwrap());
-        [
-            x,
-            y,
-            z,
-            net.weights().map_or(1.0, |w| *w.get(i, j).unwrap()),
-        ]
-    });
-    let near = NurbsSurface::new(
-        net.knot_vector(ParamAxis::U).clone(),
-        net.knot_vector(ParamAxis::V).clone(),
-        Net::new(m, n, near.iter().map(|q| [q[0], q[1], q[2]]).collect()).unwrap(),
-        net.weights()
-            .map(|_| Net::new(m, n, near.iter().map(|q| q[3]).collect()).unwrap()),
-    )
+    let knots = [ParamAxis::U, ParamAxis::V].map(|a| net.knot_vector(a).clone());
+    let near = if let (Some(h), Some(w)) = (net.weighted_points(), net.weights()) {
+        let moved = h.points().iter().zip(w.points());
+        let moved = moved.map(|(h, w)| less(*h, *w, o)).collect();
+        let [u, v] = knots;
+        NurbsSurface::from_homogeneous(u, v, Net::new(m, n, moved).unwrap(), w.clone())
+    } else {
+        let moved = net.points().points().iter().map(|h| less(*h, 1.0, o));
+        let [u, v] = knots;
+        NurbsSurface::new(u, v, Net::new(m, n, moved.collect()).unwrap(), None)
+    }
     .unwrap();
-    let of = NurbsCurve::new(
-        of.knot_vector().clone(),
-        of.points().iter().map(less).collect(),
-        of.weights().map(<[f64]>::to_vec),
-    )
+    let knots = of.knot_vector().clone();
+    let of = if let (Some(h), Some(w)) = (of.weighted_points(), of.weights()) {
+        let moved = h.iter().zip(w).map(|(h, w)| less(*h, *w, o)).collect();
+        NurbsCurve::from_homogeneous(knots, moved, w.to_vec())
+    } else {
+        let moved = of.points().iter().map(|h| less(*h, 1.0, o)).collect();
+        NurbsCurve::new(knots, moved, None)
+    }
     .unwrap();
     let ks: Vec<f64> = of.knot_vector().breakpoints().map(|(k, _)| k).collect();
     let mut line = vec![of.point(ks[0], Approach::Above).unwrap()];
     for k in ks.windows(2) {
-        for i in 1..=16 {
-            let u = k[0] + (k[1] - k[0]) * f64::from(i) / 16.0;
+        for i in 1..=8 {
+            let u = k[0] + (k[1] - k[0]) * f64::from(i) / 8.0;
             line.push(of.point(u, Approach::Below).unwrap());
         }
     }
     let ends = [ParamAxis::U, ParamAxis::V].map(|a| near.knot_vector(a).ends());
     let mut most = 0.0_f64;
-    for i in 0..=16 {
-        for j in 0..=16 {
+    for i in 0..=8 {
+        for j in 0..=8 {
             let [u, v] = [(ends[0], i), (ends[1], j)]
-                .map(|((lo, hi), i)| lo + (hi - lo) * f64::from(i) / 16.0);
+                .map(|((lo, hi), i)| lo + (hi - lo) * f64::from(i) / 8.0);
             let q = near.point([u, v], [Approach::Below; 2]).unwrap();
             let off = line
                 .windows(2)
@@ -150,17 +155,18 @@ fn ways(
     all
 }
 
-/// Holds the net to be read, or not, whatever runs which way, the factor of its weights and its place.
+/// Holds the net to be read, or not, whatever runs which way, the factor of its weights and its place; and
+/// what is read, to the zone. At 2e11 the products with a factor are rounded by about the zone or more, so
+/// there a wall may be refused.
 fn read(size: [usize; 2], degrees: [usize; 2], of: &Points, shown: bool, what: &str) {
     for (i, (size, degrees, of)) in ways(size, degrees, of).into_iter().enumerate() {
         for by in FACTORS {
             for o in PLACES {
-                let got = turn(&net(size, degrees, &of, by, o));
-                assert_eq!(
-                    got.is_some(),
-                    shown,
-                    "{what}, way {i}, weights by {by}, at {o}"
-                );
+                let off = read_off_by(&net(size, degrees, &of, by, o));
+                let said = format!("{what}, way {i}, weights by {by}, at {o}: {off:?}");
+                assert!(off.is_none_or(|x| x <= ZONE), "{said}");
+                let coarse = o == 2e11 && by != 1.0;
+                assert!(off.is_some() == shown || shown && coarse, "{said}");
             }
         }
     }
@@ -266,6 +272,87 @@ fn a_leaning_wall_is_read_to_the_zone_or_not_at_all() {
         }
     }
     assert!(read > 0 && not > 0);
+}
+
+/// The same with weights, one end of the wall weighing more than the other: the numerators of the section are
+/// rounded too, more coarsely than its points. At `2e11 + 1/256` a lean of 1/8 and weights 1 and 3 used
+/// to be read 1.13e-5 off, by points that said 7e-16; with the net's own numerators kept it is read rightly.
+/// Seven pairs of weights, none and four leans, sixteen places from 2e11 on, by the points and by the
+/// numerators. Without a lean it is read by its rows.
+#[test]
+fn a_section_with_weights_is_held_by_its_numerators() {
+    let pairs = [
+        [1.0, 1.0],
+        [1.0, 3.0],
+        [3.0, 1.0],
+        [1.0, 1.5],
+        [1.0, 7.0],
+        [0.3, 1.0],
+        [1.4, 5.1],
+    ];
+    let far = (0..16).map(|k| 2e11 + f64::from(k) / 256.0);
+    let places: Vec<f64> = [0.0, 1.0 / 256.0, 1e3, 1e6]
+        .into_iter()
+        .chain(far)
+        .collect();
+    let (mut read, mut not) = (0, 0);
+    for [a, b] in pairs {
+        for lean in [0.0, 3.0 / 256.0, 0.125, 0.25, 0.75] {
+            let wall = points(2, 2, |i, j| {
+                let h = i as f64 + lean * j as f64;
+                [3.0 * h, 4.0 * h, 5.0 * j as f64, [a, b][i]]
+            });
+            for (way, (size, degrees, of)) in ways([2, 2], [1, 1], &wall).into_iter().enumerate() {
+                for &o in &places {
+                    let given = net(size, degrees, &of, 1.0, o);
+                    let again = match (given.weighted_points(), given.weights()) {
+                        (Some(h), Some(w)) => {
+                            let [u, v] =
+                                [ParamAxis::U, ParamAxis::V].map(|a| given.knot_vector(a).clone());
+                            NurbsSurface::from_homogeneous(u, v, h.clone(), w.clone()).unwrap()
+                        }
+                        _ => given.clone(),
+                    };
+                    for net in [given, again] {
+                        let off = read_off_by(&net);
+                        let said = format!("{a} {b}, {lean}, way {way}, at {o}: {off:?}");
+                        assert!(off.is_none_or(|x| x <= ZONE), "{said}");
+                        assert!(off.is_some() || o >= 2e11, "{said}");
+                        if o >= 2e11 {
+                            *(if off.is_some() { &mut read } else { &mut not }) += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("read {read}, not {not}");
+    assert!(read > 0 && not > 0);
+}
+
+/// A net is what its numerators say, though its points are a wall's: at 1.4e11 a step of a numerator with the
+/// weight 1.96 is 1.56e-5, and the point it stands for rounds to the same number. The upper line of the
+/// wall moved by that step leans over the zone.
+#[test]
+fn a_net_is_read_by_its_numerators() {
+    let y = 1.4e11 + 15.0;
+    let wall = points(2, 2, |i, j| [10.0 * i as f64, y, 5.0 * j as f64, 1.96]);
+    for (size, degrees, of) in ways([2, 2], [1, 1], &wall) {
+        let net = net(size, degrees, &of, 1.0, 0.0);
+        let (h, w) = (net.weighted_points().unwrap(), net.weights().unwrap());
+        for moved in [false, true] {
+            let h = h.map(|q| match *q {
+                [x, y, z] if moved && z > 0.0 => [x, y.next_up(), z],
+                q => q,
+            });
+            let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| net.knot_vector(a).clone());
+            let made = NurbsSurface::from_homogeneous(u, v, h, w.clone()).unwrap();
+            assert!(made.points().points().iter().all(|q| q[1] == y));
+            let off = read_off_by(&made);
+            assert_eq!(off.is_some(), !moved, "moved {moved}: {off:?}");
+            assert!(off.is_none_or(|x| x <= ZONE), "moved {moved}: {off:?}");
+        }
+    }
 }
 
 /// A bow far past the zone is refused, whatever factor the weights share and wherever the net stands.

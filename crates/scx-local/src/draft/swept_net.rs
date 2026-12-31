@@ -28,21 +28,24 @@
 //!
 //! The bound is held to the zone. A wall that curves along the pull fails both.
 //!
-//! **Numbers.** Weights are taken over the net's greatest and places from a point of the net, before
-//! anything is multiplied, so a factor common to the weights changes the bound by rounding only. The
-//! rounding of what follows is counted into it ([`Bounded`]). Where the net stands matters once: a section
-//! that goes on past its side needs new points, and where coordinates are too coarse to hold them the
-//! net is not shown, though it may be a wall. What is not finite, or not decided with its rounding, is
-//! not shown.
+//! **Numbers.** A net or curve with weights is what its stored numerators `w P` and weights say, and far
+//! from the origin a rounded numerator is another point than `P`. So the net is read from the numerators,
+//! moved to its first point ([`near`]), and what that leaves open is taken off the zone; the section made
+//! is read back the same way against the points it stands for ([`Grid::curve`]), and so is what it goes on
+//! by ([`onward`]). Weights are taken over the net's greatest before anything is multiplied, so a factor
+//! common to them changes the bound by rounding only. The rounding of what follows is counted into it
+//! ([`Bounded`]). So a net far from the origin may not be shown though it is a wall: where coordinates or
+//! their products with the weights are too coarse to hold it, or its section's new points. What is not
+//! finite, or not decided with its rounding, is not shown.
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
 use scx_nurbs::extend_by::{Continuation, Reach};
 use scx_nurbs::proportion::CurveEnd;
+use scx_nurbs::{NurbsCurve, less_point, weights_near_one};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use crate::crossing::pay;
@@ -77,7 +80,7 @@ pub(super) struct Swept {
 /// # Errors
 ///
 /// [`LocalError::Stopped`], and a spent budget.
-// perf: a net whose rows stand along the pull costs two looks at each control point. Any other costs
+// perf: a net whose rows stand along the pull costs three looks at each control point. Any other costs
 // the products of its pieces' coefficients, once.
 pub(super) fn swept(
     net: &NurbsSurface<3>,
@@ -89,6 +92,8 @@ pub(super) fn swept(
     let Some(grid) = Grid::new(net, budget, stop)? else {
         return Ok(None);
     };
+    // what the net's own rounding leaves of the zone
+    let zone = zone - grid.out;
     for along in [ParamAxis::V, ParamAxis::U] {
         if let Some(s) = by_rows(&grid, along, p, zone, budget, stop)? {
             return Ok(Some(s));
@@ -141,36 +146,93 @@ impl Reads {
     }
 }
 
+/// The stored control point `h` (`w P` where there is a weight `w`) less `o`, and at most how far it is out;
+/// `None` where that is no finite number.
+fn near(h: [f64; 3], w: Option<f64>, o: [f64; 3]) -> Option<(Point3, f64)> {
+    let (n, off) = less_point(h, w, o);
+    let (x, lost) = match w {
+        None => (Point3::from(n), 0.0),
+        // the quotient, and products that fall under the least number
+        Some(w) => (Point3::from(n.map(|x| x / w)), 8.0 * f64::from_bits(1) / w),
+    };
+    let off = (off + gamma(4) * (x - Point3::ORIGIN).length() + lost) * SLACK;
+    off.is_finite().then_some((x, off))
+}
+
+/// A control point of the net.
+#[derive(Clone, Copy)]
+struct Spot {
+    /// As the net gives it.
+    at: [f64; 3],
+    /// From the net's first point, by its stored numerator ([`near`]).
+    near: Point3,
+    /// Its weight over the net's greatest.
+    weight: f64,
+}
+
 /// The net's control points, their weights over the greatest of them.
 struct Grid<'a> {
     net: &'a NurbsSurface<3>,
+    /// The net's first point, and all of them from there ([`near`]), row by row.
+    origin: [f64; 3],
+    near: Vec<Point3>,
+    /// At most how far one of those is out, and so the net.
+    out: f64,
     /// The greatest weight; `None` where all are the same.
     top: Option<f64>,
 }
 
 impl<'a> Grid<'a> {
-    /// `None` for a weight that is not positive, or too small beside the greatest to keep its digits.
+    /// `None` for a weight that is not positive, or too small beside the greatest to keep its digits, and
+    /// for a point that is no finite number.
     fn new(
         net: &'a NurbsSurface<3>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, LocalError> {
-        let Some(weights) = net.weights() else {
-            return Ok(Some(Self { net, top: None }));
-        };
-        let weights = weights.points();
-        let mut reads = Reads::new(weights.len());
-        let (mut least, mut top) = (f64::INFINITY, 0.0_f64);
-        for &w in weights {
-            reads.one(budget, stop)?;
-            if !(w > 0.0 && w.is_finite()) {
-                return Ok(None);
+        let weights = net.weights().map(Net::points);
+        let top = match weights {
+            None => None,
+            Some(weights) => {
+                let mut reads = Reads::new(weights.len());
+                let (mut least, mut top) = (f64::INFINITY, 0.0_f64);
+                for &w in weights {
+                    reads.one(budget, stop)?;
+                    if !(w > 0.0 && w.is_finite()) {
+                        return Ok(None);
+                    }
+                    (least, top) = (least.min(w), top.max(w));
+                }
+                let told = least / top >= f64::MIN_POSITIVE;
+                if !told {
+                    return Ok(None);
+                }
+                (least < top).then_some(top)
             }
-            (least, top) = (least.min(w), top.max(w));
+        };
+        let stored = net
+            .weighted_points()
+            .unwrap_or_else(|| net.points())
+            .points();
+        let Some(&origin) = net.points().points().first() else {
+            return Ok(None);
+        };
+        let mut reads = Reads::new(stored.len());
+        let (mut points, mut out) = (Vec::with_capacity(stored.len()), 0.0_f64);
+        for (i, &h) in stored.iter().enumerate() {
+            reads.one(budget, stop)?;
+            let Some((x, off)) = near(h, weights.and_then(|w| w.get(i).copied()), origin) else {
+                return Ok(None);
+            };
+            out = out.max(off);
+            points.push(x);
         }
-        Ok((least / top >= f64::MIN_POSITIVE).then_some(Self {
+        Ok(Some(Self {
             net,
-            top: (least < top).then_some(top),
+            origin,
+            near: points,
+            out,
+            top,
         }))
     }
 
@@ -183,36 +245,68 @@ impl<'a> Grid<'a> {
         }
     }
 
-    /// Point `j` of line `i` along `along`, and its weight.
-    fn at(&self, along: ParamAxis, i: usize, j: usize) -> Option<(Point3, f64)> {
+    /// Point `j` of line `i` along `along`.
+    fn at(&self, along: ParamAxis, i: usize, j: usize) -> Option<Spot> {
         let (r, c) = match along {
             ParamAxis::V => (i, j),
             ParamAxis::U => (j, i),
         };
-        let w = match (self.top, self.net.weights()) {
+        let weight = match (self.top, self.net.weights()) {
             (Some(top), Some(w)) => *w.get(r, c)? / top,
             _ => 1.0,
         };
-        Some((Point3::from(*self.net.points().get(r, c)?), w))
+        Some(Spot {
+            at: *self.net.points().get(r, c)?,
+            near: *self.near.get(r * self.net.points().ncols() + c)?,
+            weight,
+        })
     }
 
     /// Line `i` along `along`.
-    fn line(&self, along: ParamAxis, i: usize) -> Option<Vec<(Point3, f64)>> {
+    fn line(&self, along: ParamAxis, i: usize) -> Option<Vec<Spot>> {
         let [_, n] = self.lines(along);
         (0..n).map(|j| self.at(along, i, j)).collect()
     }
 
-    /// The curve of `line` over the knots along `along`, with no weights where they are all the same.
+    /// The curve of line `i` along `along`, with no weights where they are all the same, and at most how far
+    /// a point of it, as stored, is from the curve of the line's [`Spot::near`] ones.
+    ///
+    /// Its weights are the net's times a power of two, so its numerators are the net's to the bit where those
+    /// are the points' own products.
     // perf: a wall over a section with weights is fitted, which takes far longer than one without.
-    fn curve(&self, along: ParamAxis, line: &[(Point3, f64)]) -> Option<NurbsCurve<3>> {
-        let (least, top) = line
-            .iter()
-            .fold((f64::INFINITY, 0.0_f64), |(a, b), &(_, w)| {
-                (a.min(w), b.max(w))
-            });
-        let weights = (least < top).then(|| line.iter().map(|(_, w)| w / top).collect());
-        let points = line.iter().map(|(x, _)| x.to_array()).collect();
-        NurbsCurve::new(self.net.knot_vector(along).clone(), points, weights).ok()
+    fn curve(&self, along: ParamAxis, i: usize) -> Option<(NurbsCurve<3>, f64)> {
+        let line = self.line(along, i)?;
+        let [mut least, mut top] = [f64::INFINITY, 0.0_f64];
+        let mut own = Vec::with_capacity(line.len());
+        if let Some(weights) = self.net.weights() {
+            for j in 0..line.len() {
+                let w = match along {
+                    ParamAxis::V => *weights.get(i, j)?,
+                    ParamAxis::U => *weights.get(j, i)?,
+                };
+                (least, top) = (least.min(w), top.max(w));
+                own.push(w);
+            }
+        }
+        let weights = if least < top {
+            Some(weights_near_one(&own)?.into_owned())
+        } else {
+            None
+        };
+        let points = line.iter().map(|q| q.at).collect();
+        let made = NurbsCurve::new(self.net.knot_vector(along).clone(), points, weights).ok()?;
+        let stored = made.weighted_points().unwrap_or_else(|| made.points());
+        let mut off = 0.0_f64;
+        for (j, (&h, q)) in stored.iter().zip(&line).enumerate() {
+            let w = made.weights().and_then(|w| w.get(j).copied());
+            let (x, err) = near(h, w, self.origin)?;
+            let apart = (x - q.near).length();
+            if !apart.is_finite() {
+                return None;
+            }
+            off = off.max((apart + err) * SLACK);
+        }
+        Some((made, off))
     }
 }
 
@@ -233,22 +327,30 @@ fn by_rows(
     // The rows' rises: whether one goes up and whether one goes down.
     let (mut up, mut down) = (false, false);
     let ends = grid.net.knot_vector(along).is_clamped();
-    let mut section: Vec<(Point3, f64)> = Vec::with_capacity(rows);
+    let mut first = None;
     // The first row's weights over its first.
     let mut shares: Vec<f64> = Vec::with_capacity(cols);
     for i in 0..rows {
         reads.one(budget, stop)?;
-        let Some((a, wa)) = grid.at(along, i, 0) else {
+        let Some(Spot {
+            near: a,
+            weight: wa,
+            ..
+        }) = grid.at(along, i, 0)
+        else {
             return Ok(None);
         };
         if i == 0 {
             shares.push(1.0);
         }
-        reach = reach.max(section.first().map_or(0.0, |(o, _)| seen(a - *o, p)));
+        reach = reach.max(seen(a - *first.get_or_insert(a), p));
         let mut before = a;
         for j in 1..cols {
             reads.one(budget, stop)?;
-            let Some((b, w)) = grid.at(along, i, j) else {
+            let Some(Spot {
+                near: b, weight: w, ..
+            }) = grid.at(along, i, j)
+            else {
                 return Ok(None);
             };
             if i == 0 {
@@ -269,7 +371,6 @@ fn by_rows(
             }
             before = b;
         }
-        section.push((a, wa));
     }
     // two weights taken over the greatest, three quotients and a difference
     let uneven = if grid.top.is_some() {
@@ -287,9 +388,11 @@ fn by_rows(
         ParamAxis::V => -rise,
         ParamAxis::U => rise,
     };
+    pay(budget, stop, units(rows))?;
     Ok(grid
-        .curve(other(along), &section)
-        .map(|section| Swept { section, turn }))
+        .curve(other(along), 0)
+        .filter(|(_, own)| (bound + own) * SLACK <= zone)
+        .map(|(section, _)| Swept { section, turn }))
 }
 
 /// One piece of the net seen along the pull, `s` along the section's side: the partials of its two
@@ -532,9 +635,15 @@ fn by_side(
     let (true, Some(turn)) = (drift <= zone, turn) else {
         return Ok(None);
     };
-    let Some(mut section) = grid.curve(side.run, &side.line) else {
+    pay(budget, stop, units(side.line.len()))?;
+    let Some((mut section, own)) = grid.curve(side.run, side.index) else {
         return Ok(None);
     };
+    // The section as stored counts for every path back to it.
+    let drift = (drift + own) * SLACK;
+    if drift > zone {
+        return Ok(None);
+    }
     let held = other(side.run);
     for (slid, end, at) in [
         (below, CurveEnd::Start, 0),
@@ -551,10 +660,16 @@ fn by_side(
             stop,
             units(n.saturating_add(made.saturating_mul(3))),
         )?;
-        let Some(longer) = grid
-            .line(held, at)
-            .and_then(|beside| onward(&section, &side.line, &beside, end, p, zone - drift))
-        else {
+        let Some(longer) = grid.line(held, at).and_then(|beside| {
+            onward(
+                &section,
+                &side.line,
+                &beside,
+                end,
+                p,
+                (grid.origin, zone - drift),
+            )
+        }) else {
             return Ok(None);
         };
         section = longer;
@@ -572,7 +687,9 @@ struct Side {
     /// The direction it runs along, and whether it is the high one across that.
     run: ParamAxis,
     high: bool,
-    line: Vec<(Point3, f64)>,
+    /// Which of the net's lines along `run` it is, and its points.
+    index: usize,
+    line: Vec<Spot>,
 }
 
 impl Side {
@@ -594,12 +711,20 @@ impl Side {
                 let line = grid.line(run, i)?;
                 let len: f64 = (line.windows(2))
                     .map(|w| match w {
-                        [(a, _), (b, _)] => flat(*b - *a, p).length(),
+                        [a, b] => flat(Point3::from(b.at) - Point3::from(a.at), p).length(),
                         _ => 0.0,
                     })
                     .sum();
                 if longest.as_ref().is_none_or(|(l, _)| len > *l) {
-                    longest = Some((len, Self { run, high, line }));
+                    longest = Some((
+                        len,
+                        Self {
+                            run,
+                            high,
+                            index: i,
+                            line,
+                        },
+                    ));
                 }
             }
         }
@@ -608,13 +733,8 @@ impl Side {
 
     /// The net of `placed` from the side's first point, in two directions across the pull and one along
     /// it, and how far a coefficient of its pieces may be out, weights and weighted places alike.
-    fn local(
-        &self,
-        grid: &Grid<'_>,
-        placed: &[(Point3, f64)],
-        p: Vec3,
-    ) -> Option<(NurbsSurface<3>, f64)> {
-        let o = self.line.first()?.0;
+    fn local(&self, grid: &Grid<'_>, placed: &[Spot], p: Vec3) -> Option<(NurbsSurface<3>, f64)> {
+        let o = self.line.first()?.near;
         let e = [Vec3::X, Vec3::Y, Vec3::Z]
             .into_iter()
             .min_by(|a, b| a.dot(p).abs().total_cmp(&b.dot(p).abs()))?;
@@ -622,14 +742,14 @@ impl Side {
         let frame = [e, p.cross(e), p];
         let mut size = 1.0_f64;
         let mut points = Vec::with_capacity(placed.len());
-        for (x, _) in placed {
-            let r = *x - o;
+        for q in placed {
+            let r = q.near - o;
             size = size.max(r.length());
             points.push(frame.map(|e| r.dot(e)));
         }
         let (nu, nv) = (grid.net.points().nrows(), grid.net.points().ncols());
         let weights = match grid.top {
-            Some(_) => Some(Net::new(nu, nv, placed.iter().map(|(_, w)| *w).collect()).ok()?),
+            Some(_) => Some(Net::new(nu, nv, placed.iter().map(|q| q.weight).collect()).ok()?),
             None => None,
         };
         let [ku, kv] = [ParamAxis::U, ParamAxis::V].map(|a| grid.net.knot_vector(a).clone());
@@ -646,19 +766,23 @@ impl Side {
 /// net's side `beside` there goes: `beside` has to stay within `room` of the section so continued, seen
 /// along the pull. Points back over the section are taken only where the section is straight.
 ///
-/// It is the stored continuation that is held to `room`. Its points are rounded where they stand, and far
-/// from the origin that alone may turn it off the tangent or leave it short.
+/// It is the continuation as stored that is held to `room`, by its numerators from `origin` ([`near`]). They
+/// are rounded where they stand, and far from the origin that alone may turn it off the tangent or leave it
+/// short.
 fn onward(
     section: &NurbsCurve<3>,
-    line: &[(Point3, f64)],
-    beside: &[(Point3, f64)],
+    line: &[Spot],
+    beside: &[Spot],
     end: CurveEnd,
     p: Vec3,
-    room: f64,
+    (origin, room): ([f64; 3], f64),
 ) -> Option<NurbsCurve<3>> {
     let (tip, next) = match end {
-        CurveEnd::Start => (line.first()?.0, line.get(1)?.0),
-        CurveEnd::End => (line.last()?.0, line.get(line.len().checked_sub(2)?)?.0),
+        CurveEnd::Start => (line.first()?.near, line.get(1)?.near),
+        CurveEnd::End => (
+            line.last()?.near,
+            line.get(line.len().checked_sub(2)?)?.near,
+        ),
     };
     // The continuation runs along the section's own tangent, which may climb.
     let d = tip - next;
@@ -675,15 +799,15 @@ fn onward(
     };
     // How far the section itself is off that line.
     let mut bend = 0.0_f64;
-    for (q, _) in line {
-        bend = bend.max(place(*q)?.1);
+    for q in line {
+        bend = bend.max(place(q.near)?.1);
     }
     // How far `beside` goes along the tangent, and at most how far it is from the half line that starts at
     // the tip and from the whole line. Both distances are convex, so they hold between its points too.
     let (mut far, mut out) = (0.0_f64, 0.0_f64);
     let (mut from_half, mut from_line) = (0.0_f64, 0.0_f64);
-    for (q, _) in beside {
-        let (along, off, err) = place(*q)?;
+    for q in beside {
+        let (along, off, err) = place(q.near)?;
         far = far.max(along);
         out = out.max(err);
         from_half = from_half.max(fmath::hypot((along - err).min(0.0), off));
@@ -691,8 +815,8 @@ fn onward(
     }
     // Back over a bent section only the tip itself is known to be near.
     let apart = from_half.min(from_line + bend);
-    let near = |more: f64| (apart + more) * SLACK <= room;
-    if !near(0.0) {
+    let held = |more: f64| (apart + more) * SLACK <= room;
+    if !held(0.0) {
         return None;
     }
     if far <= 0.0 {
@@ -700,30 +824,39 @@ fn onward(
     }
     // A length asked is met to a small part of it.
     let by = 1.01 * far * (d.length() / level.length());
-    let (longer, added) = continued(section, end, by)?;
+    let longer = continued(section, end, by)?;
+    // The new control points by their numerators, and how far each may be out.
+    let (n, all) = (section.points().len(), longer.points().len());
+    let stored = longer.weighted_points().unwrap_or_else(|| longer.points());
+    let new = match end {
+        CurveEnd::Start => 0..all - n,
+        CurveEnd::End => n..all,
+    };
+    let mut added = Vec::with_capacity(new.len());
+    for i in new {
+        let w = longer.weights().and_then(|w| w.get(i).copied());
+        added.push(near(*stored.get(i)?, w, origin)?);
+    }
     // The piece starts at the tip and is no farther off the tangent than its control points, so it passes
     // each place along it up to its end that near.
     let mut stray = 0.0_f64;
-    for q in &added {
-        stray = stray.max(place(*q)?.1);
+    for (q, err) in &added {
+        stray = stray.max(place(*q)?.1 + err);
     }
-    let last = match end {
+    let (last, lost) = match end {
         CurveEnd::Start => added.first()?,
         CurveEnd::End => added.last()?,
     };
     let (along, _, err) = place(*last)?;
+    let err = err + lost;
     let short = (far + out - (along - err)).max(0.0);
-    near(stray + short).then_some(longer)
+    held(stray + short).then_some(longer)
 }
 
-/// `section` continued by `by` along its tangent past `end`, and the control points that adds, in the
-/// curve's order. The section's own points stay to the bit: the extension by itself may round those of a
-/// section with weights, multiplying by the weight and dividing again.
-fn continued(
-    section: &NurbsCurve<3>,
-    end: CurveEnd,
-    by: f64,
-) -> Option<(NurbsCurve<3>, Vec<Point3>)> {
+/// `section` continued by `by` along its tangent past `end`: as many control points more as its degree. Its
+/// own points and numerators stay to the bit: the extension by itself may round the points of a section with
+/// weights, multiplying by the weight and dividing again.
+fn continued(section: &NurbsCurve<3>, end: CurveEnd, by: f64) -> Option<NurbsCurve<3>> {
     let longer = section
         .extended_by_length(Reach::Absolute(by), end, Continuation::Tangent)
         .ok()?;
@@ -747,9 +880,7 @@ fn continued(
         (None, None) => None,
         _ => return None,
     };
-    let added = added.iter().copied().map(Point3::from).collect();
-    let curve = NurbsCurve::new(longer.knot_vector().clone(), points, weights).ok()?;
-    Some((curve, added))
+    NurbsCurve::new(longer.knot_vector().clone(), points, weights).ok()
 }
 
 /// `own` with `new` before it or behind it.
