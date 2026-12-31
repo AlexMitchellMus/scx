@@ -1919,6 +1919,51 @@ fn walked(
     walked
 }
 
+/// The wall `asks` moved in past several folds of a roof or a floor beside it, one after the other
+/// (`crate::planar::folds`); `None` where it passes none or one. What the reading and the stages cost is charged as
+/// [`walked`]'s reading is.
+///
+/// # Errors
+///
+/// [`MoveRefusal::Separates`] where the lump comes apart: the wall passes no shoulder there.
+fn past_folds(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    remaining: &mut scx_num::budget::Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let used = remaining.used();
+    let first = crate::planar::folds::first(body, asks, remaining, cx.stop);
+    cx.scratch.note_charged(remaining.used() - used);
+    let Some(at) = first? else {
+        return Ok(None);
+    };
+    let prior = remaining.used();
+    let made: Done<Moved> = stage(
+        cx,
+        remaining,
+        |cx| {
+            let (mut budget, charged) = (cx.budget(), cx.scratch.charged());
+            let made = crate::planar::folds::parted(body, asks, at, &mut budget, cx);
+            let noted = cx.scratch.charged().saturating_sub(charged);
+            cx.scratch.note_charged(budget.used().saturating_sub(noted));
+            made
+        },
+        |d| Some(&d.report),
+    )?
+    .kind();
+    let before = remaining.used();
+    let parted = cx.metered(remaining, |cx| pull::parted(body, asks, &made, cx))?;
+    if !parted.is_empty() {
+        return Err(OffsetError::Local(
+            LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+        ));
+    }
+    let mut made = followed(made);
+    made.report = made.report.plus_work(prior + remaining.used() - before);
+    Ok(Some(made))
+}
+
 /// [`construct`], where no two flats of a bar are known to part.
 fn without_corners(
     body: &Brep,
@@ -2013,6 +2058,12 @@ fn without_corners(
         )?
         .kind();
         return Ok(include(followed(made), prior));
+    }
+    // A wall that goes in past several folds of a roof or a floor beside it passes them one by one (row `PF11566`).
+    if let Some(asks) = &asks
+        && let Some(made) = past_folds(body, asks, remaining, cx)?
+    {
+        return Ok(made);
     }
     // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
     // new surfaces meet in one, and the face offset carries them.
@@ -2737,6 +2788,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let go = scx_num::budget::Stop::new();
     let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
     assert!(nothing.unwrap().shut.is_empty());
+    // And for the folds of a roof beside it: a face of the post that is not flat ends that look, paid for so far.
+    let folds = crate::planar::folds::first(&cut, &asks, &mut walk, &go);
+    assert!(folds.unwrap().is_none());
     let prior = scan.charged() + walk.used();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();
@@ -2869,6 +2923,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let go = scx_num::budget::Stop::new();
     let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
     assert!(nothing.unwrap().shut.is_empty());
+    // And for the folds of a roof beside it, of which it passes none.
+    let folds = crate::planar::folds::first(&cut, &asks, &mut walk, &go);
+    assert!(folds.unwrap().is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
     let discovery = window_work(&cut, local.body.face(id).unwrap());
