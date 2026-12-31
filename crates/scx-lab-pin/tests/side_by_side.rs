@@ -84,10 +84,7 @@ fn crossed_cylinders_rounded_differ_only_by_the_round_faces_kind() {
 fn a_seam_at_30_degrees_is_built_by_scx_alone() {
     let s = case(
         "sphere_box",
-        &[
-            ("angle", Value::Num(30.0)),
-            ("blend", text("round")),
-        ],
+        &[("angle", Value::Num(30.0)), ("blend", text("round"))],
     );
     assert_eq!(s.standing, Standing::ScxOnly, "{}", s.json(false).line());
     let n = s.pin.not_made.as_ref().unwrap();
