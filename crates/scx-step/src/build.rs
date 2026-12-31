@@ -960,6 +960,7 @@ fn finished(
         vertices: parts.vertices,
         stitch,
         surfaces: None,
+        unused_numbers: parts.unused_numbers,
         read_since,
         source: std::sync::Arc::clone(&body.source),
         origins: parts.origins,
@@ -1200,6 +1201,50 @@ fn run(
     run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
 }
 
+/// The faces of `faces`, left out of `body` by a rule that came after 0.8.0, that were faces of
+/// the body until then: each that builds by itself. One with no area at all does not (its loop
+/// turns neither way), so the body it is in was refused, or read as the sheet of its other faces.
+///
+/// # Errors
+///
+/// [`BuildError::Cancelled`] and [`BuildError::Exhausted`], where a face was not judged.
+// perf: a build of one face for each face so left out, and the body's box once: a body without
+// one pays nothing.
+fn built_before(
+    ex: &Exchange,
+    body: &ImportedBody,
+    faces: &BTreeSet<u64>,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<BTreeSet<u64>> {
+    let mark = cx.scratch.owed_mark();
+    let outer = corners(ex, body, allowance_of(*cx.doc, body), work, cx.stop);
+    let mut built = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let listed = (body.shells.iter()).flat_map(|s| s.faces.iter().map(move |f| (s, f)));
+    for (k, (shell, plan)) in listed.enumerate() {
+        geom::poll(k, cx.stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        // Once, in the shell that lists it first.
+        if !faces.contains(&plan.entity) || !seen.insert(plan.entity) {
+            continue;
+        }
+        let alone = sheet_of(body, vec![alone_in(shell, plan)]);
+        let made = run(ex, &alone, cx, None, outer, work);
+        cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+        match made {
+            Ok(_) => {
+                built.insert(plan.entity);
+            }
+            Err(BuildError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+            Err(_) => {}
+        }
+    }
+    // Nothing of these builds is in the body.
+    drop(cx.scratch.take_owed(mark));
+    Ok(built)
+}
+
 /// [`run`] with the assembly's forked sites under `proofs` ([`Assembler::under`]), and
 /// whether a face of the body is a spline's (where, under Defer and Sample, an edge's gap was
 /// left to its fitted pcurve: `Owed::StepEdgeGap`), refused or not.
@@ -1248,7 +1293,7 @@ fn run_under(
             poly_sides: BTreeMap::new(),
             next_side: past_last_entity(ex),
         };
-        b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop);
+        b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop)?;
         // A surface may be stated as a quadric within the body's allowance (SP2b), lowered as the
         // gaps' reach is where an edge is shorter than twice it (PF2387's feature reach): a quadric
         // further off its spline than that would stand an edge off its face by more than the edge
@@ -1260,20 +1305,41 @@ fn run_under(
             waits: Waits::OtherSurface,
         })?;
         let mut hull = b.hull(body, work, cx.stop)?;
+        // A sewn body never had the faces left out: the stitch takes out a face that its own
+        // edges cover.
+        // Only the numbers of 0.8.0 ask.
+        let asked = body.source.numbering() == Numbering::V0_8;
+        let counted = if asked && join.is_none() && !b.joins.numbered.is_empty() {
+            built_before(ex, body, &b.joins.numbered, cx, work)?
+        } else {
+            BTreeSet::new()
+        };
+        // The shells of faces to sew, one each, whose face is left out.
+        let mut empty = BTreeSet::new();
         // The place in the file of each face given to the assembler, in the order given.
         let mut places = Vec::new();
         for (k, shell) in body.shells.iter().enumerate() {
-            let kept: Vec<_> = shell
-                .faces
-                .iter()
-                .filter(|p| !b.joins.dropped.contains(&p.entity))
-                .collect();
+            let gone = |p: &FacePlan| b.joins.dropped.contains(&p.entity);
+            if join.is_some() && !shell.faces.is_empty() && !b.joins.dropped.is_empty() {
+                cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+                (work.charge(shell.faces.len() as u64)).map_err(BuildError::Exhausted)?;
+                if shell.faces.iter().all(gone) {
+                    empty.insert(k);
+                    continue;
+                }
+            }
             // A face on either half of a whole revolved conic waits until its shell is
             // read; its half is then decided with the shell's other faces, before it is made
             // or the shell turned (row PF5745). The others are added as read.
             let mut seen = Vec::new();
             let mut waiting = Vec::new();
-            for plan in kept {
+            for plan in &shell.faces {
+                if b.joins.dropped.contains(&plan.entity) {
+                    if counted.contains(&plan.entity) {
+                        b.asm.number_unused();
+                    }
+                    continue;
+                }
                 let mut rec = geom::Recognize {
                     accuracy,
                     hull: hull.as_mut(),
@@ -1318,6 +1384,7 @@ fn run_under(
                 places.push(place);
             }
         }
+        b.asm.leave_out_shells(&empty, work, cx.stop)?;
         for owed in b.owed.drain(..) {
             cx.scratch.owe(owed, None);
         }
@@ -1884,6 +1951,9 @@ struct Joins {
     no_length: BTreeSet<u64>,
     /// The faces left out as slivers ([`Reading::slivers`]).
     dropped: BTreeSet<u64>,
+    /// Those of [`Self::dropped`] left out by a rule that came after 0.8.0: the number of one
+    /// that was built until then stays unused ([`built_before`], [`Built::face_numbers`]).
+    numbered: BTreeSet<u64>,
     /// Each `EDGE_CURVE` of a sliver made one with its pair's other: that edge, and whether
     /// it runs against it ([`Reading::slivers`]).
     merged: BTreeMap<u64, (u64, bool)>,
@@ -1959,7 +2029,17 @@ impl Reading<'_> {
     /// Nothing else is joined: two vertices at one point that no edge closes on stay two (R3).
     /// An edge whose length the budget leaves unsettled, or whose curve or feet cannot be
     /// read here, is left to the build.
-    fn joins(&mut self, body: &ImportedBody, zone: f64, budget: &mut Budget, stop: &Stop) {
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`]: which faces go is then not known.
+    fn joins(
+        &mut self,
+        body: &ImportedBody,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
         for (edge, [a, z], same) in body_edges(self.ex, body) {
             if a == z {
                 if no_length::on_line(self.ex, edge) {
@@ -1999,11 +2079,12 @@ impl Reading<'_> {
         let allowance = self.asm.allowance();
         self.lenses(&faces, allowance, zone, budget, stop);
         self.hairpins(&faces, allowance, budget, stop);
-        self.chained_slivers(&faces, zone, budget, stop);
+        self.chained_slivers(&faces, zone, budget, stop)?;
         self.no_length(body);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
+        Ok(())
     }
 
     /// Joins the two `VERTEX_POINT`s where a loop of a face of `body` passes a side of the
@@ -2598,11 +2679,19 @@ impl Reading<'_> {
                 let forward = boolean(oid, op, 4)? != against;
                 // An edge left out with the face between it and others is those
                 // ([`Reading::chained_slivers`]), the last first where the loop runs back.
-                let mut stands = self.joins.chained.get(&ec).cloned();
-                if let (false, Some(chain)) = (forward, &mut stands) {
-                    chain.reverse();
+                let mut stands = None;
+                if let Some(chain) = self.joins.chained.get(&ec) {
+                    rec.stop.check().map_err(|_| BuildError::Cancelled)?;
+                    (rec.budget.charge(chain.len() as u64)).map_err(BuildError::Exhausted)?;
+                    let mut chain = chain.clone();
+                    if !forward {
+                        chain.reverse();
+                    }
+                    stands = Some(chain);
                 }
-                for (ec, against) in stands.unwrap_or_else(|| vec![(ec, false)]) {
+                let stands = stands.unwrap_or_else(|| vec![(ec, false)]);
+                for (k, (ec, against)) in stands.into_iter().enumerate() {
+                    geom::poll(k, rec.stop).map_err(|_| BuildError::Cancelled)?;
                     let forward = forward != against;
                     // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
                     // runs against the entity.

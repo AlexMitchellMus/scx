@@ -6,8 +6,10 @@
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 
+use scx_num::budget::{Budget, Stop};
+
 use super::super::geom::{Associated, Curve};
-use super::{MAX_GEOM_DEPTH, Reader};
+use super::{Ended, ITEMS_A_UNIT, MAX_GEOM_DEPTH, Reader, Work};
 use crate::error::{Limit, P21Error};
 use crate::exchange::Exchange;
 use crate::units::Units;
@@ -452,4 +454,121 @@ fn one_that_reads_frees_the_next() {
         let [ten, twenty, forty] = [10, 20, 40].map(|n| points(n, up));
         assert_eq!(forty - twenty, 2 * (twenty - ten));
     }
+}
+
+/// A curve in space `#2000` of `n` control points, a surface `#2001` of `n` by 2, a surface curve
+/// `#2002` of the two and a trim `#2003` of that.
+fn long(n: usize) -> Exchange {
+    let row = |from: usize| {
+        let ids: Vec<String> = (0..n).map(|k| format!("#{}", from + k)).collect();
+        ids.join(",")
+    };
+    let mut points = String::new();
+    for k in 0..n {
+        for (from, y) in [(10_000, 0), (20_000, 1)] {
+            write!(points, "#{}=CARTESIAN_POINT('',({k}.,{y}.,0.));", from + k).unwrap();
+        }
+    }
+    file(&format!(
+        "{points}#2000=QUASI_UNIFORM_CURVE('',1,({a}),.UNSPECIFIED.,.F.,.F.);\
+         #2001=QUASI_UNIFORM_SURFACE('',1,1,(({a}),({b})),.UNSPECIFIED.,.F.,.F.,.F.);\
+         #2002=SURFACE_CURVE('',#2000,(#2001),.CURVE_3D.);\
+         #2003=TRIMMED_CURVE('',#2002,(PARAMETER_VALUE(0.)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);",
+        a = row(10_000),
+        b = row(20_000),
+    ))
+}
+
+/// A read that is paid for charges by the length of a list before a point of it is read, also of
+/// the surface beside a curve. One that ends for want of budget keeps nothing it did not finish
+/// and names nothing as unread: asked again, the curve is the one a read that is not paid for
+/// gives. What was read costs nothing more.
+#[test]
+fn a_paid_read_charges_before_it_reads() {
+    let mut last = 0;
+    for n in [640, 2_560] {
+        let ex = long(n);
+        let want = Reader::new(&ex, MM).curve(2003).unwrap();
+        let go = Stop::new();
+        let mut all = Budget::unlimited();
+        let mut reader = Reader::new(&ex, MM);
+        let got = reader.curve_paid(2003, &mut all, &go).unwrap().unwrap();
+        assert_eq!(got, want);
+        let took = all.used();
+        let items = 3 * n + 2;
+        assert_eq!(took, 4 + items.div_ceil(ITEMS_A_UNIT) as u64);
+        assert!(reader.curve_paid(2003, &mut all, &go).unwrap().is_ok());
+        assert_eq!(all.used(), took);
+        assert!(took > 3 * last, "{last} {took}");
+        last = took;
+        // One unit for each of the four, `n` items of the curve, two rows and `n` items of each.
+        let curve = 3 + n.div_ceil(ITEMS_A_UNIT) as u64;
+        for (limit, points) in [
+            (0, 0),
+            (3, 0),
+            (curve - 1, 0),
+            (curve, n),
+            (took - 1, 2 * n),
+        ] {
+            let mut reader = Reader::new(&ex, MM);
+            let ended = reader.curve_paid(2003, &mut Budget::new(limit), &go);
+            assert!(matches!(ended, Err(Ended::Exhausted(_))), "{n} {limit}");
+            assert_eq!(
+                reader.points_read.load(Ordering::Relaxed),
+                points,
+                "{n} {limit}"
+            );
+            assert!(reader.unread_associated().is_empty(), "{n} {limit}");
+            let again = reader.curve_paid(2003, &mut Budget::new(took), &go);
+            assert_eq!(again.unwrap().unwrap(), want, "{n} {limit}");
+        }
+        assert!(
+            Reader::new(&ex, MM)
+                .curve_paid(2003, &mut Budget::new(took), &go)
+                .is_ok()
+        );
+        let stop = Stop::new();
+        stop.set();
+        let mut budget = Budget::unlimited();
+        let mut reader = Reader::new(&ex, MM);
+        let ended = reader.curve_paid(2003, &mut budget, &stop);
+        assert!(matches!(ended, Err(Ended::Stopped(_))));
+        assert_eq!(budget.used(), 0);
+        assert_eq!(reader.points_read.load(Ordering::Relaxed), 0);
+    }
+}
+
+/// A list with a fault at its end costs its whole length, once: the fault is known after that.
+#[test]
+fn a_paid_read_of_a_wrong_list_costs_its_length() {
+    let ex = file("");
+    let mut reader = Reader::new(&ex, MM);
+    let go = Stop::new();
+    let mut budget = Budget::unlimited();
+    assert!(reader.curve_paid(7, &mut budget, &go).unwrap().is_err());
+    assert_eq!(budget.used(), 2);
+    assert!(reader.curve_paid(7, &mut budget, &go).unwrap().is_err());
+    assert_eq!(budget.used(), 2);
+}
+
+/// A stop set while a list is walked ends the walk within [`ITEMS_A_UNIT`] items, and every step
+/// after it.
+#[test]
+fn a_stop_ends_a_long_walk() {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = Work {
+        by: Some((&mut budget, &stop)),
+        ..Work::free()
+    };
+    let walked = (0..1_000)
+        .take_while(|&k| {
+            if k == 500 {
+                stop.set();
+            }
+            work.poll(1, k).is_ok()
+        })
+        .count();
+    assert!((500..500 + ITEMS_A_UNIT).contains(&walked), "{walked}");
+    assert!(work.pay(1, 0).is_err() && work.charge(1, 0).is_err());
+    assert!(matches!(work.ended, Some(Ended::Stopped(_))));
 }

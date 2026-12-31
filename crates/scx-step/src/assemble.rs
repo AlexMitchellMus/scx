@@ -487,6 +487,9 @@ pub struct Assembled {
     /// ([`Owed::StepEdgeGap`], [`Assembler::under`]): a build so made that is refused, or
     /// whose check finds a fault, is made again with every gap proved.
     pub left_to_fit: bool,
+    /// Where each face left out with its number kept was listed ([`Assembler::number_unused`]):
+    /// the face before it, `None` where it was the first. In the order of the ids.
+    pub unused_numbers: Vec<Option<FaceId>>,
     /// Which of the faces given each face of the body came of: one for each it has a share of. A
     /// piece or wall is told from the face itself, which [`faces`](Self::faces) does not say.
     pub origins: Vec<FaceOrigin>,
@@ -610,6 +613,8 @@ pub struct Assembler<'a> {
     neighbours: seam::Neighbours,
     /// The faces whose one rim the seam pass turned, by index: each is turned once.
     turned_rims: BTreeSet<usize>,
+    /// How many faces were given before each one left out ([`Self::number_unused`]).
+    unused_numbers: Vec<usize>,
     /// How many faces were given.
     given: usize,
 }
@@ -705,6 +710,7 @@ impl<'a> Assembler<'a> {
             meridians: Vec::new(),
             neighbours: seam::Neighbours::default(),
             turned_rims: BTreeSet::new(),
+            unused_numbers: Vec::new(),
             given: 0,
             kept_past: None,
             kept_on_one: Vec::new(),
@@ -1248,6 +1254,51 @@ impl<'a> Assembler<'a> {
         }
     }
 
+    /// Takes back the shells `gone`, by index, whose every face the caller has left out: a shell
+    /// without a face bounds nothing. The faces given keep their shells.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`]: every shell and every face is
+    /// charged first. Without a shell to take back nothing is.
+    pub(crate) fn leave_out_shells(
+        &mut self,
+        gone: &BTreeSet<usize>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
+        if gone.is_empty() {
+            return Ok(());
+        }
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        let work = self.shells.len().saturating_add(self.faces.len());
+        budget.charge(work as u64).map_err(BuildError::Exhausted)?;
+        // Each shell's place among those that stay, by its place now.
+        let mut places = Vec::with_capacity(self.shells.len());
+        let mut kept = Vec::with_capacity(self.shells.len());
+        for (k, shell) in core::mem::take(&mut self.shells).into_iter().enumerate() {
+            crate::geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+            places.push(kept.len());
+            if !gone.contains(&k) {
+                kept.push(shell);
+            }
+        }
+        self.shells = kept;
+        for (k, f) in self.faces.iter_mut().enumerate() {
+            crate::geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+            if let Some(&place) = places.get(f.shell) {
+                f.shell = place;
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts a face the caller leaves out here, so that the faces given after it keep the
+    /// numbers they have with it ([`Built::face_numbers`](crate::Built::face_numbers)).
+    pub fn number_unused(&mut self) {
+        self.unused_numbers.push(self.faces.len());
+    }
+
     /// The face `spec` gives: its outer bound first where the source marks one. Face by face,
     /// this closes the face: the next face's vertices and edges are its own.
     pub fn add_face(&mut self, spec: FaceSpec) {
@@ -1463,6 +1514,11 @@ impl<'a> Assembler<'a> {
                 })
                 .collect(),
             left_to_fit: self.left_to_fit,
+            unused_numbers: self
+                .unused_numbers
+                .iter()
+                .map(|&n| self.faces.get(n.checked_sub(1)?)?.id)
+                .collect(),
             origins: (self.faces.iter())
                 .filter_map(|f| {
                     let (place, made) = f.of;

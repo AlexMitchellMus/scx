@@ -78,6 +78,8 @@ use std::f64::consts::FRAC_PI_2;
 use std::ops::Range;
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+
 use super::end_knots::{in_use, kept, kept_net, may_repeat};
 use super::geom::{
     Associated, Axis1, BSplineCurve, BSplineSurface, Curve, CurveForm, KnotSpec, Logical, P3,
@@ -194,6 +196,79 @@ impl Asked {
         match self {
             Self::Curve((id, _)) | Self::Surface(id) => id,
         }
+    }
+}
+
+/// How many items of the lists of a curve or surface (control points, weights, knots and
+/// multiplicities) are read for one unit of a budget ([`Reader::curve_paid`]).
+pub const ITEMS_A_UNIT: usize = 64;
+
+/// What ended a read that is paid for ([`Reader::curve_paid`]). It says nothing of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Ended {
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The caller stopped it.
+    Stopped(Stopped),
+}
+
+/// What a read is paid from, with the stop asked on the way; neither for a read that is not paid
+/// for. Once it has ended, every later step ends too, and nothing met since is kept as known.
+struct Work<'w> {
+    by: Option<(&'w mut Budget, &'w Stop)>,
+    /// The items paid for.
+    items: usize,
+    ended: Option<Ended>,
+}
+
+impl Work<'_> {
+    /// Of a read that is not paid for.
+    const fn free() -> Self {
+        Work {
+            by: None,
+            items: 0,
+            ended: None,
+        }
+    }
+
+    /// The refusal of `#id` once the read has ended; its reader is told [`Self::ended`] instead.
+    fn end<T>(&mut self, id: u64, why: Ended) -> Result<T> {
+        self.ended = Some(why);
+        refuse(id, EntityCause::Missing)
+    }
+
+    /// Charges `units` for `#id`, and looks at the stop.
+    fn charge(&mut self, id: u64, units: usize) -> Result<()> {
+        if let Some(why) = self.ended {
+            return self.end(id, why);
+        }
+        let Some((budget, stop)) = &mut self.by else {
+            return Ok(());
+        };
+        if let Err(e) = stop.check() {
+            return self.end(id, Ended::Stopped(e));
+        }
+        match budget.charge(units as u64) {
+            Ok(()) => Ok(()),
+            Err(e) => self.end(id, Ended::Exhausted(e)),
+        }
+    }
+
+    /// Charges `more` items of the lists of `#id`, before the first of them is read.
+    fn pay(&mut self, id: u64, more: usize) -> Result<()> {
+        let all = self.items.saturating_add(more);
+        let units = all.div_ceil(ITEMS_A_UNIT) - self.items.div_ceil(ITEMS_A_UNIT);
+        self.items = all;
+        self.charge(id, units)
+    }
+
+    /// Looks at the stop at every [`ITEMS_A_UNIT`]-th item of a list of `#id`, `k` its place.
+    fn poll(&mut self, id: u64, k: usize) -> Result<()> {
+        if k % ITEMS_A_UNIT == ITEMS_A_UNIT - 1 {
+            self.charge(id, 0)?;
+        }
+        Ok(())
     }
 }
 
@@ -464,6 +539,11 @@ impl<'a> Fields<'a> {
             .ok_or_else(|| self.bad(i, expected))
     }
 
+    /// How many items the list attribute `i` has; none where it is no list.
+    fn items(self, i: usize) -> usize {
+        self.get(i).and_then(Param::as_list).map_or(0, <[_]>::len)
+    }
+
     fn logical(self, i: usize) -> Result<Logical> {
         logical_of(self.get(i)).ok_or_else(|| self.bad(i, "a logical"))
     }
@@ -530,7 +610,14 @@ type Knots = (Vec<f64>, Vec<usize>, Range<usize>);
 /// `n_ctrl` points of `degree` before anything is expanded (a file can claim multiplicities
 /// that would need gigabytes), and which of those points they use: all but the outermost one
 /// at an end whose knot is written degree + 2 times ([`in_use`]).
-fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> Result<Knots> {
+fn knots(
+    f: Fields<'_>,
+    mi: usize,
+    ki: usize,
+    n_ctrl: usize,
+    degree: usize,
+    work: &mut Work<'_>,
+) -> Result<Knots> {
     let listed = f.list(mi, "a list of knot multiplicities")?;
     let values = f.list(ki, "a list of knots")?;
     // Every multiplicity is at least 1, so no valid list is longer than the knot count: a
@@ -543,6 +630,7 @@ fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> R
         .iter()
         .enumerate()
         .map(|(i, x)| {
+            work.poll(f.id, i)?;
             // Narrowed only after the range check: `as usize` wraps a huge count to a small
             // one on a 32-bit target (the pin's #32070).
             x.as_i64()
@@ -561,7 +649,11 @@ fn knots(f: Fields<'_>, mi: usize, ki: usize, n_ctrl: usize, degree: usize) -> R
     let at = f.slot(ki).unwrap_or(0);
     let raw: Vec<f64> = values
         .iter()
-        .map(|x| number(f.id, at, Some(x)))
+        .enumerate()
+        .map(|(i, x)| {
+            work.poll(f.id, i)?;
+            number(f.id, at, Some(x))
+        })
         .collect::<Result<_>>()?;
     if m.len() != raw.len() || raw.windows(2).any(|w| w.first() > w.get(1)) {
         return refused(f, mi, InvalidValue::KnotsDecrease);
@@ -643,7 +735,13 @@ fn implied_knots(id: u64, spec: KnotSpec, n_ctrl: usize, degree: usize) -> Resul
 }
 
 /// `n` positive weights: the list `p`, parameter `index` of `#id`.
-fn weights(id: u64, index: usize, p: Option<&Param>, n: usize) -> Result<Vec<f64>> {
+fn weights(
+    id: u64,
+    index: usize,
+    p: Option<&Param>,
+    n: usize,
+    work: &mut Work<'_>,
+) -> Result<Vec<f64>> {
     let Some(list) = p.and_then(Param::as_list) else {
         return refuse(
             id,
@@ -655,7 +753,9 @@ fn weights(id: u64, index: usize, p: Option<&Param>, n: usize) -> Result<Vec<f64
     };
     let w: Vec<f64> = list
         .iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(k, w)| {
+            work.poll(id, k)?;
             number(id, index, Some(w)).and_then(|w| {
                 if w > 0.0 {
                     Ok(w)
@@ -792,7 +892,7 @@ impl<'a> Reader<'a> {
     pub fn unread_associated(&mut self) -> BTreeSet<u64> {
         // Each reading gets past what stopped the one before it, and may free others or lose more.
         while let Some((id, depth)) = self.ready.pop_first() {
-            self.request(|r| r.associated(id, depth));
+            self.request(|r| r.associated(id, depth, &mut Work::free()));
         }
         let lost = self.lost.values().flatten().map(|&(id, _)| id);
         lost.chain(self.unread.iter().copied()).collect()
@@ -892,7 +992,7 @@ impl<'a> Reader<'a> {
     /// The curve's fault.
     pub fn plane_curve(&mut self, id: u64) -> Result<Arc<Curve>> {
         let sp = Space::model(self.units.len, Dim::Two);
-        let got = self.request(|r| r.curve_at(id, sp, 0));
+        let got = self.request(|r| r.curve_at(id, sp, 0, &mut Work::free()));
         self.named(got)
     }
 
@@ -1056,8 +1156,35 @@ impl<'a> Reader<'a> {
 
     /// A 3D curve entity.
     pub fn curve(&mut self, id: u64) -> Result<Arc<Curve>> {
-        let got = self.request(|r| r.curve_in(id, 0));
+        let got = self.request(|r| r.curve_in(id, 0, &mut Work::free()));
         self.named(got)
+    }
+
+    /// [`Self::curve`], paid for: a unit for each curve and surface that is read on the way (also
+    /// those a surface curve lists beside its curve in space), and one for every
+    /// [`ITEMS_A_UNIT`] items of their lists. Each is charged by the length of the list as it is
+    /// written, before its first item is read, whether or not they turn out to be right. `stop` is
+    /// asked before each of them and on the way through. What was read before costs nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Ended`] where `budget` ran out or `stop` was set. Nothing is then known of the curve: it
+    /// is read again when next asked for.
+    pub fn curve_paid(
+        &mut self,
+        id: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> core::result::Result<Result<Arc<Curve>>, Ended> {
+        let mut work = Work {
+            by: Some((budget, stop)),
+            ..Work::free()
+        };
+        let got = self.request(|r| r.curve_in(id, 0, &mut work));
+        match work.ended {
+            Some(why) => Err(why),
+            None => Ok(self.named(got)),
+        }
     }
 
     /// Takes `read` for the curve in space `#id`, an entity that this module has no form for. What is made
@@ -1081,12 +1208,18 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn curve_in(&mut self, id: u64, depth: usize) -> Result<Arc<Curve>> {
-        self.curve_at(id, self.space(), depth)
+    fn curve_in(&mut self, id: u64, depth: usize, work: &mut Work<'_>) -> Result<Arc<Curve>> {
+        self.curve_at(id, self.space(), depth, work)
     }
 
     /// A curve in `sp`. One that reads, or that is itself at fault, is read once per id and space.
-    fn curve_at(&mut self, id: u64, sp: Space, depth: usize) -> Result<Arc<Curve>> {
+    fn curve_at(
+        &mut self,
+        id: u64,
+        sp: Space,
+        depth: usize,
+        work: &mut Work<'_>,
+    ) -> Result<Arc<Curve>> {
         let key = curve_key(id, sp);
         if let Some(known) = self.curves.get(&key, depth) {
             return self.again(known);
@@ -1094,7 +1227,8 @@ impl<'a> Reader<'a> {
         self.kept(
             |r| &mut r.curves,
             (key, Asked::Curve(key), depth),
-            |r| r.read_curve(id, sp, depth),
+            work,
+            |r, work| r.read_curve(id, sp, depth, work),
         )
     }
 
@@ -1105,20 +1239,26 @@ impl<'a> Reader<'a> {
         got
     }
 
-    /// What `read` gives for `asked` at `depth`, kept under `key` as far as it holds elsewhere.
+    /// What `read` gives for `asked` at `depth`, kept under `key` as far as it holds elsewhere;
+    /// not at all where `work` ended on the way.
     fn kept<K: Ord, T>(
         &mut self,
         of: impl FnOnce(&mut Self) -> &mut Kept<K, T>,
         (key, asked, depth): (K, Asked, usize),
-        read: impl FnOnce(&mut Self) -> Result<T>,
+        work: &mut Work<'_>,
+        read: impl FnOnce(&mut Self, &mut Work<'_>) -> Result<T>,
     ) -> Result<Arc<T>> {
+        work.charge(asked.id(), 1)?;
         let before = std::mem::replace(&mut self.cut, false);
         self.below = false;
-        let got = read(self).map(Arc::new);
+        let got = read(self, work).map(Arc::new);
         let got = got.map_err(|e| bare(self.ex, e.within(asked.id())));
         let (cut, below) = (self.cut, self.below);
         self.cut |= before;
         self.below = got.is_err();
+        if work.ended.is_some() {
+            return got;
+        }
         let kept = of(self);
         match &got {
             Ok(whole) if cut => {
@@ -1154,9 +1294,10 @@ impl<'a> Reader<'a> {
         id: u64,
         kinds: (ParamKind, ParamKind),
         depth: usize,
+        work: &mut Work<'_>,
     ) -> Result<Arc<Curve>> {
         let s = [self.factor(kinds.0), self.factor(kinds.1), 1.0];
-        self.curve_at(id, Space::parameters(s), depth)
+        self.curve_at(id, Space::parameters(s), depth, work)
     }
 
     fn factor(&self, k: ParamKind) -> f64 {
@@ -1178,13 +1319,19 @@ impl<'a> Reader<'a> {
         Ok(sx)
     }
 
-    fn read_curve(&mut self, id: u64, sp: Space, depth: usize) -> Result<Curve> {
+    fn read_curve(
+        &mut self,
+        id: u64,
+        sp: Space,
+        depth: usize,
+        work: &mut Work<'_>,
+    ) -> Result<Curve> {
         if depth > MAX_GEOM_DEPTH {
             return Err(self.too_deep(Asked::Curve(curve_key(id, sp))));
         }
         let e = entity(self.ex, id)?;
         if e.is_complex() {
-            return self.bspline_curve(id, e, sp);
+            return self.bspline_curve(id, e, sp, work);
         }
         let f = Fields::of(id, e);
         let name = e.name();
@@ -1237,16 +1384,19 @@ impl<'a> Reader<'a> {
             "B_SPLINE_CURVE_WITH_KNOTS"
             | "BEZIER_CURVE"
             | "UNIFORM_CURVE"
-            | "QUASI_UNIFORM_CURVE" => self.bspline_curve(id, e, sp),
+            | "QUASI_UNIFORM_CURVE" => self.bspline_curve(id, e, sp, work),
             "POLYLINE" => {
                 let ids = f.list(1, "a list of 2 to 1 000 000 points")?;
                 if ids.len() < 2 {
                     return Err(f.bad(1, "a list of 2 to 1 000 000 points"));
                 }
                 too_many(id, Counted::Points, ids.len())?;
+                work.pay(id, ids.len())?;
                 let pts = ids
                     .iter()
-                    .map(|c| {
+                    .enumerate()
+                    .map(|(k, c)| {
+                        work.poll(id, k)?;
                         let r = c.as_ref_id().ok_or_else(|| f.bad(1, "point references"))?;
                         self.point_in(r, sp)
                     })
@@ -1254,7 +1404,7 @@ impl<'a> Reader<'a> {
                 Ok(Curve::Polyline(pts))
             }
             "TRIMMED_CURVE" => {
-                let basis = self.curve_at(f.reference(1)?, sp, depth + 1)?;
+                let basis = self.curve_at(f.reference(1)?, sp, depth + 1, work)?;
                 // A trimmed curve's parameters are its basis's: angles on a conic, also through
                 // an offset, trimmed or surface curve of one; plain numbers otherwise.
                 let kind = Self::curve_param_kind(&basis);
@@ -1283,7 +1433,7 @@ impl<'a> Reader<'a> {
                     "BOUNDED_SURFACE_CURVE" => SurfaceCurveKind::BoundedSurface,
                     _ => SurfaceCurveKind::Surface,
                 };
-                let curve_3d = self.curve_in(f.reference(1)?, depth + 1)?;
+                let curve_3d = self.curve_in(f.reference(1)?, depth + 1, work)?;
                 // A list that is none, or one longer than a curve has sides, is one item that
                 // does not read, by the curve's own number. So is an item that is no reference.
                 // An empty one is read as it stands: nothing in it is lost.
@@ -1293,7 +1443,7 @@ impl<'a> Reader<'a> {
                 let mut associated = Vec::new();
                 for item in items {
                     associated.push(if let Some(r) = item.as_ref_id() {
-                        self.associated(r, depth + 1)
+                        self.associated(r, depth + 1, work)
                     } else {
                         self.unread.insert(id);
                         Associated::Unread(id)
@@ -1312,7 +1462,7 @@ impl<'a> Reader<'a> {
                 })
             }
             "OFFSET_CURVE_3D" if sp.dim == Dim::Three => {
-                let basis = self.curve_in(f.reference(1)?, depth + 1)?;
+                let basis = self.curve_in(f.reference(1)?, depth + 1, work)?;
                 let distance = self.length(f, 2)?;
                 let self_intersect = f.logical(3)?;
                 let ref_direction = self.direction_in(f.reference(4)?)?;
@@ -1324,7 +1474,7 @@ impl<'a> Reader<'a> {
                 })
             }
             "CURVE_REPLICA" if sp.dim == Dim::Three => {
-                let parent = self.curve_in(f.reference(1)?, depth + 1)?;
+                let parent = self.curve_in(f.reference(1)?, depth + 1, work)?;
                 let transformation =
                     crate::product::operator(self.ex, f.reference(2)?, self.units)?;
                 Ok(Curve::Replica {
@@ -1364,21 +1514,21 @@ impl<'a> Reader<'a> {
     /// A `PCURVE`: its surface, and the one 2D curve of its `DEFINITIONAL_REPRESENTATION` in
     /// the surface's parameter units.
     pub fn pcurve(&mut self, id: u64) -> Result<Pcurve> {
-        let got = self.request(|r| r.pcurve_in(id, 0));
+        let got = self.request(|r| r.pcurve_in(id, 0, &mut Work::free()));
         self.named(got)
     }
 
-    fn pcurve_in(&mut self, id: u64, depth: usize) -> Result<Pcurve> {
-        self.read_pcurve(id, depth).map_err(|e| e.within(id))
+    fn pcurve_in(&mut self, id: u64, depth: usize, work: &mut Work<'_>) -> Result<Pcurve> {
+        self.read_pcurve(id, depth, work).map_err(|e| e.within(id))
     }
 
-    fn read_pcurve(&mut self, id: u64, depth: usize) -> Result<Pcurve> {
+    fn read_pcurve(&mut self, id: u64, depth: usize, work: &mut Work<'_>) -> Result<Pcurve> {
         let e = entity(self.ex, id)?;
         if e.name() != "PCURVE" {
             return wrong_type(id, "PCURVE");
         }
         let f = Fields::of(id, e);
-        let surface = self.surface_in(f.reference(1)?, depth)?;
+        let surface = self.surface_in(f.reference(1)?, depth, work)?;
         let rep_id = f.reference(2)?;
         let rep = entity(self.ex, rep_id)?;
         if rep.name() != "DEFINITIONAL_REPRESENTATION" {
@@ -1393,7 +1543,7 @@ impl<'a> Reader<'a> {
             .as_ref_id()
             .ok_or_else(|| rf.bad(1, "a curve reference"))?;
         let kinds = Self::param_kinds(&surface);
-        let curve = self.curve_2d(c, kinds, depth)?;
+        let curve = self.curve_2d(c, kinds, depth, work)?;
         Ok(Pcurve { surface, curve })
     }
 
@@ -1401,19 +1551,22 @@ impl<'a> Reader<'a> {
     /// surface it lies on, is that item's alone: the curve in space is read before it and says
     /// where the curve runs, so the item is only named ([`Associated::Unread`],
     /// [`Self::unread_associated`]).
-    fn associated(&mut self, id: u64, depth: usize) -> Associated {
+    fn associated(&mut self, id: u64, depth: usize, work: &mut Work<'_>) -> Associated {
         if self.on_locally_refined(id) {
             return Associated::Unread(id);
         }
         let on_curve = self.ex.get(id).is_some_and(|e| e.name() == "PCURVE");
         let read = if on_curve {
-            self.pcurve_in(id, depth).map(Associated::Pcurve)
+            self.pcurve_in(id, depth, work).map(Associated::Pcurve)
         } else {
-            self.surface_in(id, depth).map(Associated::Surface)
+            self.surface_in(id, depth, work).map(Associated::Surface)
         };
         // Its fault ends here.
         self.below = false;
         read.unwrap_or_else(|e| {
+            if work.ended.is_some() {
+                return Associated::Unread(id);
+            }
             let too_deep = matches!(e.innermost(), P21Error::Exhausted(Limit::TooDeep { .. }));
             // Nothing is read between that refusal and here, so it is the last one.
             if let Some(past) = self.deepest.filter(|_| too_deep) {
@@ -1476,15 +1629,27 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn bspline_curve(&mut self, id: u64, e: &Instance, sp: Space) -> Result<Curve> {
+    fn bspline_curve(
+        &mut self,
+        id: u64,
+        e: &Instance,
+        sp: Space,
+        work: &mut Work<'_>,
+    ) -> Result<Curve> {
         let (base, with_knots) =
             bspline_params(id, e, "B_SPLINE_CURVE", "B_SPLINE_CURVE_WITH_KNOTS")?;
         let degree = degree(base, 1)?;
         let ids = base.list(2, "a list of control points")?;
         too_many(id, Counted::ControlPoints, ids.len())?;
+        let rational = e.record("RATIONAL_B_SPLINE_CURVE").map(<[Param]>::first);
+        let weighed = rational.flatten().and_then(Param::as_list);
+        let listed = with_knots.map_or(0, |k| k.items(0) + k.items(1));
+        work.pay(id, ids.len() + listed + weighed.map_or(0, <[Param]>::len))?;
         let points: Vec<P3> = ids
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(k, c)| {
+                work.poll(id, k)?;
                 let r = c
                     .as_ref_id()
                     .ok_or_else(|| base.bad(2, "control point references"))?;
@@ -1492,13 +1657,16 @@ impl<'a> Reader<'a> {
             })
             .collect::<Result<_>>()?;
         let ((knots, multiplicities, used), knot_spec) = if let Some(k) = with_knots {
-            (knots(k, 0, 1, points.len(), degree)?, knot_spec(k.get(2)))
+            (
+                knots(k, 0, 1, points.len(), degree, work)?,
+                knot_spec(k.get(2)),
+            )
         } else {
             let spec = spec_of_type(e);
             (implied_knots(id, spec, points.len(), degree)?, spec)
         };
-        let weights = match e.record("RATIONAL_B_SPLINE_CURVE") {
-            Some(r) => Some(kept(weights(id, 0, r.first(), points.len())?, &used)),
+        let weights = match rational {
+            Some(w) => Some(kept(weights(id, 0, w, points.len(), work)?, &used)),
             None => None,
         };
         if used.len() < points.len() {
@@ -1519,11 +1687,11 @@ impl<'a> Reader<'a> {
 
     /// A surface entity.
     pub fn surface(&mut self, id: u64) -> Result<Arc<Surface>> {
-        let got = self.request(|r| r.surface_in(id, 0));
+        let got = self.request(|r| r.surface_in(id, 0, &mut Work::free()));
         self.named(got)
     }
 
-    fn surface_in(&mut self, id: u64, depth: usize) -> Result<Arc<Surface>> {
+    fn surface_in(&mut self, id: u64, depth: usize, work: &mut Work<'_>) -> Result<Arc<Surface>> {
         if let Some(known) = self.surfaces.get(&id, depth) {
             return self.again(known);
         }
@@ -1533,14 +1701,15 @@ impl<'a> Reader<'a> {
         self.kept(
             |r| &mut r.surfaces,
             (id, Asked::Surface(id), depth),
-            |r| r.read_surface(id, depth),
+            work,
+            |r, work| r.read_surface(id, depth, work),
         )
     }
 
-    fn read_surface(&mut self, id: u64, depth: usize) -> Result<Surface> {
+    fn read_surface(&mut self, id: u64, depth: usize, work: &mut Work<'_>) -> Result<Surface> {
         let e = entity(self.ex, id)?;
         if e.is_complex() {
-            return self.bspline_surface(id, e);
+            return self.bspline_surface(id, e, work);
         }
         let f = Fields::of(id, e);
         let position = |r: &Self| r.placement_in(f.reference(1)?, r.space());
@@ -1601,20 +1770,20 @@ impl<'a> Reader<'a> {
             "B_SPLINE_SURFACE_WITH_KNOTS"
             | "BEZIER_SURFACE"
             | "UNIFORM_SURFACE"
-            | "QUASI_UNIFORM_SURFACE" => self.bspline_surface(id, e),
+            | "QUASI_UNIFORM_SURFACE" => self.bspline_surface(id, e, work),
             "SURFACE_OF_REVOLUTION" => {
-                let profile = self.curve_in(f.reference(1)?, depth + 1)?;
+                let profile = self.curve_in(f.reference(1)?, depth + 1, work)?;
                 let axis = self.axis1_in(f.reference(2)?)?;
                 Ok(Surface::Revolution { profile, axis })
             }
             "SURFACE_OF_LINEAR_EXTRUSION" => {
-                let profile = self.curve_in(f.reference(1)?, depth + 1)?;
+                let profile = self.curve_in(f.reference(1)?, depth + 1, work)?;
                 let vector =
                     self.vector_in(f.reference(2)?, Space::model(self.units.len, Dim::Three))?;
                 Ok(Surface::Extrusion { profile, vector })
             }
             "OFFSET_SURFACE" => {
-                let basis = self.surface_in(f.reference(1)?, depth + 1)?;
+                let basis = self.surface_in(f.reference(1)?, depth + 1, work)?;
                 let distance = self.length(f, 2)?;
                 let self_intersect = f.logical(3)?;
                 Ok(Surface::Offset {
@@ -1624,7 +1793,7 @@ impl<'a> Reader<'a> {
                 })
             }
             "RECTANGULAR_TRIMMED_SURFACE" => {
-                let basis = self.surface_in(f.reference(1)?, depth + 1)?;
+                let basis = self.surface_in(f.reference(1)?, depth + 1, work)?;
                 let (ku, kv) = Self::param_kinds(&basis);
                 let (fu, fv) = (self.factor(ku), self.factor(kv));
                 Ok(Surface::RectangularTrimmed {
@@ -1638,7 +1807,7 @@ impl<'a> Reader<'a> {
                 })
             }
             "SURFACE_REPLICA" => {
-                let parent = self.surface_in(f.reference(1)?, depth + 1)?;
+                let parent = self.surface_in(f.reference(1)?, depth + 1, work)?;
                 let transformation =
                     crate::product::operator(self.ex, f.reference(2)?, self.units)?;
                 Ok(Surface::Replica {
@@ -1650,11 +1819,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn bspline_surface(&mut self, id: u64, e: &Instance) -> Result<Surface> {
+    fn bspline_surface(&mut self, id: u64, e: &Instance, work: &mut Work<'_>) -> Result<Surface> {
         let (base, with_knots) =
             bspline_params(id, e, "B_SPLINE_SURFACE", "B_SPLINE_SURFACE_WITH_KNOTS")?;
         let (u_degree, v_degree) = (degree(base, 1)?, degree(base, 2)?);
         let rows = base.list(3, "a list of control point rows")?;
+        let listed = with_knots.map_or(0, |k| (0..4).map(|i| k.items(i)).sum());
+        work.pay(id, rows.len() + listed)?;
         let mut points: Vec<Vec<P3>> = Vec::new();
         let mut total = 0usize;
         for r in rows {
@@ -1670,9 +1841,12 @@ impl<'a> Reader<'a> {
                     .fold(0usize, |n, r| n.saturating_add(r.len()));
                 too_many(id, Counted::ControlPoints, all)?;
             }
+            work.pay(id, r.len())?;
             points.push(
                 r.iter()
-                    .map(|c| {
+                    .enumerate()
+                    .map(|(k, c)| {
+                        work.poll(id, k)?;
                         let p = c
                             .as_ref_id()
                             .ok_or_else(|| base.bad(3, "control point references"))?;
@@ -1688,8 +1862,8 @@ impl<'a> Reader<'a> {
         }
         let (u, v, knot_spec) = if let Some(k) = with_knots {
             (
-                knots(k, 0, 2, nu, u_degree)?,
-                knots(k, 1, 3, nv, v_degree)?,
+                knots(k, 0, 2, nu, u_degree, work)?,
+                knots(k, 1, 3, nv, v_degree, work)?,
                 knot_spec(k.get(4)),
             )
         } else {
@@ -1718,7 +1892,10 @@ impl<'a> Reader<'a> {
                 }
                 Some(
                     w.iter()
-                        .map(|row| weights(id, 0, Some(row), nv))
+                        .map(|row| {
+                            work.pay(id, row.as_list().map_or(0, <[_]>::len))?;
+                            weights(id, 0, Some(row), nv, work)
+                        })
                         .collect::<Result<_>>()?,
                 )
             }

@@ -1677,6 +1677,9 @@ pub struct Built {
     /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
     /// wrote it.
     pub surfaces: Option<AsSurfaces>,
+    /// The face before each one whose number is unused ([`Self::face_numbers`]), `None` for the
+    /// first of the body: in the order of the ids.
+    pub(crate) unused_numbers: Vec<Option<FaceId>>,
     /// The faces 0.8.0 could not read ([`Self::face_numbers`]).
     pub(crate) read_since: BTreeSet<FaceId>,
     /// Where the body stands in the file's lists: its numbers, and the rule they are given by.
@@ -1704,13 +1707,20 @@ impl Built {
     /// construction has no lists: its faces are numbered as they come, and another version may
     /// number them otherwise.
     ///
-    /// Under [`Numbering::V0_8`] it is its place in that order, but for a `FACE` of polygons, which
-    /// names no surface and was not read by 0.8.0. Beside faces 0.8.0 did read, which it could give
-    /// as a sheet ([`surfaces`](Self::surfaces)), the number of such a face comes after all of
-    /// theirs, so they have the numbers they had in 0.8.0. Without such a face these are 0, 1, 2 and
-    /// so on. Nothing is said of the numbers of other versions. A body that 0.8.0 could only give as
-    /// a sheet of some of its faces and that is built whole since 0.9.0 is numbered as a whole, so
-    /// its old numbers can name other faces.
+    /// Under [`Numbering::V0_8`] it is its place in that order, counting also the faces that were
+    /// left out as one edge and a chain of others along it ([`Note::SliverDropped`]) where 0.8.0 had
+    /// them in the body. Such a face leaves its number unused, so the faces after it have the
+    /// numbers they had in 0.8.0. Not counted are the ones 0.8.0 did not have either: in a sewn body
+    /// ([`stitch`](Self::stitch)), one with no area at all, and the faces left out by the other
+    /// rules. Without an unused number these are 0, 1, 2 and so on. Nothing is said of the numbers
+    /// of other versions.
+    ///
+    /// A `FACE` of polygons, which names no surface, was not read by 0.8.0. Beside faces it did
+    /// read, which it could give as a sheet ([`surfaces`](Self::surfaces)), its number there comes
+    /// after all of theirs.
+    ///
+    /// A body that 0.8.0 could only give as a sheet of some of its faces and that is built whole
+    /// since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
     #[must_use]
     pub fn face_numbers(&self) -> Vec<usize> {
         match self.source.numbering() {
@@ -1721,13 +1731,21 @@ impl Built {
 
     /// [`face_numbers`](Self::face_numbers) under [`Numbering::V0_8`].
     fn numbers_of_0_8(&self) -> Vec<usize> {
+        let mut unused = self.unused_numbers.iter().peekable();
         let mut next = 0;
         let mut numbers: Vec<Option<usize>> = Vec::with_capacity(self.body.faces().len());
         for face in self.body.faces() {
+            while unused
+                .next_if(|before| before.is_none_or(|b| b < face.id()))
+                .is_some()
+            {
+                next += 1;
+            }
             let counted = !self.read_since.contains(&face.id());
             numbers.push(counted.then_some(next));
             next += usize::from(counted);
         }
+        next += unused.count();
         let mut last = next..;
         (numbers.into_iter())
             .filter_map(|n| n.or_else(|| last.next()))

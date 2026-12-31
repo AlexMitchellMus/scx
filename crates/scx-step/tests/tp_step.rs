@@ -2771,6 +2771,49 @@ fn numbers_of_faces_do_not_hang_on_the_budget() {
     }
 }
 
+/// A hundred strips, each parted from the next by a face narrower than the resolution, those listed
+/// first: sewn, each strip has its place in the list, and by the rule of 0.8.0 the place it had
+/// without them.
+#[test]
+fn a_sheet_of_many_strips_with_faces_beside_chains_is_sewn() {
+    let strips = 100;
+    let mut points = Vec::new();
+    for j in 0..=strips {
+        let y = f64::from(j);
+        points.extend([[0.0, y, 0.0], [10.0, y, 0.0], [5.0, y + 1e-7, 0.0]]);
+    }
+    let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let count = strips as usize;
+    let narrow = (1..count).map(|j| (vec![3 * j, 3 * j + 1, 3 * j + 2], x, y));
+    let wide = (0..count).map(|j| {
+        let (low, high) = (3 * j, 3 * j + 3);
+        let from = if j == 0 {
+            vec![low, low + 1]
+        } else {
+            vec![low, low + 2, low + 1]
+        };
+        ([from, vec![high + 1, high]].concat(), x, y)
+    });
+    let faces: Vec<(Vec<usize>, V, V)> = narrow.chain(wide).collect();
+    let mut w = W::default();
+    let fs = planar_faces(&mut w, &points, &faces, [0.0, 0.0, 1.0]);
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&fs)));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let ex = w.file_in(&[model], 1e-6, false);
+    let app = ReadOptions::default()
+        .closing_gaps()
+        .keeping_refused_as_surfaces();
+    let s = open(&ex, &app);
+    assert!(s.stitch.is_some());
+    assert_eq!(slivers_dropped(&s).len(), count - 1);
+    assert!(s.face_numbers().into_iter().eq(count - 1..2 * count - 1));
+    let old = open(&ex, &app.numbering_by(Numbering::V0_8));
+    assert!(old.face_numbers().into_iter().eq(0..count));
+    let of: Vec<u64> = s.faces.iter().map(|f| f.0).collect();
+    assert_eq!(of, fs[count - 1..]);
+    assert!((sheet_area(&s) - 1000.0).abs() < 1e-4);
+}
+
 /// A polygon that is no convex one: its corners' turns disagree, its area does not. An L of
 /// 10 by 10 less 6 by 6, started at its inner corner, 5 high: 320 mm^3.
 #[test]
@@ -9007,6 +9050,14 @@ fn planar_solid_along(
     still: V,
 ) -> Exchange {
     let mut w = W::default();
+    let fs = planar_faces(&mut w, points, faces, still);
+    let shell = closed_shell(&mut w, &fs);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+    w.file_in(&[solid], uncertainty, false)
+}
+
+/// The faces of [`planar_solid_along`].
+fn planar_faces(w: &mut W, points: &[V], faces: &[(Vec<usize>, V, V)], still: V) -> Vec<u64> {
     let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
     let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
     let mut fs = Vec::new();
@@ -9039,9 +9090,7 @@ fn planar_solid_along(
         let plane = w.plane(points[corners[0]], cross3(*x, *y), *x);
         fs.push(w.face(&[bound], plane, true));
     }
-    let shell = closed_shell(&mut w, &fs);
-    let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
-    w.file_in(&[solid], uncertainty, false)
+    fs
 }
 
 /// The pin's `box_with_slivers`: the box with the bottom face and the y = 0 face meeting
@@ -9129,44 +9178,36 @@ fn box_with_an_l_sliver_at(d: f64, unc: f64) -> Exchange {
     planar_solid(&points, &faces, unc)
 }
 
-/// Each face entity of `b` and its number.
-fn numbers(b: &Built) -> Vec<(u64, usize)> {
-    let of: Vec<_> = (b.body.faces().map(|f| f.id()))
-        .zip(b.face_numbers())
-        .collect();
-    assert_eq!(of.len(), b.body.faces().len());
-    (b.faces.iter())
-        .map(|(entity, id)| (*entity, of.iter().find(|n| n.0 == *id).unwrap().1))
-        .collect()
-}
-
-/// Each face entity of `b` and its place in the file's shell.
-fn listed(ex: &Exchange, b: &Built) -> Vec<(u64, usize)> {
-    let r = read(ex, &ReadOptions::default()).unwrap();
-    let plans = r.bodies[0].shells[0].faces.iter().enumerate();
-    plans
-        .map(|(place, plan)| (plan.entity, place))
-        .filter(|(entity, _)| b.faces.iter().any(|f| f.0 == *entity))
-        .collect()
-}
-
-/// The faces the older rules leave out were never counted by 0.8.0: there its numbers have no hole.
-/// The file's lists have the face.
-#[test]
-fn a_sliver_left_out_as_a_pair_was_never_counted() {
-    let ex = box_with_an_l_sliver();
-    let s = built(&ex);
-    assert!(!slivers_dropped(&s).is_empty());
-    assert_eq!(numbers(&s), listed(&ex, &s));
-    assert!(!s.face_numbers().contains(&6));
-    assert_eq!(built_as_0_8(&ex).face_numbers(), [0, 1, 2, 3, 4, 5]);
-}
-
 /// The box with the bottom face's edge from corner 0 to 1 whole, the same line in the y = 0 face
 /// in as many edges as `between` leaves it, raised by `width` between them, and a face between
 /// the two: one edge out and the others back. `turned` starts that face's loop at its second
 /// edge, and `back` writes the one edge from corner 1 to 0.
 fn box_with_a_chained_sliver(between: &[f64], width: f64, turned: bool, back: bool) -> Exchange {
+    chained_sliver_listed(between, width, (turned, back), 6, 0.0)
+}
+
+/// [`box_with_a_chained_sliver`] with the narrow face the `place`-th of the shell, and the box
+/// raised by `lift`.
+fn chained_sliver_listed(
+    between: &[f64],
+    width: f64,
+    (turned, back): (bool, bool),
+    place: usize,
+    lift: f64,
+) -> Exchange {
+    let (points, faces) = chained_sliver_faces(between, width, (turned, back), place, lift);
+    planar_solid(&points, &faces, 1e-6)
+}
+
+/// The corners and the faces of [`chained_sliver_listed`].
+#[allow(clippy::type_complexity)]
+fn chained_sliver_faces(
+    between: &[f64],
+    width: f64,
+    (turned, back): (bool, bool),
+    place: usize,
+    lift: f64,
+) -> (Vec<V>, Vec<(Vec<usize>, V, V)>) {
     let mut points: Vec<V> = (0..8).map(box_corner).collect();
     points.extend(between.iter().map(|&x| [x, 0.0, width]));
     if back {
@@ -9181,19 +9222,22 @@ fn box_with_a_chained_sliver(between: &[f64], width: f64, turned: bool, back: bo
     if turned {
         sliver.rotate_left(1);
     }
-    let faces: Vec<(Vec<usize>, V, V)> = vec![
+    for p in &mut points {
+        p[2] += lift;
+    }
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
         (vec![a, 2, 3, b], y, x),
         (vec![4, 5, 7, 6], x, y),
         (side, x, z),
         (vec![2, 6, 7, 3], z, x),
         (vec![a, 4, 6, 2], z, y),
         (vec![b, 3, 7, 5], y, z),
-        (sliver, x, z),
     ];
-    planar_solid(&points, &faces, 1e-6)
+    faces.insert(place, (sliver, x, z));
+    (points, faces)
 }
 
-/// A face between one edge and a chain of others along it, no wider than the zone (1e-5 mm), is
+/// A face between one edge and a chain of others along it, narrower than the zone (1e-5 mm), is
 /// left out, and the chain stands for the edge in the face beside it: the box is the box, its
 /// line in as many edges as the chain has. At 1e-4 mm the face is one and is kept.
 #[test]
@@ -9217,6 +9261,220 @@ fn a_face_between_one_edge_and_a_chain_of_others_is_left_out() {
             assert_eq!(counts(&s)[2], 7, "{between:?} {turned} {back}");
         }
     }
+}
+
+/// Such a face exactly as wide as the resolution (1e-5 mm) stays, also where the box stands so far
+/// up that its places round it over or under that; one a hundredth narrower goes.
+#[test]
+fn a_face_beside_a_chain_as_wide_as_the_resolution_stays() {
+    for between in [&[4.0][..], &[2.0, 3.0, 5.0, 8.0]] {
+        for back in [false, true] {
+            for lift in [0.0, 0.1, 1.0, 7.3, 100.0, 1000.0, -30.0, -1000.0] {
+                let made = |width| {
+                    try_built(&chained_sliver_listed(
+                        between,
+                        width,
+                        (false, back),
+                        6,
+                        lift,
+                    ))
+                };
+                let which = format!("{between:?} {back} {lift}");
+                let s = made(1e-5).unwrap();
+                assert!(slivers_dropped(&s).is_empty(), "{which}");
+                assert_eq!(counts(&s)[2], 7, "{which}");
+                let s = made(0.99e-5).unwrap();
+                assert!(s.findings.list.is_empty(), "{which}");
+                assert_eq!(slivers_dropped(&s), [between.len() + 1], "{which}");
+                assert_eq!(counts(&s)[2], 6, "{which}");
+                near(vol(&s), 6000.0);
+            }
+        }
+    }
+}
+
+/// Each face entity of `b` and its number.
+fn numbers(b: &Built) -> Vec<(u64, usize)> {
+    let of: Vec<_> = (b.body.faces().map(|f| f.id()))
+        .zip(b.face_numbers())
+        .collect();
+    assert_eq!(of.len(), b.body.faces().len());
+    (b.faces.iter())
+        .map(|(entity, id)| (*entity, of.iter().find(|n| n.0 == *id).unwrap().1))
+        .collect()
+}
+
+/// Each face entity of `b` and its place in the file's shell.
+fn listed(ex: &Exchange, b: &Built) -> Vec<(u64, usize)> {
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    let plans = r.bodies[0].shells[0].faces.iter().enumerate();
+    plans
+        .map(|(place, plan)| (plan.entity, place))
+        .filter(|(entity, _)| b.faces.iter().any(|f| f.0 == *entity))
+        .collect()
+}
+
+/// Where the face between one edge and a chain is left out of a solid, its number stays unused,
+/// and each other face has the number it has in the same box with that face wide enough to stay:
+/// listed first, last or between the others, whichever way the chain lies off the edge, healed
+/// or not. 0.8.0 kept the face at each of these widths.
+#[test]
+fn the_faces_after_one_left_out_beside_a_chain_keep_their_numbers() {
+    let app = ReadOptions::default()
+        .healing()
+        .closing_gaps()
+        .keeping_refused_as_surfaces();
+    let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+    let app_as_0_8 = app.numbering_by(Numbering::V0_8);
+    for place in 0..=6 {
+        let file = |width| chained_sliver_listed(&[4.0], width, (false, false), place, 0.0);
+        let kept = built(&file(1e-4));
+        assert_eq!(kept.face_numbers(), [0, 1, 2, 3, 4, 5, 6]);
+        let mut want = numbers(&kept);
+        want.remove(place);
+        for width in [1e-7, -1e-7, 5e-6, 1e-12] {
+            for opts in [ReadOptions::default(), app, old, app_as_0_8] {
+                let left = open(&file(width), &opts);
+                assert_eq!(left.kind, SolidOrSheet::Solid);
+                assert_eq!(slivers_dropped(&left), [2], "{place} {width}");
+                assert_eq!(numbers(&left), want, "{place} {width}");
+                assert!(!left.face_numbers().contains(&place), "{place} {width}");
+            }
+        }
+    }
+}
+
+/// A face with no area at all leaves its number unused, but not by the numbers of 0.8.0, which refused the solid with it, and gave
+/// the sheet of its other faces where the caller asked for that, numbered without it.
+#[test]
+fn a_face_of_no_width_beside_a_chain_was_never_counted() {
+    for place in 0..=6 {
+        for lift in [0.0, 7.3, -1000.0] {
+            let ex = chained_sliver_listed(&[4.0], 0.0, (false, false), place, lift);
+            let s = built(&ex);
+            assert_eq!(slivers_dropped(&s), [2], "{place} {lift}");
+            assert_eq!(numbers(&s), listed(&ex, &s), "{place} {lift}");
+            assert!(!s.face_numbers().contains(&place), "{place} {lift}");
+            let s = built_as_0_8(&ex);
+            assert_eq!(s.face_numbers(), [0, 1, 2, 3, 4, 5], "{place} {lift}");
+        }
+    }
+}
+
+/// On an arc and its pieces the face had an area by the rounding of the points on it, and 0.8.0
+/// kept it: its number stays unused.
+#[test]
+fn a_face_between_an_arc_and_its_pieces_leaves_its_number_unused() {
+    for angle in [0.3, 1.9, 4.5] {
+        for start in [0.0, 0.6131, 1.226, 1.9] {
+            let ex = segment_with_a_chained_sliver(angle, &[0.25, 0.5], false, false, start);
+            let s = built(&ex);
+            assert_eq!(slivers_dropped(&s), [3], "{angle} {start}");
+            assert_eq!(numbers(&s), listed(&ex, &s), "{angle} {start}");
+            assert_eq!(s.face_numbers(), [1, 2, 3, 4], "{angle} {start}");
+            let old = built_as_0_8(&ex);
+            assert_eq!(old.face_numbers(), [1, 2, 3, 4], "{angle} {start}");
+        }
+    }
+}
+
+/// The box without its top: a sheet as such, and a solid whose shell does not close, read as
+/// surfaces. Both are sewn, and there the stitch already took the face out in 0.8.0, so the
+/// numbers of 0.8.0 have no hole. Built as it is written, the sheet kept it. By the file's lists
+/// its number is unused in each.
+#[test]
+fn a_sewn_body_never_counted_a_face_left_out_beside_a_chain() {
+    for place in 0..=5 {
+        for width in [0.0, 1e-7, -1e-7, 5e-6] {
+            for closed in [false, true] {
+                let (points, mut faces) =
+                    chained_sliver_faces(&[4.0], width, (false, false), place, 0.0);
+                let top = faces.iter().position(|f| f.0 == [4, 5, 7, 6]).unwrap();
+                faces.remove(top);
+                let mut w = W::default();
+                let fs = planar_faces(&mut w, &points, &faces, [0.0, 0.0, 1.0]);
+                let item = if closed {
+                    let shell = closed_shell(&mut w, &fs);
+                    w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
+                } else {
+                    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&fs)));
+                    w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"))
+                };
+                let ex = w.file_in(&[item], 1e-6, false);
+                let which = format!("{place} {width} {closed}");
+                let app = ReadOptions::default()
+                    .closing_gaps()
+                    .keeping_refused_as_surfaces();
+                let sewn = open(&ex, &app);
+                assert!(sewn.stitch.is_some(), "{which}");
+                assert_eq!(sewn.kind, SolidOrSheet::Sheet, "{which}");
+                assert_eq!(numbers(&sewn), listed(&ex, &sewn), "{which}");
+                let old = open(&ex, &app.numbering_by(Numbering::V0_8));
+                assert_eq!(old.face_numbers(), [0, 1, 2, 3, 4], "{which}");
+                assert!((sheet_area(&sewn) - 2000.0).abs() < 1e-4, "{which}");
+                if !closed && width != 0.0 {
+                    let plain = open(&ex, &ReadOptions::default());
+                    assert!(plain.stitch.is_none(), "{which}");
+                    assert_eq!(slivers_dropped(&plain), [2], "{which}");
+                    assert_eq!(numbers(&plain), listed(&ex, &plain), "{which}");
+                }
+            }
+        }
+    }
+}
+
+/// The narrow face the older rule leaves out (two long sides made one) no longer keeps the box
+/// without its top from being sewn: the shell it had to itself is empty, and goes with it. As a
+/// sheet it stayed unsewn, and as a solid that does not close it was refused.
+#[test]
+fn a_sheet_with_a_sliver_is_sewn() {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.push([0.0, 0.0, 1e-7]);
+    points.push([10.0, 0.0, 1e-7]);
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![0, 2, 3, 1], y, x),
+        (vec![0, 1, 9, 8], x, z),
+        (vec![8, 9, 5, 4], x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![0, 8, 4, 6, 2], z, y),
+        (vec![1, 3, 7, 5, 9], y, z),
+    ];
+    for closed in [false, true] {
+        let mut w = W::default();
+        let fs = planar_faces(&mut w, &points, &faces, z);
+        let item = if closed {
+            let shell = closed_shell(&mut w, &fs);
+            w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
+        } else {
+            let shell = w.add(format!("OPEN_SHELL('',({}))", list(&fs)));
+            w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"))
+        };
+        let app = ReadOptions::default()
+            .closing_gaps()
+            .keeping_refused_as_surfaces();
+        let ex = w.file_in(&[item], 1e-6, false);
+        let s = open(&ex, &app);
+        assert!(s.stitch.is_some(), "{closed}");
+        assert_eq!(slivers_dropped(&s), [1], "{closed}");
+        assert_eq!(numbers(&s), listed(&ex, &s), "{closed}");
+        assert_eq!(s.face_numbers(), [0, 2, 3, 4, 5], "{closed}");
+        let old = open(&ex, &app.numbering_by(Numbering::V0_8));
+        assert_eq!(old.face_numbers(), [0, 1, 2, 3, 4], "{closed}");
+        assert!((sheet_area(&s) - 2000.0).abs() < 1e-5, "{closed}");
+    }
+}
+
+/// The faces the older rules leave out were never counted by 0.8.0: there its numbers have no hole.
+/// The file's lists have the face.
+#[test]
+fn a_sliver_left_out_as_a_pair_was_never_counted() {
+    let ex = box_with_an_l_sliver();
+    let s = built(&ex);
+    assert!(!slivers_dropped(&s).is_empty());
+    assert_eq!(numbers(&s), listed(&ex, &s));
+    assert!(!s.face_numbers().contains(&6));
+    assert_eq!(built_as_0_8(&ex).face_numbers(), [0, 1, 2, 3, 4, 5]);
 }
 
 /// An upright prism over the segment of a circle of radius 7.3 that `angle` cuts off, 10 high, its
@@ -9270,7 +9528,7 @@ fn segment_with_a_chained_sliver(
     let across = [at(1.0, 0.0)[0] - at(0.0, 0.0)[0], at(1.0, 0.0)[1], 0.0];
     let flat = w.plane(at(0.0, 0.0), cross3(up, across), up);
     let back: Vec<(u64, bool)> = pieces.iter().rev().map(|&e| (e, turned)).collect();
-    let faces = [
+    let mut faces = [
         face(&mut w, &[(whole, !against), (chords[1], true)], top),
         face(&mut w, &[(foot, false), (chords[0], false)], bottom),
         face(
@@ -9303,6 +9561,8 @@ fn segment_with_a_chained_sliver(
             top,
         ),
     ];
+    // The narrow one first, so that each other face comes after it.
+    faces.rotate_right(1);
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('segment',#{shell})"));
     w.file_in(&[solid], 1e-6, false)
