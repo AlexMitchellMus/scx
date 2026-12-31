@@ -110,17 +110,28 @@ pub struct LoftRules {
     /// Changes nothing where a lower degree than 3 is asked for, and nothing in
     /// [`loft`](super::loft), whose ends always leave so.
     pub cubic_ends: bool,
+    /// Whether the sections are read as the curves they are, however they are drawn: neither where a
+    /// circle starts counts, nor a vertex between two parts of one line, one circle or one ellipse.
+    /// Such a vertex still ends a face. **A new loft should ask for it.**
+    ///
+    /// Without it a circle in two halves is another section than the circle, and the skin that is
+    /// taken where one would leave the space between the end planes goes by where a circle starts.
+    ///
+    /// What should run to a point inside a side is held there by a connector
+    /// ([`loft_connectors`](super::loft_connectors)).
+    pub whole_curves: bool,
 }
 
 impl LoftRules {
     /// The rules for a loft that is made for the first time: [`Self::steady_halves`],
-    /// [`Self::curve_spacing`] and [`Self::cubic_ends`].
+    /// [`Self::curve_spacing`], [`Self::cubic_ends`] and [`Self::whole_curves`].
     #[must_use]
     pub const fn for_new_loft() -> Self {
         Self::as_saved()
             .with_steady_halves(true)
             .with_curve_spacing(true)
             .with_cubic_ends(true)
+            .with_whole_curves(true)
     }
 
     /// None asked for: the rules of a loft that was made before and has none stored with it.
@@ -136,6 +147,7 @@ impl LoftRules {
             leaning_stations: false,
             curve_spacing: false,
             cubic_ends: false,
+            whole_curves: false,
         }
     }
 
@@ -196,6 +208,15 @@ impl LoftRules {
     #[must_use]
     pub const fn with_cubic_ends(self, cubic_ends: bool) -> Self {
         Self { cubic_ends, ..self }
+    }
+
+    /// With [`Self::whole_curves`] as given.
+    #[must_use]
+    pub const fn with_whole_curves(self, whole_curves: bool) -> Self {
+        Self {
+            whole_curves,
+            ..self
+        }
     }
 
     /// Which of `lengths` is the longest one, the last of equal ones, equal as

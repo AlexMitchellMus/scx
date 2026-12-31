@@ -119,6 +119,12 @@ fn matched(sections: &[Section]) -> Vec<MatchedSection> {
     run(|cx| matched_sections(sections, &Loft::new(LoftRules::as_saved()), &[], cx)).unwrap()
 }
 
+/// The sections matched vertex for vertex as they are drawn, those inside a straight side too.
+fn matched_as_drawn(sections: &[Section]) -> Vec<MatchedSection> {
+    let how = Loft::new(LoftRules::as_saved());
+    run(|cx| matched_sections(sections, &how, &[], cx)).unwrap()
+}
+
 /// The ends of `b`'s edges.
 fn edge_ends(b: &Brep) -> Vec<(Point3, Point3)> {
     b.edges()
@@ -438,7 +444,7 @@ fn starts(m: &MatchedSection) -> Vec<Point2> {
 #[test]
 fn loft_pairs_the_corners_of_two_profiles_that_each_have_a_vertex_the_other_lacks() {
     let secs = [hood(29.0, &HOOD_A), hood(50.0, &HOOD_B)];
-    let m = matched(&secs);
+    let m = matched_as_drawn(&secs);
     let counts: Vec<usize> = m.iter().map(|s| s.segments.len()).collect();
     assert_eq!(counts, [19, 19], "19 vertices in each section");
     let body = lofted(&secs);
@@ -517,7 +523,7 @@ fn loft_through_three_sections_pairs_each_with_the_next() {
         hood(50.0, &HOOD_B),
         hood(71.0, &HOOD_A),
     ];
-    let m = matched(&secs);
+    let m = matched_as_drawn(&secs);
     let counts: Vec<usize> = m.iter().map(|s| s.segments.len()).collect();
     assert_eq!(counts, [19, 19, 19]);
     let (first, middle, last) = (starts(&m[0]), starts(&m[1]), starts(&m[2]));
@@ -793,7 +799,7 @@ fn loft_splits_a_straight_side_at_a_point_only_the_other_section_has() {
         (0.0, 20.0),
     ]);
     let secs = [at(0.0, left), at(30.0, right)];
-    let m = matched(&secs);
+    let m = matched_as_drawn(&secs);
     assert_eq!(m[0].segments.len(), 6);
     let (a, b) = (starts(&m[0]), starts(&m[1]));
     assert_eq!(a.len(), b.len());
@@ -837,27 +843,37 @@ fn loft_through_sections_whose_match_is_past_the_skins_bound_builds() {
     let left: Vec<usize> = (0..100).map(|i| 50 + 80 * i).collect();
     let right: Vec<usize> = left.iter().map(|k| k + 30).collect();
     let secs = [at(0.0, strip_cut_at(&left)), at(10.0, strip_cut_at(&right))];
-    let counts: Vec<usize> = matched(&secs).iter().map(|s| s.segments.len()).collect();
+    let drawn = matched_as_drawn(&secs);
+    let counts: Vec<usize> = drawn.iter().map(|s| s.segments.len()).collect();
     assert_eq!(
         counts,
         [8203, 8203],
         "the 200 lone vertices cut the other section"
     );
-    let body = lofted(&secs);
-    near(volume(&body), 40.0 * 0.001 * 10.0, 1e-9, "strip prism");
-    let (mut lo, mut hi) = (
-        p3(f64::MAX, f64::MAX, f64::MAX),
-        p3(f64::MIN, f64::MIN, f64::MIN),
-    );
-    for v in body.vertices() {
-        let q = v.point();
-        lo = p3(lo.x.min(q.x), lo.y.min(q.y), lo.z.min(q.z));
-        hi = p3(hi.x.max(q.x), hi.y.max(q.y), hi.z.max(q.z));
+    // By its curves the strip has four sides.
+    let whole: Vec<usize> = matched(&secs).iter().map(|s| s.segments.len()).collect();
+    assert_eq!(whole, [4, 4]);
+    for rule in [
+        LoftRules::as_saved(),
+        LoftRules::as_saved().with_whole_curves(true),
+    ] {
+        let how = Loft::new(LoftRules::as_saved().with_whole_curves(true)).with_rules(rule);
+        let body = run(|cx| loft(&secs, &how, cx)).unwrap().body;
+        near(volume(&body), 40.0 * 0.001 * 10.0, 1e-9, "strip prism");
+        let (mut lo, mut hi) = (
+            p3(f64::MAX, f64::MAX, f64::MAX),
+            p3(f64::MIN, f64::MIN, f64::MIN),
+        );
+        for v in body.vertices() {
+            let q = v.point();
+            lo = p3(lo.x.min(q.x), lo.y.min(q.y), lo.z.min(q.z));
+            hi = p3(hi.x.max(q.x), hi.y.max(q.y), hi.z.max(q.z));
+        }
+        assert!(
+            lo.distance(Point3::ORIGIN) < 1e-9 && hi.distance(p3(40.0, 0.001, 10.0)) < 1e-9,
+            "{lo:?} {hi:?}"
+        );
     }
-    assert!(
-        lo.distance(Point3::ORIGIN) < 1e-9 && hi.distance(p3(40.0, 0.001, 10.0)) < 1e-9,
-        "{lo:?} {hi:?}"
-    );
 }
 
 /// SolidCraft's `smooth_loft_through_three_sections`: squares 40, 20 and 40 wide at z = 0, 20

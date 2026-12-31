@@ -580,7 +580,7 @@ impl Grid<'_> {
                 };
                 // The four sides round the cell: the edge, its sense and its pcurve as the
                 // skin has it, or, for a side that is a point, its vertex and the face's own
-                // collapsed edge over its length.
+                // collapsed edge over it.
                 let sides = [
                     (row(i)?, Sense::Forward, Point2::new(0.0, v0), x, (u0, u1)),
                     (
@@ -633,10 +633,11 @@ impl Grid<'_> {
                             };
                             EdgeUse::new(e, sense, geom)
                         }
+                        // A collapsed edge is over [0, 1], however wide its side of the cell is.
                         (None, Some(v)) => EdgeUse::new(
                             asm.collapsed(v)?,
                             Sense::Forward,
-                            line(start, way, span(0.0, b - a)?)?,
+                            line(start, way * (b - a), span(0.0, 1.0)?)?,
                         ),
                         (None, None) => return Err(bad()),
                     });
