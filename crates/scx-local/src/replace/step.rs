@@ -2306,7 +2306,7 @@ impl Work<'_, '_> {
         let body = self.body;
         let mut flats: BTreeMap<FaceId, Option<Flat>> = BTreeMap::new();
         let mut straight: BTreeSet<EdgeId> = BTreeSet::new();
-        let mut rails: BTreeMap<EdgeId, RevArc> = BTreeMap::new();
+        let mut found: BTreeMap<EdgeId, RevArc> = BTreeMap::new();
         for &e in changed {
             self.pay(1)?;
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -2356,7 +2356,7 @@ impl Work<'_, '_> {
                     interval,
                     rails,
                 };
-                rails.insert(e, rail);
+                found.insert(e, rail);
             }
         }
         // The straight edges of the loops that have rails all round.
@@ -2365,13 +2365,13 @@ impl Work<'_, '_> {
             let face = body.face(open).ok_or_else(|| absent(open.into()))?;
             for l in face.loops() {
                 self.pay(l.uses().len())?;
-                if l.uses().all(|u| rails.contains_key(&u.edge().id())) {
+                if l.uses().all(|u| found.contains_key(&u.edge().id())) {
                     whole.extend(l.uses().map(|u| u.edge().id()));
                 }
             }
         }
-        rails.retain(|e, _| whole.contains(e) || !straight.contains(e));
-        self.moves.slid = rails;
+        found.retain(|e, _| whole.contains(e) || !straight.contains(e));
+        self.moves.slid = found;
         Ok(())
     }
 
