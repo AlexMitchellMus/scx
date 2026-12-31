@@ -634,7 +634,7 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
                 _ => None,
             };
             let sliver = SLIVERS.iter().find(|c| refusal_expected && c.0 == name);
-            let truth = truth.or(sliver.map(|c| (c.1, serde_json::json!({ "rel": c.2 }))));
+            let truth = truth.or_else(|| sliver.map(|c| (c.1, serde_json::json!({ "rel": c.2 }))));
             out.push(Call {
                 key,
                 op,
