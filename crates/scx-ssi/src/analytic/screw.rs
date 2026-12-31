@@ -40,6 +40,7 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::cell::OnceCell;
 use core::f64::consts::TAU;
 
 use scx_curve::Curve;
@@ -53,7 +54,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 
 use super::coaxial::{Form, Revolution};
-use super::screw_ends::with_ends;
+use super::screw_ends::{Beside, Way, with_ends};
 use super::screw_touch::{Profile, crosses_once, touches};
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
@@ -70,7 +71,7 @@ pub(super) const ARC_SLACK: f64 = 1e-11;
 
 /// The most crossings taken; a profile that crosses the radius more often goes the general
 /// way.
-const MAX_ROOTS: usize = 8;
+pub(super) const MAX_ROOTS: usize = 8;
 
 /// The least sine of the angle between the profile and the radius at a crossing: a grazing
 /// crossing goes the general way.
@@ -531,9 +532,10 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
     let point = |v: f64| n.point(v, Approach::Above).ok().map(Point3::from_array);
     // Each root: its parameter, point and the sign of the distance's slope there.
     let mut roots: Vec<(Root, f64)> = Vec::new();
-    // Each span near the radius in the window with no crossing of its own: its ends, whether each
-    // is near the radius, and the distance's sign inside.
-    let mut uncrossed: Vec<([(f64, bool); 2], f64)> = Vec::new();
+    // Each span near the radius in the window with no crossing of its own: its number in the
+    // window, whether each of its ends is near the radius, and the distance's sign inside.
+    let mut uncrossed: Vec<(usize, [bool; 2], f64)> = Vec::new();
+    let mut in_window = 0..;
     let edge = 1e-12;
     for (span, w) in spans.iter().zip(breaks.windows(2)) {
         let (&[(q0, w0), (q1, w1), (q2, w2)], &[k0, k1]) = (span.as_slice(), w) else {
@@ -542,6 +544,7 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
         if k1 <= lo || k0 >= hi {
             continue;
         }
+        let number = in_window.next()?;
         // The distance less the radius, times the weight, at each control point.
         let c = [(q0, w0), (q1, w1), (q2, w2)].map(|(q, w)| dot(&q) - w * (eo + at.radius));
         // The hull of the span's part in the window: the blossom of its homogeneous
@@ -635,61 +638,76 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
                 stray: 0.0,
             };
             roots.push((root, slope));
+            // One more than are taken, for a closed profile's at both its ends.
+            if roots.len() > MAX_ROOTS + 1 {
+                return None;
+            }
             crossed = true;
         }
         if !near && !crossed {
             // The distance's sign inside the span's part in the window, which has no root there.
             let s = 0.5 * (s0 + s1);
             let by = |d: f64| d.abs() <= at.clear;
-            let ends = [(k0.max(lo), by(rho[0])), (k1.min(hi), by(rho[2]))];
-            uncrossed.push((ends, blossom(c, s, s)));
+            uncrossed.push((number, [by(rho[0]), by(rho[2])], blossom(c, s, s)));
         }
     }
     // A span near the radius with no crossing is the general way's, unless a crossing at each of
     // its ends that is near (found from the span on the other side, or close beyond) is what
-    // brings it there. The crossing must go through, the distance on this span's side having the
-    // crossing's sign after it and the opposite before (else a touch at a crease). So does the
-    // window's end, where the profile heads for the radius.
+    // brings it there. That is the next crossing on the end's outer side, with the profile by the
+    // radius all the way ([`Profile::beside`]). It must go through, the distance on this span's
+    // side having the crossing's sign after it and the opposite before (else a touch at a crease).
+    // So does the window's end, where the profile heads for the radius.
     roots.sort_by(|(x, _), (y, _)| x.v.total_cmp(&y.v));
     let (roots, ends) = with_ends(n, at, roots)?;
     let profile = Profile { n, at };
-    let through = |k: f64, after: f64| {
-        let own = [(lo, ends[0]), (hi, ends[1])];
-        let own = own.iter().filter(|(v, _)| *v == k).filter_map(|x| x.1);
-        own.chain(
-            roots
+    let places = profile.places();
+    let closed = point(lo)?.distance(point(hi)?) <= at.clear;
+    let beside = |band: f64| profile.beside(&places, &roots, band, closed);
+    // perf: walked only where a break or such an end is near the radius, once for each band.
+    let (told, clear) = (OnceCell::new(), OnceCell::new());
+    // The slope of the crossing next to a place on one side, where it is the place's own.
+    let next = |place: usize, way: Way, sine: f64| -> Option<f64> {
+        let k = *places.get(place)?;
+        let band = profile.band(profile.off(k, Approach::Above)?);
+        let of: &Beside = if band <= at.told {
+            told.get_or_init(|| beside(band))
+        } else {
+            clear.get_or_init(|| beside(band))
+        };
+        let (r, slope) = roots.get(of.next(place, way)?)?;
+        profile.leads((point(k)?, sine), r).then_some(*slope)
+    };
+    let through = |&(number, near, inside): &(usize, [bool; 2], f64)| {
+        let last = number + 2 == places.len();
+        let sides = [
+            (number, Way::Back, inside, ends[0].filter(|_| number == 0)),
+            (number + 1, Way::On, -inside, ends[1].filter(|_| last)),
+        ];
+        let goes = |(place, way, after, end): (usize, Way, f64, Option<f64>)| {
+            let same = |slope: f64| slope.signum() == after.signum();
+            end.is_some_and(same) || next(place, way, 0.0).is_some_and(same)
+        };
+        inside != 0.0
+            && near.contains(&true)
+            && near
                 .iter()
-                .filter(|(r, _)| point(k).is_some_and(|p| profile.leads((p, 0.0), r)))
-                .map(|&(_, slope)| slope),
-        )
-        .any(|slope| slope.signum() == after.signum())
+                .zip(sides)
+                .all(|(&near, side)| !near || goes(side))
     };
-    let told = |&([(k0, near0), (k1, near1)], mid): &([(f64, bool); 2], f64)| {
-        let (before, after) = (near0 && through(k0, mid), near1 && through(k1, -mid));
-        mid != 0.0 && (before || after) && before == near0 && after == near1
-    };
-    if !uncrossed.iter().all(told) || (roots.is_empty() && !uncrossed.is_empty()) {
+    if !uncrossed.iter().all(through) || (roots.is_empty() && !uncrossed.is_empty()) {
         return None;
     }
     // A break near the radius needs its crossing close by, also between spans that cross it
     // elsewhere: without one the profile touches the radius there at a crease, or turns back.
     // Past [`Asked::told`] it does neither, however near the wall's net comes.
-    let touched = |k: f64| -> Option<bool> {
-        if !(profile.off(k, Approach::Above)?.abs() <= at.told) {
-            return Some(false);
+    for (i, &k) in places.iter().enumerate() {
+        let near = profile.off(k, Approach::Above)?.abs() <= at.told;
+        if !near || k <= lo || k >= hi {
+            continue;
         }
-        let p = point(k)?;
-        let (before, after) = (
-            profile.sine(k, Approach::Below)?,
-            profile.sine(k, Approach::Above)?,
-        );
-        let by = |r: &Root| profile.leads((p, if r.v < k { before } else { after }), r);
-        Some(!roots.iter().any(|(r, _)| by(r)))
-    };
-    for k in breaks.iter().filter(|&&k| k > lo && k < hi) {
-        if touched(*k)? {
-            return None;
-        }
+        let back = profile.sine(k, Approach::Below)?;
+        let on = profile.sine(k, Approach::Above)?;
+        next(i, Way::Back, back).or_else(|| next(i, Way::On, on))?;
     }
     if roots.len() > MAX_ROOTS {
         return None;

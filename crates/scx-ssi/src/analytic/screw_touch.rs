@@ -49,7 +49,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use super::screw::{Asked, MIN_SINE, Root};
 
 /// The most halvings of a piece.
-const DEPTH: u32 = 48;
+pub(super) const DEPTH: u32 = 48;
 
 /// Bisection steps to an extremum: enough to reach the last bit of a parameter.
 const BISECTIONS: usize = 128;
@@ -215,7 +215,7 @@ fn product(a: &[Ivl], b: &[Ivl]) -> Option<Vec<Ivl>> {
 
 /// The Bernstein coefficients of a polynomial piece on both sides of the place `at` of its own
 /// fraction, enclosed.
-fn parted(c: &[Ivl], at: Ivl) -> (Vec<Ivl>, Vec<Ivl>) {
+pub(super) fn parted(c: &[Ivl], at: Ivl) -> (Vec<Ivl>, Vec<Ivl>) {
     let before = Ivl::from(1.0) - at;
     let mut row = c.to_vec();
     let (mut left, mut right) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));

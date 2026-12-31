@@ -21,7 +21,8 @@ use scx_surface::{Generator, Procedural, Surface};
 
 use super::Intersection;
 use super::screw::{
-    Asked, MIN_SINE, On, Root, clear_of, crossings, helices, quadratic_crossings, straight_spans,
+    Asked, MAX_ROOTS, MIN_SINE, On, Root, clear_of, crossings, helices, quadratic_crossings,
+    straight_spans,
 };
 use super::screw_ends::with_ends;
 
@@ -30,9 +31,6 @@ const SAMPLES: usize = 16;
 
 /// Bisection steps per crossing: enough to reach the last bit of a parameter.
 const BISECTIONS: usize = 128;
-
-/// The most crossings taken, as the certified form's.
-const MAX_ROOTS: usize = 8;
 
 /// The net of the wall `wall` over `we` cut by the cylinder `c` over `ce`, within `tol` mm,
 /// each curve the net's row ([`On::Net`]) along `n_first x n_second` (the wall first when
@@ -184,6 +182,10 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
         roots.push(v);
     }
     roots.dedup();
+    // One more than are taken, for a closed profile's at both its ends.
+    if roots.len() > MAX_ROOTS + 1 {
+        return None;
+    }
     let mut out = Vec::with_capacity(roots.len());
     for v in roots {
         let p = point(v)?;

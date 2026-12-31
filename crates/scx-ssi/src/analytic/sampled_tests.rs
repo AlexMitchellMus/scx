@@ -1035,3 +1035,159 @@ fn a_dip_beside_an_end_is_two_crossings() {
         }
     }
 }
+
+/// The heights and distances past the radius of a profile's controls in millionths of a millimetre.
+fn millionths(x: &[f64], z: &[f64]) -> Vec<[f64; 2]> {
+    assert_eq!(x.len(), z.len());
+    x.iter()
+        .zip(z)
+        .map(|(x, z)| [RADIUS + x * 1e-6, z * 1e-6])
+        .collect()
+}
+
+/// The same quadratic spans as cubic ones.
+fn as_cubic(controls: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut out = vec![controls[0]];
+    for span in controls.windows(3).step_by(2) {
+        let to = |a: [f64; 2], b: [f64; 2]| [0, 1].map(|i: usize| a[i] + (b[i] - a[i]) * 2.0 / 3.0);
+        out.extend([to(span[0], span[1]), to(span[2], span[1]), span[2]]);
+    }
+    out
+}
+
+/// A crease within the tolerance of the radius isn't answered by a crossing farther along, where the profile
+/// goes out past the tolerance in between: not by its small slope, nor by its nearness.
+#[test]
+fn a_later_crossing_is_not_a_creases_own() {
+    let x = |crease: [f64; 2]| {
+        [
+            -200.0, 200.0, crease[0], crease[1], 200.0, -200.0, -6.0, 0.0, 6.0,
+        ]
+    };
+    let z = |last: [f64; 2]| {
+        [
+            -3000.0, -1000.0, 0.0, 200.0, 400.0, 600.0, 800.0, last[0], last[1],
+        ]
+    };
+    let (near, far) = ([3300.0, 5800.0], [6800.0, 12800.0]);
+    for (crease, last, want) in [
+        // back 1e-6 outside the radius and out again
+        ([1.0, 1.3], near, None),
+        ([1.0, 1.3], far, None),
+        // on the radius
+        ([0.0, 0.3], near, None),
+        // through it: two crossings by the crease
+        ([-1.0, -0.7], near, Some(5)),
+    ] {
+        let mut controls = millionths(&x(crease), &z(last));
+        for from in ["as given", "reversed"] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = starts_of(proofs, &profile(2, &controls, None), [0.0, 1.0]);
+                let got = got.map(|g| g.len());
+                assert_eq!(got, want, "{crease:?}, {last:?}, {from}, {proofs:?}");
+            }
+            controls.reverse();
+        }
+    }
+}
+
+/// The same for an end from which the profile first nears the radius, then goes out past the tolerance before it
+/// crosses.
+#[test]
+fn a_later_crossing_is_not_an_ends_own() {
+    let z = [0.0, 200.0, 400.0, 600.0, 800.0, 3300.0, 5800.0];
+    for (start, want) in [([1.0, 0.7], None), ([20.0, 19.7], Some(1))] {
+        let x = [start[0], start[1], 200.0, 8.0, 6.0, 0.0, -6.0];
+        let mut controls = millionths(&x, &z);
+        for from in ["start", "end"] {
+            for (degree, proofs) in [(2, Proofs::Prove), (2, Proofs::Sample), (3, Proofs::Sample)] {
+                let controls = if degree == 2 {
+                    controls.clone()
+                } else {
+                    as_cubic(&controls)
+                };
+                let got = starts_of(proofs, &profile(degree, &controls, None), [0.0, 1.0]);
+                let got = got.map(|g| g.len());
+                assert_eq!(got, want, "{start:?} at its {from}, {degree}, {proofs:?}");
+            }
+            controls.reverse();
+        }
+    }
+}
+
+/// A closed profile with its seam on the radius may have the most crossings there are, though the seam's is met at
+/// both its ends; with two more it goes the general way.
+#[test]
+fn a_closed_profile_takes_as_many_crossings_as_an_open_one() {
+    for (teeth, want) in [(3, Some(8)), (4, None)] {
+        let mut corners = vec![[RADIUS, 0.0], [6.0, 0.05]];
+        for i in 0..teeth {
+            let z = 0.1 + 0.1 * f64::from(i);
+            corners.extend([[5.0, z], [6.0, z + 0.05]]);
+        }
+        let top = 0.1 + 0.1 * f64::from(teeth);
+        corners.extend([[4.0, top], [4.0, -0.1], [RADIUS, 0.0]]);
+        // each straight side a span of its own
+        let mut controls = vec![corners[0]];
+        for side in corners.windows(2) {
+            let half = [0, 1].map(|i: usize| 0.5 * (side[0][i] + side[1][i]));
+            controls.extend([half, side[1]]);
+        }
+        for from in ["as given", "reversed"] {
+            for (degree, proofs) in [(2, Proofs::Prove), (3, Proofs::Sample)] {
+                let controls = if degree == 2 {
+                    controls.clone()
+                } else {
+                    as_cubic(&controls)
+                };
+                let got = starts_of(proofs, &profile(degree, &controls, None), [0.0, 1.0]);
+                let got = got.map(|g| g.len());
+                assert_eq!(got, want, "{teeth} teeth, {from}, {degree}, {proofs:?}");
+            }
+            controls.reverse();
+        }
+    }
+}
+
+/// A crossing the samples pass over leaves two in a row that run the same way: a closed profile whose seam on the
+/// radius has another crossing right beside it isn't given an odd number of helices.
+#[test]
+fn a_crossing_passed_over_beside_the_seam_is_no_answer() {
+    // From its seam on the radius it goes in by 9e-10 and is back within a four hundredth of the first span; three
+    // more crossings follow.
+    let x = [0.0, -0.505, 215.7, -21.85, -227.1, 201.7, 0.0];
+    let z = [0.0, 37.8, 42.3, 357.0, 74.2, 69.8, 0.0];
+    let mut controls = millionths(&x, &z);
+    for from in ["as given", "reversed"] {
+        let got = starts_of(Proofs::Sample, &profile(3, &controls, None), [0.0, 1.0]);
+        assert_eq!(got, None, "{from}");
+        controls.reverse();
+    }
+}
+
+/// A profile within the tolerance of the radius all along shares a strip with the cylinder, though it crosses the
+/// radius and its controls stand farther off.
+#[test]
+fn a_profile_within_the_tolerance_all_along_is_no_helix() {
+    for (top, strip) in [(8e-6, true), (4e-5, false)] {
+        // from 1e-6 inside over the radius, half the middle control's way, and back
+        let controls: Vec<[f64; 2]> = [-1e-6, top, -1e-6]
+            .iter()
+            .zip([0.0, 2e-5, 4e-5])
+            .map(|(x, z)| [RADIUS + x, z])
+            .collect();
+        for (degree, proofs) in [(2, Proofs::Prove), (2, Proofs::Sample), (3, Proofs::Sample)] {
+            let controls = if degree == 2 {
+                controls.clone()
+            } else {
+                as_cubic(&controls)
+            };
+            let got = starts_of(proofs, &profile(degree, &controls, None), [0.0, 1.0]);
+            assert_eq!(
+                got.is_none(),
+                strip,
+                "{top:e}, {degree}, {proofs:?}: {got:?}"
+            );
+        }
+    }
+}
