@@ -234,7 +234,16 @@ const UP: [f64; 3] = [0.0, 0.0, 1.0];
 
 /// The three ways to move the side at x = 30 of `part`, each with the face its refusal names.
 fn three_ways(part: &Brep, d: f64, proofs: Proofs) -> [Result<Brep, Option<FaceId>>; 3] {
-    let side = face_at(part, [30.0, 0.0, 3.0]);
+    three_ways_of(part, face_at(part, [30.0, 0.0, 3.0]), d, proofs)
+}
+
+/// The same for the face `side`.
+fn three_ways_of(
+    part: &Brep,
+    side: FaceId,
+    d: f64,
+    proofs: Proofs,
+) -> [Result<Brep, Option<FaceId>>; 3] {
     let by = Motion::Offset(mm(d));
     let named = |e: OffsetError| match e {
         OffsetError::Unsupported(OffsetUnsupported::Blend {
@@ -487,6 +496,8 @@ fn along_y(section: &[[f64; 2]]) -> Brep {
 /// A 40 x 40 x 48 block with a closed hollow of flat faces: from above the polygon (-12, 0), (10, 0), (10, 6.4),
 /// (4, 7), (0, 8), (-12, 8), from z = 0 up to `ceiling`, a line (x, z).
 fn hollow(ceiling: &[[f64; 2]]) -> Brep {
+    let mut under = vec![[-40.0, -9.0], [40.0, -9.0]];
+    under.extend(ceiling);
     let plan = polygon(&[
         [-12.0, 0.0],
         [10.0, 0.0],
@@ -495,8 +506,6 @@ fn hollow(ceiling: &[[f64; 2]]) -> Brep {
         [0.0, 8.0],
         [-12.0, 8.0],
     ]);
-    let mut under = vec![[-40.0, -9.0], [40.0, -9.0]];
-    under.extend(ceiling);
     let bar = common(&extrude_xy(plan, 0.0, 60.0), &along_y(&under));
     cut(&block([-20.0, -20.0, -3.0], [40.0, 40.0, 48.0]), &bar)
 }
@@ -506,7 +515,7 @@ const FALLING: [[f64; 2]; 4] = [[40.0, -1.46], [3.0, 9.64], [1.2, 10.0], [-40.0,
 
 /// The wall at y = 8 of a flat hollow comes in past the fold at (4, 7), and stops on the plane of the slanted wall
 /// beside it, a flat lip left between there and the fold (row `PF13598`). The ceiling leans over that slanted wall and
-/// ends at the far one, but lies across both: it is no foot. Volumes by hand: the block, less the hollow with the
+/// ends at the far one, as a foot does, but it meets the lip from behind: nothing hangs. Volumes by hand: the block, less the hollow with the
 /// wall run through, less the triangle behind the lip by the ceiling's height over its centre. A bevel along
 /// an edge of the hollow's floor, 0.5 mm2 in section, is a blend: it stays, and takes nothing from the lip.
 /// The face offset of the planes lets the wall run on to the far slanted wall instead, the first one used up and no
@@ -620,44 +629,52 @@ fn two_flat_ceilings_raised_at_once_leave_no_foot_hanging() {
 }
 
 /// The floor of a square pocket with a bevel along all four of its edges, which meet in hollow edges, and a square
-/// hole through the floor. The hole's wall comes out under one bevel: that is a foot, though no outer edge of
-/// it goes round anything, and it is named. 7 out the wall is 1 short of it and the part is right.
+/// hole through the floor. The hole's wall comes out under the right bevel, which is no even strip: it is cut by
+/// x + `skew` y = 11 + z, so its edges with the floor and with the wall do not run side by side. However it is
+/// skewed it goes on round the floor in the others: it is a foot, and named. 7 out the wall is short of it, and the
+/// part is right.
 #[test]
 fn a_bevel_round_a_pockets_floor_is_a_foot() {
     let plate = block([-30.0, -25.0, 0.0], [60.0, 50.0, 10.0]);
     let pocket = block([-15.0, -15.0, 2.0], [30.0, 30.0, 9.0]);
-    let floor = [
-        [15.0, 0.0, 2.0],
-        [-15.0, 0.0, 2.0],
-        [0.0, 15.0, 2.0],
-        [0.0, -15.0, 2.0],
-    ];
-    let whole = cut(
-        &chamfer(&cut(&plate, &pocket), &floor, 2.0),
-        &block([-5.0, -5.0, -1.0], [10.0, 10.0, 4.0]),
-    );
-    let nets = scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body;
-    for part in [&whole, &nets] {
-        let (wall, foot) = (
-            face_at(part, [5.0, 0.0, 1.0]),
-            face_at(part, [14.0, 0.0, 3.0]),
-        );
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let to = |d: f64| {
-                let by = Motion::Offset(mm(d));
-                let asks = [(wall, mm(d))];
-                [
-                    under(proofs, |cx| offset_faces(part, &asks, Join::Extend, cx)).map(|m| m.body),
-                    under(proofs, |cx| direct::move_faces(part, &[wall], by, cx)).map(|m| m.body),
-                ]
-            };
-            for made in to(-7.0) {
-                assert!(rel(vol(&made.unwrap()), vol(part) - 140.0) < 1e-9);
-            }
-            for made in to(-9.0) {
-                let e = made.map(|b| vol(&b)).unwrap_err();
-                assert!(hangs(&e, foot), "{e:?}");
+    let hole = block([-5.0, -5.0, -1.0], [10.0, 10.0, 4.0]);
+    let mut wrong = Vec::new();
+    for skew in [
+        0.0, 0.000_707, -0.000_707, 0.000_708, -0.000_708, 0.002, -0.01, 0.1, -0.15,
+    ] {
+        // the half spaces outside the four bevels, each a slab 60 thick off its plane
+        let mut tool = pocket.clone();
+        for n in [
+            [1.0, skew, -1.0],
+            [-1.0, 0.0, -1.0],
+            [0.0, 1.0, -1.0],
+            [0.0, -1.0, -1.0],
+        ] {
+            let off = frame([0.0, 0.0, -11.0], n, [n[1], -n[0], 0.0]);
+            let square = polygon(&[[-90.0, -90.0], [90.0, -90.0], [90.0, 90.0], [-90.0, 90.0]]);
+            tool = cut(&tool, &extrude_in(&off, square, Vec::new(), 0.0, 60.0));
+        }
+        let whole = cut(&cut(&plate, &tool), &hole);
+        let nets = scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body;
+        for (kind, part) in [("part", &whole), ("nets", &nets)] {
+            let wall = face_at(part, [5.0, 0.0, 1.0]);
+            let foot = face_at(part, [14.0, 0.0, 3.0]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for d in [-9.0, -7.0] {
+                    for (way, made) in three_ways_of(part, wall, d, proofs).into_iter().enumerate()
+                    {
+                        let right = match &made {
+                            Ok(b) => d > -8.0 && rel(vol(b), vol(part) + d * 20.0) < 1e-9,
+                            Err(named) => d < -8.0 && *named == Some(foot),
+                        };
+                        if !right {
+                            let made = made.map(|b| vol(&b));
+                            wrong.push(format!("{skew} {kind} {proofs:?} {d} way {way}: {made:?}"));
+                        }
+                    }
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }

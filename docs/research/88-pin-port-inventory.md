@@ -181224,10 +181224,9 @@ A plate's side moved in until its rounded corner lay under a boss's foot blend, 
 ## PF13598 as built (2026-12-31), issue #4255: a flat lip is no foot left hanging
 
 - **Was.** Since PF13159 main refused moves of flat parts without a blend that 0.10.0 built, as `Hanging` or `HangingFoot`. In a hollow between two walls that are not parallel, a ceiling that leans over one of them was read as a bevel up from it, the far wall as the wall it ends in, and the end wall as its next piece. The lip that a stopped move leaves over the first wall was then its underside.
-- **Now** a bevel must turn from its flat to its wall (`Across::turns_from`): the edges it has with the two run side by side, within a sine of 1e-3, and it faces between them. A slope across both walls does not. One that bends along either edge is not asked, since its two normals are read at places that need not lie over each other. Rounds are read as before.
-- **Not told apart by the corners.** A bevel round a pocket's floor meets its next piece in a hollow edge, as the sides of a hollow do, so an outer edge between two pieces can't be asked for.
-- A slope that does turn from one wall to another about one line, and goes on round, is a bevel by its faces, whatever made it, and is refused as one.
-- sampled: normals at the middles of edges, as in PF13159. retries: none. slow-downs: none; no edge more is read.
+- **Now** the lip itself is asked. A foot stands up from the plane of its flat, so where it hangs it meets its underside in an outer edge, or a round smoothly. The ceiling goes on behind the plane of the wall and meets the lip in a hollow edge (`Read::has_underside`). What counts as a foot is as it was.
+- **Tried and dropped: telling the ceiling from a bevel.** An outer edge between two pieces fails for a bevel round a pocket's floor, whose pieces meet in hollow edges. Edges with flat and wall that run side by side fail for a bevel of uneven width: from 0.04 degrees off it was left hanging unsaid.
+- sampled: the edge with the lip is read at its middle, as the others are in PF13159. retries: none. slow-downs: none; no edge more is read.
 - Tests: `scx-offset/tests/foot_come_under.rs`, the last three.
 
 ## PF13293 as built (12-31), issue #4028: a shell is made on the work it tells
