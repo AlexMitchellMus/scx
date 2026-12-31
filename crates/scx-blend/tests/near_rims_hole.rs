@@ -6,7 +6,8 @@
 //!
 //! The volumes [`THROUGH`], [`BLIND`] and [`WIDE`] are the integral of the slices `z = const`: a disc of the
 //! rounded ball's radius there, less the segment the second flat cuts off, less the hole's disc within both.
-//! They were made outside scx, by Gauss's rule between the slices' kinks, and stand still to 1e-8 from 40 to
+//! So are [`DISC`] and [`DISC_BLIND`], of a disc 3 thick whose rim is rounded by 4, past its wall and out
+//! through the bottom, over a hole in its top. They were made outside scx, by Gauss's rule between the slices' kinks, and stand still to 1e-8 from 40 to
 //! 320 points a piece. The other shapes are held to the blend made first and the opening cut after, which is
 //! the same difference of bodies.
 
@@ -17,7 +18,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -44,6 +45,10 @@ const INSET: f64 = 1.2;
 const THROUGH: f64 = 91_983.904_253_422;
 const BLIND: f64 = 91_985.258_108_669;
 const WIDE: f64 = 91_975.092_402_088;
+
+/// A disc of radius 15, 3 thick, rounded by 4, a hole of radius 0.5 through it 11 from its axis, or 1 deep.
+const DISC: f64 = 1_817.840_508_323;
+const DISC_BLIND: f64 = 1_819.411_304_649;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -272,5 +277,62 @@ fn a_blend_and_the_cuts_it_crosses_give_one_body_in_either_order() {
         holds(&first, sound(&after, what), what);
         assert_eq!(first.faces().count(), after.faces().count(), "{what}");
         assert_eq!(first.edges().count(), after.edges().count(), "{what}");
+    }
+}
+
+/// The same on a thin disc, whose wall the round uses up and, as asked, rolls past: whole, and as half a
+/// disc, whose rim is an arc.
+#[test]
+fn a_round_wider_than_a_disc_is_thick_is_cut_by_the_hole_its_edge_crosses() {
+    let at = |p: [f64; 3]| {
+        let origin = Point3::new(p[0], p[1], p[2]);
+        Frame::new(origin, Vec3::Z, Vec3::X).unwrap()
+    };
+    let disc = with_cx(Proofs::Prove, |cx| {
+        scx_make::cylinder(&at([0.0; 3]), mm(15.0), mm(3.0), cx)
+    });
+    let half = with_cx(Proofs::Prove, |cx| {
+        scx_make::block(&at([-20.0, -20.0, -1.0]), [mm(40.0), mm(20.0), mm(5.0)], cx)
+    });
+    let (disc, half) = (disc.unwrap().body, half.unwrap().body);
+    let rim = |b: &Brep| -> Vec<EdgeId> {
+        let on = |p: Point3| p.z == 3.0 && (fmath::hypot(p.x, p.y) - 15.0).abs() < 1e-9;
+        b.edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => [0.1, 0.5, 0.8]
+                    .iter()
+                    .all(|k| on(curve.point(interval.min() + interval.length() * k))),
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let past = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    for (bottom, want) in [(-1.0, DISC), (2.0, DISC_BLIND)] {
+        let mid = way(0.7) * 11.0;
+        let hole = with_cx(Proofs::Prove, |cx| {
+            scx_make::cylinder(&at([mid.x, mid.y, bottom]), mm(0.5), mm(9.0), cx)
+        });
+        let hole = hole.unwrap().body;
+        let ask = |b: &Brep| BlendAsk {
+            edges: rim(b),
+            size: Size::Radius(mm(4.0)),
+            section: Section::Circle,
+        };
+        let round = |b: &Brep, proofs| {
+            with_cx(proofs, |cx| blend_with(b, &[ask(b)], &past, cx))
+                .unwrap_or_else(|e| panic!("{want}: {e:?}"))
+                .done
+                .body
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            holds(&round(&cut(&disc, &hole), proofs), want, "disc");
+            let part = cut(&disc, &half);
+            let after = sound(&cut(&round(&part, proofs), &hole), "half, hole after");
+            holds(&round(&cut(&part, &hole), proofs), after, "half");
+        }
     }
 }
