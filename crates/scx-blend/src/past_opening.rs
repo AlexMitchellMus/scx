@@ -5507,8 +5507,8 @@ pub(crate) mod tests {
         let looked_up = || {
             let said = format!("{body:?}");
             let (yes, no) = (
-                said.contains("uses: true }"),
-                said.contains("uses: false }"),
+                said.contains("uses: true, "),
+                said.contains("uses: false, "),
             );
             assert_ne!(yes, no);
             yes
