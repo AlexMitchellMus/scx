@@ -259,7 +259,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-p21`](api/scx-p21.md) | 1 | solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure. | 257 |
 | [`scx-profile`](api/scx-profile.md) | 1 | solidcorex layer 0b: loose profile data and loose sketch planes (docs/07 §11, PF1589). | 55 |
 | [`scx-threads`](api/scx-threads.md) | 1 | Screw threads: the standards' numbers for a thread, as data (row `PF97`, research 88). | 1140 |
-| [`scx-curve`](api/scx-curve.md) | 2 | solidcorex layer 2: the analytic curves as plain data (research 63 §3). | 678 |
+| [`scx-curve`](api/scx-curve.md) | 2 | solidcorex layer 2: the analytic curves as plain data (research 63 §3). | 679 |
 | [`scx-field-eval`](api/scx-field-eval.md) | 2 | Reference CPU evaluator for SCX field graphs. | 44 |
 | [`scx-field-gpu`](api/scx-field-gpu.md) | 2 | WGSL point sampling for preview. Results are estimates, never certificates. Host applications own device selection and dispatch. See README.md. | 3 |
 | [`scx-field-mesh`](api/scx-field-mesh.md) | 2 | Conservative octree pruning followed by dual contouring at a common finest depth. | 69 |
