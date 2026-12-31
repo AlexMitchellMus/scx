@@ -540,3 +540,34 @@ fn the_other_arc_not_read_out_does_not_leave_the_first() {
     let e = run(u64::MAX, &stopped).0.unwrap_err();
     assert!(matches!(e, LocalError::Stopped), "{e:?}");
 }
+
+/// Whether another edge of the same two faces is on a closed edge's loop is asked of each use of the
+/// face with fewer edges, whichever comes first: a unit each, before it is read. A budget one short and
+/// a stop are errors, not a loop that is the edge's alone.
+#[test]
+fn a_look_for_another_edge_on_a_loop_is_paid_use_by_use() {
+    let whole = square();
+    let run = |limit, stop: &Stop, turned: bool| {
+        asked(limit, stop, |w| {
+            let edge = w.body.edges().next().unwrap();
+            let mut faces: Vec<FaceId> = edge.fins().map(|n| n.face).collect();
+            if turned {
+                faces.reverse();
+            }
+            w.also_on(edge.id(), &faces, &whole, &BTreeMap::new())
+        })
+    };
+    let (go, stopped) = (Stop::new(), Stop::new());
+    stopped.set();
+    for turned in [false, true] {
+        // a block's faces have four edges each, and two of them share one
+        assert!(matches!(run(4, &go, turned), (Ok(false), 4)));
+        for short in 0..4 {
+            let e = run(short, &go, turned).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{short}: {e:?}");
+        }
+        let (e, used) = run(u64::MAX, &stopped, turned);
+        assert!(matches!(e, Err(LocalError::Stopped)), "{e:?}");
+        assert_eq!(used, 0);
+    }
+}
