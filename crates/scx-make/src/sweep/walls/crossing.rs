@@ -1622,7 +1622,7 @@ mod tests {
         let took = |n: usize| {
             // rising all the way, by turns more and less steeply: no two points at one height
             let at = |k: usize| {
-                let bend = if k % 2 == 0 { 0.0 } else { 0.2 };
+                let bend = if k.is_multiple_of(2) { 0.0 } else { 0.2 };
                 Point2::new(
                     15.0 + 3.0 * k as f64 / n as f64,
                     (k as f64 + bend) / n as f64,

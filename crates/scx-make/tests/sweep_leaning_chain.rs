@@ -382,17 +382,14 @@ fn a_leaning_chain_carried_back_is_told_alike_however_it_is_drawn() {
             start: moved(start),
             angle,
         },
-        p => p,
+        p @ Piece::Helix { .. } => p,
     });
     let (z, x) = (leaning().z().as_vec(), leaning().x().as_vec());
     let there = Frame::new(moved(Point3::ORIGIN), turn(z), turn(x)).unwrap();
     // the plane turned over about its `y`: the chain's `x` runs the other way
     let over = |f: &Frame| Frame::new(f.origin(), -f.z().as_vec(), -f.x().as_vec()).unwrap();
     let slope = [[15.0, 0.0], [18.0, 1.0]];
-    for (plane, pieces, stays) in [
-        (leaning(), line_and_arc(), true),
-        (there, pieces.clone(), false),
-    ] {
+    for (plane, pieces, stays) in [(leaning(), line_and_arc(), true), (there, pieces, false)] {
         for (back, faced) in [(false, false), (true, false), (false, true), (true, true)] {
             let drawn = |points: &[[f64; 2]]| {
                 let side = if faced { -1.0 } else { 1.0 };
