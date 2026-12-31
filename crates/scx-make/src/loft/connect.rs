@@ -88,6 +88,7 @@ pub fn loft_connectors(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Connector>, MakeError> {
     let to = Holds {
+        unguided: false,
         apex: None,
         connectors: &how.connectors,
         corners: &[],

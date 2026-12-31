@@ -61,6 +61,7 @@ pub fn matched_sections(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<MatchedSection>, MakeError> {
     let to = Holds {
+        unguided: false,
         apex: None,
         connectors: &how.connectors,
         corners: &[],

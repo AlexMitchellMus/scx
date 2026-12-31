@@ -1760,8 +1760,10 @@ impl<'a> Railed<'a> {
     /// station is known all the same, and both hold at every distance from the crossing: it only
     /// moves with the rails (they run along walls that do), or it is sized about its own middle (they
     /// run along walls that swell or narrow evenly). Asked of the stations as they are built
-    /// ([`Railed::built`]) at the smallest step the loop halves an even span to, on either side.
-    // perf: two stations for each crossing of a span whose rails cross at one point.
+    /// ([`Railed::built`]) at [`BESIDE`] on either side, as near as the points tell it there: they are
+    /// held to [`Railed::within`], which counts for more in the station's size and place the closer
+    /// the two guided points are.
+    // perf: up to six stations for each crossing of a span whose rails cross at one point.
     fn sized_at(
         &self,
         span: usize,
@@ -1769,19 +1771,14 @@ impl<'a> Railed<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<LoftRefusal>, LoftError> {
-        let step = 1.0 / f64::from(1_u32 << KEPT_DEPTH);
         for &Crossed { at, rails } in crossings {
-            for f in [at - step, at + step] {
+            for f in BESIDE.into_iter().flat_map(|by| [at - by, at + by]) {
                 if f <= 0.0 || f >= 1.0 {
                     continue;
                 }
                 pay(self.net().saturating_mul(4), budget, stop)?;
                 let known = match (self.built(span, f), self.placing(span, f)) {
-                    (Ok((station, _)), Ok(p)) => {
-                        pay(points_of(&station).len(), budget, stop)?;
-                        self.only_moved(&p.row, &station)
-                            || self.about_middle(&p, &station, span)?
-                    }
+                    (Ok((station, _)), Ok(p)) => self.known_beside(&p, &station, rails, span)?,
                     (Err(LoftError::Refused(_)), _) | (_, Err(LoftError::Refused(_))) => false,
                     (Err(e), _) | (_, Err(e)) => return Err(e),
                 };
@@ -1793,24 +1790,29 @@ impl<'a> Railed<'a> {
         Ok(None)
     }
 
-    /// Whether every control point of `station` is that of `row` moved alike.
-    fn only_moved(&self, row: &NurbsCurve<3>, station: &NurbsCurve<3>) -> bool {
-        let mut first = None;
-        (points_of(row).iter().zip(&points_of(station))).all(|(&a, &b)| {
-            let by = b - a;
-            (by - *first.get_or_insert(by)).length() <= self.within
-        })
-    }
-
-    /// Whether `station` has the middle of the plain row it was made from.
-    fn about_middle(
+    /// Whether `station`, made from the row `p` of the plain loft beside where `rails` cross, is that
+    /// row moved alike, or has its middle where the row has ([`Railed::sized_at`]).
+    fn known_beside(
         &self,
         p: &Placing,
         station: &NurbsCurve<3>,
+        rails: [usize; 2],
         span: usize,
     ) -> Result<bool, LoftError> {
-        let (from, to) = (centroid(&p.row, span)?, centroid(station, span)?);
-        Ok(from.distance(to) <= self.within)
+        let on = |r: usize| {
+            let u = p.us.get(r).copied();
+            u.map(|u| point_at(&p.row, u)).transpose()
+        };
+        let (Some(a), Some(b)) = (on(rails[0])?, on(rails[1])?) else {
+            return Ok(false);
+        };
+        let slack = self.within * (self.size / a.distance(b)).max(1.0);
+        let mut first = None;
+        let moved = (points_of(&p.row).iter().zip(&points_of(station))).all(|(&a, &b)| {
+            let by = b - a;
+            (by - *first.get_or_insert(by)).length() <= slack
+        });
+        Ok(moved || centroid(&p.row, span)?.distance(centroid(station, span)?) <= slack)
     }
 
     /// Where the rails meet the row `p` of the plain loft: the nearest points of it.
@@ -3012,6 +3014,10 @@ fn around(u0: f64, u1: f64, n: f64) -> f64 {
 /// The even parts of a span at which the longer way round it is compared with the shorter
 /// ([`Railed::nearer`]).
 const FOLLOWED: u32 = 16;
+
+/// How far beside a crossing of two rails its stations are asked how they are sized, as parts of the
+/// span ([`Railed::sized_at`]): from about where the loop begins to halve one down to the finest.
+const BESIDE: [f64; 3] = [1.0 / 16.0, 1.0 / 64.0, 1.0 / 256.0];
 
 /// The chords each knot span of a section's outline is measured by ([`Outline`]).
 const ROUND: usize = 16;
