@@ -11177,3 +11177,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, own probe, every fix on): 17690.666667, the foot whole, by the face offset and by the direct move. A round post of radius 5 in its place gives 17499.527964, the foot whole as well. By 2 in, clear of the foot, it is right.
 - scx (PF13159): refused, `BlendWhy::Hanging`, naming the foot. Where a round post stands on a plate with rounded corners, the face offset takes the foot off and puts it back cut.
 - Row: PF13159. Evidence: scx-offset `tests/foot_come_under.rs`.
+
+### `step-edge-over-the-gap-of-an-open-rim-is-the-whole-rim`
+
+**A round rim whose spline closes only within the file's uncertainty, with a second edge on it over the gap, is read as two whole rims.**
+- Input: a disk of radius 3 in a ring of radius 6, uncertainty 0.01 mm. The rim between them is one spline from (3, 0) round to (3, -0.005), and a second edge on the same spline runs from its end to its start.
+- Truth: 9 pi and 27 pi mm2. The second edge is the gap, 0.005 mm long.
+- solidcore (ad0b97bd24, by reading, not run): `topology.rs` `open_or_closed` moves a foot at the spline's end to its start and one at its start to its end, so the second edge is the whole spline too.
+- scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
+- Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
+- Row: none.
