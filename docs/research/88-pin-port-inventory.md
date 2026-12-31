@@ -180787,3 +180787,20 @@ By the closed form, for the zigzags with straight pieces: of 11,056 crossings in
 - **Cost.** A meeting with a range takes about 573,000 instructions, 5 % fewer than before; one without, 2.47 million as before. A line over a zigzag of 1,024 crossings takes 492 million for 378, and finds all of them for 858. Where a real overlap with 512 corners comes before 512 crossings, 235 million for 228.
 - sampled: the site `MeetingsSeeded`, as before. retries: none. slow-downs: a line over many crossings, 378 to 492 million instructions at 1,024. splits: none.
 - Tests: `meetings.rs`, `meetings/seeded.rs` and `meetings/seeded/combine.rs`.
+
+## PF13092 as built (2026-12-31): saved bodies keep the ids of faces, edges and vertices
+
+No kernel code. By reading: a record's table puts each entry at the id its slot has (`Source::slots`), the
+reader skips the deleted ones (`fill`), and neither `Draft::finish` nor the parts that depend on the format
+(the lists at a body's end, a smooth section's fullness, a net's points) renumber anything. `Brep::compact`
+is the only thing that does, and the reader doesn't call it.
+
+`published_bodies_keep_the_ids_of_their_faces_edges_and_vertices` (`scx-record`, `tests/body.rs`) holds it
+for formats 37 to 40. One body per format was written in both encodings by that version's own source: 0.1.0
+(94b35ca2b2), 0.5.0 (54e2907924), 0.7.1 (73563c1eec) and 0.8.0 (812cd4aa24). It is a block of 40 x 30 x 20
+less a through hole of radius 3 at (8, 8), less one of radius 4 at (28, 15), less its corner of 14 x 14 with
+the first hole in it, and its edge at (40, 30) rounded by 5 (G2, equal area). The edits leave 10 faces in 33
+slots, 24 edges in 54 and 16 vertices in 34. The `.ids` files are lists of slots, live ids, planes,
+cylinders, uses, edge ends and points that each version made of the body in memory, not of the record.
+Regions and shells have no gap in these four bodies; `deleted_slots_and_recorded_accuracy_round_trip` has
+gaps in those tables, in the newest format only.
