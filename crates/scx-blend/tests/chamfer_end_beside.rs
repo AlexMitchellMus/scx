@@ -412,6 +412,31 @@ fn a_ball_that_passes_the_flat_end_in_the_middle_only_is_refused_too() {
     }
 }
 
+/// A ball that passes the flat end by less than the resolution, 1e-5, leaves nothing there, and one that
+/// passes it by more does.
+#[test]
+fn a_ball_past_the_flat_end_by_less_than_the_resolution_is_no_bump() {
+    let reach = 24.25_f64.sqrt() - 2.5;
+    for proofs in BOTH {
+        for by in [0.0, 1e-6, 5e-6, 9.9e-6] {
+            Plate::new(reach - by, Stands::Ball).holds(6.7, proofs);
+        }
+        for by in [1.01e-5, 2e-5, 1e-4] {
+            let got = Plate::new(reach - by, Stands::Ball).chamfered(6.7, proofs);
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::Geom {
+                        cause: GeomError::EndsCross { .. },
+                        ..
+                    })
+                ),
+                "{by:e} {proofs:?}: {got:?}"
+            );
+        }
+    }
+}
+
 /// The hollow breaks through the flat end where the ball passes it, and a chamfer of 6.7 takes all of
 /// that hole. Its wall looks away from what is taken, so nothing is carried on and nothing stands out.
 #[test]
