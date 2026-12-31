@@ -19,10 +19,23 @@
 //!
 //! **Read as chords.** For `s^2 <= r / 4`: `|g'| <= sqrt(2 r)` and `|g''| = 3 s / q + s^3 / q^3 < 1.2`,
 //! `q = sqrt(2 r - s^2)`. These bound the second derivatives of `x` and of `y` (`y` away from 0), and a
-//! chord over a step `t` of `s` is within `t^2 / 8` times that of the curve. The stored planes may be
-//! `e` apart by rounding: one torus is then read at a drop up to `e` off, which moves its `g` by
-//! at most `sqrt(2 r) (sqrt(s^2 + e) - s)`, and the point by that times the rate the crossing moves
-//! at. Each chord claims both, and the rounding of its ends.
+//! chord over a step `t` of `s` is within `t^2 / 8` times that of the curve.
+//!
+//! **Two planes.** The stored crowns may be up to `e` apart, either one the lower, and the axes may
+//! lean by rounding. No common point is over the lower crown: the true curves start there, not where
+//! the nominal ones do, and beside a crown a drop of `e` is a width of `sqrt(2 r e)`. So a nominal
+//! point at `s` is compared with true ones no higher than the lower crown, both ways:
+//! - *From a common point.* Its drops below the two crowns differ by at most `e`. With `s^2` the lesser,
+//!   which is not negative, one ring is read at `s` and the other at up to `sqrt(s^2 + e)`.
+//! - *To a common point.* On the first torus's circle at the drop `s^2 + e` the drop below the second's
+//!   crown is from `s^2` to `s^2 + 2 e`, so both have a ring there. Along that circle the second's
+//!   distance less its ring's changes sign within the bound below: there is a common point, at the start too.
+//!
+//! Each ring is therefore read at most `l = sqrt(s^2 + 2 e) - s` past `s`, which moves its `g` by at most
+//! `sqrt(2 r) l`, and the lean moves its distance by at most `e`. The crossing of the two circles
+//! moves by `a b / (d y)` times a change of `a` or of `b`: `dx = a / d`, `dy = a (d - x) / (d y)` for the one,
+//! `dx = -b / d`, `dy = b x / (d y)` for the other, with `(d - x)^2 + y^2 = b^2` and `x^2 + y^2 = a^2`. A chord claims that, `2 e` of height, its sag and the rounding of its ends. `l` falls
+//! as `s` grows, so its value at the chord's start counts.
 //!
 //! **The rule** ([`Crowns::read`]). The shared piece an ask found on two such tori is a wedge, and no
 //! boundary is scored for it, where
@@ -40,7 +53,7 @@
 //!
 //! Anything not proved is scored as before, so a crossing deeper than the allowance is found as it was.
 
-use scx_brep::{Brep, EdgeId, Face, FaceId};
+use scx_brep::{Brep, Edge, Face, FaceId, Fin};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -111,7 +124,7 @@ pub(super) enum Reading {
 /// A chord of one of the curves.
 struct Chord {
     line: Curve,
-    /// How far the curve may be from it.
+    /// How far the curve's points may be from it, and its points from the curve.
     off: f64,
     /// Which side of each rail the curve leaves them on: 1 outside the ring's major radius, -1 within.
     sides: [f64; 2],
@@ -157,10 +170,13 @@ impl Crowns {
         let (oa, ob) = (a.frame().origin(), b.frame().origin());
         // Below the shared piece the ask's own curves are read: this is asked a little past it.
         let drop = 4.0 * reach.min(deepest(on, shared, oa + up * ra.minor, up, budget, stop)?);
-        if drop.is_nan() || drop < 0.0 || drop > 0.25 * least {
+        // The rings are read up to this much lower than a chord's point.
+        let under = 2.0 * apart;
+        if drop.is_nan() || drop < 0.0 || drop + under > 0.25 * least {
             return Ok(None);
         }
         let most = drop.sqrt() * UP;
+        let lowest = (drop + under).sqrt() * UP;
         let between = ob - oa;
         let flat = between - up * between.dot(up);
         let d = flat.length();
@@ -175,14 +191,17 @@ impl Crowns {
             return Ok(None);
         }
         let (ex, ey) = (flat / d, up.cross(flat / d));
-        // The bounds over `[0, most]` (module doc, "Read as chords").
+        // How far a length of the two circles may be off beside their drops.
+        let loose = round + apart;
+        // The bounds over `[0, lowest]` (module doc, "Read as chords").
         let (ga, gb) = (
-            half_width(ra.minor, most) * UP,
-            half_width(rb.minor, most) * UP,
+            half_width(ra.minor, lowest) * UP + loose,
+            half_width(rb.minor, lowest) * UP + loose,
         );
         let (wide_a, wide_b) = (ra.major + ga, rb.major + gb);
         let x_0 = (d * d + ra.major * ra.major - rb.major * rb.major) / (2.0 * d);
-        let x_most = (x_0.abs() + (wide_a * ga + wide_b * gb) / d) * UP + round;
+        let x_most = (x_0.abs() + (wide_a * ga + wide_b * gb) / d) * UP
+            + loose * (1.0 + (wide_a + wide_b) / d);
         let low = ra.major - ga;
         let y_least = ((low * low) / UP - x_most * x_most).max(0.0).sqrt() / UP;
         if low <= 0.0 || rb.major <= gb || y_least <= round {
@@ -200,12 +219,11 @@ impl Crowns {
         }
         let step = most / count;
         let sag = step * step * bend / 8.0 * UP;
-        // How far the crossing moves for a change of `b` alone, and of any of its lengths.
-        let slope = 1.0 + x_most / y_least;
-        let (by_b, by_any) = (
-            wide_b / d * slope * UP,
-            ((wide_a + wide_b + x_most) / d + 1.0) * slope * UP,
-        );
+        // How far the crossing moves for a change of `a` or of `b` (module doc, "Two planes"), and of any
+        // of its lengths.
+        let by_width = wide_a * wide_b / (d * y_least) * UP;
+        let by_any = ((wide_a + wide_b + x_most) / d + 1.0) * (1.0 + x_most / y_least) * UP;
+        let by_lift = by_width * (a_1 + b_1);
         let at = |s: f64, [i, j, k]: [f64; 3]| {
             let (p, q) = (
                 ra.major + i * half_width(ra.minor, s),
@@ -222,8 +240,9 @@ impl Crowns {
                     for n in 0..count as usize {
                         spend(budget, stop)?;
                         let s = step * n as f64;
-                        let shift = b_1 * ((s * s + apart).sqrt() - s);
-                        let off = (sag + by_b * shift + by_any * round + apart) * UP;
+                        // `sqrt(s^2 + under) - s`
+                        let lift = under / ((s * s + under).sqrt() + s);
+                        let off = (sag + by_lift * lift + by_any * loose + under) * UP;
                         // It proves nothing of a point the allowance away.
                         if claim_of(Length::from_mm(off)) > allowed {
                             return Ok(None);
@@ -305,7 +324,12 @@ impl Crowns {
     ) -> Result<Reading, Halt> {
         let mut found = Reading::Clear;
         let mut pieces = 0;
-        for bound in shared.iter().filter(|b| !a_seam(body, b.edge, faces)) {
+        for bound in shared {
+            spend(budget, stop)?;
+            let fins = body.edge(bound.edge).into_iter().flat_map(Edge::fins);
+            if a_seam(fins, faces, budget, stop)? {
+                continue;
+            }
             // A round is one side of its rail, so the edge is in one quarter: its middle's.
             let sides = (self.past(bound.curve.point(bound.over.mid()))).map(f64::signum);
             let mut left = vec![(bound.over.min(), bound.over.max())];
@@ -364,8 +388,14 @@ fn crowns(a: &Torus, b: &Torus, images: &[Extent3d; 2]) -> Option<([Ring; 2], Ve
     let between = ob - oa;
     // Read from one origin to the other: the rounding is of the parts' own size, wherever they are.
     let own = 8.0 * f64::EPSILON * (between.length() + ra.minor + rb.minor);
-    // An angle is at most pi / 2 times its sine, and turns a point by that times its distance.
-    let tipped = 1.6 * (za.cross(zb).length() + 4.0 * f64::EPSILON) * (rb.major + rb.minor);
+    // An angle is at most pi / 2 times its sine, and turns a point by that times its distance: the larger
+    // torus's, so that neither order of the two is told more.
+    let tipped = if za == zb || za == -zb {
+        0.0
+    } else {
+        let arm = (ra.major + ra.minor).max(rb.major + rb.minor);
+        1.6 * (za.cross(zb).length() + 4.0 * f64::EPSILON) * arm
+    };
     let (up, apart, reach) = [za, -za]
         .into_iter()
         .map(|up| {
@@ -415,13 +445,27 @@ fn deepest(
     Ok(low)
 }
 
-/// Whether `edge` is a seam of one of `faces`: two of its uses are that face's.
-fn a_seam(body: &Brep, edge: EdgeId, faces: [FaceId; 2]) -> bool {
-    body.edge(edge).is_some_and(|e| {
-        faces
-            .iter()
-            .any(|&f| e.fins().filter(|fin| fin.face == f).nth(1).is_some())
-    })
+/// Whether the edge with the uses `fins` is a seam of one of `faces`: two of them are that face's. A
+/// unit a use read.
+fn a_seam(
+    fins: impl Iterator<Item = Fin>,
+    faces: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let mut uses = [0_u8; 2];
+    for fin in fins {
+        spend(budget, stop)?;
+        for (n, f) in uses.iter_mut().zip(faces) {
+            if fin.face == f {
+                *n += 1;
+                if *n == 2 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The box of two points.
@@ -454,6 +498,7 @@ fn to_chord(p: Point3, line: &Line) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
 
@@ -533,6 +578,171 @@ mod tests {
         }
     }
 
+    /// The reviewed pair: tubes of 10 and 0.01 on rings of 20 and 10, `sqrt(300)` apart, the second's crown
+    /// `lift` over the first's.
+    fn unequal(lift: f64, up: bool) -> [Surface; 2] {
+        let ring = |x: f64, z: f64, major: f64, minor: f64, axis: Vec3| {
+            let frame = Frame::new(Point3::new(x, 0.0, z), axis, Vec3::X).unwrap();
+            let [major, minor] = [major, minor].map(Length::from_mm);
+            Surface::Torus(Torus::new(frame, major, minor, Sense::Forward).unwrap())
+        };
+        let axis = if up { Vec3::Z } else { -Vec3::Z };
+        [
+            ring(0.0, 0.0, 20.0, 10.0, Vec3::Z),
+            ring(APART, 9.99 + lift, 10.0, 0.01, axis),
+        ]
+    }
+
+    /// `sqrt(300)`.
+    const APART: f64 = 17.320_508_075_688_775;
+
+    /// The point both such tori have in the quarter `sides`, at the drop `s^2` below the lower crown:
+    /// each ring is read at its own drop.
+    fn common(on: &[Surface; 2], sides: [f64; 2], y_side: f64, s: f64) -> Point3 {
+        let [a, b] = on.each_ref().map(|t| match t {
+            Surface::Torus(t) => (t.frame().origin(), t.major().mm(), t.minor().mm()),
+            _ => panic!("two tori"),
+        });
+        // Differences of numbers within twice each other: exact.
+        let below = (10.0 - b.0.z) - b.2;
+        let h = s * s;
+        let (ha, hb) = (h + below.max(0.0), h + (-below).max(0.0));
+        let wide = |r: f64, h: f64| (h * (2.0 * r - h)).sqrt();
+        let (p, q) = (
+            a.1 + sides[0] * wide(a.2, ha),
+            b.1 + sides[1] * wide(b.2, hb),
+        );
+        let d = b.0.x;
+        let x = (d * d + p * p - q * q) / (2.0 * d);
+        let at = Point3::new(x, y_side * (p * p - x * x).sqrt(), 10.0 - ha);
+        for (t, w, h) in [(a, p, ha), (b, q, hb)] {
+            let out = Point2::new(at.x - t.0.x, at.y).distance(Point2::ORIGIN);
+            assert!((out - w).abs() < 1e-13, "off its ring");
+            // On the tube: `w` from the crown at the drop `h`.
+            let g = w - t.1;
+            assert!((g * g - h * (2.0 * t.2 - h)).abs() < 1e-13);
+        }
+        at
+    }
+
+    /// The least of `far` over `[lo, hi]`, on a grid and on finer ones about its best.
+    fn least(mut lo: f64, mut hi: f64, far: impl Fn(f64) -> f64) -> f64 {
+        let (first, last) = (lo, hi);
+        let mut best = f64::INFINITY;
+        for _ in 0..5 {
+            let step = (hi - lo) / 200.0;
+            let (mut at, mut got) = (lo, f64::INFINITY);
+            for n in 0..=200 {
+                let s = lo + step * f64::from(n);
+                if far(s) < got {
+                    (at, got) = (s, far(s));
+                }
+            }
+            best = best.min(got);
+            (lo, hi) = ((at - step).max(first), (at + step).min(last));
+        }
+        best
+    }
+
+    /// Two crowns a hair apart, either the lower, the wider tube first and last: every chord's points are as
+    /// near a point both tori have as it claims, and every such point in the box as near a chord. The
+    /// lower crown is where they start: with it 2e-11 down, no common point is nearer than 2e-5 to the place the
+    /// rails would cross at in one plane, so the chords prove nothing at 1e-5 and none is given.
+    #[test]
+    fn chords_of_unequal_tubes_are_as_near_the_true_curve_as_they_claim() {
+        let start = Point3::new(APART, 10.0, 10.0);
+        let half = 1e-4;
+        let images = [Extent3d::from_bounds(
+            start.x - half,
+            start.y - half,
+            start.z - 1e-9,
+            start.x + half,
+            start.y + half,
+            start.z,
+        ); 2];
+        let whole = [SharedRegion::InBothFaces(Vec::new())];
+        for size in [0.0, 1e-14, 5e-14, 1e-13, 5e-13, 2e-11, 1e-10] {
+            for (lift, up, swap) in [
+                (size, true, false),
+                (size, true, true),
+                (-size, true, false),
+                (-size, true, true),
+                (size, false, false),
+                (-size, false, true),
+            ] {
+                let on = unequal(lift, up);
+                let order = if swap {
+                    [&on[1], &on[0]]
+                } else {
+                    [&on[0], &on[1]]
+                };
+                let case = format!("{lift:e}, up {up}, swap {swap}");
+                let got = Crowns::of(
+                    order,
+                    images,
+                    &whole,
+                    1e-5,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let nearest = [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]]
+                    .map(|q| least(0.0, 1e-4, |s| common(&on, q, 1.0, s).distance(start)))
+                    .into_iter()
+                    .fold(f64::INFINITY, f64::min);
+                if size >= 2e-11 {
+                    // `20 h` is the least square of the way to a ring's point at the drop `h` of the wider tube;
+                    // under the narrower one's crown the wider is the lower at `lift > 0`, by 0.02 h.
+                    assert!(lift > 0.0 || nearest > 1.9e-5, "{case}: {nearest:e}");
+                    assert!(got.is_none(), "{case}");
+                    continue;
+                }
+                // Between them the claims may be past the allowance.
+                let Some(got) = got else {
+                    assert!(size > 1e-13, "{case}: not read");
+                    continue;
+                };
+                assert!(!got.chords.is_empty(), "{case}");
+                for chord in &got.chords {
+                    let sides = if swap {
+                        [chord.sides[1], chord.sides[0]]
+                    } else {
+                        chord.sides
+                    };
+                    for t in [0.0, 0.1, 0.5, 1.0] {
+                        let p = chord.line.point(t);
+                        let far = least(0.0, 2e-4, |s| {
+                            common(&on, sides, p.y.signum(), s).distance(p)
+                        });
+                        assert!(far <= chord.off, "{case}: {far:e} past {:e}", chord.off);
+                    }
+                }
+                for quarter in [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]] {
+                    for n in 0..=40 {
+                        // down to 1e-9 below the first crown, the box's own depth
+                        let p = common(&on, quarter, 1.0, 3e-5 * f64::from(n) / 40.0);
+                        let within = (p - start).length() < half;
+                        let kept = got.chords.iter().any(|c| match &c.line {
+                            Curve::Line(l) => {
+                                let of = if swap {
+                                    [c.sides[1], c.sides[0]]
+                                } else {
+                                    c.sides
+                                };
+                                of == quarter && to_chord(p, l) <= c.off
+                            }
+                            _ => false,
+                        });
+                        assert!(
+                            kept || !within,
+                            "{case}, {quarter:?}: {p:?} is off all chords"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Crowns 1e-3 apart: the claims are past the allowance.
     #[test]
     fn crowns_of_two_planes_are_not_read() {
@@ -566,5 +776,94 @@ mod tests {
         let mut none = Budget::unlimited();
         assert!(matches!(read(&on, &mut none, &stop), Err(Halt::Cancelled)));
         assert_eq!(none.used(), 0);
+    }
+
+    /// An edge of many uses, none a second one of either face: a unit each, at the exact grant, and a stop
+    /// set on the way ends it there.
+    #[test]
+    fn a_seam_is_looked_for_at_a_unit_a_use() {
+        let faces = [1, 2].map(FaceId::from_raw);
+        let look = |fins: &[Fin], budget: &mut Budget| {
+            a_seam(fins.iter().copied(), faces, budget, &Stop::new())
+        };
+        for n in [100, 400] {
+            let mut fins: Vec<Fin> = (0..n)
+                .map(|k| Fin::new(FaceId::from_raw(k + 1), Sense::Forward))
+                .collect();
+            let units = u64::from(n);
+            let mut all = Budget::unlimited();
+            assert!(matches!(look(&fins, &mut all), Ok(false)));
+            assert_eq!(all.used(), units);
+            assert!(matches!(look(&fins, &mut Budget::new(units)), Ok(false)));
+            let less = &mut Budget::new(units - 1);
+            assert!(matches!(look(&fins, less), Err(Halt::Exhausted)));
+            // The second face's other use, first and last.
+            fins.push(Fin::new(faces[1], Sense::Reversed));
+            assert!(matches!(look(&fins, &mut Budget::unlimited()), Ok(true)));
+            fins.reverse();
+            assert!(matches!(look(&fins, &mut Budget::unlimited()), Ok(true)));
+
+            let (stop, mut some) = (Stop::new(), Budget::unlimited());
+            let on_the_way = fins.iter().copied().enumerate().map(|(k, fin)| {
+                if k == 50 {
+                    stop.set();
+                }
+                fin
+            });
+            // Off the seam's own faces, so that nothing but the stop ends it.
+            let none = [n + 7, n + 8].map(FaceId::from_raw);
+            let got = a_seam(on_the_way, none, &mut some, &stop);
+            assert!(matches!(got, Err(Halt::Cancelled)));
+            assert_eq!(some.used(), 50);
+        }
+    }
+
+    /// Shared edges that are all seams are paid for, each and its uses, and stop before the first.
+    #[test]
+    fn shared_edges_that_are_all_left_out_are_paid_for() {
+        let on = rounds(0.0, true);
+        let crowns = read(&on, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        let doc = scx_brep::Document::default();
+        let [r, h] = [5.0, 3.0].map(Length::from_mm);
+        let body = scx_testkit::bodies::made::cylinder(&Frame::WORLD, r, h, &doc)
+            .unwrap()
+            .body;
+        let seam = body
+            .edges()
+            .find(|e| {
+                let mut faces = e.fins().map(|f| f.face);
+                faces.next() == faces.next()
+            })
+            .unwrap();
+        let wall = seam.fins().next().unwrap().face;
+        let line = Curve::Line(Line::new(crossing(), Vec3::X).unwrap());
+        let bound = Bound {
+            edge: seam.id(),
+            curve: &line,
+            over: Extent1d::new(0.0, 1.0).unwrap(),
+            bx: boxed(line.enclose_over(0.0, 1.0)),
+            uv: None,
+        };
+        for n in [10_usize, 40] {
+            let shared = vec![&bound; n];
+            let ask = |budget: &mut Budget, stop: &Stop| {
+                crowns.along(&body, [wall; 2], &shared, 1e-5, budget, stop)
+            };
+            let mut all = Budget::unlimited();
+            assert!(matches!(ask(&mut all, &Stop::new()), Ok(Reading::Clear)));
+            // the edge and its two uses
+            let units = 3 * n as u64;
+            assert_eq!(all.used(), units);
+            let exact = &mut Budget::new(units);
+            assert!(matches!(ask(exact, &Stop::new()), Ok(Reading::Clear)));
+            let less = &mut Budget::new(units - 1);
+            assert!(matches!(ask(less, &Stop::new()), Err(Halt::Exhausted)));
+            let (stop, mut none) = (Stop::new(), Budget::unlimited());
+            stop.set();
+            assert!(matches!(ask(&mut none, &stop), Err(Halt::Cancelled)));
+            assert_eq!(none.used(), 0);
+        }
     }
 }
