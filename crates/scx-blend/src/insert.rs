@@ -12439,6 +12439,7 @@ mod gap_tests {
 
 #[cfg(test)]
 mod ends_widening;
+mod lead_beside;
 mod pole_seat;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -17460,6 +17461,7 @@ pub(crate) fn after_lead(
             pieces
         }
     };
+    let mut beside = lead_beside::LeadBeside::of(body, &first, budget, cx.stop)?;
     let (mut second, mut places) = (Vec::new(), Vec::new());
     // each piece the second pass blends, with the asked edge it is of ([`MadeFace::edge`])
     // and its ask's place
@@ -17474,6 +17476,11 @@ pub(crate) fn after_lead(
         for &e in of_ask {
             if carried.contains(&e) {
                 // row PF3326: carried whole, `A ∩ B`, whatever the lead left of it
+                swallowed.push((i, e));
+                continue;
+            }
+            if beside.reached(body, &first, (e, a), budget, cx.stop)? {
+                // row PF13219: what is left of it is no longer the edge that was picked
                 swallowed.push((i, e));
                 continue;
             }
