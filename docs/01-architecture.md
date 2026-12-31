@@ -72,8 +72,8 @@ and the check, exchange and operation crates sit above. Couplings measured betwe
 operation areas set the order of the operation crates (C3).
 
 The base layer holds shared non-numeric helpers (`scx-base`) and the elementary functions
-(`scx-fmath`), neither with a workspace dependency, and layer 0 (`scx-num`) stands on it. The layer is the longest path from `scx-num`. "Depends on" lists
-direct dependencies only; `cargo xtask layers` checks them as each crate is ported. "Kernel lines"
+(`scx-fmath`), neither with a workspace dependency, and layer 0 (`scx-num`) stands on it. The layer
+is the longest path from `scx-num`. "Depends on" lists direct dependencies only; `cargo xtask layers` checks them as each crate is ported. "Kernel lines"
 is the non-test lines of the pin's kernel crate that research 56's proof assigns to the crate (Appendix C.4, with the four
 added edges; MEASURED). A crate that also takes a whole pin crate of 1.3 is larger by it, as the
 column says; "—" means the crate takes no kernel code. The figures move as crates are ported.
