@@ -330,7 +330,41 @@ fn a_foot_cut_just_above_its_end_is_refused_by_name() {
     }
 }
 
+/// `body` with a bore of radius `r` along the axis, right through it.
+fn bored(body: &Brep, r: f64) -> Brep {
+    let (doc, mut plain) = (Document::default(), PlainCx::new());
+    let span = [mm(r), mm(3.0 * HIGH)];
+    let tool = scx_make::cylinder(
+        &at([0.0, 0.0, -HIGH]),
+        span[0],
+        span[1],
+        &mut plain.cx(&doc),
+    );
+    let tool = tool.unwrap().body;
+    let cut = boolean(body, &tool, BooleanOp::Subtract, &mut plain.cx(&doc));
+    cut.unwrap().body
+}
+
+/// A bore through the opening: a ring of the opening stays round it, so the opening does not go whole
+/// and the cavity is cut from the body. The wall round the bore is a tube as high as the cavity, with the
+/// top's plate over it.
+#[test]
+fn a_bore_through_the_opening_keeps_its_ring() {
+    let (r, wall) = (4.0, 1.5);
+    let body = bored(&PART.build(), r);
+    let open = face_at(&body, [20.0, 0.0, 0.0]);
+    let tube = PI * ((r + wall) * (r + wall) - r * r) * (HIGH - wall);
+    let want = PART.shelled(wall) - PI * r * r * wall + tube;
+    for proofs in BOTH {
+        let settings = Settings::new().with_proofs(proofs);
+        let made = holds("bored", &body, open, wall, want, &settings);
+        let ring = face_at(&made, [r + 0.5 * wall, 0.0, 0.0]);
+        assert_eq!(made.face(ring).unwrap().loops().count(), 2);
+    }
+}
+
 /// A stop set while leaning walls are cut with exact proofs, which takes minutes, ends the cut itself.
+/// A bore through the opening keeps the shell on that cut.
 #[test]
 fn a_stop_inside_the_slow_cut_ends_it() {
     /// Sets the stop half a second into the cut.
@@ -351,8 +385,8 @@ fn a_stop_inside_the_slow_cut_ends_it() {
         count: 1,
         ..PART
     };
-    let body = part.build();
-    let open = face_at(&body, [0.0; 3]);
+    let body = bored(&part.build(), 4.0);
+    let open = face_at(&body, [20.0, 0.0, 0.0]);
     let settings = Settings::new().with_proofs(Proofs::Prove);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let made = std::thread::scope(|threads| {
