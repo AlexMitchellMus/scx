@@ -229,11 +229,12 @@ fn along(
 ///
 /// One or two rails turn smooth sections and circles so that each begins where the first rail meets
 /// it. The walls between two that begin a part of a round apart draw in half way, and rails that lie
-/// on the walls the sections have by themselves don't lie on those. So where the rails so guided would
-/// be refused, the loft of the sections as they are matched without rails is asked for first: if all
-/// of them run along it, it is the loft ([`Railed::runs_along`]). Else the refusal stands.
+/// on the walls the sections have by themselves don't lie on those. So where two rails so guided would
+/// be refused, the loft of the sections as they are matched without rails is asked for first
+/// ([`on_own_walls`]): if all of them run along it, it is the loft. Else the refusal stands. With
+/// [`LoftRules::own_walls`] every loft is asked, the plain loft the rails turned first.
 // perf: the sections matched and skinned once more where two rails would be refused, before any
-// station is made.
+// station is made; with the rule, for every loft whose rails are not on its plain walls.
 #[allow(clippy::too_many_arguments)] // the plan, the rails' and the run's
 fn laid_along(
     plan: &mut Plan,
@@ -248,44 +249,95 @@ fn laid_along(
     let stop = cx.stop;
     ready(plan, rails, tolerance, budget, stop)?;
     let reach = Reach::new(cx.doc.resolution().zone().mm(), tolerance);
-    let mut guides = Railed::new(
-        plan,
-        rails,
-        crossed.to_vec(),
-        fit,
-        reach,
-        false,
-        budget,
-        stop,
-    )?;
-    if rails.len() == 2 && guides.apart.iter().any(Option::is_some) {
-        let own = planned(true, budget).and_then(|mut own| {
-            ready(&mut own, rails, tolerance, budget, stop)?;
-            let guides = Railed::new(
-                &own,
-                rails,
-                crossed.to_vec(),
-                fit,
-                reach,
-                true,
-                budget,
-                stop,
-            )?;
-            Ok((own, guides))
-        });
-        match own {
-            Ok((own, along)) if along.plainly() => {
-                (*plan, guides) = (own, along);
-            }
-            // (sections that have no loft of their own have none the rails could run along)
-            Ok(_) | Err(LoftError::Refused(_)) => {}
-            Err(e) => return Err(e.into()),
+    let asked = plan.rules.own_walls && rails.len() > 1;
+    let mut own = None;
+    if asked {
+        let along = Railed::new(
+            plan,
+            rails,
+            crossed.to_vec(),
+            fit,
+            reach,
+            true,
+            budget,
+            stop,
+        )?;
+        if along.plainly() {
+            own = Some((None, along));
+        } else if rails.len() == 2 {
+            // (three rails or more turn nothing: their plan is the sections' own)
+            own = on_own_walls(planned, rails, crossed, fit, reach, tolerance, budget, stop)?;
         }
+    }
+    if own.is_none() {
+        let made = Railed::new(
+            plan,
+            rails,
+            crossed.to_vec(),
+            fit,
+            reach,
+            false,
+            budget,
+            stop,
+        );
+        let refused = match &made {
+            Ok(guides) => guides.apart.iter().any(Option::is_some),
+            Err(LoftError::Refused(LoftRefusal::TurnUndecided { .. })) => true,
+            Err(_) => false,
+        };
+        if refused && !asked && rails.len() == 2 {
+            own = on_own_walls(planned, rails, crossed, fit, reach, tolerance, budget, stop)?;
+        }
+        own = match own {
+            None => Some((None, made?)),
+            own => own,
+        };
+    }
+    let Some((other, guides)) = own else {
+        return Err(LoftError::Defect(LoftDefect::Matching).into());
+    };
+    if let Some(other) = other {
+        *plan = other;
     }
     plan.owe(cx);
     let mut made = guided(plan, &guides, tolerance, cx, budget)?;
     guides.owe(&mut made.body, cx);
     Ok(made)
+}
+
+/// The loft of the `planned` sections matched as without rails, and its guides, where every one of
+/// `rails` runs along it ([`Railed::runs_along`]). `None` too for sections that have no loft of their
+/// own.
+#[allow(clippy::too_many_arguments)] // the sections, the rails' and the run's
+fn on_own_walls<'a>(
+    planned: &Planned<'_>,
+    rails: &'a [NurbsCurve<3>],
+    crossed: &[Rail],
+    fit: RailFit,
+    reach: Reach,
+    tolerance: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Option<Plan>, Railed<'a>)>, LoftError> {
+    let own = planned(true, budget).and_then(|mut own| {
+        ready(&mut own, rails, tolerance, budget, stop)?;
+        let along = Railed::new(
+            &own,
+            rails,
+            crossed.to_vec(),
+            fit,
+            reach,
+            true,
+            budget,
+            stop,
+        )?;
+        Ok((own, along))
+    });
+    match own {
+        Ok((own, along)) => Ok(along.plainly().then_some((Some(own), along))),
+        Err(LoftError::Refused(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Refuses a section of `plan` that stands on a step across a corner of its one rail ([`wide_step`]), and

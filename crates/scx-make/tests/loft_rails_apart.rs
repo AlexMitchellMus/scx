@@ -86,11 +86,21 @@ fn built(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
 ) -> Result<(Brep, Vec<Owed>), LoftError> {
+    built_by(LoftRules::as_saved(), sections, rails, fit)
+}
+
+/// [`built`], made by `rules`.
+fn built_by(
+    rules: LoftRules,
+    sections: &[Section],
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+) -> Result<(Brep, Vec<Owed>), LoftError> {
     let doc = Document::with_resolution(Resolution::default());
     let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
     let made = loft_rails(
         sections,
-        &Loft::new(LoftRules::as_saved()),
+        &Loft::new(LoftRules::as_saved()).with_rules(rules),
         rails,
         fit,
         tolerance,
@@ -943,4 +953,91 @@ fn the_refusal_says_between_which_two_sections_the_rails_pass() {
             }
         }
     }
+}
+
+/// With the rule `own_walls` a loft along rails that all lie on the walls its sections have by
+/// themselves is that loft: helices that go a quarter and nearly half round a cylinder side by side,
+/// where the stretch fit drew the tube in to 4895.55 and 3084.64, and helices of 225 and 270 degrees
+/// past a rail that stays, that were guided the short way back, wherever they begin.
+#[test]
+fn rails_round_a_cylinder_leave_it_by_the_rule() {
+    let cylinder = core::f64::consts::PI * 64.0 * HIGH;
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for turn in [0.0, 30.0, 90.0, 1.226_f64.to_degrees()] {
+        for (a, b) in [
+            ((0.0, 90.0), (180.0, 90.0)),
+            ((0.0, 170.0), (180.0, 170.0)),
+            ((0.0, 225.0), (100.0, 0.0)),
+            ((0.0, 225.0), (200.0, 0.0)),
+            ((0.0, -270.0), (-100.0, 0.0)),
+        ] {
+            let rails = orders(&helix(turn + a.0, a.1), &helix(turn + b.0, b.1));
+            for (fit, rails) in FITS.into_iter().zip(rails) {
+                let what = format!("{turn}: {a:?} {b:?} {fit:?}");
+                let (body, _) = built_by(rule, &circles(), &rails, fit).unwrap();
+                full_clean(&body, &what);
+                let v = volume(&body);
+                assert!((v - cylinder).abs() < 1e-4 * cylinder, "{what}: {v}");
+                let [least, most] = off_the_axis(&body);
+                assert!(least > 7.999 && most < 8.001, "{what}: {least} {most}");
+            }
+        }
+    }
+}
+
+/// By the rule, two rails that run 2.4 and 2 sides round a prism leave it, with both fits; and a
+/// third beside them changes nothing.
+#[test]
+fn rails_round_a_prism_leave_it_by_the_rule() {
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    let second = |by: f64| {
+        let corners = corners(8.0, 8.0);
+        along(600, move |f| {
+            let u = (1.0 + by * f).rem_euclid(4.0);
+            let (a, b) = (corners[u as usize % 4], corners[(u as usize + 1) % 4]);
+            [0, 1].map(|i| a[i] + (b[i] - a[i]) * u.fract())
+        })
+    };
+    let two = orders(&round_the_square(2.4), &second(2.0));
+    let three = [
+        round_the_square(2.4),
+        second(2.0),
+        line([-8.0, 3.0], [-8.0, 3.0]),
+    ];
+    for fit in FITS {
+        for rails in [&two[0][..], &two[1][..], &three[..]] {
+            let (body, _) = built_by(rule, &squares(), rails, fit).unwrap();
+            full_clean(&body, "round the prism");
+            let v = volume(&body);
+            assert!((v - 7680.0).abs() < 1e-6 * 7680.0, "{v}");
+        }
+    }
+}
+
+/// The rule asks nothing of rails that leave those walls, nor of rails on the loft they guide
+/// already: the same volume to the last bit. Without it a loft made before keeps its waist.
+#[test]
+fn the_rule_changes_only_lofts_that_leave_the_walls_their_rails_lie_on() {
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    let bow = |a: [f64; 2], b: [f64; 2], out: f64| {
+        along(64, move |f| {
+            let over = 4.0 * out * f * (1.0 - f);
+            [a[0] + (b[0] - a[0]) * f + over, a[1] + (b[1] - a[1]) * f]
+        })
+    };
+    for fit in FITS {
+        for out in [0.0, 6.0, 20.0] {
+            let a = bow([-8.0, 1.0], [-8.0, -1.0], out);
+            for rails in orders(&a, &bow([8.0, -1.0], [8.0, 1.0], out)) {
+                let [old, new] = [LoftRules::as_saved(), rule].map(|rules| {
+                    let (body, _) = built_by(rules, &squares(), &rails, fit).unwrap();
+                    volume(&body)
+                });
+                assert_eq!(old.to_bits(), new.to_bits(), "{out}: {old} {new}");
+            }
+        }
+    }
+    let quarter = [helix(0.0, 90.0), helix(180.0, 90.0)];
+    let (body, _) = built(&circles(), &quarter, RailFit::Stretch).unwrap();
+    assert!((volume(&body) - 4895.548).abs() < 1e-2);
 }
