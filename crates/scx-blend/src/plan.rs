@@ -8966,7 +8966,8 @@ enum Past {
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
     /// On the far side of a round end face whose arc turned back
-    /// ([`crate::runout::turned_away`], row `PF7421`): the rail runs out there instead. The end face and its side edge there.
+    /// ([`crate::runout::turned_away`], row `PF7421`): the rail runs out there instead. The end
+    /// face and its side edge there.
     Turned(FaceId, EdgeId),
     /// Past the end face's surface carried on, on a support split at the vertex ([`past_split`]).
     Split,
