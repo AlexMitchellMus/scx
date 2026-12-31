@@ -11,11 +11,11 @@
 //!    bodies have one each and the rest two, those two are one.
 //! 3. Where that settles nothing more, two faces that lie on each other with the same outline are
 //!    told apart by choice ([`Lines::twins`]): whichever body gets which, the bodies are the same
-//!    within coincidence ([`Build::one_surface`]), or one way round is nearer by more. Each face goes to the body whose edges it lies
-//!    nearer to, and where they lie on both alike, to the one it is turned as ([`Build::sided`]), so
-//!    that a body gets its own face back. Only where that says nothing either, faces turned over
-//!    before, does the order of the sheets settle it. One line is chosen at, and step 2 follows
-//!    from it.
+//!    within coincidence ([`Build::one_surface`]), or one way round is nearer by more. Each face
+//!    goes to the body whose edges it lies nearer to, and where they lie on both alike, to the one
+//!    it is turned as ([`Build::sided`]), so that a body gets its own face back. Only where that
+//!    says nothing either, faces turned over before, does the order of the sheets settle it. One
+//!    line is chosen at, and step 2 follows from it.
 //!
 //! A body inside another with an edge on one of its lines would be a cavity open to the outside there:
 //! that is no solid, and the sheets are not told apart ([`Build::solid`]).
@@ -60,6 +60,13 @@ struct Lines {
 }
 
 impl Lines {
+    /// The pieces of the line `n`, paid for before they are read.
+    fn line(&self, n: usize, budget: &mut Budget) -> Result<Vec<usize>, StitchError> {
+        let line = self.lines.get(n).ok_or_else(lost)?;
+        budget.charge(line.len() as u64)?;
+        Ok(line.clone())
+    }
+
     /// The pieces of `line` whose body has no other there; `None` where a body has three or more.
     fn single(
         &mut self,
@@ -120,6 +127,9 @@ impl Build<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Flush>, StitchError> {
+        stop.check()?;
+        let members: usize = crowds.iter().map(|c| c.order.len()).sum();
+        budget.charge((members + maybe.len() + tests.len()) as u64)?;
         let crowded: BTreeSet<usize> = crowds
             .iter()
             .flat_map(|c| c.order.iter().copied())
@@ -130,11 +140,11 @@ impl Build<'_> {
         }
         let edge = |k: usize| pieces.get(k).and_then(|p| edges.get(p.edge));
         let sheet = |k: usize| edge(k).map(|e| e.sheet);
+        budget.charge((self.sheets.len() + tests.len()) as u64)?;
         let mut all = Lines {
             lines: Vec::new(),
             joined: (0..self.sheets.len()).collect(),
         };
-        budget.charge(tests.len() as u64)?;
         for k in 0..pieces.len() {
             stop.check()?;
             let e = edge(k).ok_or_else(lost)?;
@@ -187,8 +197,7 @@ impl Build<'_> {
             let (mut moved, mut choice) = (false, None);
             for n in 0..all.lines.len() {
                 stop.check()?;
-                let line = all.lines.get(n).cloned().ok_or_else(lost)?;
-                budget.charge(line.len() as u64)?;
+                let line = all.line(n, budget)?;
                 let Some(single) = all.single(&line, sheet) else {
                     return Ok(None);
                 };
@@ -276,6 +285,7 @@ impl Build<'_> {
                 }
             }
         }
+        budget.charge(all.joined.len() as u64)?;
         let of: Vec<usize> = (0..all.joined.len())
             .map(|s| union_find::root(&mut all.joined, s))
             .collect();
@@ -433,8 +443,7 @@ impl Build<'_> {
         let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
         for n in 0..all.lines.len() {
             stop.check()?;
-            let line = all.lines.get(n).cloned().ok_or_else(lost)?;
-            budget.charge(line.len() as u64)?;
+            let line = all.line(n, budget)?;
             let mut at = [None; 4];
             for &k in &line {
                 let s = sheet(k).ok_or_else(lost)?;
