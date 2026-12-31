@@ -1078,3 +1078,28 @@ fn a_stop_at_the_feet_tells_the_work_of_the_space_made() {
         }
     });
 }
+
+/// A union leaves sampled gaps on the edges of the plate it makes, in Sample. A cut that takes nothing of the
+/// plate leaves them there, and a top turned until the far wall has no height left ends on its foot all the
+/// same: the wall that goes is what counts, not what is written on the plate.
+#[test]
+fn a_wall_goes_and_the_gaps_of_its_plate_stay() {
+    both(|_, _, cx| {
+        let (b, lid, deck) = post_on_plate(true, cx);
+        let gaps = |b: &Brep| -> Vec<_> {
+            let loops = &b.face(deck).unwrap().record().loops;
+            let uses = loops.iter().flat_map(|l| &l.uses);
+            uses.map(|u| (u.edge, u.bound.clone())).collect()
+        };
+        let was = gaps(&b);
+        if cx.settings.proofs == Proofs::Sample {
+            assert!(was.iter().any(|(_, gap)| gap.is_some()));
+        }
+        let by = turn_at(-4., 8., fmath::atan(0.5));
+        for mode in [AtPlate::CutIn, AtPlate::AsBefore] {
+            let done = move_faces_with(&b, &[lid], by, mode, cx).unwrap();
+            solid(&done.body, 10, WIDE + 144. * 3., cx);
+            assert_eq!(gaps(&done.body), was, "{mode:?}");
+        }
+    });
+}

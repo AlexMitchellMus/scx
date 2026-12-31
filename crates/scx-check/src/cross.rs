@@ -869,7 +869,7 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, ContactError, FaceUv, face_uv, faces_contact};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId,
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
 use scx_curve::circle_gap::{arc_apart, arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
@@ -2949,6 +2949,8 @@ struct RimRecord {
 struct Rim {
     /// The face accuracy from its uses and their edges, the same for every pair.
     accuracy: Option<Accuracy>,
+    /// [`searched_accuracy`], once a pair asks it.
+    searched: OnceCell<Option<Accuracy>>,
     /// Only edges and vertices with records. The test against a pair's
     /// overlap and its two surfaces stays with that pair.
     records: Vec<RimRecord>,
@@ -2998,6 +3000,7 @@ impl Rim {
             edges,
             at,
             accuracy: face.accuracy(),
+            searched: OnceCell::new(),
             records,
         }
     }
@@ -3006,6 +3009,52 @@ impl Rim {
     fn has(&self, v: VertexId) -> bool {
         self.at.contains_key(&v)
     }
+}
+
+/// A face's accuracy from its uses with every gap its build left to samples
+/// ([`crate::gaps::left_to_samples`]: the distance seen, doubled) searched instead, kept in its
+/// `rim`; `None` where it has no such gap, or where a gap leaves the pair no `room`: the records that
+/// aren't left to samples are asked first, and the search ends at the first gap past it. The room is
+/// the face's own (its net's distance, and an allowance no record widened), so one answer does for
+/// all its pairs.
+// perf: a unit a use and one lift search a use so recorded, once a face, asked only for a pair that
+// would be refused for that record.
+fn searched_accuracy(
+    face: Face<'_>,
+    rim: &Rim,
+    room: impl Fn(f64) -> bool,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Accuracy>, Halt> {
+    if let Some(&kept) = rim.searched.get() {
+        return Ok(kept);
+    }
+    let sampled = |u: &Use<'_>| crate::gaps::left_to_samples(*u).is_some();
+    let (mut stated, mut left) = (0.0_f64, false);
+    for u in face.uses() {
+        spend(budget, stop)?;
+        match u.bound() {
+            Some(_) if sampled(&u) => left = true,
+            Some(r) => stated = stated.max(r.acc.length().mm()),
+            None => {}
+        }
+    }
+    let mut most = (left && room(stated)).then_some(stated);
+    if most.is_some() {
+        for u in face.uses().filter(sampled) {
+            let Some(so_far) = most else { break };
+            stop.check().map_err(|_| Halt::Cancelled)?;
+            most = crate::gaps::searched_gap(u, zone, budget, stop)
+                .map(|gap| so_far.max(gap))
+                .filter(|&gap| room(gap));
+        }
+        // A search the budget cut short mostly leaves it run out, and is then not kept; with a
+        // unit or two left the use's allowance stands for its gap, which is no less.
+        spend(budget, stop)?;
+    }
+    let most = most.and_then(|m| Accuracy::new(Length::from_mm(m)));
+    Ok(*rim.searched.get_or_init(|| most))
 }
 
 /// Whether the vertex `id` of one face's rim, recorded `acc`, may reach the pair: where it may
@@ -3838,6 +3887,31 @@ fn pair<'n, 'b: 'n>(
         };
         let nets = [net_a, net_b];
         let pads = [pad_a, pad_b];
+        // A face whose accuracy on its net reaches the allowance is refused below. Where that
+        // accuracy is a gap its build left to samples, stated at twice what they saw, the gap is
+        // searched first: the refusal is then for how far its trims stand, not for the doubling.
+        // Only where no record is past the zone: one that is (a gap is left to samples up to its
+        // edge's own reach) has widened `allowed` itself, and a gap found smaller is not to be
+        // judged by the width its own record gave.
+        // perf: such a pair was refused at once and is now asked, in every mode: the full check of a
+        // coil of two turns joined through a cylinder's wall takes 53,452 units for 20,341.
+        let mut accs = accs;
+        let unwidened = accs.iter().all(|acc| acc.length().mm() <= zone);
+        if unwidened && (!shared.is_empty() || !corners_of().is_empty()) {
+            for ((acc, pad), (face, rim)) in accs.iter_mut().zip(pads).zip(rimmed) {
+                let own = rim.accuracy == Some(*acc) && near.is_none_or(|n| n < *acc);
+                let room = |gap| net_accuracy(gap, pad) < allowed;
+                if pad > 0.0 && own && !room(acc.length().mm()) {
+                    match searched_accuracy(face, rim, room, zone, budget, stop) {
+                        Ok(Some(found)) if found < *acc => {
+                            *acc = near.filter(|&n| n > found).unwrap_or(found);
+                        }
+                        Ok(_) => {}
+                        Err(h) => return halt(h, open, out),
+                    }
+                }
+            }
+        }
         // A procedural face's net is within its bound of the face's surface (module doc,
         // "Procedural faces as their nets"): each face's accuracy as asked carries it. A face whose
         // grown accuracy is no accuracy is refused as its surface would be (PF1632).
