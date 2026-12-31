@@ -350,6 +350,42 @@ fn the_ten_degrees_part_the_two_ends() {
     }
 }
 
+/// At 10 degrees itself the blend ends on the front, and a hair past it on the top, wherever the part
+/// stands and however it is turned: the last bits of the directions do not choose.
+#[test]
+fn just_ten_degrees_ends_on_the_front_wherever_the_part_stands() {
+    let (s, c) = (fmath::sin(0.65), fmath::cos(0.65));
+    let lies = [
+        (Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::new(c, s, 0.0)),
+        (Vec3::new(0.0, -s, c), Vec3::X),
+    ];
+    let angles = [
+        (9.999_99, false),
+        (10.0, false),
+        (10.000_01, true),
+        (10.001, true),
+    ];
+    for (degrees, top) in angles {
+        let run = 6.0 / fmath::tan(f64::to_radians(degrees));
+        let short = if top {
+            0.0
+        } else {
+            0.3 * (6.0 / run + run / 6.0)
+        };
+        let gain = -0.5 * 0.9 * 0.9 * (fmath::hypot(run, 6.0) - short);
+        for x in [0.0, 1000.0] {
+            for (i, (up, along)) in lies.into_iter().enumerate() {
+                let at = frame(Point3::new(x, 0.0, 0.0), up, along);
+                let b = sloping_rib(run, &at, 0);
+                let on = at.to_world(Point3::new(0.5 * run, 1.0, 3.0));
+                let what = format!("{degrees} degrees at {x}, lying {i}");
+                gains(&what, &b, |b| chamfer_ask(vec![edge_at(b, on)], 0.9), gain);
+            }
+        }
+    }
+}
+
 /// A hole through the overhang is no part of the end.
 #[test]
 fn a_hole_in_the_overhang_changes_nothing() {

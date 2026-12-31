@@ -181307,7 +181307,7 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 
 **Cause.** The trace ran three sizes (twice the setback and the radius) past the edge's end. The rail on the rib's side meets the block's top at size x cot(slope), farther than that under 18.4 degrees. The rail was then said to run out, and the blend was ended on the block's front carried up. Nets whose points carry rounding took another way and gave the top.
 
-**Cure.** `room::oblique_reach`: where a straight side edge leaves an end obliquely past it and is met no sooner than that own reach ends, the trace runs twice setback x cot plus the radius, the pin's `oblique_end_reach`. Within the pin's tangency of 10 degrees there is no such reach: the slope carries the block's top on, and the blend ends on the front, as before (`flush_overhang`). The end style asked changes neither.
+**Cure.** `room::oblique_reach`: where a straight side edge leaves an end obliquely past it and is met no sooner than that own reach ends, the trace runs twice setback x cot plus the radius, the pin's `oblique_end_reach`. Within the pin's tangency of 10 degrees, that angle included and measured to rounding wherever the part stands (`chain::within_tangency`, here and in `flush_overhang`), there is no such reach: the slope carries the block's top on, and the blend ends on the front, as before (`flush_overhang`). The end style asked changes neither.
 
 **Pin.** The top from 10.001 degrees on, the front at 9 and 10, on planes.
 
@@ -181315,6 +181315,6 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 
 A conic chamfer whose two leaning ends meet in a point is still refused at exactly that size, now because the foot between them has no length (`EdgeTooShort`) and no longer as `Empty` or `RunOut`.
 
-**Tests.** `foot_beside_overhang.rs` (five ways to lie, planes and nets, chamfers and rounds, one and both edges, a hollow, the three end styles, 9.99 and 10.01 degrees), and two on `oblique_reach` in `room.rs`, its budget and stop among them.
+**Tests.** `foot_beside_overhang.rs` (five ways to lie, planes and nets, chamfers and rounds, one and both edges, a hollow, the three end styles, 9.99 to 10.01 degrees, and 10 itself at x = 0 and 1000 in three frames), and two on `oblique_reach` in `room.rs`, its budget and stop among them.
 
 **Not covered.** An edge that is an arc or another curve: its trace is as long as before, since the cotangent holds for a straight edge alone. A front that stands back under the rib: from over 10 to between 13.5 and 14 degrees a chamfer of .9 with the front .5 back cuts a groove through the block (#4137), before this change and after it. A front .001 back is refused on nets.

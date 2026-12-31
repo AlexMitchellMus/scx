@@ -4110,7 +4110,7 @@ pub(crate) fn end_plane(
 /// the vertex.
 ///
 /// **What is asked.** The underside is flat ([`is_flat`]) and its plane is the landing's within the
-/// pin's tangency, and the wall's side edge runs on through the plane of the landing's end face, off
+/// pin's tangency, that angle included wherever the part stands ([`crate::chain::within_tangency`]), and the wall's side edge runs on through the plane of the landing's end face, off
 /// it by more than that tangency. Nothing is asked of the faces' kind, nor whether the edges and
 /// faces are square to one another: a net, a leaning wall and a leaning end are read alike. The pin's
 /// bodies (`finish_nx1_end`) end on the landing's end face there too.
@@ -4137,7 +4137,7 @@ fn flush_overhang(
         .find_map(|(landing, (face, n), (under, back), along)| {
             let up = outward_at(body, landing, v)?;
             let faces_away = back.dot(up) < 0.0;
-            let flush = faces_away && back.cross(up).length() <= corner::PIN_TANGENCY_SIN;
+            let flush = faces_away && crate::chain::within_tangency(back, -up);
             // the wall's side edge leaves the vertex on the side of the landing's plane the round does
             // not lie on (below it for a fill, above it for a cut): the underside bounds nothing of the
             // round there, however steeply it sinks, and a cut by it as well would hang the round there

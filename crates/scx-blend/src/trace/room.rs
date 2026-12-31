@@ -808,8 +808,12 @@ fn trim_tangent(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<scx_num::vec
 
 /// How far past each end of the edge `e` a rail beside it, `d_rail` from it, meets the straight side
 /// edges of `faces` that leave that end obliquely on past it: the largest `d_rail cos / sin` of their
-/// angles with the edge, `[of all, of those past the pin's tangency of an edge that is straight]`. `0` where there is none, and at
-/// both ends where `e` is closed. `tol` reads a side as straight ([`crate::flat::line_of`]).
+/// angles with the edge, `[of all, of those past the pin's tangency of an edge that is straight]`.
+/// `0` where there is none, and at both ends where `e` is closed.
+///
+/// An estimate with the largest setback: for unequal feet, or a size that runs by a law, the foot at
+/// that end can be nearer.
+/// `tol` reads a side as straight ([`crate::flat::line_of`]).
 ///
 /// # Errors
 ///
@@ -858,13 +862,36 @@ pub(crate) fn oblique_reach(at: [f64; 2], [reach, radius]: [f64; 2], tol: f64) -
     }
 }
 
+/// The edges at a vertex, or the control points of one, read for a unit.
+const BLOCK: usize = 256;
+
+/// Whether `curve` over `[t0, t1]` is a line within `tol`. A spline pays a unit for each [`BLOCK`] of its
+/// control points before they are read, the stop looked at first each time.
+fn runs_straight(
+    curve: &scx_curve::Curve,
+    [t0, t1]: [f64; 2],
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, Halt> {
+    let Some(over) = scx_num::extent1d::Extent1d::new(t0, t1) else {
+        return Ok(false);
+    };
+    let mut read = 0_usize;
+    let line = curve.line_within_paid(over, tol, || {
+        let first = read.is_multiple_of(BLOCK);
+        read += 1;
+        if first { pay(1, budget, stop) } else { Ok(()) }
+    })?;
+    Ok(line.is_some())
+}
+
 /// The farthest past `v` that a rail `d_rail` beside the edge `e`'s line meets a straight side edge of
 /// `faces` which leaves `v` obliquely on past it: `d_rail cos / sin`, the sine held at 1e-3 at least.
 /// Of all of them, and of those at an angle past the pin's tangency. `0` where there is none.
 ///
 /// The second is `0` too where `e` itself is not straight: the line it would be told from is not its rail's.
 ///
-/// A unit for each 256 edges at `v` and for each 256 of a side's control points, paid before they are read.
+/// A unit for each 256 edges at `v` and for each 256 of an edge's control points, paid before they are read.
 ///
 /// # Errors
 ///
@@ -883,15 +910,9 @@ fn past_oblique(
     const BLOCK: usize = 256;
     // the pin's `MIN_SLOPE_SIN`
     const MIN_SLOPE_SIN: f64 = 1.0e-3;
-    let straight = |x: EdgeId, budget: &mut Budget| -> Result<bool, Halt> {
-        let Ok((c, [t0, t1])) = crate::chain::curve_of(body, x) else {
-            return Ok(false);
-        };
-        if let scx_curve::Curve::Nurbs(n) = c {
-            pay(n.points().len().div_ceil(BLOCK) as u64, budget, stop)?;
-        }
-        Ok(scx_num::extent1d::Extent1d::new(t0, t1)
-            .is_some_and(|i| crate::flat::line_of(c, i, tol).is_some()))
+    let straight = |x: EdgeId, budget: &mut Budget| match crate::chain::curve_of(body, x) {
+        Ok((c, over)) => runs_straight(c, over, tol, (budget, stop)),
+        Err(_) => Ok(false),
     };
     let leaving = |x: EdgeId| -> Option<Vec3> {
         let (curve, [t0, t1]) = crate::chain::curve_of(body, x).ok()?;
@@ -937,7 +958,7 @@ fn past_oblique(
         let proj = d_rail * (cos_back / sin.max(MIN_SLOPE_SIN));
         if proj.is_finite() {
             most[0] = most[0].max(proj);
-            if sin > crate::corner::PIN_TANGENCY_SIN {
+            if !crate::chain::within_tangency(t_side, -t_fil) {
                 most[1] = most[1].max(proj);
             }
         }
@@ -1424,6 +1445,32 @@ mod tests {
                 assert!((got - want).abs() < 1e-9, "{degrees}: {got}, not {want}");
             }
         }
+    }
+
+    /// A spline of 600 control points on a line: a unit for each 256 readings, its ends one of them.
+    #[test]
+    fn a_long_spline_is_paid_while_it_is_read() {
+        let points: Vec<_> = (0..600).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let knots = core::iter::once(0.0)
+            .chain((0..600).map(f64::from))
+            .chain([599.0]);
+        let knots = scx_nurbs::KnotVector::new(1, knots.collect::<Vec<_>>()).unwrap();
+        let line = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        let (line, over) = (scx_curve::Curve::from(line), [0.0, 599.0]);
+        let read =
+            |budget: &mut Budget, stop: &Stop| runs_straight(&line, over, 1e-9, (budget, stop));
+        let mut free = Budget::unlimited();
+        assert!(read(&mut free, &Stop::new()).unwrap());
+        assert_eq!(free.used(), 3);
+        let mut short = Budget::new(2);
+        assert!(matches!(
+            read(&mut short, &Stop::new()),
+            Err(Halt::Exhausted(_))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(read(&mut free, &stop), Err(Halt::Stopped)));
+        assert_eq!(free.used(), 3);
     }
 
     /// t2 1221zzRL: a span whose ends both lie inside but whose rail leaves between them is
