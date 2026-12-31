@@ -3401,13 +3401,13 @@ impl<'a> Assembler<'a> {
             }
         }
         self.notes.extend(within);
-        let outside = self.outside_voids(&body, shells, &turn, budget, cx)?;
-        turn.retain(|k| !hollow.contains(k) && !outside.contains(k));
-        if turn.is_empty() && hollow.is_empty() && outside.is_empty() {
+        let idle = self.idle_voids(&body, shells, &turn, budget, cx)?;
+        turn.retain(|k| !hollow.contains(k) && !idle.contains(k));
+        if turn.is_empty() && hollow.is_empty() && idle.is_empty() {
             return Ok(body);
         }
         let mut draft = body.into_draft();
-        self.leave_out(&mut draft, shells, &outside, budget, stop)?;
+        self.leave_out(&mut draft, shells, &idle, budget, stop)?;
         for &k in &turn {
             for f in self.faces.iter().filter(|f| f.shell == k) {
                 if let Some(r) = f.id.and_then(|id| draft.face_mut(id)) {
@@ -3442,10 +3442,11 @@ impl<'a> Assembler<'a> {
         Ok(body)
     }
 
-    /// The plan shells of a solid's voids that lie wholly outside it ([`hollows::voids`]), each with
-    /// its note, and a note for each void that is kept in doubt. `turn` has the shells whose faces
+    /// The plan shells of a solid's voids that take nothing from it ([`hollows::voids`]): those wholly
+    /// outside it, in another void or listed again. Each has its note, and so has each void, and each
+    /// two of them, kept in doubt. `turn` has the shells whose faces
     /// are the other way round than their role asks, ascending.
-    fn outside_voids(
+    fn idle_voids(
         &mut self,
         body: &Brep,
         shells: &[ShellPair],
@@ -3467,36 +3468,54 @@ impl<'a> Assembler<'a> {
             };
             list.push(hollows::Closed { plan, pair, inward });
         }
-        let lie = hollows::voids(body, &outer, &voids, budget, cx)?;
-        let mut outside = BTreeSet::new();
-        let mut unasked = 0;
-        for (v, lie) in voids.iter().zip(lie) {
+        let told = hollows::voids(body, &outer, &voids, budget, cx)?;
+        let entity = |k: usize| voids.get(k).map(|v| self.shell_entity(v.plan));
+        let mut notes = Vec::new();
+        let mut idle = BTreeSet::new();
+        for (v, &lie) in voids.iter().zip(&told.lies) {
             let shell = self.shell_entity(v.plan);
             match lie {
-                hollows::Void::Kept => {}
-                hollows::Void::Unasked => unasked += 1,
+                hollows::Void::Kept | hollows::Void::Unasked => {}
                 hollows::Void::Outside => {
-                    outside.insert(v.plan);
-                    self.notes.push(Note::OutsideVoidLeftOut { shell });
+                    idle.insert(v.plan);
+                    notes.push(Note::OutsideVoidLeftOut { shell });
+                }
+                hollows::Void::Again(first) => {
+                    if let Some(first) = entity(first) {
+                        idle.insert(v.plan);
+                        notes.push(Note::RepeatedVoidLeftOut { shell, first });
+                    }
+                }
+                hollows::Void::Within(around) => {
+                    if let Some(around) = entity(around) {
+                        idle.insert(v.plan);
+                        notes.push(Note::VoidInVoidLeftOut { shell, around });
+                    }
                 }
                 hollows::Void::Doubt(k, why) => {
                     if let Some(o) = outer.get(k) {
                         let outer = self.shell_entity(o.plan);
-                        self.notes.push(Note::VoidNotInside { shell, outer, why });
+                        notes.push(Note::VoidNotInside { shell, outer, why });
                     }
                 }
             }
         }
-        if let Some(o) = outer.first().filter(|_| unasked > 0) {
-            self.notes.push(Note::VoidsNotPlaced {
+        for &(k, other, why) in &told.doubts {
+            if let (Some(shell), Some(other)) = (entity(k), entity(other)) {
+                notes.push(Note::VoidsNotApart { shell, other, why });
+            }
+        }
+        if let Some(o) = outer.first().filter(|_| told.unasked > 0) {
+            notes.push(Note::VoidsNotPlaced {
                 outer: self.shell_entity(o.plan),
-                voids: unasked,
+                voids: told.unasked,
             });
         }
-        Ok(outside)
+        self.notes.extend(notes);
+        Ok(idle)
     }
 
-    /// Takes the plan shells `gone`, voids clear of the solid, out of `draft` and out of what is
+    /// Takes the plan shells `gone`, voids that take nothing from the solid, out of `draft` and out of what is
     /// told of the body: their faces, the edges and vertices only those use, and the space each
     /// encloses. The number of each such face stays unused ([`Self::number_unused`]).
     ///

@@ -199,7 +199,10 @@ fn the_asking_takes_no_more_than_its_half() {
         let lie = voids(&body, &[shell], &[shell; 3], &mut budget, &mut cx).unwrap();
         assert_eq!(budget.used(), left / 2);
         if left <= 24 {
-            assert_eq!((lie, cx.scratch.overruns()), (vec![Void::Unasked; 3], 1));
+            assert_eq!(
+                (lie.lies, lie.doubts, lie.unasked, cx.scratch.overruns()),
+                (vec![Void::Unasked; 3], Vec::new(), 3, 1)
+            );
         }
     }
     stop.set();
@@ -213,4 +216,170 @@ fn the_asking_takes_no_more_than_its_half() {
     );
     assert!(matches!(stopped, Err(BuildError::Cancelled)));
     assert_eq!(budget.used(), 0);
+}
+
+/// A cube of 100 and the cubes of `cubes`, each from its low corner by its size, in one body, each
+/// a shell of the list.
+fn cubes(cubes: &[([f64; 3], f64)]) -> (Brep, Vec<Closed>) {
+    let doc = Document::default();
+    let mut draft = Draft::new();
+    for &(low, size) in [([0.0; 3], 100.0)].iter().chain(cubes) {
+        let [x, y, z] = low;
+        let at = Frame::new(
+            Point3::new(x, y, z),
+            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        );
+        let size = [size; 3].map(Length::from_mm);
+        let cube = scx_make::block(&at.unwrap(), size, &mut PlainCx::new().cx(&doc));
+        draft.append(&cube.unwrap().body).unwrap();
+    }
+    let (body, _) = draft.finish(&doc).unwrap();
+    let closed = (body.faces().step_by(6).enumerate())
+        .map(|(plan, f)| {
+            let [a, b] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s));
+            let outside = |s: ShellId| body.shell(s).unwrap().region().is_outside();
+            let (out, inside) = if outside(a.id()) {
+                (a.id(), b.id())
+            } else {
+                (b.id(), a.id())
+            };
+            Closed {
+                plan,
+                pair: ShellPair {
+                    out,
+                    inside,
+                    signed: Some(inside),
+                },
+                inward: false,
+            }
+        })
+        .collect();
+    (body, closed)
+}
+
+/// What is told of the voids `list` on a budget of twice `half`, and what was used of the half.
+fn asked(body: &Brep, list: &[Closed], half: u64) -> (Voids, u64) {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut budget = Budget::new(half * 2);
+    let mut own = PlainCx::new();
+    let mut cx = own.cx_stopping(&doc, &stop);
+    let told = voids(body, &list[..1], &list[1..], &mut budget, &mut cx).unwrap();
+    (told, budget.used())
+}
+
+/// Voids beside each other are held against those near them alone: four times as many cost no more
+/// than five times as much. Those that all lie in each other are asked of in pairs.
+#[test]
+fn voids_apart_cost_by_their_number() {
+    let grid = |n: usize| {
+        let at = |k: usize| [k % 10, k / 10 % 10, k / 100].map(|i| 1.0 + 9.0 * i as f64);
+        cubes(&(0..n).map(|k| (at(k), 2.0)).collect::<Vec<_>>())
+    };
+    let used = [100, 400].map(|n| {
+        let (body, list) = grid(n);
+        let (told, used) = asked(&body, &list, 1 << 40);
+        assert_eq!(told.lies, vec![Void::Kept; n]);
+        assert_eq!((told.doubts, told.unasked), (Vec::new(), 0));
+        used
+    });
+    assert!(used[1] <= 5 * used[0], "{used:?}");
+}
+
+/// On the units it uses each void is told, and on fewer it is told the same or counted: one in
+/// another, one listed twice, one that crosses another.
+#[test]
+fn on_fewer_units_a_void_is_told_the_same_or_counted() {
+    let (body, list) = cubes(&[
+        ([10.0; 3], 20.0),
+        ([15.0; 3], 5.0),
+        ([10.0; 3], 20.0),
+        ([50.0; 3], 10.0),
+        ([55.0; 3], 10.0),
+    ]);
+    let (told, used) = asked(&body, &list, 1 << 40);
+    let want = [
+        Void::Kept,
+        Void::Within(0),
+        Void::Again(0),
+        Void::Kept,
+        Void::Kept,
+    ];
+    assert_eq!(told.lies, want);
+    assert_eq!((&told.doubts[..], told.unasked), (&[(3, 4, Met)][..], 0));
+    for half in 0..=used {
+        let (less, spent) = asked(&body, &list, half);
+        assert!(spent <= half, "{half} of {used}");
+        for (k, lie) in less.lies.iter().enumerate() {
+            assert!([Void::Unasked, Void::Kept, want[k]].contains(lie));
+        }
+        let all = less == told;
+        assert!(all || less.unasked > 0, "{half} of {used}: {less:?}");
+        assert!(all || half < used);
+        // A quarter of it does not suffice.
+        assert!(!all || 4 * half > used);
+    }
+}
+
+/// What the pairs say: the first of three that are the same stays, what lies in two is left out for
+/// the one that stays, and of what is left out nothing more is said. A void that is not told to be
+/// in the solid holds none, and nor does one that faces the other way.
+#[test]
+fn what_pairs_say_of_voids() {
+    let kept = |n: usize| vec![Void::Kept; n];
+    let same = [(0, 1, Pair::Same), (0, 2, Pair::Same), (1, 2, Pair::Same)];
+    let told = Voids::of(kept(3), &[true; 3], &same);
+    assert_eq!(told.lies, [Void::Kept, Void::Again(0), Void::Again(0)]);
+    // 0 in 1 in 2, and 0 crosses 3, which is apart from the others.
+    let nested = [
+        (0, 1, Pair::Within),
+        (0, 2, Pair::Within),
+        (0, 3, Pair::Meet),
+        (1, 2, Pair::Within),
+        (1, 3, Pair::Apart),
+        (2, 3, Pair::Apart),
+    ];
+    let told = Voids::of(kept(4), &[true; 4], &nested);
+    let want = [Void::Within(2), Void::Within(2), Void::Kept, Void::Kept];
+    assert_eq!((told.lies, told.doubts), (want.to_vec(), Vec::new()));
+    let told = Voids::of(kept(4), &[true, false, true, true], &nested);
+    let want = [Void::Within(2), Void::Kept, Void::Kept, Void::Kept];
+    assert_eq!(told.lies, want);
+    assert_eq!(told.doubts, [(1, 2, FacesOutward)]);
+    let crossing = Void::Doubt(0, Met);
+    let around = [(0, 1, Pair::Around)];
+    let told = Voids::of(vec![crossing, Void::Kept], &[true; 2], &around);
+    assert_eq!(told.lies, [crossing, Void::Kept]);
+    assert_eq!(told.doubts, [(1, 0, AroundUntold)]);
+    // One void not asked of counts once, whether by itself or in a pair, and not where it is gone.
+    let unasked = [
+        (0, 1, Pair::Unasked),
+        (0, 2, Pair::Unasked),
+        (1, 2, Pair::Within),
+    ];
+    let told = Voids::of(kept(3), &[true; 3], &unasked);
+    assert_eq!((told.unasked, told.doubts), (2, Vec::new()));
+}
+
+/// Two faces are held against each other only as far as is paid for: whichever payment fails, it
+/// ends the asking as what it is.
+#[test]
+fn a_payment_that_fails_ends_the_holding_of_faces() {
+    let (body, _) = cubes(&[([10.0; 3], 20.0), ([10.0; 3], 20.0)]);
+    let of = |k: usize| body.faces().nth(k).unwrap();
+    let mut paid = 0;
+    let same = same_face(of(6), of(12), &mut |_| {
+        paid += 1;
+        Ok::<_, ()>(())
+    });
+    assert_eq!(same, Ok(true));
+    for last in 0..paid {
+        let mut asked = 0;
+        let ended = same_face(of(6), of(12), &mut |_| {
+            asked += 1;
+            if asked > last { Err("ended") } else { Ok(()) }
+        });
+        assert_eq!((ended, asked), (Err("ended"), last + 1));
+    }
+    assert_eq!(same_face(of(6), of(0), &mut |_| Ok::<_, ()>(())), Ok(false));
 }

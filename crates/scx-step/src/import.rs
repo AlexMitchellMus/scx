@@ -988,19 +988,26 @@ impl fmt::Display for Apart {
 }
 
 /// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]), or
-/// a solid's void not found to be one ([`Note::VoidNotInside`]).
+/// a solid's void not found to be one ([`Note::VoidNotInside`]), or two of them not to go together
+/// ([`Note::VoidsNotApart`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HollowDoubt {
-    /// It lies in a solid and faces outward, as a solid does.
+    /// It lies in a solid and faces outward, as a solid does; of two voids, in the other, and faces
+    /// the other way.
     FacesOutward,
     /// It lies in a shell that faces inward itself: which of the two is material is not said.
     AroundFacesInward,
     /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
-    /// too): what it would be rests on what that one is.
+    /// too, and [`Note::VoidNotInside`] a void): what it would be rests on what that one is.
     AroundUntold,
-    /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
+    /// It meets the other shell: it touches the solid's faces from inside, or the two cross. Two
+    /// voids cross, or have faces that lie on each other in part.
     Meets,
+    /// Two voids lie beside each other and touch. Each takes its own space from the solid, so the
+    /// volume is right, but the wall between them has no thickness there. The Full check finds
+    /// the place, unless it is an edge both have, which is made one ([`Note::CopiesJoined`]).
+    Touches,
     /// It lies round the other shell: a void that holds the solid's outer shell.
     Around,
     /// Whether it lies in the other shell, or crosses it, was not settled.
@@ -1535,14 +1542,42 @@ pub enum Note {
         /// [`HollowDoubt::Open`].
         why: HollowDoubt,
     },
-    /// The part of the budget set aside for asking whether the solid's voids lie in it did not
-    /// suffice to place all of them. The rest are kept as the file has them, and one that lies
-    /// outside the solid takes its volume from the solid's: possibly a wrong body. More budget
-    /// can place more.
+    /// The void has the faces of one listed before it: the same void, listed again. It counts once,
+    /// and this one is left out.
+    RepeatedVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+        /// The shell of the one that is kept, the same number where the file lists one shell twice.
+        first: u64,
+    },
+    /// The void lies wholly in the space of another void of the solid, facing the way that one does:
+    /// that space is empty already, and it is left out.
+    VoidInVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+        /// The shell of the void it lies in.
+        around: u64,
+    },
+    /// Two voids of the solid are not apart from each other, or were not told to be. They are kept as
+    /// the file has them, and a space that lies in both is taken from the solid's volume twice: but
+    /// for [`HollowDoubt::Touches`], this is possibly a wrong body.
+    VoidsNotApart {
+        /// The one void's shell, the inner one where one lies in the other.
+        shell: u64,
+        /// The other's.
+        other: u64,
+        /// What is wrong with them: [`HollowDoubt::Touches`], [`HollowDoubt::Meets`],
+        /// [`HollowDoubt::FacesOutward`], [`HollowDoubt::AroundUntold`] or [`HollowDoubt::Open`].
+        why: HollowDoubt,
+    },
+    /// The part of the budget set aside for asking whether the solid's voids lie in it, and apart
+    /// from each other, did not suffice to place all of them. The rest are kept as the file has
+    /// them, and one that lies outside the solid takes its volume from the solid's, a space in two
+    /// of them twice: possibly a wrong body. More budget can place more.
     VoidsNotPlaced {
         /// The solid's outer shell.
         outer: u64,
-        /// How many of its voids were not placed.
+        /// How many of its voids were not placed, to the solid or to another of them.
         voids: usize,
     },
     /// The solid's voids are triangles each written twice, and some reach outside its outer

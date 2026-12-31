@@ -32,6 +32,13 @@
 //! is one whose place is not settled: by itself where the geometry leaves it open, and in one count
 //! for the solid where the budget does.
 //!
+//! What the voids take from the solid is the space they cover together, so each is held against
+//! those near it as well. One whose faces are the faces of another, number for number, is that void
+//! listed again and counts once. One proved to lie in another that faces the same way adds nothing
+//! to it and is left out. Voids that touch, that cross, or that lie in each other and face opposite ways
+//! (the inner one may be meant as material), are none a solid can have: they are kept and named, both
+//! of them, and so are two of which none of this is settled.
+//!
 //! **Cost.** A body of one closed shell asks nothing. Shells whose boxes are apart, or where a
 //! point of one is outside the other's box, are apart without a ray. All of it is charged before
 //! it is done, a unit for each face, use, pair of boxes and step of a search, to at most half of
@@ -45,12 +52,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, ShellSide};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Draft, FaceId, FaceSide, RegionId, ShellId};
+use scx_brep::{Brep, Draft, EdgeShape, Face, FaceId, FaceSide, RegionId, ShellId, Use};
 use scx_check::{Finding, ShellOutline, Undecided, faces_touch_pairs, shell_side_of};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 
 use super::ShellPair;
 use crate::import::{BuildError, HollowDoubt};
@@ -113,11 +122,15 @@ pub(super) fn places(
     asked
 }
 
-/// Where a solid's void lies.
+/// Where a solid's void lies. The voids are named by their places in the list asked of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Void {
     /// In an outer shell and clear of it.
     Kept,
+    /// The same faces as this void, listed before it.
+    Again(usize),
+    /// Wholly in the space of this void, which is kept.
+    Within(usize),
     /// Beside every outer shell and clear of it.
     Outside,
     /// Kept, though it is no hollow of this outer shell or is not told to be.
@@ -126,7 +139,118 @@ pub(super) enum Void {
     Unasked,
 }
 
-/// Where each of `voids`, the voids of a solid in `body`, lies to its outer shells `outer`.
+impl Void {
+    /// Whether it is left out of the solid.
+    const fn gone(self) -> bool {
+        matches!(self, Self::Outside | Self::Again(_) | Self::Within(_))
+    }
+}
+
+/// How two voids `i < j` lie, by their places in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pair {
+    /// Beside each other and clear.
+    Apart,
+    /// The same faces.
+    Same,
+    /// The first lies in the second.
+    Within,
+    /// The second lies in the first.
+    Around,
+    /// Beside each other, and they touch.
+    Touch,
+    /// They cross, or have faces on each other's.
+    Meet,
+    Open,
+    /// The budget was spent before it was told.
+    Unasked,
+}
+
+/// What is told of a solid's voids.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Voids {
+    /// Where each lies.
+    pub lies: Vec<Void>,
+    /// The voids kept of which two do not go together, by their places in the list, and why. One
+    /// that lies in the other is the first of the two.
+    pub doubts: Vec<(usize, usize, HollowDoubt)>,
+    /// How many of those kept the budget did not suffice to place, to the solid or to each other.
+    pub unasked: usize,
+}
+
+impl Voids {
+    /// What `pairs`, ascending, and the way each void faces say of voids that lie to the solid as
+    /// `lies`.
+    fn of(mut lies: Vec<Void>, inward: &[bool], pairs: &[(usize, usize, Pair)]) -> Self {
+        let at = |lies: &[Void], k: usize| lies.get(k).copied().unwrap_or(Void::Unasked);
+        let alike = |i: usize, j: usize| inward.get(i) == inward.get(j);
+        // Of voids that are the same the first stays: the pairs ascend, so it is met first.
+        for &(i, j, _) in pairs.iter().filter(|p| p.2 == Pair::Same) {
+            let first = match at(&lies, i) {
+                Void::Again(first) => first,
+                _ => i,
+            };
+            if let Some(l) = lies.get_mut(j).filter(|l| !l.gone()) {
+                *l = Void::Again(first);
+            }
+        }
+        // The voids around each, and each from the outermost in, so that what it lies in is told.
+        let mut around: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &(i, j, pair) in pairs {
+            match pair {
+                Pair::Within => around.entry(i).or_default().push(j),
+                Pair::Around => around.entry(j).or_default().push(i),
+                _ => {}
+            }
+        }
+        let mut inner: Vec<(usize, Vec<usize>)> = around.into_iter().collect();
+        inner.sort_by_key(|(_, of)| of.len());
+        for (i, of) in inner {
+            let kept = of.iter().filter(|&&j| alike(i, j));
+            let kept = kept.filter_map(|&j| match at(&lies, j) {
+                Void::Kept => Some(j),
+                Void::Within(k) => Some(k),
+                _ => None,
+            });
+            if let Some(k) = kept.min()
+                && let Some(l) = lies.get_mut(i).filter(|l| !l.gone())
+            {
+                *l = Void::Within(k);
+            }
+        }
+        let mut doubts = Vec::new();
+        let mut unasked: BTreeSet<usize> = (0..lies.len())
+            .filter(|&k| at(&lies, k) == Void::Unasked)
+            .collect();
+        for &(i, j, pair) in pairs {
+            if at(&lies, i).gone() || at(&lies, j).gone() {
+                continue;
+            }
+            let nested = if alike(i, j) {
+                HollowDoubt::AroundUntold
+            } else {
+                HollowDoubt::FacesOutward
+            };
+            match pair {
+                Pair::Apart | Pair::Same => {}
+                Pair::Within => doubts.push((i, j, nested)),
+                Pair::Around => doubts.push((j, i, nested)),
+                Pair::Touch => doubts.push((i, j, HollowDoubt::Touches)),
+                Pair::Meet => doubts.push((i, j, HollowDoubt::Meets)),
+                Pair::Open => doubts.push((i, j, HollowDoubt::Open)),
+                Pair::Unasked => unasked.extend([i, j]),
+            }
+        }
+        Self {
+            lies,
+            doubts,
+            unasked: unasked.len(),
+        }
+    }
+}
+
+/// Where each of `voids`, the voids of a solid in `body`, lies to its outer shells `outer` and to the
+/// other voids.
 ///
 /// # Errors
 ///
@@ -137,9 +261,12 @@ pub(super) fn voids(
     voids: &[Closed],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Void>> {
+) -> Result<Voids> {
     if outer.is_empty() || voids.is_empty() {
-        return Ok(vec![Void::Kept; voids.len()]);
+        return Ok(Voids {
+            lies: vec![Void::Kept; voids.len()],
+            ..Voids::default()
+        });
     }
     let mut half = Budget::new(budget.remaining() / 2);
     let asked = Asking {
@@ -181,21 +308,30 @@ fn settled<T>(found: core::result::Result<T, Halt>) -> Result<Option<T>> {
     }
 }
 
-/// The pairs `i < j` of shells whose boxes meet, ascending. A shell with no box may be near any.
-fn near(
+/// The pairs of shells whose boxes are known and come within `tol` (mm) of each other.
+fn boxed_near(
     boxes: &[Option<Extent3d>],
-    mut go_on: impl FnMut() -> core::result::Result<(), Halt>,
+    tol: f64,
+    go_on: impl FnMut() -> core::result::Result<(), Halt>,
 ) -> core::result::Result<Vec<(usize, usize)>, Halt> {
     let (at, known): (Vec<usize>, Vec<Extent3d>) = boxes
         .iter()
         .enumerate()
         .filter_map(|(i, b)| b.map(|b| (i, b)))
         .unzip();
-    let met = BoxTree::new(&known).self_pairs_until(0.0, &mut go_on)?;
+    let met = BoxTree::new(&known).self_pairs_until(tol, go_on)?;
     let met = met.into_iter();
-    let mut out: Vec<(usize, usize)> = met
+    Ok(met
         .filter_map(|(a, b)| Some((*at.get(a)?, *at.get(b)?)))
-        .collect();
+        .collect())
+}
+
+/// The pairs `i < j` of shells whose boxes meet, ascending. A shell with no box may be near any.
+fn near(
+    boxes: &[Option<Extent3d>],
+    mut go_on: impl FnMut() -> core::result::Result<(), Halt>,
+) -> core::result::Result<Vec<(usize, usize)>, Halt> {
+    let mut out = boxed_near(boxes, 0.0, &mut go_on)?;
     let boxless = |i: usize| matches!(boxes.get(i), Some(None));
     for i in (0..boxes.len()).filter(|&i| boxless(i)) {
         for j in (0..boxes.len()).filter(|&j| j > i || !boxless(j) && j != i) {
@@ -444,32 +580,135 @@ impl Asking<'_> {
     }
 
     /// [`voids`], the shells asked of the outer ones.
-    fn voids(&mut self, voids: &[Closed]) -> Result<Vec<Void>> {
+    fn voids(&mut self, voids: &[Closed]) -> Result<Voids> {
         let mut outer = Vec::with_capacity(self.shells.len());
         for &s in self.shells {
             outer.push((s, self.skin_of(s)?));
         }
-        let mut out = Vec::with_capacity(voids.len());
-        for &v in voids {
+        let mut lies = vec![Void::Unasked; voids.len()];
+        // perf: the voids' faces' boxes are read before the first is placed, and the voids near
+        // another keep their trees and outlines until the pairs are told.
+        let mut boxes = Vec::with_capacity(voids.len());
+        for v in voids {
+            boxes.push(self.boxes(v.pair.inside)?);
+        }
+        let hulls: Vec<Option<Extent3d>> = boxes.iter().map(|b| b.as_ref().map(|b| b.1)).collect();
+        let zone = self.body.resolution().zone().mm();
+        let near = boxed_near(&hulls, zone, || go_on(self.budget, self.stop));
+        let Some(mut near) = settled(near)? else {
+            return Ok(Voids::of(lies, &[], &[]));
+        };
+        for p in &mut near {
+            *p = (p.0.min(p.1), p.0.max(p.1));
+        }
+        near.sort_unstable();
+        let paired: BTreeSet<usize> = near.iter().flat_map(|&(i, j)| [i, j]).collect();
+        let mut skins = BTreeMap::new();
+        for (k, (&v, of)) in voids.iter().zip(boxes).enumerate() {
             self.short = false;
-            let lies = match self.skin_of(v)? {
-                Some(skin) => self.void((v, &skin), &outer)?,
+            let skin = match of {
+                Some((faces, hull)) => self.skin(v.pair.inside, faces, hull)?,
+                None => None,
+            };
+            let told = match &skin {
+                Some(skin) => self.void((v, skin), &outer)?,
                 None => Void::Doubt(0, HollowDoubt::Open),
             };
             // A question the budget ended says nothing of the void.
-            let open = matches!(lies, Void::Doubt(_, HollowDoubt::Open));
-            let spent = self.budget.remaining() == 0;
-            out.push(if open && (spent || self.short) {
-                Void::Unasked
-            } else {
-                lies
-            });
-            if spent {
+            let open = matches!(told, Void::Doubt(_, HollowDoubt::Open));
+            if !(open && self.ran_short())
+                && let Some(l) = lies.get_mut(k)
+            {
+                *l = told;
+            }
+            if let Some(skin) = skin.filter(|_| paired.contains(&k)) {
+                skins.insert(k, skin);
+            }
+            if self.budget.remaining() == 0 {
                 break;
             }
         }
-        out.resize(voids.len(), Void::Unasked);
-        Ok(out)
+        let gone = |k: usize| lies.get(k).is_none_or(|l| l.gone());
+        let mut pairs = Vec::with_capacity(near.len());
+        for (i, j) in near {
+            if gone(i) || gone(j) {
+                continue;
+            }
+            self.short = false;
+            let of = |k: usize| Some((*voids.get(k)?, skins.get(&k)?));
+            let pair = match (of(i), of(j)) {
+                _ if self.budget.remaining() == 0 => Pair::Unasked,
+                (Some(x), Some(y)) => match self.pair(x, y)? {
+                    Pair::Open if self.ran_short() => Pair::Unasked,
+                    pair => pair,
+                },
+                // The one that cannot be read is told to be open to the solid.
+                _ => continue,
+            };
+            pairs.push((i, j, pair));
+        }
+        let inward: Vec<bool> = voids.iter().map(|v| v.inward).collect();
+        Ok(Voids::of(lies, &inward, &pairs))
+    }
+
+    /// Whether the budget, or a pair's share of it, ended a question asked since `short` was reset.
+    const fn ran_short(&self) -> bool {
+        self.short || self.budget.remaining() == 0
+    }
+
+    /// How the voids `x` and `y` lie to each other.
+    fn pair(&mut self, x: (Closed, &Skin), y: (Closed, &Skin)) -> Result<Pair> {
+        let Some(near) = self.near_faces(x.1, y.1)? else {
+            return Ok(Pair::Open);
+        };
+        if settled(self.same(x.1, y.1, &near))? == Some(true) {
+            return Ok(Pair::Same);
+        }
+        let into = [self.inside(x.1, y)?, self.inside(y.1, x)?];
+        // As in [`Self::lie`]: of two that do not cross, one alone lies in the other.
+        Ok(match (self.meets_at(x.1, y.1, near)?, into) {
+            (Meets::Cross, _) => Pair::Meet,
+            (Meets::Open, _) => Pair::Open,
+            (_, [Some(true), Some(false) | None]) => Pair::Within,
+            (_, [Some(false) | None, Some(true)]) => Pair::Around,
+            (Meets::Touch, [Some(false), Some(false)]) => Pair::Touch,
+            (Meets::Touch, _) => Pair::Meet,
+            (Meets::Clear, [Some(false), Some(false)]) => Pair::Apart,
+            _ => Pair::Open,
+        })
+    }
+
+    /// Whether each face of `x` is a face of `y` and the other way round, `near` the pairs that
+    /// come near each other. The two then enclose the same space, whichever way each faces.
+    fn same(
+        &mut self,
+        x: &Skin,
+        y: &Skin,
+        near: &[(usize, usize)],
+    ) -> core::result::Result<bool, Halt> {
+        if x.faces.len() != y.faces.len() {
+            return Ok(false);
+        }
+        let mut found = [vec![false; x.faces.len()], vec![false; y.faces.len()]];
+        let body = self.body;
+        for &(a, b) in near {
+            let of = |s: &Skin, k: usize| body.face(*s.faces.get(k)?);
+            let (Some(f), Some(g)) = (of(x, a), of(y, b)) else {
+                continue;
+            };
+            let mut pay = |units: u64| {
+                go_on(self.budget, self.stop)?;
+                self.budget.charge(units).map_err(|_| Halt::Spent)
+            };
+            if same_face(f, g, &mut pay)? {
+                for (found, k) in found.iter_mut().zip([a, b]) {
+                    if let Some(found) = found.get_mut(k) {
+                        *found = true;
+                    }
+                }
+            }
+        }
+        Ok(found.iter().flatten().all(|&found| found))
     }
 
     /// Where the void `v` lies to the `outer` shells: in one of them, which settles it, or else what
@@ -603,14 +842,25 @@ impl Asking<'_> {
         }))
     }
 
+    /// The faces of `x` and `y`, by their places, whose boxes come within the zone; `None` where the
+    /// budget ends the search.
+    fn near_faces(&mut self, x: &Skin, y: &Skin) -> Result<Option<Vec<(usize, usize)>>> {
+        let zone = self.body.resolution().zone().mm();
+        let step = || go_on(self.budget, self.stop);
+        settled(x.tree.pairs_until(&y.tree, zone, step))
+    }
+
     /// How the faces of `x` and `y` meet: the pairs whose boxes come within the zone, asked as the
     /// Full check asks them.
     fn meets(&mut self, x: &Skin, y: &Skin) -> Result<Meets> {
-        let zone = self.body.resolution().zone().mm();
-        let step = || go_on(self.budget, self.stop);
-        let Some(near) = settled(x.tree.pairs_until(&y.tree, zone, step))? else {
-            return Ok(Meets::Open);
-        };
+        match self.near_faces(x, y)? {
+            Some(near) => self.meets_at(x, y, near),
+            None => Ok(Meets::Open),
+        }
+    }
+
+    /// [`Self::meets`], `near` the pairs.
+    fn meets_at(&mut self, x: &Skin, y: &Skin, near: Vec<(usize, usize)>) -> Result<Meets> {
         if near.is_empty() {
             return Ok(Meets::Clear);
         }
@@ -641,6 +891,94 @@ impl Asking<'_> {
             Meets::MayTouch
         })
     }
+}
+
+/// Whether two faces are one set of points: on equal surfaces, with loops of the same edges run the
+/// same way, from whichever edge each is written. Faces that are the same and written otherwise (a
+/// curve that runs the other way, a seam in another place) are not told to be. `pay` is told what is
+/// read or compared next: a unit a loop and an edge, and one a control point.
+fn same_face<E>(
+    f: Face<'_>,
+    g: Face<'_>,
+    pay: &mut impl FnMut(u64) -> core::result::Result<(), E>,
+) -> core::result::Result<bool, E> {
+    let net = |s: &Surface| match s {
+        Surface::Nurbs(n) => n.points().points().len() as u64,
+        // The curve it is made of has fewer than its net.
+        Surface::Procedural(p) => p.net().points().points().len() as u64,
+        _ => 0,
+    };
+    pay(net(f.surface()))?;
+    let n = f.loops().len();
+    if n != g.loops().len() || f.surface() != g.surface() {
+        return Ok(false);
+    }
+    let mut loops = [Vec::with_capacity(n), Vec::with_capacity(n)];
+    for (of, list) in [f, g].into_iter().zip(&mut loops) {
+        for lp in of.loops() {
+            pay(lp.len() as u64)?;
+            list.push(lp.uses().collect::<Vec<_>>());
+        }
+    }
+    let [of_f, of_g] = &loops;
+    for (a, b) in [(of_f, of_g), (of_g, of_f)] {
+        for (k, lp) in a.iter().enumerate() {
+            // The loop in its place first: a face with many holes and its copy are read once.
+            let (before, from) = b.split_at(k.min(b.len()));
+            let mut found = false;
+            for other in from.iter().chain(before) {
+                if same_loop(lp, other, pay)? {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether two loops run through equal edges the same way, from whichever use each starts.
+fn same_loop<E>(
+    a: &[Use<'_>],
+    b: &[Use<'_>],
+    pay: &mut impl FnMut(u64) -> core::result::Result<(), E>,
+) -> core::result::Result<bool, E> {
+    pay(0)?;
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    for from in 0..b.len().max(1) {
+        let (before, rest) = b.split_at(from);
+        let mut same = true;
+        for (&x, &y) in a.iter().zip(rest.iter().chain(before)) {
+            let points = match x.edge().shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(c),
+                    ..
+                } => c.points().len(),
+                _ => 0,
+            };
+            pay(points as u64)?;
+            if !same_use(x, y) {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether two uses run through equal edges the same way: a collapsed one through its point.
+fn same_use(x: Use<'_>, y: Use<'_>) -> bool {
+    x.sense() == y.sense()
+        && x.edge().shape() == y.edge().shape()
+        && (*x.edge().shape() != EdgeShape::Collapsed || x.start().point() == y.start().point())
 }
 
 /// What was read, `None` where the budget or the geometry left it open.

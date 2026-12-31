@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -139,11 +140,12 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let mut left = None;
     if has_voids(body) {
         let join = allowance_of(*cx.doc, body);
+        let again = repeated_voids(body, work, cx.stop)?;
         let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
         if let Some(keep) = voids.exterior_facets(body)? {
             return exterior(ex, body, keep, cx, work);
         }
-        left = without_flat_voids(body, &mut voids)?;
+        left = without_idle_voids(body, &mut voids, &again)?;
     }
     let (body, flat) = left
         .as_ref()
@@ -255,26 +257,64 @@ fn exterior(
     finished(ex, &sheets, out, parts, None, cx, work)
 }
 
-/// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
-/// `None` where it has none.
-fn without_flat_voids(
+/// The voids of `body` that list the faces of one before them, each with that one, by their places
+/// among its shells: the same shell named twice, or its faces in two shells. The copies of a void
+/// that has faces of its own are told by their geometry where the body is assembled.
+fn repeated_voids(
+    body: &ImportedBody,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<usize, usize>> {
+    let mut first: BTreeMap<Vec<u64>, usize> = BTreeMap::new();
+    let mut again = BTreeMap::new();
+    let voids = body.shells.iter().enumerate();
+    for (k, s) in voids.filter(|(_, s)| s.role == ShellRole::Void) {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        work.charge(1 + s.faces.len() as u64)
+            .map_err(BuildError::Exhausted)?;
+        let mut faces: Vec<u64> = s.faces.iter().map(|f| f.entity).collect();
+        faces.sort_unstable();
+        match first.entry(faces) {
+            Entry::Occupied(of) => {
+                again.insert(k, *of.get());
+            }
+            Entry::Vacant(of) => {
+                of.insert(k);
+            }
+        }
+    }
+    Ok(again)
+}
+
+/// `body` without its voids that enclose no volume ([`Voids::flat`]) and those that are `again` one
+/// before them ([`repeated_voids`]), with a note for each; `None` where it has none.
+fn without_idle_voids(
     body: &ImportedBody,
     voids: &mut Voids<'_>,
+    again: &BTreeMap<usize, usize>,
 ) -> Result<Option<(ImportedBody, Vec<Note>)>> {
     let flat = voids.flat(body)?;
-    if flat.is_empty() {
+    if flat.is_empty() && again.is_empty() {
         return Ok(None);
     }
-    let notes = flat
-        .iter()
-        .filter_map(|&k| body.shells.get(k))
-        .map(|s| Note::FlatVoidLeftOut { shell: s.entity })
-        .collect();
+    let shell = |k: usize| body.shells.get(k).map(|s| s.entity);
+    let note = |k: usize| {
+        let shell_k = shell(k)?;
+        if flat.contains(&k) {
+            return Some(Note::FlatVoidLeftOut { shell: shell_k });
+        }
+        let first = shell(*again.get(&k)?)?;
+        Some(Note::RepeatedVoidLeftOut {
+            shell: shell_k,
+            first,
+        })
+    };
+    let notes = (0..body.shells.len()).filter_map(note).collect();
     let shells = body
         .shells
         .iter()
         .enumerate()
-        .filter(|(k, _)| !flat.contains(k))
+        .filter(|(k, _)| !flat.contains(k) && !again.contains_key(k))
         .map(|(_, s)| s.clone())
         .collect();
     let kept = ImportedBody {
@@ -358,8 +398,9 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let mut left = None;
     if has_voids(body) {
         let uses = uses::count(ex, faces_of(body));
+        let again = repeated_voids(body, work, cx.stop)?;
         let mut voids = Voids::new(ex, body, join, &uses, (&mut *work, cx.stop));
-        left = without_flat_voids(body, &mut voids)?;
+        left = without_idle_voids(body, &mut voids, &again)?;
     }
     let (body, flat) = left
         .as_ref()
