@@ -734,7 +734,8 @@ fn a_rail_that_runs_ahead_on_a_shallow_loft_does_not_size_it() {
 
 /// The readings beside a crossing walk both rails, and those walks are paid for: four times the
 /// chords cost more and not over five times as much, and every shorter grant ends as exhausted, not as a
-/// refusal of the rails.
+/// refusal of the rails. The faces are written in a step with a budget of its own, which reads each wall
+/// for a unit, so a grant buys the loft from all the work less those units on.
 #[test]
 fn the_readings_beside_a_crossing_are_paid_for() {
     let doc = Document::with_resolution(Resolution::default());
@@ -757,18 +758,22 @@ fn the_readings_beside_a_crossing_are_paid_for() {
                 tolerance,
                 cx,
             );
-            (made.err().map(|e| e.kind()), plain.charged())
+            let made = made
+                .map(|m| m.body.faces().count() as u64 - 2)
+                .map_err(|e| e.kind());
+            (made, plain.charged())
         };
-        let (failed, all) = ask(1 << 40);
-        assert_eq!(failed, None);
+        let (made, all) = ask(1 << 40);
+        let walls = made.unwrap();
         for part in 1..=24 {
             assert_eq!(
                 ask(all / 25 * part).0,
-                Some(ErrorKind::Exhausted),
+                Err(ErrorKind::Exhausted),
                 "{part} of 25"
             );
         }
-        assert_eq!(ask(all - 1).0, Some(ErrorKind::Exhausted));
+        assert_eq!(ask(all - walls - 1).0, Err(ErrorKind::Exhausted));
+        assert_eq!(ask(all - walls).0, Ok(walls));
         all as f64
     };
     let (some, many) = (cost(160), cost(640));
