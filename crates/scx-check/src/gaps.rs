@@ -704,7 +704,7 @@ impl<'a> Whole<'a> {
             return Some(at);
         }
         budget.charge(self.body.vertices().len() as u64).ok()?;
-        let points = self.body.vertices().map(scx_brep::Vertex::point);
+        let points = self.body.vertices().map(Vertex::point);
         Some(*self.farthest.get_or_init(|| scx_brep::farthest(points)))
     }
 }
@@ -1195,7 +1195,7 @@ fn edge_gaps(
     let least = if far(interval.max()) || far(interval.mid()) {
         re
     } else if let Some(at) = whole.farthest(budget) {
-        let ends = [edge.start(), edge.end()].map(scx_brep::Vertex::accuracy);
+        let ends = [edge.start(), edge.end()].map(Vertex::accuracy);
         let known = scx_brep::ends_rounding(ends, res);
         scx_brep::shortest_edge(res, re, chord, at, known)
     } else {
