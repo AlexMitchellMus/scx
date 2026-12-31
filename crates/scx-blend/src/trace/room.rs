@@ -1309,6 +1309,13 @@ mod tests {
         let (d, r) = (1.0, 0.5);
         let got = along_reach(&body, &e.into(), faces, [d, r], 1e-9);
         assert!((got - (2.0 * 0.4 * d + r)).abs() < 1e-12, "{got}");
+        // of the two ends only the oblique one has a reach
+        for v in body.edge(e).unwrap().ends() {
+            let x = body.vertex(v).unwrap().point().x;
+            let one = oblique_reach(&body, &e.into(), faces, v, [d, r], 1e-9);
+            let want = if x > 5.0 { got } else { 0.0 };
+            assert!((one - want).abs() < 1e-12, "at {x}: {one}");
+        }
         // the grown domains hold the feet at the edge's middle on both faces
         let blendless = Room {
             caps: [0.0, 0.0],
@@ -1317,6 +1324,50 @@ mod tests {
         };
         assert!(blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0, 0.0)]));
         assert!(!blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0 + 1e-12, 0.0)]));
+    }
+
+    /// Row `PF13303`: a side that leaves the end of an edge along x obliquely on past it is followed from
+    /// over the pin's tangency of 10 degrees on; up to it, it carries the edge's line on.
+    #[test]
+    fn a_side_within_the_tangency_has_no_reach_of_its_own() {
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+        for (degrees, met) in [(5.0, false), (9.99, false), (10.01, true), (18.0, true)] {
+            let slope = scx_num::fmath::tan(f64::to_radians(degrees));
+            let at = [
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [30.0, 20.0 * slope],
+                [0.0, 20.0 * slope],
+            ]
+            .map(|[x, y]| Point2::new(x, y));
+            let sides = (0..4)
+                .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+                .collect();
+            let doc = scx_brep::Document::default();
+            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+            let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body;
+            let e = body
+                .edges()
+                .find(|e| {
+                    let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                    let ends = [Point3::new(0.0, 0.0, 5.0), Point3::new(10.0, 0.0, 5.0)];
+                    ends.iter()
+                        .all(|p| (*p - a).length().min((*p - b).length()) < 1e-9)
+                })
+                .unwrap()
+                .id();
+            let v = (body.edge(e).unwrap().ends().into_iter())
+                .find(|v| body.vertex(*v).unwrap().point().x > 5.0)
+                .unwrap();
+            let mut fins = body.edge(e).unwrap().fins().map(|f| f.face);
+            let faces = [fins.next().unwrap(), fins.next().unwrap()];
+            let got = oblique_reach(&body, &e.into(), faces, v, [1.0, 0.5], 1e-9);
+            let want = if met { 2.0 / slope + 0.5 } else { 0.0 };
+            assert!((got - want).abs() < 1e-9, "{degrees}: {got}, not {want}");
+        }
     }
 
     /// t2 1221zzRL: a span whose ends both lie inside but whose rail leaves between them is
