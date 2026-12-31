@@ -294,10 +294,9 @@ impl Guide {
                     let units = scx_curve::enclosure_units(curve);
                     let spans = curve.spans_over(interval.min(), interval.max()) as u64;
                     pay(units.saturating_mul(spans), budget, stop)?;
-                    past = past.max(self.box_ahead(
-                        curve.enclose_over(interval.min(), interval.max()),
-                        most,
-                    ));
+                    past = past.max(
+                        self.box_ahead(curve.enclose_over(interval.min(), interval.max()), most),
+                    );
                 }
                 EdgeShape::Collapsed => {}
             }
@@ -345,5 +344,220 @@ impl Guide {
                 Some((Curve::Circle(circle), Extent1d::new(0.0, past / r)?))
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_surface::blend::Section;
+
+    use super::*;
+    use crate::{Chamfer, Size};
+
+    /// A plate on `outline`, 2 thick, the edge of its upper face at `at` and that face.
+    fn plate(outline: Vec<scx_planar::Segment>, at: [f64; 2]) -> (Brep, EdgeId, FaceId) {
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let region = scx_planar::Region::new(outline, vec![], doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::ZERO, Length::from_mm(2.0));
+        let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
+            .unwrap()
+            .body;
+        let high = |f: &scx_brep::Face<'_>| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .all(|u| (u.start().point().z - 2.0).abs() < 1e-9)
+        };
+        let top = body.faces().find(high).unwrap().id();
+        let at = Point3::new(at[0], at[1], 2.0);
+        let near = |e: &scx_brep::Edge<'_>| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return f64::INFINITY;
+            };
+            (curve.point(interval.mid()) - at).length()
+        };
+        let edge = body
+            .edges()
+            .filter(|e| e.uses_on(|x| x.id() == top).next().is_some())
+            .min_by(|a, b| near(a).total_cmp(&near(b)))
+            .unwrap();
+        assert!(near(&edge) < 1e-6);
+        let edge = edge.id();
+        (body, edge, top)
+    }
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    /// Half a disc of radius 10 about the origin, `x` from `-10` to 10, on a foot whose sides are
+    /// `out` further out at `y = -8`, further in for `out < 0`.
+    fn half_disc(out: f64) -> (Brep, EdgeId, FaceId) {
+        let line = scx_planar::Segment::line;
+        plate(
+            vec![
+                scx_planar::Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
+                line(p(-10.0, 0.0), p(-10.0 - out, -8.0)),
+                line(p(-10.0 - out, -8.0), p(10.0 + out, -8.0)),
+                line(p(10.0 + out, -8.0), p(10.0, 0.0)),
+            ],
+            [0.0, 10.0],
+        )
+    }
+
+    fn chamfer(e: EdgeId, size: Size) -> BlendAsk {
+        BlendAsk {
+            edges: vec![e],
+            size,
+            section: Section::Chord,
+        }
+    }
+
+    fn equal(mm: f64) -> Size {
+        Size::Chamfer(Chamfer::Equal(Length::from_mm(mm)))
+    }
+
+    fn holds(
+        (body, e, f): &(Brep, EdgeId, FaceId),
+        size: Size,
+        rail: &Curve,
+        over: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let faces = crate::flat_corner::two_faces(body, *e).unwrap();
+        let ask = chamfer(*e, size);
+        let band = Band::of(body, (*e, &ask), (*f, faces), budget, stop)?.unwrap();
+        band.may_hold(rail, over, budget, stop)
+    }
+
+    fn held(part: &(Brep, EdgeId, FaceId), size: Size, rail: &Curve, over: Extent1d) -> bool {
+        holds(
+            part,
+            size,
+            rail,
+            over,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    fn straight(a: [f64; 2], b: [f64; 2]) -> (Curve, Extent1d) {
+        let [a, b] = [a, b].map(|[x, y]| Point3::new(x, y, 2.0));
+        let l = Line::new(a, b - a).unwrap();
+        (Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap())
+    }
+
+    /// The upper half of the circle of radius `r` about `(0, y)`.
+    fn round_rail(y: f64, r: f64) -> (Curve, Extent1d) {
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let f = Frame::new(Point3::new(0.0, y, 2.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+        let over = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+        (Curve::Circle(c), over)
+    }
+
+    fn copy(c: &Curve, over: Extent1d) -> Curve {
+        Curve::Nurbs(std::sync::Arc::new(c.nurbs_over(over).unwrap()))
+    }
+
+    /// A rail runs under the foot along an arc where it comes nearer to the arc than the foot, wherever
+    /// that is; at the foot all along, and at one place, it does not.
+    #[test]
+    fn a_rail_under_the_foot_along_an_arc() {
+        let part = half_disc(0.0);
+        for ((rail, over), want) in [
+            (straight([-0.5, 8.4], [0.5, 8.4]), false),
+            (straight([-0.5, 8.6], [0.5, 8.6]), true),
+            // its middle out, its ends in
+            (straight([-5.0, 8.4], [5.0, 8.4]), true),
+            (straight([-7.0, 4.0], [7.0, 4.0]), false),
+            (straight([-8.0, 4.0], [8.0, 4.0]), true),
+            // beside the foot all along, at it, and past it
+            (round_rail(0.0, 8.4), false),
+            (round_rail(0.0, 8.5), false),
+            (round_rail(0.0, 8.500_1), true),
+            // at the foot at its top alone, and past it there
+            (round_rail(4.5, 4.0), false),
+            (round_rail(4.501, 4.0), true),
+        ] {
+            for rail in [copy(&rail, over), rail] {
+                let read = |r: &Curve| held(&part, equal(1.5), r, over);
+                assert_eq!(read(&rail), want, "{rail:?}");
+            }
+        }
+    }
+
+    /// Where the side beside the arc turns into the flat by less than a right angle the chamfer goes on
+    /// past the arc's end; where it runs on smoothly, no further than the foot.
+    #[test]
+    fn past_the_end_of_an_arc() {
+        // 1.56 from the arc's end at (10, 0), and 0.92 inside its circle
+        let (rail, over) = straight([9.0, -1.2], [8.0, -1.2]);
+        assert!(held(&half_disc(-6.0), equal(1.5), &rail, over));
+        assert!(!held(&half_disc(0.0), equal(1.5), &rail, over));
+        // past where that side is a foot inside the circle
+        let (rail, over) = straight([6.9, -4.0], [5.0, -4.0]);
+        assert!(!held(&half_disc(-6.0), equal(1.5), &rail, over));
+    }
+
+    /// A chamfer by its width or by a radius sets its foot back as one by that distance does.
+    #[test]
+    fn the_foot_of_other_sizes() {
+        let part = half_disc(0.0);
+        let sizes = [
+            Size::ChordWidth(Length::from_mm(1.5 * 2.0_f64.sqrt())),
+            Size::Radius(Length::from_mm(1.5)),
+        ];
+        for size in sizes {
+            for (y, want) in [(8.49, false), (8.51, true)] {
+                let (rail, over) = straight([-0.1, y], [0.1, y]);
+                assert_eq!(held(&part, size.clone(), &rail, over), want, "{size:?} {y}");
+            }
+        }
+    }
+
+    /// The least grant that answers is what is spent; every shorter one is Exhausted. A stop comes out
+    /// as itself.
+    #[test]
+    fn the_band_is_paid_for_and_stops() {
+        let part = half_disc(-6.0);
+        for size in [equal(1.5), Size::Radius(Length::from_mm(1.5))] {
+            for (rail, over) in [round_rail(0.0, 8.4), straight([-5.0, 8.6], [5.0, 8.6])] {
+                let ask = |b: &mut Budget, s: &Stop| holds(&part, size.clone(), &rail, over, b, s);
+                let mut all = Budget::unlimited();
+                let want = ask(&mut all, &Stop::new()).unwrap();
+                let least = all.used();
+                let exact = ask(&mut Budget::new(least), &Stop::new());
+                assert_eq!(exact.unwrap(), want);
+                let step = 1 + least as usize / 64;
+                for k in (0..least).step_by(step).chain([least - 1]) {
+                    let short = ask(&mut Budget::new(k), &Stop::new());
+                    let out = matches!(short, Err(InsertError::Exhausted(_)));
+                    assert!(out, "{k} of {least}: {short:?}");
+                }
+                let stop = Stop::new();
+                stop.set();
+                let stopped = ask(&mut Budget::unlimited(), &stop);
+                assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+            }
+        }
+    }
+
+    /// The work for a rail at the foot all along, the dearest one, is bounded.
+    #[test]
+    fn a_rail_at_the_foot_all_along_costs_little() {
+        let part = half_disc(0.0);
+        let (rail, over) = round_rail(0.0, 8.5);
+        let mut all = Budget::unlimited();
+        holds(&part, equal(1.5), &rail, over, &mut all, &Stop::new()).unwrap();
+        assert!(all.used() < 20_000, "{}", all.used());
     }
 }
