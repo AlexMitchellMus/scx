@@ -180975,9 +180975,9 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
   - The round was given to the edge a chamfer left on the next face. `along_of` (PF3186, rule B) means the edge a round leaves; a chamfer's is no longer taken.
   - A chamfer exactly as wide as the flat ends on the picked edge, which lives on as the chamfer's own.
   - A round that goes first (wider than the face on its other side, or resting on that face's far edge) and a chamfer whose foot passes it on the flat: the chamfer's rail ran on along the round, and its plane leaned over. At 3.7 that was 38.870242 short.
-- **Where.** `insert/lead_beside.rs`, asked once for each pick a first pass left. The flats may be planes or splines proved planes, promoted or not. The two edges may lean towards one another by up to 45 degrees, read from the edge the first pass left on the flat.
+- **Where.** `insert/lead_beside.rs`, asked once for each pick a first pass left. The flats may be planes or splines proved planes, promoted or not. What the chamfer takes of the flat is a strip as deep as its foot, longer past an end that the side beyond leans away from. The edge the first pass left on the flat is read itself, straight or curved: any of it in the strip by more than the resolution, at any lean, and the pick is carried. An end of it on the picked line to rounding, on either side, does not count against the rest.
 - **Table.** 358 rows of part and pair of sizes, each in both modes, with the picks reversed and on spline copies: 435 of 1790 results were right on 0.9.0, 1184 are now, and none of the 435 was lost. 729 were wrong bodies; none is now. The other 606 are refused, as before.
 - **Still refused:** a round and a chamfer that cross on a flat while neither is wider than one of its faces (`BandsCross`), and a chamfer over several narrow faces in a row (PF13048).
-- **Not read:** edges that lean by more than 45 degrees, and a face between them that is no flat.
+- **Not read:** a picked edge to chamfer that is itself curved, and a face between them that is no flat.
 - sampled: none. retries: none. splits: none. slow-downs: one more blend and one Boolean for each pick carried, where the body was wrong before; a unit for each face of the first pass otherwise.
 - Tests: `scx-blend/tests/round_beside_a_chamfer.rs`, `scx-blend/src/insert/lead_beside.rs`.
