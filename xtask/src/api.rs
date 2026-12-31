@@ -1403,12 +1403,13 @@ fn parse_world(root: &Path, libs: &[String]) -> Result<World, String> {
     Ok(World { crates, stack })
 }
 
-/// The crate below layer 0 (issue 874): shared helpers, in no layer of its own.
-const BASE_LAYER: &str = "scx-base";
+/// The crates below layer 0 (issues 874 and 2335): shared helpers and the elementary functions, in
+/// no layer of their own.
+const BASE_LAYER: [&str; 2] = ["scx-base", "scx-fmath"];
 
 /// How the pages name `krate`'s layer.
 fn layer_label(krate: &str, layer: usize) -> String {
-    if krate == BASE_LAYER {
+    if BASE_LAYER.contains(&krate) {
         "base".to_string()
     } else {
         layer.to_string()
@@ -1422,7 +1423,7 @@ fn layers_of(libs: &[String], deps: &BTreeMap<String, Vec<String>>) -> BTreeMap<
     for l in libs {
         let mut layer = 0;
         for d in deps.get(l).into_iter().flatten() {
-            if d == BASE_LAYER {
+            if BASE_LAYER.contains(&d.as_str()) {
                 continue;
             }
             if let Some(x) = out.get(d) {
