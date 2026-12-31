@@ -221,8 +221,9 @@ pub struct JointPlan {
 
 impl JointPlan {
     /// The carriers the joint moves on, of its pieces' `between` (the one before it and the one
-    /// after): their circles about the same centres, through the joint itself; where the two
-    /// touch at the joint within `res`, touching.
+    /// after): their own where those meet at the joint within `res`; else their circles about the
+    /// same centres, through the joint itself; and where the two touch there within `res`,
+    /// touching.
     #[must_use]
     pub fn through(&self, between: [&PlanPiece; 2], res: Resolution) -> [PieceCarrier; 2] {
         let cars = between.map(|p| Carrier::of(p.carrier));
@@ -2088,14 +2089,15 @@ fn meet_kind(cars: [Carrier; 2], p: V, touch: bool, cusp: Option<(V, bool)>) -> 
 /// and whether they touch there.
 ///
 /// An arc's ends lie on its circle within the resolution only, and its carrier's radius is the
-/// mean of theirs, so the carriers of two pieces need not meet at the joint they share: a line
-/// and a circle that touch there miss each other by a rounding, or cross twice, far to either
-/// side of it (`sqrt(2 r e)` for `e` across). A joint therefore moves on circles through its
-/// own corner. Where the pieces run opposite ways there and the carriers' nearest point to a touch
-/// is within the resolution of the joint, they touch: the circle's radius is the line's distance,
-/// and two circles share what is between them. So they do where both pieces, `span` long from end
-/// to end, run from the joint towards that point and past it: they would cross again as far on
-/// the other side, with a sliver between that the resolution has no room for.
+/// mean of theirs, so the carriers of two pieces need not meet at the joint they share. Where
+/// they cross well they do within the resolution, and the joint moves on them. Where they all but
+/// touch they miss each other by a rounding, or cross far to either side of it (`sqrt(2 r e)` for
+/// `e` across), as circles about all but one centre do: the joint then moves on circles through
+/// its own corner. Where the pieces run opposite ways there and the carriers' nearest point to a
+/// touch is within the resolution of the joint, they touch: the circle's radius is the line's
+/// distance, and two circles share what is between them. So they do where both pieces, `span`
+/// long from end to end, run from the joint towards that point and past it: they would cross
+/// again as far on the other side, with a sliver between that the resolution has no room for.
 fn through(cars: [Carrier; 2], p: V, span: [f64; 2], tol: f64) -> ([Carrier; 2], bool) {
     let own = cars.map(|car| match car {
         Carrier::Circle { c, s, .. } => Carrier::Circle {
@@ -2111,8 +2113,15 @@ fn through(cars: [Carrier; 2], p: V, span: [f64; 2], tol: f64) -> ([Carrier; 2],
         Carrier::Circle { c, s, .. } => p.sub(c).perp().scale(s),
     };
     let on = heading(b);
+    // the carriers as they are, where they meet at the joint
+    let given = meet_parts(&cars[0], &cars[1], 0.0).is_some_and(|(m, h2, u)| {
+        let to = p.sub(m);
+        let side = if to.dot(u) < 0.0 { -1.0 } else { 1.0 };
+        h2 >= 0.0 && to.sub(u.scale(side * h2.sqrt())).norm() <= tol
+    });
+    let crossing = (if given { cars } else { own }, false);
     let Some((m, h2, _)) = meet_parts(&a, &b, 0.0).filter(|_| heading(a).dot(on) < 0.0) else {
-        return (own, false);
+        return crossing;
     };
     let half = h2.max(0.0).sqrt();
     let again = on.dot(m.sub(p)) > 0.0 && span[0].min(span[1]) > 2.0 * half;
@@ -2126,7 +2135,7 @@ fn through(cars: [Carrier; 2], p: V, span: [f64; 2], tol: f64) -> ([Carrier; 2],
         })
         .sum();
     if !(half <= tol || (again && sliver <= tol)) {
-        return (own, false);
+        return crossing;
     }
     let set = |car: Carrier, r: f64| match car {
         Carrier::Circle { c, s, .. } => Carrier::Circle { c, r, s },

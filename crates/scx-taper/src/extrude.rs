@@ -1935,7 +1935,7 @@ impl Build<'_> {
         ends: [VertexId; 2],
     ) -> Result<(EdgeId, Sense), TaperError> {
         let between = [pieces[0].source, pieces[1].source];
-        // the walls through the corner itself, which the pieces' own pass within the resolution
+        // the walls the joint moves on, each its piece's own within the resolution
         let joint = pieces[0].end.ok_or(TaperError::Defect(TaperDefect::Plan))?;
         let on = joint.through(pieces, self.res);
         let through = [
