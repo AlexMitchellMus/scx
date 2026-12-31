@@ -775,13 +775,130 @@ fn the_boss_read_obeys_the_callers_limits() {
     });
 }
 
-/// The turn of the lid that puts the plane 10 - (0.8 x + 0.4 y) in its place.
+/// The turn that takes just one corner of the foot.
 fn askew() -> Motion {
+    askew_at(0.4)
+}
+
+/// Turn the lid to z = 10 - s (2x + y).
+fn askew_at(s: f64) -> Motion {
     Motion::Rotate {
         point: Point3::new(0., 0., 10.),
-        axis: Vec3::new(-0.4, 0.8, 0.).normalized().unwrap(),
-        angle: fmath::atan(fmath::hypot(0.8, 0.4)),
+        axis: Vec3::new(-s, 2. * s, 0.).normalized().unwrap(),
+        angle: fmath::atan(fmath::hypot(2. * s, s)),
     }
+}
+
+fn oblique_stop(
+    b: &Brep,
+    lid: FaceId,
+    s: f64,
+    cx: &mut Cx<'_>,
+) -> [Result<Done<Moved>, LocalError>; 2] {
+    let across = Vec3::new(2., 1., 0.);
+    let neutral = Plane::new(Frame::new(Point3::ORIGIN, across, Vec3::Z).unwrap());
+    let pull = across.normalized().unwrap();
+    let angle = DraftAngle::FromPull(fmath::atan(s * 5_f64.sqrt()));
+    [
+        move_faces_with(b, &[lid], askew_at(s), AtPlate::Stop, cx),
+        draft_faces_with(b, &[lid], &neutral, (pull, angle), AtPlate::Stop, cx).map(Done::kind),
+    ]
+}
+
+/// At 1/2 only (10, 0) remains of the east wall. Beyond it the two ends of
+/// the cut both move west. Integrating (10 - sy)^2 / (4s) from y = 0 to 10
+/// gives the added volume in both cases.
+#[test]
+fn an_oblique_cut_uses_up_one_wall_even_at_point_contact() {
+    both(|cube, _, cx| {
+        let (b, lid, deck) = on_plate(cube, cx);
+        let east = side(&b, Vec3::X);
+        for (s, x0, x10, added) in [
+            (0.5, 10., 5., 875. / 3.),
+            (0.6, 25. / 3., 10. / 3., 650. / 3.),
+        ] {
+            for done in oblique_stop(&b, lid, s, cx) {
+                let done = done.unwrap();
+                let out = &done.body;
+                let mid = (x0 + x10) / 2.;
+                solid(out, 10, PLATE + added, cx);
+                plate_kept(&b, out, deck, 10. * mid);
+                assert_eq!(out.edges().len(), 21);
+                assert_eq!(out.vertices().len(), 14);
+                assert_eq!(done.changes.faces.kept(deck), [deck]);
+                assert_eq!(done.changes.faces.kept(lid), [lid]);
+                assert_eq!(done.changes.faces.removed, [east]);
+                assert!(out.face(east).is_none());
+                let top = out.face(lid).unwrap();
+                for u in top.uses() {
+                    let p = u.start().point();
+                    close(p.z, 10. - s * (2. * p.x + p.y));
+                }
+                let mut cuts = top
+                    .uses()
+                    .filter(|u| u.edge().fins().any(|f| f.face == deck));
+                let cut = cuts.next().unwrap();
+                assert!(cuts.next().is_none());
+                let mut ends = [cut.start().point(), cut.end().point()];
+                ends.sort_by(|a, b| a.y.total_cmp(&b.y));
+                let [south, north] = ends;
+                close(south.distance(Point3::new(x0, 0., 0.)), 0.);
+                close(north.distance(Point3::new(x10, 10., 0.)), 0.);
+
+                let mut lost = done.report.warnings.iter().filter_map(|w| match w.kind {
+                    WarningKind::FaceUsedUp {
+                        at, clear, others, ..
+                    } => Some((w.entity, at, clear, others)),
+                    _ => None,
+                });
+                let (face, at, clear, others) = lost.next().unwrap();
+                assert!(lost.next().is_none());
+                assert_eq!((face, others), (Entity::Face(east), 0));
+                let [x, y, z] = at.map(Mm::mm);
+                close(x, mid);
+                close(y, 5.);
+                close(z, 0.);
+                close(clear.unwrap().mm(), 10. - mid);
+            }
+        }
+    });
+}
+
+/// At x = 10 a triangle 0.002 mm high remains. The integral over the square
+/// includes a negative tetrahedron at (10, 10), with legs d/(2s), d/s and d.
+#[test]
+fn just_before_point_contact_the_east_wall_still_has_area() {
+    both(|cube, _, cx| {
+        let (b, lid, deck) = on_plate(cube, cx);
+        let east = side(&b, Vec3::X);
+        let s = 0.4999;
+        let d = 30. * s - 10.;
+        let removed = d * d / (4. * s * s);
+        let added = 100. * (10. - 15. * s) + removed * d / 3.;
+        for done in oblique_stop(&b, lid, s, cx) {
+            let done = match done {
+                Err(LocalError::Unsupported(LocalCause::Move(MoveUnsupported::StopAtPlate {
+                    face,
+                }))) => {
+                    assert_eq!(face, lid);
+                    continue;
+                }
+                other => other.unwrap(),
+            };
+            solid(&done.body, 11, PLATE + added, cx);
+            close(area(&done.body, deck), 720. - (100. - removed));
+            assert_eq!(done.changes.faces.kept(east), [east]);
+            assert!(done.changes.faces.removed.is_empty());
+            close(area(&done.body, east), 0.5 * 0.002 * (0.002 / s));
+            assert!(
+                !done
+                    .report
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }))
+            );
+        }
+    });
 }
 
 /// Sets the stop where a cut has raised the top and goes on to the space it takes.
@@ -820,6 +937,7 @@ fn the_work_reported_is_enough_for_these_turns() {
             (&b, lid, steep, AtPlate::Stop, true),
             (&holed, top(&holed), steep, AtPlate::Stop, true),
             (&b, lid, askew(), AtPlate::Stop, false),
+            (&b, lid, askew_at(0.6), AtPlate::Stop, true),
             (
                 &b,
                 lid,

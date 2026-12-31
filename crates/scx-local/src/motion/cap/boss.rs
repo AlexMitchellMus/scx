@@ -4,8 +4,8 @@
 //! the foot: extending the cut to the plate's outside would cut the plate.
 
 use super::{
-    BTreeMap, BTreeSet, Brep, EdgeId, EdgeShape, FaceId, Ivl, Level, LocalError, Plan, Point3,
-    Vec3, corners_on, out_side, past, wall_of,
+    BTreeMap, BTreeSet, Brep, Corner, EdgeId, EdgeShape, FaceId, Ivl, Level, LocalError, Plan,
+    Point3, Vec3, corners_on, out_side, past, wall_of,
 };
 use scx_brep::{Face, Loop};
 use scx_curve::Curve;
@@ -236,6 +236,7 @@ pub(super) fn plan(
     target: &Plane,
     sign: f64,
     zone: f64,
+    allow_askew: bool,
     tick: &mut impl FnMut() -> Result<(), LocalError>,
 ) -> Result<Option<Plan>, LocalError> {
     let base = foot.face();
@@ -335,7 +336,11 @@ pub(super) fn plan(
             edges.insert(v.edge().id());
         }
     }
-    if !along || !rims.is_empty() || edges.len() != 12 {
+    if !rims.is_empty() || edges.len() != 12 {
+        return Ok(None);
+    }
+    // Keep the oblique case to the six plate faces, four walls and lid.
+    if !along && (!allow_askew || body.faces().len() != 11) {
         return Ok(None);
     }
     let level = Level {
@@ -354,6 +359,22 @@ pub(super) fn plan(
     if !read.under {
         // Nothing of the foot is left but a hair: the caller takes a block that is all gone.
         return Ok(None);
+    }
+    if !along {
+        // As in Cut::straight, a side keeps area if either end is under the
+        // plane. A single point on the plane leaves no wall. Count sides in
+        // loop order so the closing side is treated like every other one.
+        let stands = |v| read.each.get(&v) == Some(&Corner::Under);
+        let mut lost = 0;
+        for u in foot.uses() {
+            tick()?;
+            if !stands(u.start().id()) && !stands(u.end().id()) {
+                lost += 1;
+            }
+        }
+        if lost != 1 {
+            return Ok(None);
+        }
     }
     Ok(Some(Plan {
         boss: Some(Boss {

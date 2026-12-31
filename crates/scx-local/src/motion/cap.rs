@@ -43,8 +43,13 @@ pub(super) enum Near {
     /// ([`Level::corner`]). The rulings run along the axis: an end that slants already is no
     /// square section, so its way is the other end's, away from it.
     Taken(Vec3),
-    /// The fixed end is the inner loop reached down the picked top's walls.
-    Boss { deck: FaceId, foot: usize },
+    /// The fixed end is the inner loop reached down the picked top's walls. An oblique cut may
+    /// take one wall where the caller asks to stop at the plate.
+    Boss {
+        deck: FaceId,
+        foot: usize,
+        allow_askew: bool,
+    },
 }
 
 /// The plane asked for, over the fixed end of a prism.
@@ -521,11 +526,15 @@ fn plan(
     let axis = match near {
         Near::Left => p.frame().z().as_vec() * sign,
         Near::Taken(axis) => axis,
-        Near::Boss { deck, foot } => {
+        Near::Boss {
+            deck,
+            foot,
+            allow_askew,
+        } => {
             let Some(foot) = body.face(deck).and_then(|f| f.loops().nth(foot)) else {
                 return Ok(None);
             };
-            return boss::plan(body, top, foot, q, sign, zone, &mut tick);
+            return boss::plan(body, top, foot, q, sign, zone, allow_askew, &mut tick);
         }
     };
     let normal = q.frame().z().as_vec() * sign;

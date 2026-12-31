@@ -318,8 +318,8 @@ pub enum MoveUnsupported {
     },
     /// The top of a block turned or drafted below the face of the plate it stands on, asked to stop
     /// there ([`AtPlate::Stop`]). The clip takes a rectangular block about a line along one side,
-    /// alone on its plate or beside a separate rectangular block or through hole.
-    /// [`AtPlate::CutIn`] may make the tilt.
+    /// alone on its plate or beside a separate rectangular block or through hole. Alone, it can also
+    /// lose one wall to a hinge oblique to its sides. [`AtPlate::CutIn`] may make the tilt.
     StopAtPlate {
         /// The block's top.
         face: FaceId,
