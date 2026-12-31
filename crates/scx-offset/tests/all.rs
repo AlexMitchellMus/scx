@@ -255,6 +255,7 @@ mod round_loses_its_wall;
 mod round_on_an_edge;
 mod round_on_split_top;
 mod round_on_unmoved_boss;
+mod round_under_post;
 mod rounded_slot;
 mod ruled_extension;
 mod run_reach;
