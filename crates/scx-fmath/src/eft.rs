@@ -53,7 +53,7 @@ pub fn fast_two_sum(a: f64, b: f64) -> (f64, f64) {
 /// instruction at run time when the processor has it (one indirect call; Dekker's product
 /// is shorter in throughput but longer in latency, and the Horner loops that use `two_prod`
 /// are latency bound). Elsewhere (wasm32), where `mul_add` is a software `fma` (about 15 ns
-/// against 2), it is Dekker's product of Veltkamp halves ([`two_prod_split`]) whenever that
+/// against 2), it is Dekker's product of Veltkamp halves (`two_prod_split`) whenever that
 /// is exact, and the `mul_add` otherwise. The checked implementation gives the pair of the fused
 /// instruction, so the bits do not depend on the path (research note 70, section 4.0). The
 /// identity `a * b = p + e` is exact under the module's range assumptions, not for every double.
