@@ -830,20 +830,29 @@ fn the_first_term_of_a_closing_face_counts_at_any_length_of_its_parameters() {
 }
 
 /// The same with a first term that is nothing, `(u v^2 / long, v, 10 u v^2 / long)`: the next one counts, and
-/// the normal is that of the plane `z = 10 x`. A first term that is small and not nothing still counts.
+/// the normal is that of the plane `z = 10 x`. So it is where the first is the rounding of a stored number.
+/// One that leads over more than the tolerance counts, and one that leads over less, but more than
+/// rounding, leaves the end unread: it is smooth to no face.
 #[test]
 fn the_next_term_of_a_closing_face_counts_where_the_first_is_nothing() {
     let row = |c: f64| [[0.0; 3], [c, 0.5, 0.0], [1.0, 1.0, 10.0]];
     let (along_x, aslant, up) = ([1.0, 0.0, 0.0], [0.1, 0.0, 1.0], [0.0, 0.0, 1.0]);
     for long in [1.0, 1e8, 1e9, 1e10, 1e11] {
         for stored in Stored::all() {
-            let on = |c, way| runs_on(stored, long, row(c), way);
-            let what = format!("{long:e} {stored:?}");
-            assert!(on(0.0, aslant), "{what}");
-            assert!(!on(0.0, along_x), "{what}");
-            for c in [1e-3, 1e-7, 1e-12] {
-                assert!(on(c, along_x), "{what} {c:e}");
-                assert!(!on(c, aslant) && !on(c, up), "{what} {c:e}");
+            for (c, want) in [
+                (0.0, [false, true]),
+                (1e-16, [false, true]),
+                (-1e-16, [false, true]),
+                (1e-9, [false, false]),
+                (1e-7, [false, false]),
+                (1e-3, [true, false]),
+            ] {
+                let what = format!("{long:e} {stored:?} {c:e}");
+                let got = [along_x, aslant].map(|way| runs_on(stored, long, row(c), way));
+                assert_eq!(got, want, "{what}");
+                // 6 degrees off the plane z = 10 x, so within the tangency of it alone
+                let on_up = runs_on(stored, long, row(c), up);
+                assert_eq!(on_up, want[1], "{what}");
             }
         }
     }
@@ -865,8 +874,8 @@ fn a_closing_side_with_a_length_of_its_own_is_read_both_ways() {
 }
 
 /// A net stored a thousand from the origin can't say whether a first term of one unit in the last place
-/// is there. It is passed over where it could lead over less than the tolerance from the point; where the
-/// next term is so small that it could lead further, nothing is read.
+/// is there. It is passed over where it could lead over no more than that rounding; where the next term is
+/// so small that it could lead further, nothing is read.
 #[test]
 fn a_first_term_that_rounding_hides_is_passed_over_only_beside_a_strong_next_one() {
     let ulp = 1000.0_f64.next_up() - 1000.0;
@@ -882,20 +891,81 @@ fn a_first_term_that_rounding_hides_is_passed_over_only_beside_a_strong_next_one
             None,
         )
         .unwrap();
-        let limit = net.pole_normal([0.0; 2], [0.0, 1.0], 0.0).unwrap();
-        assert_eq!(limit.order, 2, "{size}");
-        assert!(limit.error < 0.01, "{size}: {}", limit.error);
-        assert!(
-            limit.passed > 0.0 && (limit.passed < 1e-9) == read,
-            "{size}: {}",
-            limit.passed
-        );
+        let sides = [Approach::Above; 2];
+        let next = net.pole_normal_from([0.0; 2], sides, [0.0, 1.0], 0.0, 2);
+        let next = next.unwrap();
+        assert_eq!(next.order, 2, "{size}");
+        assert!(next.error < 0.01, "{size}: {}", next.error);
+        let rounding = super::STORED * 1010.0;
+        assert!(next.passed > 0.0, "{size}");
+        assert_eq!(next.passed <= rounding, read, "{size}: {}", next.passed);
         let up = pcurve(&[[0.0, 0.0], [0.0, 1.0]], [0.0, 1.0]);
-        let got = net_normal(&net, &leg(&up, [0.0, 1.0], -1.0), (5e-6, 0.1), None);
+        let up = leg(&up, [0.0, 1.0], -1.0);
+        let got = super::net_toward(&net, &up, (5e-6, 0.1), rounding);
         assert_eq!(got.is_some(), read, "{size}: {got:?}");
         if let Some((n, _)) = got {
             let want = Vec3::new(-10.0, 0.0, 1.0) / 101.0_f64.sqrt();
             assert!((n - want).length() < 1e-9, "{n:?}");
         }
     }
+}
+
+/// A closing net's control points are paid for before they are read: each grant under the cost is a spent
+/// one, a stop is a stop, and a net of four times the points costs four times as much for them.
+#[test]
+fn a_closing_nets_points_are_paid_for() {
+    let mut spent = Vec::new();
+    for n in [1000_i32, 4000] {
+        let row = |x: f64| (0..n).map(move |k| [x * f64::from(k), f64::from(k), 0.0]);
+        let points: Vec<P> = row(0.0).chain(row(1.0)).collect();
+        let at: Vec<f64> = [
+            vec![0.0],
+            (0..n).map(f64::from).collect(),
+            vec![f64::from(n - 1)],
+        ]
+        .concat();
+        let sheet = scx_make::nurbs_sheet(
+            NurbsSurface::new(
+                knots(1, &[0.0, 0.0, 1.0, 1.0]),
+                knots(1, &at),
+                Net::new(2, n as usize, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+            None,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let edge = sheet
+            .edges()
+            .find(|e| {
+                let far = [e.start(), e.end()].map(|v| v.point().x.abs());
+                e.start().id() != e.end().id() && far == [0.0; 2]
+            })
+            .unwrap();
+        let u = edge.uses().next().unwrap();
+        let [t, _] = crate::chain::curve_of(&sheet, edge.id()).unwrap().1;
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = super::toward(u, t, Point3::ORIGIN, (5e-6, 0.1), &mut budget, stop);
+            (got, budget.used())
+        };
+        let (got, used) = ask(u64::MAX, &Stop::new());
+        assert!(got.is_ok());
+        assert!(ask(used, &Stop::new()).0.is_ok());
+        for limit in [0, 1, used / 2, used - 1] {
+            let got = ask(limit, &Stop::new()).0;
+            assert!(
+                matches!(got, Err(crate::TraceError::Exhausted(_))),
+                "{limit}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = ask(u64::MAX, &stop).0;
+        assert!(matches!(got, Err(crate::TraceError::Stopped)), "{got:?}");
+        spent.push(used);
+    }
+    assert_eq!(spent[1], 4 * spent[0]);
 }

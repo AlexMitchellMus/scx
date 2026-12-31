@@ -7892,7 +7892,7 @@ pub(crate) fn closing_at(
     stop: &Stop,
 ) -> Result<Vec<FaceId>, PlanError> {
     let mut found = Vec::new();
-    for c in body.vertex(v).into_iter().flat_map(|x| x.edges()) {
+    for c in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
         stop.check().map_err(|_| PlanError::Stopped)?;
         budget.charge(1).map_err(PlanError::Exhausted)?;
         if matches!(c.shape(), EdgeShape::Collapsed) {
@@ -7946,7 +7946,12 @@ pub(crate) fn smooth_at(
     for u in [a, b] {
         stop.check().map_err(|_| PlanError::Stopped)?;
         budget.charge(1).map_err(PlanError::Exhausted)?;
-        let Some((n, error)) = crate::end_read::toward(u, t, vertex.point(), (tol, sin)) else {
+        let read = crate::end_read::toward(u, t, vertex.point(), (tol, sin), budget, stop);
+        let read = read.map_err(|cause| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            _ => PlanError::Stopped,
+        })?;
+        let Some((n, error)) = read else {
             return no;
         };
         // the way into the face from the edge, along one way of the edge for both

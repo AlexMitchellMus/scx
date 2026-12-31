@@ -21,9 +21,11 @@
 //!
 //! **What is proved.** Each normal carries a bound ([`End::held`] where both do and the opening is
 //! clear of `within` by them). A pole of higher order, a surface with no normal and no pole line,
-//! and a point with no foot leave the end unread: nothing here guesses at it. A net's later term is
-//! taken only where what rounding may hide of an earlier one leads no further from the point than the
-//! tolerance; an earlier one that is shown not to vanish is the limit, however small.
+//! and a point with no foot leave the end unread: nothing here guesses at it.
+//!
+//! **A face that closes to a point** ([`toward`]) is asked more strictly: the first term of a net's normal
+//! counts however small it is, unless it leads over no more than the rounding of the net's numbers; and
+//! where it leads over less than the tolerance and the next one says otherwise, nothing is read.
 //!
 //! [`NurbsSurface::pole_normal`]: scx_nurbs_surface::NurbsSurface::pole_normal
 
@@ -40,7 +42,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::closure::{Tol, closes, ends_within};
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis, PoleNormal};
 use scx_surface::Surface;
 
 use crate::TraceError;
@@ -151,30 +153,59 @@ fn inside(t: f64, lo: f64, hi: f64) -> Approach {
 /// The unit normal of `u`'s face, along `S_u x S_v`, that its edge comes in to at its end `t`, the point
 /// `p`, and a bound on its error: at a pole the limit along the edge's own line ([`normal`]). A side of a
 /// net that is one point to `tol` but not to its rounding is read both as a point and as it is stored,
-/// and the two have to agree. `None` where the normal is not read or not bounded.
+/// and the two have to agree. `None` where the normal is not read or not bounded. A net's control points
+/// are paid for before they are looked at.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 pub(crate) fn toward(
     u: Use<'_>,
     t: f64,
     p: Point3,
     (tol, within): (f64, f64),
-) -> Option<(Vec3, f64)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Vec3, f64)>, TraceError> {
     let UseGeom::Pcurve { curve, interval } = u.geom() else {
-        return None;
+        return Ok(None);
     };
     let (s, leg) = (u.face().surface(), Leg::of(curve, *interval, t, u.sense()));
     let Some(net) = net_of(s) else {
         let own = s.normal(leg.at, [Approach::Above; 2]);
         let own = own.map(|n| (u.face().id(), leg.at, n.as_vec()));
-        return normal(s, &leg, (p, tol, within), own);
+        return Ok(normal(s, &leg, (p, tol, within), own));
     };
-    let (n, error) = net_normal(net, &leg, (tol, within), None)?;
+    let mut size = 0.0_f64;
+    for points in net.points().points().chunks(256) {
+        stop.check().map_err(|_| TraceError::Stopped)?;
+        budget.charge(points.len() as u64)?;
+        size = points.iter().flatten().fold(size, |m, x| m.max(x.abs()));
+    }
+    Ok(net_toward(net, &leg, (tol, within), STORED * size))
+}
+
+/// The rounding of a net's own numbers, over the largest of them: a pole written by a few products and
+/// sums is off by some units in the last place, and a term of the normal that leads over no more than
+/// this is not told from nothing.
+const STORED: f64 = 1024.0 * f64::EPSILON;
+
+/// [`toward`] on a net whose numbers are stored to `rounding`.
+fn net_toward(
+    net: &NurbsSurface<3>,
+    leg: &Leg<'_>,
+    (tol, within): (f64, f64),
+    rounding: f64,
+) -> Option<(Vec3, f64)> {
+    let read = |reach| net_normal_to(net, leg, (tol, reach, within), Some(rounding), None);
+    let (n, error) = read(tol)?;
     let on = net.on_range(leg.at.to_array(), leg.into);
     let on = net.domain().clamp_point(Point2::new(on[0], on[1]));
     let closed = |reach: f64| net.collapse(on.to_array(), reach).ok();
     if closed(tol)? == closed(0.0)? {
         return Some((n, error));
     }
-    let (stored, held) = net_normal_to(net, &leg, (tol, 0.0, within), None)?;
+    let (stored, held) = read(0.0)?;
     let apart = (n - stored).length() + held;
     (apart <= within).then(|| (n, error.max(apart)))
 }
@@ -555,14 +586,47 @@ fn net_normal(
     (tol, within): (f64, f64),
     own: Option<Point2>,
 ) -> Option<(Vec3, f64)> {
-    net_normal_to(net, leg, (tol, tol, within), own)
+    net_normal_to(net, leg, (tol, tol, within), None, own)
 }
 
-/// [`net_normal`], a side of the net taken as one point where it is one to `reach`.
+/// The term of a net's normal that leads beside a pole, of those `from` reads from an order on: the last
+/// one before which every other leads over no more than `rounding`, a length the net's own numbers don't
+/// tell from nothing. `None` where there is none, and where a later term, which takes over within `tol`
+/// of the pole, says otherwise than it to the sine `within`: what the face does past the point is then
+/// not what it does at it.
+fn leading(
+    from: impl Fn(usize) -> scx_nurbs_surface::Result<PoleNormal>,
+    (tol, rounding, within): (f64, f64, f64),
+) -> Option<PoleNormal> {
+    let mut lead: Option<PoleNormal> = None;
+    let mut later = Vec::new();
+    let mut next = 0;
+    // at most a term of each order the net is read to
+    while let Ok(read) = from(next) {
+        next = read.order + 1;
+        if read.passed <= rounding {
+            lead = Some(read);
+            later.clear();
+        } else if read.passed <= tol {
+            later.push(read);
+        }
+    }
+    let lead = lead?;
+    let n = Vec3::from_array(lead.normal);
+    later
+        .iter()
+        .all(|x| (Vec3::from_array(x.normal) - n).length() + x.error + lead.error <= within)
+        .then_some(lead)
+}
+
+/// [`net_normal`], a side of the net taken as one point where it is one to `reach`. With `rounding`, the
+/// length its numbers are stored to, a pole's normal is that of the term that leads there ([`leading`]);
+/// without, that of the first one certified not to vanish.
 fn net_normal_to(
     net: &NurbsSurface<3>,
     leg: &Leg<'_>,
     (tol, reach, within): (f64, f64, f64),
+    rounding: Option<f64>,
     own: Option<Point2>,
 ) -> Option<(Vec3, f64)> {
     let on = net.on_range(leg.at.to_array(), leg.into);
@@ -606,13 +670,11 @@ fn net_normal_to(
     for (u, a) in us.into_iter().flatten() {
         for (v, b) in vs.into_iter().flatten() {
             let mut take = |dir: [f64; 2]| {
-                let read = net
-                    .pole_normal_on([u, v], [side(a), side(b)], dir, reach)
-                    .ok()?;
-                // an earlier term that rounding hides may lead no further than a point is wide
-                if read.passed > tol {
-                    return None;
-                }
+                let from = |k| net.pole_normal_from([u, v], [side(a), side(b)], dir, reach, k);
+                let read = match rounding {
+                    None => from(0).ok()?,
+                    Some(rounding) => leading(from, (tol, rounding, within))?,
+                };
                 let n = Vec3::from_array(read.normal);
                 let (first, error) = match found {
                     Some((first, held)) => {

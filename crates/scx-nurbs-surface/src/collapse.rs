@@ -106,9 +106,9 @@ pub struct PoleNormal {
     /// half diagonal over what is left of its middle, and the rounding. Infinite where the
     /// enclosure is wider than its middle is long.
     pub error: f64,
-    /// How far from the pole, as a length, one of the terms before `N_k` may still lead: none of them
-    /// is certified to vanish, only that rounding hides it. 0 where each is zero exactly, and off a
-    /// pole. By the partials to the fourth order; infinite where it is not bounded.
+    /// How far from the pole, as a length, one of the terms before `N_k` may still lead over it. 0 where
+    /// each of them is zero exactly, and off a pole. By the partials to the fourth order; infinite where
+    /// it is not bounded.
     pub passed: f64,
 }
 
@@ -942,6 +942,24 @@ impl NurbsSurface<3> {
         dir: [f64; 2],
         reach: f64,
     ) -> Result<PoleNormal> {
+        self.pole_normal_from(uv, sides, dir, reach, 0)
+    }
+
+    /// [`Self::pole_normal_on`] by the first term of order `from` or more that is certified not to
+    /// vanish. The terms before it count as passed over, whether they vanish or not:
+    /// [`PoleNormal::passed`] says over what length one of them may lead.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::pole_normal`].
+    pub fn pole_normal_from(
+        &self,
+        uv: [f64; 2],
+        sides: [Approach; 2],
+        dir: [f64; 2],
+        reach: f64,
+        from: usize,
+    ) -> Result<PoleNormal> {
         if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
             return Err(refused(CollapseCause::Direction { dir }));
         }
@@ -1000,7 +1018,7 @@ impl NurbsSurface<3> {
                     *o = o.add_ulp(x.mul_ulp(c));
                 }
             }
-            if n.iter().any(|x| x.lo > 0.0 || x.hi < 0.0) {
+            if k >= from && n.iter().any(|x| x.lo > 0.0 || x.hi < 0.0) {
                 let mid = n.map(Ivl::mid);
                 let len = norm(&mid);
                 if len > 0.0 && len.is_finite() {
