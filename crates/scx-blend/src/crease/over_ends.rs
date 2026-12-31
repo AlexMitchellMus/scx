@@ -11,7 +11,7 @@
 //! ends once along each line of the section: where no face there leans back over the section, so that
 //! its outward normals turn no more than a quarter turn from the way out of the edge.
 //! [`Reach::leaning`] proves that over the parts of a face that may stand over the section
-//! ([`Surface::normal_past_over`], an enclosure and no sample). A face that leans out by less than
+//! ([`Surface::normal_past_over_paid`], an enclosure and no sample). A face that leans out by less than
 //! would carry it half the coincidence over the whole of the part is taken as upright: a wall that a
 //! round runs on into smoothly is upright where they meet.
 //!
@@ -29,7 +29,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{NormalPast, Surface, SurfaceError, Trim};
+use scx_surface::{NormalPast, PaidTrim, Surface, SurfaceError};
 
 use crate::opposite::pay;
 use crate::plan::{Bend, Character, Plan};
@@ -53,25 +53,48 @@ pub(crate) struct Reach {
     slack: f64,
 }
 
-/// The face's trim and the reach, as [`Surface::normal_past_over`] asks them.
+/// The face's trim and the reach, as [`Surface::normal_past_over_paid`] asks them.
 struct Over<'a> {
     reach: &'a Reach,
     surface: &'a Surface,
     trim: CellSides<'a>,
 }
 
-impl Trim for Over<'_> {
-    fn is_off(&mut self, cell: Extent2d) -> bool {
+/// A step of a trim's answer: the stop polled and `n` units paid before it is read.
+fn trim_step(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), SurfaceError> {
+    stop.check().map_err(|_| SurfaceError::Stopped)?;
+    budget.charge(n).map_err(SurfaceError::Exhausted)
+}
+
+impl PaidTrim for Over<'_> {
+    fn is_off(
+        &mut self,
+        cell: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
         let clear = |(m, most): &(Vec3, f64)| {
             (self.surface.range_along(*m, cell)).is_some_and(|r| r.lo > *most)
         };
-        self.reach.sides.iter().any(clear) || self.trim.side_of(cell) == Some(UvSide::Outside)
+        if self.reach.sides.iter().any(clear) {
+            return Ok(true);
+        }
+        let side = (self.trim).side_of_by(cell, |n| trim_step(budget, stop, n))?;
+        Ok(side == Some(UvSide::Outside))
     }
 
-    fn is_inside(&mut self, uv: Point2) -> bool {
+    fn is_inside(
+        &mut self,
+        uv: Point2,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
         let p = self.surface.point(uv).to_vec();
-        self.reach.sides.iter().all(|(m, most)| m.dot(p) < *most)
-            && self.trim.side_of_point(uv) == Some(UvSide::Inside)
+        if !(self.reach.sides.iter()).all(|(m, most)| m.dot(p) < *most) {
+            return Ok(false);
+        }
+        let side = (self.trim).side_of_point_by(uv, |n| trim_step(budget, stop, n))?;
+        Ok(side == Some(UvSide::Inside))
     }
 }
 
@@ -160,13 +183,17 @@ impl Reach {
         {
             return Ok(true);
         }
-        match f.read_region_within(budget, stop) {
-            Ok(()) => {}
+        let read = f
+            .read_region_within(budget, stop)
+            .and_then(|()| f.uv_enclosure_within(budget, stop));
+        let uv = match read {
+            // the region is read: its box is kept
+            Ok(uv) => uv.or_else(|| f.uv_box()),
             Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(CurveError::Stopped) => return Err(InsertError::Stopped),
             Err(_) => return Ok(false),
-        }
-        let Some(uv) = f.uv_enclosure().or_else(|| f.uv_box()) else {
+        };
+        let Some(uv) = uv else {
             return Ok(false);
         };
         let mut over = Over {
@@ -174,7 +201,7 @@ impl Reach {
             surface: s,
             trim: f.cell_sides(),
         };
-        match s.normal_past_over(uv, out, FRAC_PI_2 + self.slack, &mut over, budget, stop) {
+        match s.normal_past_over_paid(uv, out, FRAC_PI_2 + self.slack, &mut over, budget, stop) {
             Ok(found) => Ok(found == NormalPast::Nowhere),
             Err(SurfaceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
             Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
@@ -184,8 +211,8 @@ impl Reach {
 
     /// The first face of `body` the step's `changes` touched that is none of `known` and is not proved
     /// clear of the section past the end ([`Self::leaning`]; on the way to it the region is the blend
-    /// itself, run over a hole's rim or not). The step was made on `at`, `so_far` the changes from
-    /// `body` to it: a face there is read as every face of `body` it came from.
+    /// itself, run over a hole's rim or not). A face of the step's input is read as every face of
+    /// `body` it came from, `came`.
     ///
     /// # Errors
     ///
@@ -193,42 +220,97 @@ impl Reach {
     pub(crate) fn strayed(
         &self,
         body: &Brep,
-        so_far: Option<&Changes>,
+        came: &CameFrom,
         known: &BTreeSet<FaceId>,
         changes: &Changes,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<FaceId>, InsertError> {
-        let mut from: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-        if let Some(c) = so_far {
-            let index = c.faces.kept_index(|n| pay(budget, stop, n))?;
-            for f in body.faces().map(Face::id) {
-                pay(budget, stop, 1)?;
-                for now in index.of(f) {
-                    pay(budget, stop, 1)?;
-                    from.entry(now).or_default().push(f);
-                }
-            }
-        }
         let mut asked = BTreeSet::new();
         for g in touched(changes) {
             pay(budget, stop, 1)?;
-            let own = [g];
-            let of = match so_far {
-                Some(_) => from.get(&g).map_or(&[][..], Vec::as_slice),
-                None if body.face(g).is_some() => &own[..],
-                None => &[],
-            };
-            for f in of {
+            for f in came.of(body, g) {
                 pay(budget, stop, 1)?;
-                if !known.contains(f) {
-                    asked.insert(*f);
+                if !known.contains(&f) {
+                    asked.insert(f);
                 }
             }
         }
         let mut past = self.clone();
         past.sides[3].1 = self.tol - self.at.to_vec().dot(self.out);
         past.leaning(body, asked, budget, stop)
+    }
+}
+
+/// The faces of the body the steps began with that each face of a step's input came from, in that
+/// body's order, read once for every question asked of the step. `None` where the input is that body.
+pub(crate) struct CameFrom(Option<BTreeMap<FaceId, Vec<FaceId>>>);
+
+impl CameFrom {
+    /// `so_far`: the changes from `body` to the step's input, none where it is `body`.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: a unit for each entry of `so_far`, each face of `body` and each it went
+    /// to, before it is read.
+    pub(crate) fn read(
+        body: &Brep,
+        so_far: Option<&Changes>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        let Some(c) = so_far else {
+            return Ok(Self(None));
+        };
+        let index = c.faces.kept_index(|n| pay(budget, stop, n))?;
+        let mut from: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+        for f in body.faces().map(Face::id) {
+            pay(budget, stop, 1)?;
+            for now in index.of(f) {
+                pay(budget, stop, 1)?;
+                from.entry(now).or_default().push(f);
+            }
+        }
+        Ok(Self(Some(from)))
+    }
+
+    fn of(&self, body: &Brep, g: FaceId) -> impl Iterator<Item = FaceId> + '_ {
+        let (own, from) = match &self.0 {
+            Some(from) => (None, from.get(&g).map_or(&[][..], Vec::as_slice)),
+            None => (body.face(g).map(Face::id), &[][..]),
+        };
+        own.into_iter().chain(from.iter().copied())
+    }
+
+    /// The first face a step's `changes` touched that came from a face of `body` outside `ok`, named by
+    /// that face: [`super::changed_off`]'s answer, from the index.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: a unit for each of `ok`, each face touched and each it came from.
+    pub(crate) fn changed_off(
+        &self,
+        body: &Brep,
+        ok: &[FaceId],
+        changes: &Changes,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FaceId>, InsertError> {
+        let mut allowed = BTreeSet::new();
+        for f in ok {
+            pay(budget, stop, 1)?;
+            allowed.insert(*f);
+        }
+        for g in touched(changes) {
+            pay(budget, stop, 1)?;
+            for f in self.of(body, g) {
+                pay(budget, stop, 1)?;
+                if !allowed.contains(&f) {
+                    return Ok(Some(f));
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -423,12 +505,9 @@ mod tests {
         }
     }
 
-    /// The same wall seen from its upper end, where it falls back from an edge run on past it: clear of a
-    /// section that is no deeper than where it turns, at three quarters of the way down for `h = -3`,
-    /// and not of a deeper one. Every unit of the proof is paid for.
-    #[test]
-    fn a_wall_that_turns_is_clear_of_a_section_that_ends_before_it_does() {
-        let body = twisted(-3.0);
+    /// The twisted wall beside the edge at the origin, and the reach past the upper end of that edge's
+    /// neighbour along x: a section `deep` wide down the side and in.
+    fn at_the_top(body: &Brep, deep: f64) -> (FaceId, Reach) {
         let origin = Point3::new(0.0, 0.0, 12.0);
         let out = Vec3::new(1.0, 0.0, 0.0);
         let v = (body.vertices())
@@ -446,28 +525,201 @@ mod tests {
             })
             .unwrap()
             .id();
-        let doc = scx_brep::Document::default();
-        let tol = doc.resolution().approx().mm();
+        let feet = [Vec3::new(0.0, -deep, 0.0), Vec3::new(0.0, 0.0, -deep)];
+        let place = (v, origin, origin - out * 3.0);
+        let tol = scx_brep::Document::default().resolution().approx().mm();
+        (wall, Reach::new(body, place, out, feet, tol).unwrap())
+    }
+
+    /// What `leaning` answers of `face` on `grant`, and the units it used.
+    fn asked(
+        body: &Brep,
+        (face, reach): &(FaceId, Reach),
+        grant: u64,
+        stop: &Stop,
+    ) -> (Result<Option<FaceId>, InsertError>, u64) {
+        let mut budget = Budget::new(grant);
+        let got = reach.leaning(body, [*face], &mut budget, stop);
+        (got, budget.used())
+    }
+
+    /// The same wall seen from its upper end, where it falls back from an edge run on past it: clear of a
+    /// section that is no deeper than where it turns, at three quarters of the way down for `h = -3`,
+    /// and not of a deeper one. On any grant short of the whole the proof ends as spent, never as a wall
+    /// that leans, whether the face was read before or not.
+    #[test]
+    fn a_wall_that_turns_is_clear_of_a_section_that_ends_before_it_does() {
+        let stop = Stop::new();
+        let set = Stop::new();
+        set.set();
         // the wall is y = x (1 - 4 z / 12) / 6: it leans back below z = 3
         for (deep, clear) in [(1.0, true), (8.5, true), (9.5, false), (11.0, false)] {
-            // the corner of the top, its legs down the side and in
-            let feet = [Vec3::new(0.0, -deep, 0.0), Vec3::new(0.0, 0.0, -deep)];
-            let place = (v, origin, origin - out * 3.0);
-            let reach = Reach::new(&body, place, out, feet, tol).unwrap();
-            let read = |grant: u64, stop: &Stop| {
-                let mut budget = Budget::new(grant);
-                let got = reach.leaning(&body, [wall], &mut budget, stop);
-                (got, budget.used())
+            let cold = |grant: u64, stop: &Stop| {
+                let mut body = twisted(-3.0);
+                let at = at_the_top(&body, deep);
+                body.shed_cells();
+                assert!(!body.face(at.0).unwrap().uv_box_is_read());
+                asked(&body, &at, grant, stop)
             };
-            let stop = Stop::new();
-            let (got, all) = read(u64::MAX, &stop);
+            let body = twisted(-3.0);
+            let at = at_the_top(&body, deep);
+            let warm = |grant: u64, stop: &Stop| asked(&body, &at, grant, stop);
+            let (got, all) = warm(u64::MAX, &stop);
             assert_eq!(got.unwrap().is_none(), clear, "{deep}");
-            assert_eq!(read(all, &stop).0.unwrap().is_none(), clear, "{deep}");
-            let short = read(all - 1, &stop).0;
-            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
-            stop.set();
-            let (got, used) = read(u64::MAX, &stop);
-            assert!(matches!(got, Err(InsertError::Stopped)) && used == 0);
+            let spent = |(got, used): (Result<_, InsertError>, u64), grant: u64| {
+                let ended = matches!(got, Err(InsertError::Exhausted(_)));
+                assert!(ended && used > grant, "{deep}, {grant} of {all}: {got:?}");
+            };
+            for grant in 0..all {
+                spent(warm(grant, &stop), grant);
+            }
+            for grant in (0..all)
+                .step_by((all / 16).max(1) as usize)
+                .chain([all - 1])
+            {
+                spent(cold(grant, &stop), grant);
+            }
+            for (got, used) in [warm(all, &stop), cold(all, &stop)] {
+                assert_eq!((got.unwrap().is_none(), used), (clear, all), "{deep}");
+            }
+            for (got, used) in [warm(u64::MAX, &set), cold(u64::MAX, &set)] {
+                assert!(matches!(got, Err(InsertError::Stopped)) && used == 0);
+            }
         }
+    }
+
+    /// A trim that sets the stop before its question `left`, and counts what is asked after.
+    struct Halts<'a, 'b> {
+        over: Over<'a>,
+        left: usize,
+        stop: &'b Stop,
+        after: usize,
+        /// The units the trim's own answers took.
+        paid: u64,
+    }
+
+    impl Halts<'_, '_> {
+        fn next(&mut self) {
+            self.after += usize::from(self.stop.is_set());
+            if self.left == 0 {
+                self.stop.set();
+            }
+            self.left = self.left.saturating_sub(1);
+        }
+    }
+
+    impl PaidTrim for Halts<'_, '_> {
+        fn is_off(
+            &mut self,
+            cell: Extent2d,
+            budget: &mut Budget,
+            stop: &Stop,
+        ) -> Result<bool, SurfaceError> {
+            self.next();
+            let before = budget.used();
+            let got = self.over.is_off(cell, budget, stop);
+            self.paid += budget.used() - before;
+            got
+        }
+        fn is_inside(
+            &mut self,
+            uv: Point2,
+            budget: &mut Budget,
+            stop: &Stop,
+        ) -> Result<bool, SurfaceError> {
+            self.next();
+            let before = budget.used();
+            let got = self.over.is_inside(uv, budget, stop);
+            self.paid += budget.used() - before;
+            got
+        }
+    }
+
+    /// A stop set on the way ends the proof at once, in the trim or at the next cell, and the trim's own
+    /// questions are the most of what the proof pays for. (After its last question nothing is left to end.)
+    #[test]
+    fn a_stop_on_the_way_ends_the_proof_at_once() {
+        let body = twisted(-3.0);
+        let (wall, reach) = at_the_top(&body, 8.5);
+        let f = body.face(wall).unwrap();
+        let uv = f.uv_box().unwrap();
+        let front = f.shell(FaceSide::Front).region().is_solid();
+        let out = if front { -reach.out } else { reach.out };
+        let run = |left: usize| {
+            let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+            let over = Over {
+                reach: &reach,
+                surface: f.surface(),
+                trim: f.cell_sides(),
+            };
+            let mut trim = Halts {
+                over,
+                left,
+                stop: &stop,
+                after: 0,
+                paid: 0,
+            };
+            let s = f.surface();
+            let most = FRAC_PI_2 + reach.slack;
+            let got = s.normal_past_over_paid(uv, out, most, &mut trim, &mut budget, &stop);
+            (
+                got,
+                trim.after,
+                usize::MAX - trim.left,
+                trim.paid,
+                budget.used(),
+            )
+        };
+        let (got, _, questions, paid, all) = run(usize::MAX);
+        assert_eq!(got, Ok(NormalPast::Nowhere));
+        assert!(2 * paid > all, "{paid} of {all}");
+        for left in 0..questions - 1 {
+            let (got, after, ..) = run(left);
+            assert_eq!((got, after), (Err(SurfaceError::Stopped), 0), "{left}");
+        }
+    }
+
+    /// A face of `n` edges that leans over the section: what its proof takes grows with `n` and no faster,
+    /// and it ends on one unit less than that.
+    #[test]
+    fn the_proof_of_a_face_of_many_edges_pays_for_each() {
+        let stop = Stop::new();
+        let mut each = Vec::new();
+        for n in [64_u32, 256, 1024] {
+            let (body, _) = crate::opposite::tests::uprights(n, false);
+            let bx = body.bounding_box().unwrap();
+            let v = (body.vertices())
+                .max_by(|a, b| {
+                    let on = |v: &scx_brep::Vertex<'_>| v.point().z * 1e3 + v.point().x;
+                    on(a).total_cmp(&on(b))
+                })
+                .unwrap();
+            let cap = (body.faces())
+                .find(|f| {
+                    f.uses().count() == n as usize && {
+                        let b = f.bounding_box().unwrap();
+                        b.min().z > bx.mid().z
+                    }
+                })
+                .unwrap()
+                .id();
+            // the way out falls: the cap leans over it
+            let out = Vec3::new(0.8, 0.0, -0.6);
+            let feet = [Vec3::new(0.0, -0.5, 0.0), Vec3::new(-0.3, 0.0, -0.4)];
+            let place = (v.id(), v.point(), v.point() - out * 0.5);
+            let at = (cap, Reach::new(&body, place, out, feet, 5e-6).unwrap());
+            let (got, all) = asked(&body, &at, u64::MAX, &stop);
+            assert_eq!(got.unwrap(), Some(cap));
+            assert!(all >= u64::from(n), "{n}: {all}");
+            assert_eq!(asked(&body, &at, all, &stop).0.unwrap(), Some(cap));
+            let short = asked(&body, &at, all - 1, &stop).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            each.push(all as f64 / f64::from(n));
+        }
+        // the units a side settle: what does not grow with the sides only falls
+        assert!(
+            each[1] <= 1.25 * each[0] && each[2] <= 1.25 * each[1],
+            "{each:?}"
+        );
     }
 }

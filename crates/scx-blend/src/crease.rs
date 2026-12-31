@@ -4722,6 +4722,8 @@ fn taken(
             budget.charge(1).map_err(InsertError::Exhausted)
         })?;
         let mut reach: Option<past_touch::Reach> = None;
+        // where the faces of this step's input came from, for the rounds run past several faces
+        let mut came: Option<over_ends::CameFrom> = None;
         for &i in &tool.members {
             let Some(r) = rounds.get(i) else {
                 continue;
@@ -4796,27 +4798,35 @@ fn taken(
             // a run-on that changed a face farther off answers the refusal it had before
             let ran = pasts.map(|p| p.map(|(g, _)| g));
             let several = several_of.get(&i).map_or(&[][..], Vec::as_slice);
+            if !several.is_empty() && came.is_none() {
+                came = Some(over_ends::CameFrom::read(body, step.1, budget, cx.stop)?);
+            }
+            let came = came.as_ref().filter(|_| !several.is_empty());
             if let Some(v) = ran_on {
-                let ok = if several.is_empty() {
-                    past_ok(body, plan, r, &ran)
-                } else {
+                let off = if let Some(came) = came {
                     let ends = (r.chain, r.faces, r.ends);
-                    past_ok_of(body, plan, ends, &ran, |n| pay(budget, cx.stop, n))?
+                    let ok = past_ok_of(body, plan, ends, &ran, |n| pay(budget, cx.stop, n))?;
+                    match ok {
+                        Some(mut ok) => {
+                            ok.extend(&others);
+                            came.changed_off(body, &ok, &cut, budget, cx.stop)?
+                        }
+                        None => None,
+                    }
+                } else {
+                    ran_past(body, step, plan, r, &ran, &cut, &others)
                 };
-                if ok.is_some_and(|mut ok| {
-                    ok.extend(&others);
-                    changed_off(body, step, &ok, &cut).is_some()
-                }) {
+                if off.is_some() {
                     return Err(refuse(RollWhy::Cap { vertex: v }));
                 }
             }
             // a face across one of theirs that it cut too is asked what those at the end were
-            if !several.is_empty() {
+            if let Some(came) = came {
                 let (of, own) = ((r.chain, r.edge), (r.faces, r.ends));
                 let mut known = over_ends::known(body, plan, of, own, budget, cx.stop)?;
                 known.extend(&others);
                 for reach in several {
-                    let off = reach.strayed(body, step.1, &known, &cut, budget, cx.stop)?;
+                    let off = reach.strayed(body, came, &known, &cut, budget, cx.stop)?;
                     if let Some(face) = off {
                         return Err(refuse(RollWhy::Leans { face }));
                     }
@@ -10940,14 +10950,15 @@ pub(crate) fn strays_past(
     })?
     .unwrap_or_default();
     let cut = without_rewritten(at, &done.body, &done.changes, &mut || pay(budget, stop, 1))?;
-    if changed_off(body, (at, so_far), &ok, &cut).is_some()
+    let came = over_ends::CameFrom::read(body, so_far, budget, stop)?;
+    if (came.changed_off(body, &ok, &cut, budget, stop)?).is_some()
         || used_up((at, so_far), done, &own, |n| pay(budget, stop, n))?
     {
         return Ok(true);
     }
     let known = over_ends::known(body, plan, (chain, edge), (own, ends), budget, stop)?;
     for (_, reach) in over {
-        if (reach.strayed(body, so_far, &known, &cut, budget, stop)?).is_some() {
+        if (reach.strayed(body, &came, &known, &cut, budget, stop)?).is_some() {
             return Ok(true);
         }
     }
@@ -18709,6 +18720,63 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// The index names the face the search names, for each list of allowed faces of one, all but one
+    /// and none; it takes a unit for each entry of the changes before, however many, and ends on one
+    /// unit less than it takes and at a stop.
+    #[test]
+    fn the_index_of_where_faces_came_from_answers_as_the_search_does() {
+        let (body, _, _, _, (at, so_far), step) = split_then_notched();
+        let (joined, _, (joined_at, joined_so_far), _, _) = chamfers_joined();
+        let (_, over) = minus(&joined_at, &cuboid([14.0, 0.4, -0.6], [2.0, 0.2, 0.2]));
+        let (_, direct) = minus(&body, &cuboid([16.0, 11.0, 4.0], [2.0, 2.0, 1.5]));
+        let read = |body: &Brep,
+                    so_far: Option<&Changes>,
+                    ok: &[FaceId],
+                    step: &Changes,
+                    grant: u64,
+                    stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let got = over_ends::CameFrom::read(body, so_far, &mut budget, stop)
+                .and_then(|came| came.changed_off(body, ok, step, &mut budget, stop));
+            (got, budget.used())
+        };
+        let go = Stop::new();
+        let mut named = 0;
+        for (body, at, so_far, step) in [
+            (&body, &at, Some(&so_far), &step),
+            (&joined, &joined_at, Some(&joined_so_far), &over),
+            (&body, &body, None, &direct),
+        ] {
+            let all: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+            let mut oks = vec![Vec::new(), all.clone()];
+            for f in &all {
+                oks.push(vec![*f]);
+                oks.push(all.iter().copied().filter(|g| g != f).collect());
+            }
+            for ok in oks {
+                let want = changed_off(body, (at, so_far), &ok, step);
+                let (got, units) = read(body, so_far, &ok, step, u64::MAX, &go);
+                assert_eq!(got.unwrap(), want, "{ok:?}");
+                named += usize::from(want.is_some());
+                assert_eq!(read(body, so_far, &ok, step, units, &go).0.unwrap(), want);
+                let short = read(body, so_far, &ok, step, units - 1, &go).0;
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            }
+        }
+        assert!(named > 0);
+        let units = |n: usize| {
+            let mut long = so_far.clone();
+            let gone = FaceId::from_raw(u32::MAX);
+            long.faces.removed.extend(vec![gone; n]);
+            read(&body, Some(&long), &[], &step, u64::MAX, &go).1
+        };
+        assert_eq!(units(1000), units(0) + 1000);
+        assert_eq!(units(4000), units(0) + 4000);
+        go.set();
+        let (got, used) = read(&body, Some(&so_far), &[], &step, u64::MAX, &go);
+        assert!(matches!(got, Err(InsertError::Stopped)) && used == 0);
     }
 
     /// Row PF5610: a region capped beside a curved end face `g` is crowded when the Boolean
