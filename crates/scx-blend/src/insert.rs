@@ -18502,6 +18502,9 @@ fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
 /// one radius ([`ball_of`]: a law, a chamfer, a chord), supports other than planes, or a far
 /// rail not so read, are carried.
 ///
+/// Only a round has such a successor. A chamfer that took `e` away leaves an edge between flat
+/// sides, a corner of its own that nobody picked, so `e` is carried (row `PF13219`).
+///
 /// Empty where `e` is not found, where no face the pass made has such rails, or where the
 /// ball does not fit: `e` is then carried ([`carry_swallowed`], row `PF2798`).
 ///
@@ -18541,6 +18544,10 @@ fn along_of(body: &Brep, first: &Blended, e: EdgeId, ask: &BlendAsk) -> Vec<Edge
         return Vec::new();
     };
     for m in &first.made {
+        // a chamfer has no cylinder for the ball to run on (row PF13219)
+        if m.blend.section() == scx_surface::blend::Section::Chord {
+            continue;
+        }
         let Some(spine) = m.blend.rolled().and_then(|b| b.spine().single()) else {
             continue;
         };
