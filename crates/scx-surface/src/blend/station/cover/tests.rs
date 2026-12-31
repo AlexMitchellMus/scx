@@ -459,3 +459,154 @@ fn a_crossing_whose_reach_passes_a_start_on_a_pole_is_not_read() {
     let alone = super::super::alone(|w| ended(&g, &cut, vec![foot], pole, w));
     assert_eq!(alone, Some(vec![foot, pole]));
 }
+
+/// `profile`, a curve over the plane `z = 0`, swept 40 up `z` and turned by `twist` degrees about it.
+fn twisted(profile: scx_nurbs::NurbsCurve<3>, twist: f64) -> Surface {
+    let over = profile.domain();
+    let (a, b) = (Point3::ORIGIN, Point3::new(0.0, 0.0, 40.0));
+    let res = scx_num::units::Resolution::new(scx_num::units::Length::from_mm(1e-5)).unwrap();
+    let path =
+        crate::frames::Path::new(&[crate::frames::Piece::Line { from: a, to: b }], res).unwrap();
+    let motion = crate::PathMotion::new(path, twist.to_radians(), 1.0, res).unwrap();
+    let sweep = crate::Sweep::new(&Curve::Nurbs(Arc::new(profile)), over, motion).unwrap();
+    Surface::Procedural(Arc::new(crate::Procedural::new(sweep).unwrap()))
+}
+
+/// The point of `s` at `uv`.
+fn on(s: &Surface, uv: Point2) -> Vec3 {
+    s.jet::<0>(uv, ABOVE).get(0, 0).unwrap()
+}
+
+/// The length of the section of `s` square to `d` from its point at `from` to the one at `to`, and
+/// the units of work it took.
+fn read(s: &Surface, d: Vec3, [from, to]: [Point2; 2]) -> (Option<f64>, u64) {
+    let c = on(s, from);
+    super::super::alone(|w| {
+        let len = super::super::section_arc(s, c, d, c, to, w);
+        (len, w.budget.used())
+    })
+}
+
+/// The wall of a zigzag, twisted: a level section is the zigzag itself, turned, so it has a crease at
+/// each of the zigzag's corners and is as long as its legs, wherever the wall's fit has its knots.
+#[test]
+fn a_twisted_walls_section_is_cut_at_its_profiles_corners() {
+    let corners = [0.0, 1.0, 1.3, 1.45, 1.6, 3.0, 4.0];
+    let mut knots = vec![corners[0]];
+    knots.extend(corners);
+    knots.push(corners[6]);
+    let kv = KnotVector::new(1, knots).unwrap();
+    let high = [0.0, 0.0, 0.2, 0.0, 0.2, 0.0, 0.0];
+    let points = corners.iter().zip(high);
+    let points = points.map(|(x, y)| [12.0 + y, x - 2.0, 0.0]).collect();
+    let line = scx_nurbs::NurbsCurve::<3>::new(kv, points, None).unwrap();
+    let legs = |upto: f64| -> f64 {
+        let ends = corners.windows(2).zip(high.windows(2));
+        ends.map(|(x, y)| {
+            (upto.min(x[1]) - x[0]).max(0.0) / (x[1] - x[0])
+                * scx_num::fmath::hypot(x[1] - x[0], y[1] - y[0])
+        })
+        .sum()
+    };
+    for twist in [0.0, 5.0, 60.0, -120.0] {
+        let s = twisted(line.clone(), twist);
+        for u in [3.0, 17.3] {
+            for to in [0.9, 1.4, 2.0, 3.9] {
+                let (len, work) = read(&s, Vec3::Z, [Point2::new(u, 0.1), Point2::new(u, to)]);
+                let len = len.unwrap_or_else(|| panic!("{twist}, {u}, {to}: not read"));
+                let want = legs(to) - 0.1;
+                assert!(
+                    (len - want).abs() < 1e-12,
+                    "{twist}, {u}, {to}: {len} for {want}"
+                );
+                // by the fit's knots it took 37 to 1271, and was up to 4.6e-7 short
+                assert!(work <= 30, "{twist}, {u}, {to}: {work}");
+            }
+        }
+    }
+}
+
+/// An upright section of the wall of a straight line, twisted: by the plane `x = c` the wall of the
+/// line `y = 0` has `y = c tan(w z)`.
+#[test]
+fn a_twisted_flat_walls_upright_section_is_as_long_as_its_curve() {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 30.0, 30.0]).unwrap();
+    let line = scx_nurbs::NurbsCurve::<3>::new(kv, vec![[0.0; 3], [30.0, 0.0, 0.0]], None).unwrap();
+    for twist in [5.0_f64, 60.0, 180.0] {
+        let s = twisted(line.clone(), twist);
+        let w = twist.to_radians() / 40.0;
+        for c in [2.0, 12.0] {
+            for up in [0.3, 1.5, 5.0, 10.0] {
+                let at = |z: f64| Point2::new(z, c / scx_num::fmath::cos(w * z));
+                let (len, _) = read(&s, Vec3::X, [at(0.0), at(up)]);
+                let len = len.unwrap_or_else(|| panic!("{twist}, {c}, {up}: not read"));
+                let n = 2000;
+                let h = up / f64::from(n);
+                let speed = |k: i32| {
+                    let cos = scx_num::fmath::cos(w * h * f64::from(k));
+                    scx_num::fmath::hypot(c * w / (cos * cos), 1.0)
+                };
+                let inner: f64 = (1..n)
+                    .map(|k| speed(k) * if k % 2 == 0 { 2.0 } else { 4.0 })
+                    .sum();
+                let want = (speed(0) + speed(n) + inner) * h / 3.0;
+                assert!(
+                    (len - want).abs() < 1e-10,
+                    "{twist}, {c}, {up}: {len} for {want}"
+                );
+            }
+        }
+    }
+}
+
+/// Following a section over a wall twisted by 60 degrees takes about the work it takes over the same
+/// wall straight, however long it is.
+#[test]
+fn a_twisted_wall_is_followed_with_a_straight_ones_work() {
+    // three lobes, 12 + 2 cos(3a) from the axis
+    let at = |k: i32| {
+        let turn = |by: f64| (f64::from(k) * by).to_radians();
+        let r = 12.0 + 2.0 * scx_num::fmath::cos(turn(30.0));
+        [
+            r * scx_num::fmath::cos(turn(10.0)),
+            r * scx_num::fmath::sin(turn(10.0)),
+            0.0,
+        ]
+    };
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..36).map(f64::from));
+    knots.extend([36.0; 4]);
+    let kv = KnotVector::new(3, knots).unwrap();
+    let lobes = scx_nurbs::NurbsCurve::<3>::new(kv, (0..39).map(at).collect(), None).unwrap();
+    let took = [0.0, 60.0].map(|twist| {
+        let s = twisted(lobes.clone(), twist);
+        let mut all = 0;
+        for d in [
+            Vec3::Z,
+            Vec3::new(0.3, 0.2, 1.0),
+            Vec3::new(1.0, 0.2, 0.3),
+            Vec3::Y,
+        ] {
+            let from = Point2::new(20.0, 10.2);
+            let c = on(&s, from);
+            let j = s.jet::<1>(from, ABOVE);
+            let (su, sv) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+            let along = su.cross(sv).cross(d);
+            for reach in [0.3, 1.0, 1.5, 3.0] {
+                let near = Point3::ORIGIN + c + along * (reach / along.length());
+                let to = super::super::alone(|w| w.point_near(&s, near, from)).unwrap();
+                let (len, work) = read(&s, d, [from, to]);
+                // the wall bends, so the section to the point under the tangent's end is near as long
+                let len = len.unwrap_or_else(|| panic!("{twist}, {d:?}, {reach}: not read"));
+                assert!(
+                    (len - reach).abs() < 0.1 * reach,
+                    "{twist}, {d:?}, {reach}: {len}"
+                );
+                all += work;
+            }
+        }
+        all
+    });
+    // 98 and 60 units; by the fit's knots 730 and 363
+    assert!(took[1] <= 2 * took[0] && took[1] <= 150, "{took:?}");
+}
