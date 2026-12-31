@@ -959,8 +959,8 @@ fn box_and_tetrahedron(inside: bool) -> File {
 }
 
 /// The hollow has fewer faces than the box, so there are grants on which it alone is built. On none
-/// does it come in as a solid: the two are one body, which a short grant refuses as such. Nor does one
-/// of two solids come in alone.
+/// does it come in as a solid: the two are one body, which a short grant refuses. Nor does one of two
+/// solids come in alone.
 #[test]
 fn a_short_grant_makes_no_solid_of_a_hollow() {
     let grants: Vec<u64> = (0..=3000).step_by(50).chain([1_000_000]).collect();
@@ -978,11 +978,17 @@ fn a_short_grant_makes_no_solid_of_a_hollow() {
             assert_eq!(got.last(), Some(&enough));
             got.sort_unstable();
             got.dedup();
-            let mut all = vec![Came::Short, enough];
-            if surfaces {
-                all.insert(1, Came::ShortSheet);
-            }
-            assert_eq!(got, all, "{inside}");
+            // With surfaces, which of the two takes more work, to judge the model or to make its
+            // sheet, decides what comes between: a sheet for want of budget, or the model's own
+            // refusal without a sheet (`build_as_surfaces` gives it back unchanged).
+            assert!(got.contains(&Came::Short), "{inside}: {got:?}");
+            got.retain(|c| *c != Came::Short && *c != enough);
+            let between = |c: &Came| match c {
+                Came::ShortSheet => surfaces,
+                Came::Refused => surfaces && inside,
+                _ => false,
+            };
+            assert!(got.iter().all(between), "{inside}: {got:?}");
         }
     }
 }
