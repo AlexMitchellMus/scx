@@ -180259,3 +180259,15 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12940 as built (2026-12-31): a sheet joined to a spline wall across the whole gap allowed (#3660)
+
+**Seen.** `stitch_within` refused a flat disc and a round wall whose foot is one closed spline beside the disc's edge, "a proved join or split waits on fit", though the two lay within the gap asked for.
+
+**Cause.** The join keeps the curve of one of the two edges and writes its pcurve on the other's face. On a spline wall that is a fit, and `Fitter::fit` allowed the curve to stand off the surface by the edge's own record and the zone, 2e-5 together, however wide the gap the join had proved. A rim 1.9e-5 off was sewn and one 2.1e-5 off refused. Being closed has nothing to do with it: rims in pieces and two spline rims were refused alike. Where the wall's own curve was the one kept, which its place decides, the other face was the disc's plane and the join was made; so it depended on which side of the circle the spline lay and on where it started.
+
+**Cure.** `Draft::write_pcurves_fitting_within`: the caller names the one edge it proved near the face and how near. The stitch's `glue` passes the distance it already passes to `write_pcurves_projecting`. The distance of the curve from the surface is then searched to 1/64 of the zone before the fit is aimed, since a bracket that is only within the wider reach may be several times the distance, and the fit's aim and the record follow from it. The other edges of the face are held to their own records.
+
+**Pin.** `create_uv_trim_curve` drops the curve on the surface and raises the edge's tolerance to what the drop measured, with no limit of its own (`topology/edgeuse/p3.rs`); it joins these parts. The edge tolerances it wrote were four times the distance in the runs made; scx records the certified gap of the fit.
+
+**Tests.** `scx-stitch/tests/closed_rim.rs`.
