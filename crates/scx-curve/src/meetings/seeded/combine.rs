@@ -28,11 +28,13 @@
 use scx_num::cert::Licence;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_num::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::{are_same, scaled_zero};
+use scx_nurbs::Approach;
 
 use super::super::{Pair, Search};
 use crate::places::LEAF;
+use crate::proximity::foot_on;
 use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::{Curve, CurveError};
 
@@ -129,8 +131,9 @@ impl Search<'_, '_> {
             x.t[0].total_cmp(&y.t[0]).then(x.t[1].total_cmp(&y.t[1]))
         });
         let sols = self.phase_combine(licence, sols, frame)?;
-        let sols = cull_ranges_near_points(sols, frame.whole[0]);
-        let sols = self.cull_spurious_points(sols);
+        let parted = self.parted_ranges(&sols)?;
+        let sols = cull_ranges_near_points(sols, &parted, frame.whole[0], &mut |n| self.pay(n))?;
+        let sols = self.cull_spurious_points(sols)?;
         let sols = self.classify_ranges(sols, frame);
         let (mut points, mut ranges) = (Vec::new(), Vec::new());
         for s in sols {
@@ -278,58 +281,134 @@ impl Search<'_, '_> {
         Ok(gap.is_some_and(|g| g.mm() < tol))
     }
 
-    /// Phase 3: the pin's `cull_spurious_points`.
-    fn cull_spurious_points(&self, mut sols: Vec<Sol>) -> Vec<Sol> {
-        let [da, db] = [self.c[0].curve, self.c[1].curve]
+    /// Which of `sols` are ranges the curves part within: at one of the uneven places [`APPROACH`]
+    /// along it the first is farther than the reach from all of the second's stretch. The coincidence
+    /// check reads even places, and curves that cross back and forth at even steps can pass it. The
+    /// crossings on such a range are meetings of their own, so it takes none with it. Nothing is
+    /// read where there are no points to take.
+    fn parted_ranges(&mut self, sols: &[Sol]) -> Result<Vec<bool>, CurveError> {
+        self.pay(sols.len())?;
+        let points = sols.iter().any(|s| !s.is_range());
+        sols.iter()
+            .map(|s| match s {
+                Sol::Range(x, y) if points => self.parts_within(x, y),
+                _ => Ok(false),
+            })
+            .collect()
+    }
+
+    /// Whether the curves part between the ends `x` and `y` of a range ([`Self::parted_ranges`]).
+    fn parts_within(&mut self, x: &Pair, y: &Pair) -> Result<bool, CurveError> {
+        let [a, b] = [self.c[0].curve, self.c[1].curve];
+        let Some(over) = Extent1d::new(x.t[1].min(y.t[1]), x.t[1].max(y.t[1])) else {
+            return Ok(false);
+        };
+        for f in APPROACH {
+            self.pay(1)?;
+            let t = x.t[0] + (y.t[0] - x.t[0]) * f;
+            let foot = foot_on(b, &over, a.point(t), self.budget, self.stop)?;
+            if foot.is_some_and(|(s, gap)| gap > self.reach + self.rounding([t, s])) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Phase 3: after the pin's `cull_spurious_points`: a point goes where another near it on both
+    /// curves has a gap a hundred times smaller and is the end of the same approach
+    /// ([`Self::leads_to`]). A point whose gap is no more than rounding is a meeting of its own and
+    /// always stays, so two crossings never cost each other a place. Each point is judged on the
+    /// list as it came: neither the order of the points nor that of the curves matters.
+    ///
+    /// The pin asks for the middle between the two alone, stops at the first point past the window
+    /// on the second curve, and may drop a crossing for another.
+    fn cull_spurious_points(&mut self, mut sols: Vec<Sol>) -> Result<Vec<Sol>, CurveError> {
+        let room = [self.c[0].curve, self.c[1].curve]
             .map(|c| natural(c).map_or(f64::INFINITY, |w| w.length() / 100.0));
-        let n = sols.len();
-        let value = |s: &Sol| s.start().gap;
-        for i in 0..n.saturating_sub(1) {
-            let Some(&Sol::Point(first, _)) = sols.get(i) else {
-                continue;
-            };
-            if first.gap > BIG_DOUBLE / 2.0 {
+        self.pay(sols.len())?;
+        let point = |s: &Sol| match *s {
+            Sol::Point(p, _) => Some(p),
+            Sol::Range(..) => None,
+        };
+        let points: Vec<Pair> = sols.iter().filter_map(point).collect();
+        if points.len() < 2 || points.iter().all(|p| p.gap <= 0.0) {
+            return Ok(sols);
+        }
+        let by_a = Sorted::new(&points, |p| p.t[0]);
+        let by_b = Sorted::new(&points, |p| p.t[1]);
+        let mut gone = vec![false; points.len()];
+        for (k, (p, gone)) in points.iter().zip(&mut gone).enumerate() {
+            self.pay(1)?;
+            if p.gap <= 0.0 {
                 continue;
             }
-            let [a1, b1] = first.t;
-            for j in i + 1..n {
-                let (Some(sa), Some(sb)) = (sols.get(i).copied(), sols.get(j).copied()) else {
-                    break;
+            // of the two curves' windows, the one with fewer points in it
+            let [on_a, on_b] = [(&by_a, p.t[0], room[0]), (&by_b, p.t[1], room[1])]
+                .map(|(by, t, room)| by.within(t - room, t + room));
+            let near = if on_a.len() <= on_b.len() { on_a } else { on_b };
+            let mut doubtful = false;
+            for &(_, m) in near {
+                self.pay(1)?;
+                let Some(better) = points.get(m).filter(|_| m != k) else {
+                    continue;
                 };
-                if !matches!(sb, Sol::Point(..)) || value(&sb) > BIG_DOUBLE / 2.0 {
+                let close =
+                    (p.t.iter().zip(&better.t).zip(&room)).all(|((x, y), r)| (x - y).abs() <= *r);
+                if !close || p.gap < better.gap * 100.0 {
                     continue;
                 }
-                let [a2, b2] = sb.start().t;
-                if (a2 - a1).abs() > da {
-                    break;
+                // read only for a point with a better one near it
+                if !doubtful {
+                    self.pay(1)?;
+                    if p.gap <= self.rounding(p.t) {
+                        break;
+                    }
+                    doubtful = true;
                 }
-                if (b2 - b1).abs() > db {
-                    continue;
-                }
-                let (va, vb) = (value(&sa), value(&sb));
-                if va < vb * 100.0 && va > vb / 100.0 {
-                    continue;
-                }
-                let d1 = self.gap([a1, b1]);
-                let d2 = self.gap([a2, b2]);
-                let dm = self.gap([(a1 + a2) / 2.0, (b1 + b2) / 2.0]);
-                let mark = if d1 < d2 && dm < d2 {
-                    Some(j)
-                } else if d2 < d1 && dm < d1 {
-                    Some(i)
-                } else {
-                    None
-                };
-                if let Some(Sol::Point(x, _)) = mark.and_then(|k| sols.get_mut(k)) {
-                    x.gap = BIG_DOUBLE;
-                }
-                if mark == Some(i) {
+                if self.leads_to(p, better)? {
+                    *gone = true;
                     break;
                 }
             }
         }
-        sols.retain(|s| value(s) <= BIG_DOUBLE / 2.0);
-        sols
+        let mut gone = gone.into_iter();
+        sols.retain(|s| s.is_range() || !gone.next().unwrap_or(false));
+        Ok(sols)
+    }
+
+    /// `n` units of work, asked for before they are done.
+    fn pay(&mut self, n: usize) -> Result<(), CurveError> {
+        self.stop.check()?;
+        Ok(self.budget.charge(n as u64)?)
+    }
+
+    /// The gap at `t` that is no more than rounding: a few last digits of the two points, and of the
+    /// parameters times how fast the curves run there, as a crossing far along a curve's parameter
+    /// is met no closer than that.
+    fn rounding(&self, t: [f64; 2]) -> f64 {
+        let size = [(&self.c[0], t[0]), (&self.c[1], t[1])].map(|(c, t)| {
+            let at = c.curve.jet::<1>(t, Approach::Above);
+            at.point.max_dimension() + t.abs() * at.d[0].max_dimension()
+        });
+        4.0 * f64::EPSILON * (1.0 + size[0] + size[1])
+    }
+
+    /// Whether the gap falls all the way from `worse` to `better`, both parameters moved alike, so
+    /// that the first is no nearest place of its own: read at [`APPROACH`], where it may rise by
+    /// rounding only. A place between them where the curves part, or a rise beside `worse`, says no.
+    fn leads_to(&mut self, worse: &Pair, better: &Pair) -> Result<bool, CurveError> {
+        let mut last = self.gap(worse.t);
+        for f in APPROACH {
+            self.pay(1)?;
+            let part = |x: f64, y: f64| x + (y - x) * f;
+            let t = [part(worse.t[0], better.t[0]), part(worse.t[1], better.t[1])];
+            let gap = self.gap(t);
+            if gap > last + self.rounding(t) {
+                return Ok(false);
+            }
+            last = gap;
+        }
+        Ok(true)
     }
 
     /// Phase 4: which ranges are overlaps, by the rule of the certified route
@@ -387,13 +466,70 @@ impl Search<'_, '_> {
     }
 }
 
-/// Phase 2: the pin's `cull_ranges_near_points`; `ivl` the first curve's range.
-fn cull_ranges_near_points(mut sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
+/// How far along from one point to the other [`Search::leads_to`] reads the gap: close by the
+/// first, and at no even steps between, so that evenly spaced meetings do not pass for one approach.
+const APPROACH: [f64; 16] = [
+    0.001, 0.004, 0.013, 0.037, 0.083, 0.146, 0.219, 0.307, 0.389, 0.456_789, 0.541, 0.632, 0.727,
+    0.829, 0.921, 1.0,
+];
+
+/// Points by a number of theirs, ascending.
+struct Sorted(Vec<(f64, usize)>);
+
+impl Sorted {
+    fn new(points: &[Pair], key: impl Fn(&Pair) -> f64) -> Self {
+        let mut by: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (key(p), i))
+            .collect();
+        by.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        Self(by)
+    }
+
+    /// Those from `lo` to `hi`, both included.
+    fn within(&self, lo: f64, hi: f64) -> &[(f64, usize)] {
+        let from = self.0.partition_point(|x| x.0 < lo);
+        let to = self.0.partition_point(|x| x.0 <= hi);
+        self.0.get(from..to).unwrap_or(&[])
+    }
+}
+
+/// Phase 2: the pin's `cull_ranges_near_points`; `ivl` the first curve's range. A range of some
+/// length that `parted` marks ([`Search::parted_ranges`]) takes no point. `pay` is asked for
+/// the points looked at, one by one: for a range of some length those on it or within a thousandth
+/// of `ivl` of it on the first curve, the only ones it can take. A shorter range goes itself for any
+/// point before that whose leaves meet it, so those as far back as the longest leaf reaches are
+/// looked at too.
+fn cull_ranges_near_points<E>(
+    mut sols: Vec<Sol>,
+    parted: &[bool],
+    ivl: Extent1d,
+    pay: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<Sol>, E> {
     let n = sols.len();
+    pay(n)?;
+    let point = |s: &Sol| match *s {
+        Sol::Point(p, leaves) => Some((p, leaves)),
+        Sol::Range(..) => None,
+    };
+    let (at, points): (Vec<usize>, Vec<_>) = (sols.iter().enumerate())
+        .filter_map(|(j, s)| Some((j, point(s)?)))
+        .unzip();
+    if points.is_empty() || points.len() == n {
+        return Ok(sols);
+    }
+    let pairs: Vec<Pair> = points.iter().map(|x| x.0).collect();
+    let by = Sorted::new(&pairs, |p| p.t[0]);
+    // how far past its point a leaf reaches, at most
+    let reach = points.iter().fold(0.0_f64, |far, (p, leaves)| {
+        leaves.map_or(far, |[l, _]| far.max(l.max() - p.t[0]))
+    });
     let mut cull = vec![false; n];
     let close = ivl.length() / 1000.0;
-    for i in 0..n {
-        let Some(&Sol::Range(rs, re)) = sols.get(i) else {
+    for (i, s) in sols.iter().enumerate() {
+        pay(1)?;
+        let &Sol::Range(rs, re) = s else {
             continue;
         };
         let span1 = Extent1d::new(rs.t[0].min(re.t[0]), rs.t[0].max(re.t[0]));
@@ -401,11 +537,14 @@ fn cull_ranges_near_points(mut sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
         let (Some(span1), Some(span2)) = (span1, span2) else {
             continue;
         };
-        for j in 0..n {
-            if i == j {
-                continue;
-            }
-            let Some(&Sol::Point(p, leaves)) = sols.get(j) else {
+        let short = span1.length() < close;
+        if !short && parted.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let back = if short { close.max(reach) } else { close };
+        for &(t, k) in by.within(span1.min() - back, span1.max() + close) {
+            pay(1)?;
+            let (Some(&(p, leaves)), Some(&j)) = (points.get(k), at.get(k)) else {
                 continue;
             };
             let Some([l1, l2]) = leaves.or_else(|| {
@@ -420,33 +559,23 @@ fn cull_ranges_near_points(mut sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
             if l1.intersect(span1).is_none() || l2.intersect(span2).is_none() {
                 continue;
             }
-            if span1.length() < close {
-                if let Some(c) = cull.get_mut(i) {
-                    *c = true;
-                }
+            let drop_point = if t < span1.min() {
+                span1.min() - t < close && p.gap > 2.0 * rs.gap
+            } else if t > span1.max() {
+                t - span1.max() < close && p.gap > 2.0 * re.gap
             } else {
-                let t = p.t[0];
-                let drop_point = if t < span1.min() {
-                    span1.min() - t < close && p.gap > 2.0 * rs.gap
-                } else if t > span1.max() {
-                    t - span1.max() < close && p.gap > 2.0 * re.gap
-                } else {
-                    true
-                };
-                if drop_point && let Some(c) = cull.get_mut(j) {
-                    *c = true;
-                }
+                true
+            };
+            if let Some(c) = cull.get_mut(if short { i } else { j }) {
+                *c |= short || drop_point;
             }
-            if cull.get(i).copied().unwrap_or(false) {
-                break;
-            }
-            if p.t[0] >= span1.max() + close {
+            if short {
                 break;
             }
         }
     }
     if !cull.contains(&true) {
-        return sols;
+        return Ok(sols);
     }
     let mut out = Vec::with_capacity(sols.len());
     for (s, c) in sols.drain(..).zip(cull) {
@@ -466,11 +595,12 @@ fn cull_ranges_near_points(mut sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
             (Sol::Point(..), true) => {}
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::CurveError;
     use std::sync::Arc;
 
     use scx_num::budget::{Budget, Stop};
@@ -509,12 +639,12 @@ mod tests {
         // a long range holding a point's leaves: the point goes, the range stays
         let long = Sol::Range(at([1.0, 1.0], 0.0), at([3.0, 3.0], 0.0));
         let inside = Sol::Point(at([2.0, 2.0], 1e-9), Some([e(1.5, 2.5), e(1.5, 2.5)]));
-        let kept = cull_ranges_near_points(vec![long, inside], e(0.0, 4.0));
+        let kept = near_points(vec![long, inside], e(0.0, 4.0));
         assert!(matches!(kept[..], [Sol::Range(..)]), "{kept:?}");
         // a range shorter than a thousandth of the range: it goes, its exact start stays
         let short = Sol::Range(at([2.0, 2.0], 0.0), at([2.001, 2.001], 1e-3));
         let near = Sol::Point(at([2.002, 2.002], 0.0), Some([e(1.9, 2.1), e(1.9, 2.1)]));
-        let kept = cull_ranges_near_points(vec![short, near], e(0.0, 4.0));
+        let kept = near_points(vec![short, near], e(0.0, 4.0));
         let starts: Vec<f64> = kept.iter().map(|s| s.start().t[0]).collect();
         assert_eq!(starts, [2.0, 2.002], "{kept:?}");
         assert!(kept.iter().all(|s| !s.is_range()));
@@ -541,7 +671,7 @@ mod tests {
             ],
         );
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let search = Search {
+        let mut search = Search {
             c: [Ranged::new(&a, dom, 1e-3), Ranged::new(&b, dom, 1e-3)],
             reach: 1e-3,
             budget: &mut budget,
@@ -552,6 +682,7 @@ mod tests {
             Sol::bare(at([0.2, 0.2], 0.0)),
             Sol::bare(at([0.4, 0.4], 1.5e-4)),
         ]);
+        let kept = kept.unwrap();
         let ts: Vec<f64> = kept.iter().map(|s| s.start().t[0]).collect();
         assert_eq!(
             ts,
@@ -570,7 +701,7 @@ mod tests {
                 [100.0, 1.0, 0.0],
             ],
         );
-        let search2 = Search {
+        let mut search2 = Search {
             c: [Ranged::new(&a, dom, 1e-3), Ranged::new(&b2, dom, 1e-3)],
             reach: 1e-3,
             budget: &mut budget,
@@ -581,8 +712,136 @@ mod tests {
             Sol::bare(at([0.505, 80.0], 0.0)),
             Sol::bare(at([0.510, 10.1], 1e-4)),
         ]);
+        let kept2 = kept2.unwrap();
         let ts2: Vec<[f64; 2]> = kept2.iter().map(|s| s.start().t).collect();
         assert_eq!(ts2, [[0.500, 10.0], [0.505, 80.0]], "{kept2:?}");
+    }
+
+    fn near_points(sols: Vec<Sol>, ivl: Extent1d) -> Vec<Sol> {
+        cull_ranges_near_points(sols, &[], ivl, &mut |_| Ok::<_, ()>(())).unwrap()
+    }
+
+    /// `(i, (-1)^i, 0)` for `i` to `n`, one unit of parameter apart, against the line `y = 0`: a
+    /// crossing at every half. Every other one is given a gap of 1e-6, so it is no sure crossing,
+    /// and between any two the curve goes away. All stay, each looked at against those within a
+    /// hundredth of the curve's parameters alone, and each look is paid: a spent budget or a stop
+    /// ends it.
+    #[test]
+    fn a_long_zigzag_loses_no_point_and_pays_for_each_look() {
+        let work = |n: u32, limit: u64, stopped: bool| {
+            let whole = e(0.0, f64::from(n));
+            let line = polyline(
+                vec![0.0, 0.0, f64::from(n), f64::from(n)],
+                vec![[0.0, 0.0, 0.0], [f64::from(n), 0.0, 0.0]],
+            );
+            let mut knots = vec![0.0];
+            knots.extend((0..=n).map(f64::from));
+            knots.push(f64::from(n));
+            let side = |i: u32| if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let zigzag = polyline(
+                knots,
+                (0..=n).map(|i| [f64::from(i), side(i), 0.0]).collect(),
+            );
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let mut search = Search {
+                c: [
+                    Ranged::new(&line, whole, 1e-5),
+                    Ranged::new(&zigzag, whole, 1e-5),
+                ],
+                reach: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let sols: Vec<Sol> = (0..n)
+                .map(|i| {
+                    let t = f64::from(i) + 0.5;
+                    Sol::bare(at([t, t], if i % 2 == 0 { 0.0 } else { 1e-6 }))
+                })
+                .collect();
+            let kept = search.cull_spurious_points(sols);
+            (kept.map(|k| k.len()), budget.used())
+        };
+        for n in [64_u32, 256, 1024] {
+            let (kept, used) = work(n, u64::MAX, false);
+            assert_eq!(kept.unwrap(), n as usize);
+            let looks = u64::from(n / 50 + 2);
+            assert!(used <= u64::from(n) * (2 + 2 * looks), "{n}: {used}");
+            let short = work(n, used - 1, false).0;
+            assert!(matches!(short, Err(CurveError::Exhausted(_))), "{short:?}");
+            assert!(work(n, used, false).0.is_ok());
+            assert!(work(n, u64::MAX, true).0.is_err());
+        }
+    }
+
+    /// A range noted from 0.5 to 4.5 with points at each half between. On a zigzag across the line
+    /// they are crossings, at even steps, and the range takes none of them; on a curve that
+    /// stays by the line it takes all.
+    #[test]
+    fn a_range_the_curves_part_within_takes_no_crossing() {
+        let whole = e(0.0, 5.0);
+        let line = polyline(
+            vec![0.0, 0.0, 5.0, 5.0],
+            vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]],
+        );
+        for (height, left) in [(1.0, 4), (1e-3, 4), (5e-6, 1)] {
+            let zigzag = polyline(
+                vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0],
+                [1.0, -1.0, 1.0, -1.0, 1.0, -1.0]
+                    .into_iter()
+                    .zip(0..)
+                    .map(|(s, i)| [f64::from(i), s * height, 0.0])
+                    .collect(),
+            );
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut search = Search {
+                c: [
+                    Ranged::new(&line, whole, 1e-5),
+                    Ranged::new(&zigzag, whole, 1e-5),
+                ],
+                reach: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let mut sols = vec![Sol::Range(at([0.5, 0.5], 0.0), at([4.5, 4.5], 0.0))];
+            sols.extend([1.5, 2.5, 3.5].map(|t| Sol::bare(at([t, t], 0.0))));
+            let parted = search.parted_ranges(&sols).unwrap();
+            let kept = cull_ranges_near_points(sols, &parted, whole, &mut |_| Ok::<_, ()>(()));
+            assert_eq!(kept.unwrap().len(), left, "{height}");
+        }
+    }
+
+    /// A thousand points on one curve with a hundred ranges between them: each range looks at the
+    /// points on it and next to it alone, each look is paid, and the first look not granted ends it.
+    #[test]
+    fn ranges_look_at_the_points_near_them_alone() {
+        let mut sols: Vec<Sol> = Vec::new();
+        for i in 0..1000 {
+            let t = f64::from(i);
+            sols.push(Sol::bare(at([t, t], 1e-6)));
+            if i % 10 == 0 {
+                sols.push(Sol::Range(
+                    at([t + 0.2, t + 0.2], 0.0),
+                    at([t + 1.5, t + 1.5], 0.0),
+                ));
+            }
+        }
+        let run = |grant: usize| {
+            let mut paid = 0;
+            let kept = cull_ranges_near_points(sols.clone(), &[], e(0.0, 1000.0), &mut |n| {
+                paid += n;
+                if paid > grant { Err("spent") } else { Ok(()) }
+            });
+            (kept.map(|k| k.len()), paid)
+        };
+        let (kept, paid) = run(usize::MAX);
+        // each range takes the one point on it
+        assert_eq!(kept, Ok(1000));
+        assert!(paid <= 1100 + 1100 + 300, "{paid}");
+        assert_eq!(run(paid - 1).0, Err("spent"));
+        assert_eq!(run(1100).0, Err("spent"));
     }
 
     #[test]
@@ -592,7 +851,7 @@ mod tests {
         let before_high_t1 = Sol::Point(at([0.999, 2.01], 0.0), Some([e(0.9, 1.1), e(1.9, 2.1)]));
         // Point strictly inside the range that must still be culled
         let inside = Sol::Point(at([2.0, 1.5], 1e-6), Some([e(1.5, 2.5), e(1.2, 1.8)]));
-        let kept = cull_ranges_near_points(vec![range, before_high_t1, inside], e(0.0, 4.0));
+        let kept = near_points(vec![range, before_high_t1, inside], e(0.0, 4.0));
         assert_eq!(kept.len(), 2, "point inside range must be culled: {kept:?}");
         assert!(matches!(kept[0], Sol::Range(..)));
         assert_eq!(kept[1].start().t, [0.999, 2.01]);
@@ -625,7 +884,7 @@ mod tests {
                     DecisionSite::MeetingsSeeded,
                     s,
                     (last, curr),
-                    |_, _| Ok::<_, crate::CurveError>(false),
+                    |_, _| Ok::<_, CurveError>(false),
                     |s, licence, (last, curr)| {
                         Ok(licence.unproved(s.decide_combine(licence, &frame, &last, &curr)?))
                     },
@@ -748,7 +1007,7 @@ mod tests {
                     DecisionSite::MeetingsSeeded,
                     &mut s,
                     (last, curr),
-                    |_, _| Ok::<_, crate::CurveError>(false),
+                    |_, _| Ok::<_, CurveError>(false),
                     |s, licence, (last, curr)| {
                         Ok(licence.unproved(s.decide_combine(licence, &frame, &last, &curr)?))
                     },

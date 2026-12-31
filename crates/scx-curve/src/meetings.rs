@@ -907,9 +907,10 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use scx_num::cert::{Owed, Proofs};
+    use scx_num::vector3d::{Point3, Vec3};
 
     use super::{Meeting, Ranged, Search};
-    use crate::{Curve, CurveError};
+    use crate::{Curve, CurveError, Line};
 
     const REACH: f64 = 1e-5;
 
@@ -1244,6 +1245,50 @@ mod tests {
                             assert!(x.0.point(t[0]).x.abs() <= 2e-4, "{mode}: {t:?}");
                         }
                         _ => panic!("{mode} from {from}: {met:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The x axis and a curve of two zigzags, the first in the plane of `x` and `y`, the second
+    /// in that of `x` and `z`, going back between the crossings of the first: twelve crossings half a millimetre
+    /// apart, their places on the second curve far from one zigzag to the other, with a long piece off the axis
+    /// between them. Each is found once, in either mode and order and at three sizes.
+    #[test]
+    fn crossings_between_those_of_another_pass_are_all_found() {
+        let side = |i: i32| if i % 2 == 0 { 1.0 } else { -1.0 };
+        for scale in [1.0, 0.2, 0.1] {
+            let mut poles: Vec<[f64; 3]> = (0..7)
+                .map(|i| [f64::from(i) * scale, side(i), 0.0])
+                .collect();
+            poles.push([6.0 * scale, 2.0, 0.0]);
+            poles.extend(
+                (0..7)
+                    .rev()
+                    .map(|i| [(f64::from(i) + 0.5) * scale, 0.0, side(i)]),
+            );
+            let mut knots = vec![0.0];
+            knots.extend((0..7).map(f64::from));
+            knots.push(500.0);
+            knots.extend((994..=1000).map(f64::from));
+            knots.push(1000.0);
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), poles, None).unwrap();
+            let zigzags = (
+                Curve::Nurbs(Arc::new(n)),
+                Extent1d::new(0.0, 1000.0).unwrap(),
+            );
+            let end = if scale < 1.0 { 8.0 * scale + 1.0 } else { 9.0 };
+            let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
+            let axis = (Curve::Line(line), Extent1d::new(-1.0, end).unwrap());
+            for (x, y) in [(&axis, &zigzags), (&zigzags, &axis)] {
+                for (mode, met) in ["Prove", "Sample"].into_iter().zip(both_modes(x, y)) {
+                    let mut at: Vec<f64> = met.iter().map(|m| x.0.point(m.start()).x).collect();
+                    at.sort_by(f64::total_cmp);
+                    assert_eq!(at.len(), 12, "{mode}, scale {scale}: {at:?}");
+                    for (k, x) in (1..).zip(&at) {
+                        let want = 0.5 * f64::from(k) * scale;
+                        assert!((x - want).abs() < 1e-9, "{mode}, scale {scale}: {at:?}");
                     }
                 }
             }
