@@ -40,8 +40,8 @@ use core::fmt;
 use scx_bodyq::edge_closest_point;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_curve::Curve;
 use scx_curve::plane_of::plane_of;
+use scx_curve::{Curve, CurveError, Meeting};
 use scx_make::{
     AcrossFace, BlendError, Blended, ChainLine, ChainPoint, ChainWay as Way, CornerLeave, EndOrder,
     Leave, LoopJoins, Made, MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError,
@@ -52,17 +52,20 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold, TrimSide};
 use scx_planar::{
-    CrossError, CurveRegion, CurveRegionsError, LoopCrossing, LoopId, PlanarError, SegmentRef,
-    loop_crossing_wider, region_of_curves,
+    CrossError, CurveRegion, CurveRegions, CurveRegionsError, LoopCrossing, LoopId, Place,
+    PlanarError, SegmentRef, loop_crossing_wider, region_of_curves,
 };
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
-use scx_surface::{Aim, Bracket, GapError, curve_curve_gap, partials_flat};
+use scx_surface::{Aim, Bracket, GapError, Surface, curve_curve_gap, partials_flat};
 
 /// The most stations a boundary of a patch may carry (the pin's `MAX_SAMPLES`).
 pub const MAX_SAMPLES: usize = 512;
@@ -275,12 +278,37 @@ pub enum BridgeError {
     Stopped(Stopped),
     /// The foot of a [`ChainSide::seam`] point on its chain could not be found.
     Seam(Box<scx_bodyq::BodyqError>),
-    /// The plane loop of a network with a flat corner, or with one that points in, bounds no
-    /// region (it crosses itself).
+    /// The plane loop of a network with a flat corner, with one that points in, or whose patch
+    /// lies over itself, bounds no region (it crosses itself), or none that can be read.
     Region(CurveRegionsError),
-    /// The plane loop of a network with a corner that points in touches itself at a corner, so it
-    /// bounds this many regions, not one.
+    /// The plane loop of a network with a corner that points in, or whose patch lies over itself,
+    /// touches itself at a corner, so it bounds this many regions, not one.
     Regions(usize),
+    /// The patch of a network in one plane lies over itself, and the plane region inside its loop
+    /// is not its face: the outer curves run past each other or are fewer than two each way, or the
+    /// region lies on the side of a held curve where the face is that holds it.
+    Folds {
+        /// A place where the patch lies over itself (shown, not proved: [`PlanarFold::Folds`]).
+        at: Point3,
+    },
+    /// The patch of a network in one plane lies over itself, and this curve inside the network
+    /// leaves the plane region inside its loop, so that region does not hold it.
+    OutsideLoop {
+        /// The curve (the u-curves counted first, then the v-curves).
+        curve: usize,
+        /// A point of it outside the loop.
+        at: Point3,
+    },
+    /// Where a curve inside a network meets the loop round it could not be found.
+    Inner {
+        /// The curve (the u-curves counted first, then the v-curves).
+        curve: usize,
+        /// Why.
+        cause: CurveError,
+    },
+    /// Whether the patch of a network lies over itself could not be asked: the budget ran out or
+    /// the caller stopped it.
+    Fold(NurbsSurfaceError),
     /// The input is valid and this build does not make it; names the pin's case.
     Unsupported(BridgeUnsupported),
     /// The frames of an edge chain were refused.
@@ -296,9 +324,9 @@ pub enum BridgeError {
     /// A distance between the blend's boundary and its chain could not be bounded.
     Gap(GapError),
     /// The point of a blend's boundary nearest its chain's vertex could not be found.
-    Foot(scx_curve::CurveError),
+    Foot(CurveError),
     /// A boundary row of the blend's surface could not be read.
-    Row(scx_nurbs_surface::NurbsSurfaceError),
+    Row(NurbsSurfaceError),
     /// A curve fit through points failed.
     Fit(scx_nurbs::fit::FitError),
 }
@@ -329,9 +357,10 @@ impl BridgeError {
             Self::Gap(e) => e.kind(),
             Self::Seam(e) => e.kind(),
             Self::Foot(e) => e.kind(),
-            Self::Row(e) => e.kind(),
+            Self::Row(e) | Self::Fold(e) => e.kind(),
             Self::Fit(e) => e.kind(),
             Self::Region(e) => e.kind(),
+            Self::Inner { cause, .. } => cause.kind(),
             Self::Exhausted(e) => e.kind(),
             Self::Stopped(e) => e.kind(),
             _ => ErrorKind::Refused,
@@ -488,6 +517,21 @@ impl fmt::Display for BridgeError {
             Self::Seam(e) => write!(f, "the seam point's foot on its chain: {e}"),
             Self::Region(e) => write!(f, "the plane loop: {e}"),
             Self::Regions(n) => write!(f, "the plane loop bounds {n} regions, not one"),
+            Self::Folds { at } => write!(
+                f,
+                "the flat surface through these curves lies over itself near ({}, {}, {})",
+                at.x, at.y, at.z
+            ),
+            Self::OutsideLoop { curve, at } => write!(
+                f,
+                "curve {curve} leaves the loop of the outer curves at ({}, {}, {}), so the flat \
+                 face inside the loop doesn't hold it",
+                at.x, at.y, at.z
+            ),
+            Self::Inner { curve, cause } => {
+                write!(f, "where curve {curve} meets the loop round it: {cause}")
+            }
+            Self::Fold(e) => write!(f, "whether the patch lies over itself: {e}"),
             Self::Unsupported(u) => write!(f, "not built: {u}"),
             Self::Frames(e) => write!(f, "the chain's frames: {e}"),
             Self::Blend(e) => write!(f, "the blend: {e}"),
@@ -2016,7 +2060,9 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// the face is closed round them, on one seam edge along the first curve across.
 /// Two curves each way that lie in one plane, with a corner that is tangent or points into their
 /// loop, are the plane region inside the loop, a plane face: a patch has no normal at the one
-/// corner and lies over itself beside the other (scx#2715).
+/// corner and lies over itself beside the other (scx#2715). So is any other network of curves in
+/// one plane whose finished patch is found to lie over itself ([`NurbsSurface::planar_fold`],
+/// scx#3379), where that region holds its curves; every other patch stays as it is made.
 /// A sheet; its face and edges are new.
 ///
 /// **Its side** follows the drawing (the pin's rule, solidcore 0.77.0): the face's normal is
@@ -2044,8 +2090,12 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// other two curves drawn the same way, or ends so close together that it can't be told which
 /// curves meet (four curves between the same two points, say);
 /// [`BridgeError::Region`] and [`BridgeError::Regions`] for a flat loop with a corner that is
-/// tangent or points in and that crosses or touches itself, also where two neighbours cross again
-/// beside the corner they share and the strip between is wider than the resolution;
+/// tangent or points in, or whose patch lies over itself, and that crosses or touches itself, also
+/// where two neighbours cross again beside the corner they share and the strip between is wider
+/// than the resolution;
+/// [`BridgeError::OutsideLoop`] and [`BridgeError::Folds`] for a flat network whose patch lies over
+/// itself where the region inside its loop is not its face; [`BridgeError::Fold`] and
+/// [`BridgeError::Inner`] where the budget or the stop ends the asking;
 /// the patch's refusals ([`BridgeError::Patch`]).
 pub fn boundary_surface(
     u: &[BoundaryCurve],
@@ -2192,26 +2242,42 @@ pub fn boundary_surface(
             return flat_loop(&sides, corner, cx);
         }
         if let Some(flat) = PlaneLoop::of(&sides, cx)?
-            && flat.points_in(zone)
+            && flat.points_in(zone) == Some(true)
         {
             return flat.face(true, cx);
         }
         // the curve each side is, the u-curves counted first
         let ids = [a, 2 + d, b, 2 + c];
         let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, ids))?;
-        return Ok(Made {
+        let made = Made {
             body: m.body,
             faces: plain(m.faces.face),
-        });
+        };
+        let place = |side, id| Placed {
+            side,
+            id,
+            held: false,
+        };
+        let [s0, s1, s2, s3] = sides.each_ref();
+        let network = Network {
+            ways: [
+                vec![place(s0, a), place(s2, b)],
+                vec![place(s3, 2 + c), place(s1, 2 + d)],
+            ],
+            in_order: true,
+        };
+        return network.unfolded(made, cx);
     }
     if let Some((u, v, at)) = corner {
         return Err(BridgeError::FlatCorner { u, v, at });
     }
+    let network = Network::given([&us, &vs], [0, u.len()], [[false; 2]; 2]);
     let m = scx_make::gordon(&us, &vs, cx).map_err(BridgeError::Patch)?;
-    Ok(Made {
+    let made = Made {
         body: m.body,
         faces: plain(m.faces.face),
-    })
+    };
+    network.unfolded(made, cx)
 }
 
 /// The tube of a network with closed curves (the pin's `network_surface`, #35147), or `None`
@@ -2636,25 +2702,19 @@ impl PlaneLoop {
     /// `zone` of the other's line. A loop whose area has no sign (its two lobes are alike) runs
     /// neither way, and each corner that turns counts.
     ///
-    /// `false` where a side's area cannot be read (a weight not positive, which the patch refuses,
-    /// or a degree past the binomial table).
-    fn points_in(&self, zone: f64) -> bool {
-        let Some(about) = self.pieces.first().map(|(c, over)| c.point(over.min())) else {
-            return false;
-        };
+    /// `None`, not known, where a side's area cannot be read (a weight not positive, which the patch
+    /// refuses, or a degree past the binomial table): the finished patch tells
+    /// ([`Network::unfolded`]).
+    fn points_in(&self, zone: f64) -> Option<bool> {
+        let (first, over) = self.pieces.first()?;
+        let about = first.point(over.min());
         let (mut area, mut rounding) = (0.0, 0.0);
         // each piece's directions at its start and its end, the way the loop runs, and its length
         let mut ends = Vec::with_capacity(self.pieces.len());
         for ((c, over), &forward) in self.pieces.iter().zip(&self.forward) {
-            let Some(part) = c.area_part(about, *over) else {
-                return false;
-            };
-            let first = c.tangent_dir(over.min(), Approach::Above);
-            let last = c.tangent_dir(over.max(), Approach::Below);
-            let (Some(first), Some(last)) = (first, last) else {
-                return false;
-            };
-            let (first, last) = (first.as_vec(), last.as_vec());
+            let part = c.area_part(about, *over)?;
+            let first = c.tangent_dir(over.min(), Approach::Above)?.as_vec();
+            let last = c.tangent_dir(over.max(), Approach::Below)?.as_vec();
             let twice = part.twice_area.dot(self.normal);
             rounding += part.rounding;
             if forward {
@@ -2671,37 +2731,53 @@ impl PlaneLoop {
             0.0
         };
         let before = ends.iter().cycle().skip(ends.len().saturating_sub(1));
-        ends.iter()
-            .zip(before)
-            .any(|(&(leave, _, len), &(_, arrive, len_before))| {
-                let turn = arrive.cross(leave).dot(self.normal);
-                turn.abs() * len.min(len_before) > zone && turn * way <= 0.0
-            })
+        let mut corners = ends.iter().zip(before);
+        Some(corners.any(|(&(leave, _, len), &(_, arrive, len_before))| {
+            let turn = arrive.cross(leave).dot(self.normal);
+            turn.abs() * len.min(len_before) > zone && turn * way <= 0.0
+        }))
     }
 
     /// The plane region the loop bounds, as a sheet of one face. A spline is cut at its knots to
     /// read the region; `whole` makes it one edge again, as on a patch.
     fn face(&self, whole: bool, cx: &mut Cx<'_>) -> Result<Made<BoundaryFace>, BridgeError> {
-        let doc = *cx.doc;
+        let (one, frame) = self.region(cx)?;
+        Self::sheet(&one, &frame, whole, cx)
+    }
+
+    /// The one plane region the loop bounds, in its frame.
+    fn region(&self, cx: &mut Cx<'_>) -> Result<(CurveRegion, Frame), BridgeError> {
+        let res = cx.doc.resolution();
         let mut budget = cx.budget();
-        let found = region_of_curves(&self.pieces, doc.resolution(), &mut budget, cx.stop);
+        let found = region_of_curves(&self.pieces, res, &mut budget, cx.stop);
         let sound = match found.as_ref().map(|f| f.regions.as_slice()) {
-            Ok([one]) => uncrossed(one, doc.resolution(), &mut budget, cx.stop),
+            Ok([one]) => uncrossed(one, res, &mut budget, cx.stop),
             _ => Ok(()),
         };
         cx.scratch.note_charged(budget.used());
-        let found = found.map_err(BridgeError::Region)?;
+        let CurveRegions { frame, regions } = found.map_err(BridgeError::Region)?;
         sound?;
-        let [one] = found.regions.as_slice() else {
-            return Err(BridgeError::Regions(found.regions.len()));
-        };
+        let count = regions.len();
+        match <[CurveRegion; 1]>::try_from(regions) {
+            Ok([one]) => Ok((one, frame)),
+            Err(_) => Err(BridgeError::Regions(count)),
+        }
+    }
+
+    /// The region `one` in `frame` as a sheet of one face ([`Self::face`]).
+    fn sheet(
+        one: &CurveRegion,
+        frame: &Frame,
+        whole: bool,
+        cx: &mut Cx<'_>,
+    ) -> Result<Made<BoundaryFace>, BridgeError> {
         let joins: Vec<LoopJoins> = if whole {
             one.joins.iter().cloned().map(Some).collect()
         } else {
             Vec::new()
         };
         let region = core::slice::from_ref(&one.region);
-        let m = scx_make::sheet_joined(region, &[joins], &found.frame, cx)?;
+        let m = scx_make::sheet_joined(region, &[joins], frame, cx)?;
         let [face] = m.faces.faces.as_slice() else {
             return Err(BridgeError::Regions(m.faces.faces.len()));
         };
@@ -2759,6 +2835,246 @@ fn numbers(c: &Curve) -> u64 {
         Curve::Nurbs(n) => (n.points().len() + n.knots().len()) as u64,
         _ => 1,
     }
+}
+
+/// A curve of a network whose patch is asked.
+#[derive(Clone, Copy)]
+struct Placed<'a> {
+    side: &'a PatchSide,
+    /// Its number, as the caller counts the curves.
+    id: usize,
+    /// Whether it is held to a face.
+    held: bool,
+}
+
+/// A network whose patch is asked whether it lies over itself.
+struct Network<'a> {
+    /// Its u-curves, then its v-curves.
+    ways: [Vec<Placed<'a>>; 2],
+    /// Whether they are listed in the order the patch has them, not as they were given.
+    in_order: bool,
+}
+
+impl<'a> Network<'a> {
+    /// The curves `ways` as they were given, each way's first the number `at`, its first and last
+    /// `held` to a face or not.
+    fn given(ways: [&'a [PatchSide]; 2], at: [usize; 2], held: [[bool; 2]; 2]) -> Self {
+        let [us, vs] = ways;
+        let ([at_u, at_v], [held_u, held_v]) = (at, held);
+        let list = |cs: &'a [PatchSide], at: usize, [first, end]: [bool; 2]| {
+            let last = cs.len().saturating_sub(1);
+            let one = |(k, side)| Placed {
+                side,
+                id: at + k,
+                held: (k == 0 && first) || (k == last && end),
+            };
+            cs.iter().enumerate().map(one).collect()
+        };
+        Self {
+            ways: [list(us, at_u, held_u), list(vs, at_v, held_v)],
+            in_order: false,
+        }
+    }
+
+    /// The curves in the order the patch has them (`scx_make::gordon`'s "Its side"): the u-curves
+    /// rising along the first v-curve, as it is drawn, then the v-curves rising along the first of
+    /// the u-curves so placed. A curve collapsed to a point has no order along it and is passed
+    /// over.
+    fn ordered(
+        &self,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[Vec<Placed<'a>>; 2], BridgeError> {
+        let [us, vs] = &self.ways;
+        if self.in_order {
+            return Ok([us.clone(), vs.clone()]);
+        }
+        let mut rising = |cs: &[Placed<'a>], along: &[Placed<'a>]| {
+            let Some(line) = along.iter().find(|l| !is_point(l.side, zone)) else {
+                return Ok(cs.to_vec());
+            };
+            let mut at = Vec::with_capacity(cs.len());
+            for c in cs {
+                let met = meets(line.side, c.side, zone, budget, stop)
+                    .map_err(|cause| BridgeError::Inner { curve: c.id, cause })?;
+                at.push((met.into_iter().fold(f64::INFINITY, f64::min), *c));
+            }
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Ok::<_, BridgeError>(at.into_iter().map(|(_, c)| c).collect())
+        };
+        let us = rising(us, vs)?;
+        let vs = rising(vs, &us)?;
+        Ok([us, vs])
+    }
+
+    /// `made`, the network's patch, unless it lies over itself in one plane by more than the zone
+    /// ([`NurbsSurface::planar_fold`]). Then the face is the plane region inside the loop of the
+    /// outer curves, as [`flat_loop`] has it, where that region holds the network: every curve
+    /// inside runs in it, and it goes on from each held curve to the side the patch leaves it to.
+    /// The patch lies in the plane, so the faces its curves are held to are tangent to the plane
+    /// there (for G2, and do not bend out of it), and the region owes what the patch does.
+    ///
+    /// Asked of the patch, not of its corners: a side that comes back on itself, a curve inside or
+    /// a held side folds it where no corner shows. A net not planar to the zone is asked no more
+    /// than that.
+    fn unfolded(
+        &self,
+        made: Made<BoundaryFace>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Made<BoundaryFace>, BridgeError> {
+        let zone = cx.doc.resolution().zone().mm();
+        let Some(patch) = made.body.face(made.faces.face).map(|f| f.surface().clone()) else {
+            return Ok(made);
+        };
+        let Surface::Nurbs(net) = &patch else {
+            return Ok(made);
+        };
+        let mut budget = cx.budget();
+        // the first look goes through the net's points and charges nothing itself: a unit for each
+        // 64, as passes that only look are charged
+        let found = budget
+            .charge(net.points().points().len().div_ceil(64) as u64)
+            .map_err(NurbsSurfaceError::Exhausted)
+            .and_then(|()| net.planar_fold(zone, &mut |_| TrimSide::Inside, cx.stop, &mut budget));
+        cx.scratch.note_charged(budget.used());
+        let PlanarFold::Folds([at, _]) = found.map_err(BridgeError::Fold)? else {
+            return Ok(made);
+        };
+        let folds = BridgeError::Folds {
+            at: patch.point(at),
+        };
+        let mut budget = cx.budget();
+        let ways = self.ordered(zone, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        let ways = ways?;
+        let [us, vs] = &ways;
+        let ([u0, .., u1], [v0, .., v1]) = (us.as_slice(), vs.as_slice()) else {
+            return Err(folds);
+        };
+        let sides = [u0, v1, u1, v0].map(|c| c.side.clone());
+        let Some(flat) = PlaneLoop::of(&sides, cx)? else {
+            return Err(folds);
+        };
+        let (one, frame) = flat.region(cx)?;
+        let held = [u0, u1, v0, v1].map(|c| c.held);
+        if !goes_on(held, &patch, net.domain(), &frame) {
+            return Err(folds);
+        }
+        let mut budget = cx.budget();
+        let left = leaves(&ways, &one, &frame, zone, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        if let Some((curve, at)) = left? {
+            return Err(BridgeError::OutsideLoop { curve, at });
+        }
+        let mut face = PlaneLoop::sheet(&one, &frame, true, cx)?;
+        face.faces.basis = made.faces.basis;
+        Ok(face)
+    }
+}
+
+/// Whether the plane region with the normal of `frame` lies on the side of each `held` curve (the
+/// first and last u-curve, the first and last v-curve) that the network's `patch`, `over` its
+/// parameters, leaves it to, away from the face that holds it. Both run the loop of the outer
+/// curves the same way round, so it does where the patch's normal at the curve is the region's.
+/// Read at the curve's middle: the patch leaves the held face everywhere along it.
+fn goes_on(held: [bool; 4], patch: &Surface, over: Extent2d, frame: &Frame) -> bool {
+    let (lo, mid, hi) = (over.min(), over.mid(), over.max());
+    let (above, below) = (Approach::Above, Approach::Below);
+    // the first and last u-curve run along v's ends, the v-curves along u's
+    let places = [
+        (Point2::new(mid.x, lo.y), [above, above]),
+        (Point2::new(mid.x, hi.y), [above, below]),
+        (Point2::new(lo.x, mid.y), [above, above]),
+        (Point2::new(hi.x, mid.y), [below, above]),
+    ];
+    let held = held.into_iter().zip(places).filter(|(held, _)| *held);
+    held.into_iter().all(|(_, (uv, side))| {
+        let normal = patch.normal(uv, side);
+        normal.is_some_and(|n| n.as_vec().dot(frame.z().as_vec()) > 0.0)
+    })
+}
+
+/// The first curve inside a network, `ways` its curves in the patch's order, that leaves the region
+/// `one` in `frame` by more than the zone, with a point of it outside. Each is read between the
+/// outer curves it crosses (the patch is cut there where it runs on past them), and cut where it
+/// comes within the zone of the loop ([`Curve::meetings`]): between two such places it stays on one
+/// side, so its middle tells, and a middle not proved further than the zone from the loop is on it.
+fn leaves(
+    ways: &[Vec<Placed<'_>>; 2],
+    one: &CurveRegion,
+    frame: &Frame,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, Point3)>, BridgeError> {
+    let [us, vs] = ways;
+    for (own, across) in [(us, vs), (vs, us)] {
+        let ([own0, inner @ .., own1], [across0, .., across1]) =
+            (own.as_slice(), across.as_slice())
+        else {
+            continue;
+        };
+        for Placed { side: c, id, .. } in inner {
+            let mut cuts = |sides: [&Placed<'_>; 2]| {
+                let mut out = Vec::new();
+                for s in sides {
+                    out.extend(
+                        meets(c, s.side, zone, budget, stop)
+                            .map_err(|cause| BridgeError::Inner { curve: *id, cause })?,
+                    );
+                }
+                Ok::<_, BridgeError>(out)
+            };
+            let mut ts = cuts([across0, across1])?;
+            let lo = ts.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = ts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let beside = cuts([own0, own1])?;
+            ts.extend(beside.into_iter().filter(|t| lo < *t && *t < hi));
+            ts.sort_by(f64::total_cmp);
+            for w in ts.windows(2) {
+                let &[a, b] = w else { continue };
+                let p = c.curve.point(0.5 * (a + b));
+                let q = frame.to_local(p);
+                let place = one
+                    .region
+                    .classify(Point2::new(q.x, q.y))
+                    .map_err(|cause| {
+                        BridgeError::Region(CurveRegionsError::Loop { piece: 0, cause })
+                    })?;
+                if place == Place::Outside {
+                    return Ok(Some((*id, p)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The parameters of `c` where it comes within the `zone` of `side`: a point's, both ends of a
+/// stretch's; for a side collapsed to a point, the ends of `c` there.
+fn meets(
+    c: &PatchSide,
+    side: &PatchSide,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, CurveError> {
+    if is_point(side, zone) {
+        let p = side.curve.point(side.interval.min());
+        let ends = [c.interval.min(), c.interval.max()].into_iter();
+        return Ok(ends
+            .filter(|t| c.curve.point(*t).distance(p) <= zone)
+            .collect());
+    }
+    let met = c
+        .curve
+        .meetings(c.interval, &side.curve, side.interval, zone, budget, stop)?;
+    let at = |m: &Meeting| match m {
+        Meeting::Point { t: [t, _], .. } => [*t, *t],
+        Meeting::Overlap { over: [o, _], .. } => [o.min(), o.max()],
+    };
+    Ok(met.meets.iter().flat_map(at).collect())
 }
 
 /// A side collapsed to a point within the `zone`: its ends and its middle meet.
@@ -2850,14 +3166,17 @@ fn held_network(
             });
         }
     }
+    let held = across.map(|way| way.map(|a| a.is_some()));
+    let network = Network::given([&us, &vs], [hu0, hv0], held);
     let m = scx_make::gordon_across(&us, &vs, across, cx).map_err(BridgeError::Patch)?;
-    Ok(Made {
+    let made = Made {
         body: m.body,
         faces: BoundaryFace {
             face: m.faces.face,
             basis: m.faces.basis,
         },
-    })
+    };
+    network.unfolded(made, cx)
 }
 
 /// The faces held at the first and last of `cs` (curve `at` the first), refusing a held inner
@@ -2903,9 +3222,11 @@ pub fn boundary_join(target: &Brep, made: &Brep, cx: &mut Cx<'_>) -> Result<Brep
 impl scx_brep::Located for BridgeError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::FlatCorner { at, .. } | Self::Corner { at, .. } | Self::ShortRun { at, .. } => {
-                at.loci()
-            }
+            Self::FlatCorner { at, .. }
+            | Self::Corner { at, .. }
+            | Self::ShortRun { at, .. }
+            | Self::Folds { at }
+            | Self::OutsideLoop { at, .. } => at.loci(),
             Self::ChainCorner { edges, at, .. } => {
                 let mut out = at.loci();
                 out.extend(edges.iter().flat_map(scx_brep::Located::loci));
@@ -2945,6 +3266,8 @@ impl scx_brep::Located for BridgeError {
             | Self::Stopped(..)
             | Self::Region(..)
             | Self::Regions(..)
+            | Self::Inner { .. }
+            | Self::Fold(..)
             | Self::Unsupported(..)
             | Self::Blend(..)
             | Self::Gap(..)
