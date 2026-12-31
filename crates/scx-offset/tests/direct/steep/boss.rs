@@ -394,28 +394,189 @@ fn prism(at: &[[f64; 2]], z: [f64; 2], cx: &mut Cx<'_>) -> Brep {
         .body
 }
 
-/// Blocks and plates the clip does not take: a block with three walls, a hole in the plate, a
+fn slab(cx: &mut Cx<'_>) -> Brep {
+    prism(
+        &[[-8., -6.], [22., -6.], [22., 18.], [-8., 18.]],
+        [-4., 0.],
+        cx,
+    )
+}
+
+/// The plate and the neighbour, by id and by history. The picked block
+/// alone has vertices at z = 10. Its foot alone can change on the deck.
+fn neighbour_kept(b: &Brep, done: &Done<Moved>, deck: FaceId) {
+    let after = &done.body;
+    assert_eq!(done.changes.faces.kept(deck), [deck]);
+    let now = after.face(deck).unwrap();
+    assert_eq!(now.loops().len(), 3);
+    let mut kept = 0;
+    for lp in b.face(deck).unwrap().loops() {
+        if lp.index() == 0 || lp.len() == 1 || lp.uses().all(|u| u.start().point().x > 10.) {
+            assert_eq!(now.loops().nth(lp.index()).unwrap().record(), lp.record());
+            kept += 1;
+        }
+    }
+    assert_eq!(kept, 2);
+    let mut count = 0;
+    for f in b.faces() {
+        if f.id() == deck || f.uses().any(|u| (u.start().point().z - 10.).abs() < 1e-8) {
+            continue;
+        }
+        count += 1;
+        assert_eq!(done.changes.faces.kept(f.id()), [f.id()]);
+        assert_eq!(after.face(f.id()).unwrap().record(), f.record());
+        for u in f.uses() {
+            let (e, v) = (u.edge(), u.start());
+            assert_eq!(done.changes.edges.kept(e.id()), [e.id()]);
+            assert_eq!(after.edge(e.id()).unwrap().geometry(), e.geometry());
+            assert_eq!(done.changes.vertices.kept(v.id()), [v.id()]);
+            assert_eq!(after.vertex(v.id()).unwrap().point(), v.point());
+        }
+    }
+    assert_eq!(count, b.faces().len() - 6);
+}
+
+#[test]
+fn the_foot_that_changes_is_the_one_below_the_picked_top() {
+    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let plate = slab(cx);
+        let square = [[15., 0.], [18., 0.], [18., 3.], [15., 3.]];
+        let hole = prism(&square, [-9., 9.], cx);
+        let post = prism(&square, [0., 12.], cx);
+        let holed = boolean(&plate, &hole, Subtract, cx).unwrap().body;
+        let raised = boolean(&plate, &post, Union, cx).unwrap().body;
+        // The hole clears the corner, though both its x and y ranges overlap the foot.
+        let centre = Point3::new(12.5, 12.5, -9.);
+        let at = Frame::new(centre, Vec3::Z, -Vec3::X - Vec3::Y).unwrap();
+        let drill = scx_make::cylinder(&at, mm(3.), mm(18.), cx).unwrap();
+        let round = boolean(&plate, &drill.body, Subtract, cx).unwrap().body;
+        let circle = 9. * core::f64::consts::PI;
+        for (base, bare, opening) in [
+            (&holed, PLATE - 36., 9.),
+            (&raised, PLATE + 108., 9.),
+            (&round, PLATE - 4. * circle, circle),
+        ] {
+            let b = boolean(base, cube, Union, cx).unwrap().body;
+            let lid = top(&b);
+            let deck = b.faces().find(|f| f.loops().len() == 3).unwrap().id();
+            let east = side(&b, Vec3::X);
+            close(valid(&b, cx), bare + 1000.);
+            for degrees in [44.99_f64, 45., 45.01, 60.] {
+                let angle = degrees.to_radians();
+                let slope = fmath::tan(angle);
+                let [added, _] = areas(10., slope);
+                let at = (Point3::new(0., 0., 10.), angle);
+                for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
+                    let done = done.unwrap();
+                    close(valid(&done.body, cx) - bare, 10. * added);
+                    close(
+                        area(&done.body, deck),
+                        720. - opening - 10. * (10. / slope).min(10.),
+                    );
+                    assert_eq!(done.changes.faces.kept(lid), [lid]);
+                    if degrees >= 45. {
+                        assert_eq!(done.changes.faces.removed, [east]);
+                        let lost: Vec<_> = done
+                            .report
+                            .warnings
+                            .iter()
+                            .filter(|w| matches!(w.kind, WarningKind::FaceUsedUp { .. }))
+                            .map(|w| w.entity)
+                            .collect();
+                        assert_eq!(lost, [Entity::Face(east)]);
+                    } else {
+                        assert!(done.changes.faces.removed.is_empty());
+                    }
+                    neighbour_kept(&b, &done, deck);
+                }
+            }
+            // Swap the two inner loops of exactly the same solid.
+            let mut d = b.edit();
+            d.edit_face(deck, |f| f.loops.swap(1, 2)).unwrap();
+            let swapped = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+            let at = (Point3::new(0., 0., 10.), 60_f64.to_radians());
+            for done in tilt(&swapped, lid, at, AtPlate::Stop, cx) {
+                let done = done.unwrap();
+                close(valid(&done.body, cx) - bare, 500. / 3_f64.sqrt());
+                neighbour_kept(&swapped, &done, deck);
+            }
+        }
+    });
+}
+
+/// The square opening used to rule out stopping. Keep the cut-in and
+/// whole-block removal checks on this same plate as well.
+#[test]
+fn the_choice_at_a_plate_with_a_through_hole() {
+    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let plate = slab(cx);
+        let hole = prism(&[[15., 0.], [18., 0.], [18., 3.], [15., 3.]], [-9., 9.], cx);
+        let holed = boolean(&plate, &hole, Subtract, cx).unwrap().body;
+        let bare = PLATE - 36.;
+        let b = boolean(&holed, cube, Union, cx).unwrap().body;
+        let lid = top(&b);
+        let deck = b.faces().find(|f| f.loops().len() == 3).unwrap().id();
+        for x in [0., -1e-6, -3.] {
+            let angle = 60_f64.to_radians();
+            let slope = fmath::tan(angle);
+            let [added, cut] = areas(10. + x * slope, slope);
+            assert!(cut > 0.);
+            let at = (Point3::new(x, 0., 10.), angle);
+            for (mode, net) in [(AtPlate::Stop, added), (AtPlate::CutIn, added - cut)] {
+                for done in tilt(&b, lid, at, mode, cx) {
+                    close(valid(&done.unwrap().body, cx) - bare, 10. * net);
+                }
+            }
+        }
+        let at = (Point3::new(-11., 0., 10.), 45_f64.to_radians());
+        for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
+            plate_alone(&done.unwrap(), 4, bare, deck, cx);
+        }
+    });
+}
+
+/// At x = 10 the lower block just shares a side with the picked block.
+/// With a hole from x = 3 to x = 7 the slope runs out over the opening:
+/// the line x = 10 / tan(60°) crosses the unsupported part of the foot.
+#[test]
+fn a_shared_side_or_an_opening_under_the_slope_is_refused_by_name() {
+    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let plate = slab(cx);
+        let post = prism(&[[10., 2.], [14., 2.], [14., 8.], [10., 8.]], [0., 4.], cx);
+        let hole = prism(&[[3., 7.], [7., 7.], [7., 14.], [3., 14.]], [-9., 9.], cx);
+        let raised = boolean(&plate, &post, Union, cx).unwrap().body;
+        let holed = boolean(&plate, &hole, Subtract, cx).unwrap().body;
+        for (base, volume) in [(&raised, PLATE + 96.), (&holed, PLATE - 112.)] {
+            let b = boolean(base, cube, Union, cx).unwrap().body;
+            close(valid(&b, cx), volume + 1000.);
+            let lid = top(&b);
+            let at = (Point3::new(0., 0., 10.), 60_f64.to_radians());
+            for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
+                let named = LocalCause::Move(MoveUnsupported::StopAtPlate { face: lid });
+                assert_eq!(done.err(), Some(LocalError::Unsupported(named)));
+            }
+        }
+    });
+}
+
+/// Blocks and plates the clip does not take: a block with three walls, a
 /// block flush with the plate's side. Stopping is refused by name, never cut in, and the refusal
 /// does not hang on the hinge's place. Only the flush one cannot be cut in either.
 #[test]
 fn what_stopping_does_not_take_is_refused_by_name() {
-    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    use scx_boolean::{BooleanOp::Union, boolean};
     both(|cube, _, cx| {
-        let square = [[-8., -6.], [22., -6.], [22., 18.], [-8., 18.]];
-        let plate = prism(&square, [-4., 0.], cx);
+        let plate = slab(cx);
         let three = prism(&[[10., 0.], [10., 10.], [0., 5.]], [0., 10.], cx);
-        let hole = prism(&[[15., 0.], [18., 0.], [18., 3.], [15., 3.]], [-9., 9.], cx);
         let short = prism(
             &[[-8., -6.], [10., -6.], [10., 18.], [-8., 18.]],
             [-4., 0.],
             cx,
         );
-        let holed = boolean(&plate, &hole, Subtract, cx).unwrap().body;
-        for (plate, block, walls, flush) in [
-            (&plate, &three, 3, false),
-            (&holed, cube, 4, false),
-            (&short, cube, 0, true),
-        ] {
+        for (plate, block, walls, flush) in [(&plate, &three, 3, false), (&short, cube, 0, true)] {
             let bare = valid(plate, cx);
             let b = boolean(plate, block, Union, cx).unwrap().body;
             let high = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 9.);
@@ -567,15 +728,29 @@ impl Trace for StopAtTheCut<'_> {
 fn the_work_reported_is_enough_for_these_turns() {
     both(|cube, _, cx| {
         let (b, lid, _) = on_plate(cube, cx);
+        let holed = bore(&b, 16., cx);
         let steep = turn(0., 60_f64.to_radians());
-        for (by, mode, here) in [
-            (steep, AtPlate::CutIn, true),
-            (askew(), AtPlate::CutIn, true),
-            (turn(-3., 45_f64.to_radians()), AtPlate::CutIn, false),
-            (steep, AtPlate::AsBefore, true),
-            (steep, AtPlate::Stop, true),
-            (askew(), AtPlate::Stop, false),
-            (turn(-11., 45_f64.to_radians()), AtPlate::Stop, true),
+        for (body, cap, by, mode, here) in [
+            (&b, lid, steep, AtPlate::CutIn, true),
+            (&b, lid, askew(), AtPlate::CutIn, true),
+            (
+                &b,
+                lid,
+                turn(-3., 45_f64.to_radians()),
+                AtPlate::CutIn,
+                false,
+            ),
+            (&b, lid, steep, AtPlate::AsBefore, true),
+            (&b, lid, steep, AtPlate::Stop, true),
+            (&holed, top(&holed), steep, AtPlate::Stop, true),
+            (&b, lid, askew(), AtPlate::Stop, false),
+            (
+                &b,
+                lid,
+                turn(-11., 45_f64.to_radians()),
+                AtPlate::Stop,
+                true,
+            ),
         ] {
             let run = |grant: u64, stop: &Stop, sink: &dyn Trace| {
                 let settings = Settings::new()
@@ -583,7 +758,7 @@ fn the_work_reported_is_enough_for_these_turns() {
                     .with_budget(grant);
                 let mut scratch = Scratch::new();
                 let mut cx = Cx::new(cx.doc, &settings, &mut scratch, stop, sink);
-                let made = move_faces_with(&b, &[lid], by, mode, &mut cx);
+                let made = move_faces_with(body, &[cap], by, mode, &mut cx);
                 let work = made.map(|done| done.report.work);
                 (work, scratch.charged(), scratch.unreported())
             };

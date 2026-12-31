@@ -488,7 +488,15 @@ fn on_budget(
     }
     // At the plate's face itself the two choices are one.
     if mode == AtPlate::Stop || found.reach == Reach::Open {
-        let done = clipped(body, cap, target, Near::Boss, cx, budget)?;
+        let done = if let Some(whole) = &found.whole {
+            let near = Near::Boss {
+                deck: whole.deck,
+                foot: whole.foot,
+            };
+            clipped(body, cap, target, near, cx, budget)?
+        } else {
+            None
+        };
         return Ok(match done {
             Some(done) => made(done),
             None if mode == AtPlate::Stop => Tilted::Stopping(cap),
