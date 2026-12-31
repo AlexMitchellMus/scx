@@ -1444,7 +1444,8 @@ pub fn touches_as_placed(
 /// # Errors
 ///
 /// What `pay` answers: it is asked before each look at a face or at a pair of the walls' parts, and before each
-/// section that is solved.
+/// section that is solved. One look comes before it, at the axes and radii of the two walls asked about
+/// ([`touches_as_placed`]): it takes the same few steps whatever the lists hold, and a pair it turns down pays nothing.
 pub fn touch_in_a_corner<E>(
     walls: [&[(&Surface, Extent2d)]; 2],
     [acc_a, acc_b]: [Accuracy; 2],

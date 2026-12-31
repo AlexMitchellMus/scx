@@ -844,6 +844,44 @@ fn parts_of_a_wall_some_last_places_apart_are_told_alike() {
     }
 }
 
+/// Both walls divided, and a part of each some last places off the other. A pair may cross up to between three and four
+/// last places off its touch here. While each pair is within that there is one node, in every order of the lists and of
+/// the walls; and none in any order as soon as one pair is not, though that pair is away from the touch.
+#[test]
+fn both_walls_in_parts_give_one_node_in_every_order() {
+    let last = 1.0 / 68_719_476_736.0;
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let (past, one_side) = ([-0.25 * TAU, 0.0], [0.5 * TAU, 0.75 * TAU]);
+    for gap in [last, -last] {
+        for (j, corner) in [(0.0, true), (1.0, true), (2.0, false), (3.0, false)] {
+            // The post's far part and the bar's stand off the touch opposite ways, so the last pair stands farthest.
+            let post = |off: f64, h| {
+                tee((1e5 + off, gap), [9.0, 4.0], [past, h], [one_side; 2])[0].clone()
+            };
+            let bar = |off: f64, h| {
+                tee((1e5 - off, gap), [9.0, 4.0], [past; 2], [one_side, h])[1].clone()
+            };
+            let posts = [post(0.0, [-20.0, 4.0]), post(gap, [4.0, 20.0])];
+            let bars = [bar(0.0, [0.0, 7.0]), bar(j * gap, [7.0, 20.0])];
+            let mut nodes = Vec::new();
+            for turned in 0..8 {
+                let list = |all: &[Face; 2], back: bool| {
+                    let [a, b] = [0, 1].map(|i| all[usize::from(back) ^ i].clone());
+                    [a, b]
+                };
+                let (a, b) = (list(&posts, turned & 1 != 0), list(&bars, turned & 2 != 0));
+                let a = a.each_ref().map(|(s, e)| (s, *e));
+                let b = b.each_ref().map(|(s, e)| (s, *e));
+                let walls: [&[_]; 2] = if turned & 4 != 0 { [&b, &a] } else { [&a, &b] };
+                let pay = || Ok::<(), ()>(());
+                nodes.extend(touch_in_a_corner(walls, [Accuracy::ZERO; 2], res, pay).unwrap());
+            }
+            assert_eq!(nodes.len(), if corner { 8 } else { 0 }, "{gap:e}, {j}");
+            assert!(nodes.iter().all(|n| Some(n) == nodes.first()), "{nodes:?}");
+        }
+    }
+}
+
 /// Faces that are one cylinder to some of its parts and not to others: along the bar, where the touch stays a touch,
 /// a post's three parts stand a step apart each. Within the tolerance from first to last they are one wall. Past it
 /// the middle one is of both, and there is no telling, from any of them.

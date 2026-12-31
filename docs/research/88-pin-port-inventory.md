@@ -180284,9 +180284,12 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 - **One answer for a wall's faces.** Parts of one wall may be stored some last places apart, one near enough its touch and the next not.
   Every pair of the walls' parts has to be near enough, else none is read as touching, and all of them are asked at the operation's own
   coincidence, not at each pair's accuracies. The faces of a wall are those within that distance of each other; where a face is within it of
-  one of them and not of another, there is no telling, and the walls stay as stored. So the answer goes neither by which face is asked about
-  first nor by the order of the lists. The selection is made once a call; each look at a face, at a pair and at a section is charged
-  and polls the stop.
+  one of them and not of another, there is no telling, and the walls stay as stored. So the answer of this test, which
+  is the analytic walls' alone, goes neither by which face is asked about first nor by the order of the lists. Whether a net may go on from a wall
+  is asked apart, against the radius of the face at hand. The selection is made once a call; each look at a face, at a pair and at a section
+  is charged and polls the stop. Only the first look at the two faces' axes and radii, a fixed few steps, comes before.
+- **What is kept** grows with the two walls' faces, not with their pairs: the pairs are walked twice, for their nodes and for their
+  sections, and one pair's form is made at a time.
 - Any other cut, a symmetric difference, an imprint and an arrangement kept for any selection keep the walls as stored.
 - **Left open.** Radii so near the corner's that the opening beside the touch, `sqrt(2 (R + r) g)`, is no longer a sixteenth of
   `R - r`: 7.9999 in a corner of 8 at 1e5, 7999.999 in one of 8000 when turned (7999.9 there builds). Tried with the gap alone held against `R - r`: joins and common

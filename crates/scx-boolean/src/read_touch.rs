@@ -89,7 +89,8 @@ pub(crate) fn places(
 /// touch and bends there as the wall does may be a part of it, and leaves the pair as stored.
 ///
 /// All of this is asked at the operation's own coincidence, whatever accuracy the two faces state: with each pair's
-/// own, the parts of one wall could be answered unlike.
+/// own, the parts of one wall could be answered unlike. That one answer is the analytic walls' test's. A net is held
+/// against the radius of the face at hand.
 ///
 /// # Errors
 ///

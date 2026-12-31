@@ -1237,7 +1237,10 @@ fn one_wall<'w, 'a, E>(
 /// parts has to pass the opening's bound, and the touch is the middle of the pairs' own.
 ///
 /// `clip` makes a pair's clip, asking for it as touching. `pay` is asked before each look at a part, at a pair of them
-/// and before each section that is solved.
+/// and before each section that is solved. Only the look at the first two's axes comes before it, the same few steps
+/// for any lists.
+// perf: a pair's form is made twice, for its node and again for its section. Kept from the first walk to the second
+// they would take 784 bytes a pair, 3 GiB for two walls of 2,048 parts. What is kept grows with the two lists alone.
 pub(super) fn touch_in_a_corner<'a, E>(
     walls: [&[(Revolution, Part<'a>)]; 2],
     clip: impl Fn(Part<'a>, Part<'a>) -> Clip<'a>,
@@ -1257,23 +1260,25 @@ pub(super) fn touch_in_a_corner<'a, E>(
     let Some(wall_b) = one_wall(parts_b, tol, &mut pay)? else {
         return Ok(None);
     };
-    let mut pairs = Vec::new();
+    let form = |ra: &Revolution, rb: &Revolution| {
+        let tee = as_tee([ra, rb], tol).filter(|t| t.opens_within(tol))?;
+        let (trig, p) = crossing_form(tee.axes, tee.r[0], tee.r[1], &tee.triple);
+        Some((trig, p, tee.stands))
+    };
     let mut span: Option<[Point3; 2]> = None;
-    for &(ra, pa) in &wall_a {
-        for &(rb, pb) in &wall_b {
+    for (ra, _) in &wall_a {
+        for (rb, _) in &wall_b {
             pay()?;
             // A part stored a little off its wall may be no such touch: then nothing is told of the walls.
-            let Some(tee) = as_tee([ra, rb], tol).filter(|t| t.opens_within(tol)) else {
+            let Some((_, p, _)) = form(ra, rb) else {
                 return Ok(None);
             };
-            let (trig, p) = crossing_form(tee.axes, tee.r[0], tee.r[1], &tee.triple);
             let q = point(p);
             let [l, m] = span.unwrap_or([q; 2]);
             span = Some([
                 Point3::new(l.x.min(q.x), l.y.min(q.y), l.z.min(q.z)),
                 Point3::new(m.x.max(q.x), m.y.max(q.y), m.z.max(q.z)),
             ]);
-            pairs.push((trig, p, tee.stands, *pa, *pb));
         }
     }
     let Some([least, most]) = span.filter(|[l, m]| l.distance(*m) <= tol) else {
@@ -1281,22 +1286,27 @@ pub(super) fn touch_in_a_corner<'a, E>(
     };
     let node = least + (most - least) * 0.5;
     let (mut held, mut branches) = (false, 0);
-    for (trig, p, stands, pa, pb) in pairs {
-        pay()?;
-        let (curves, points) = match stands.answer(&trig, p, &clip(pa, pb), tol) {
-            Closed::Solved(Intersection::Pieces { curves, points }) => (curves, points),
-            Closed::Solved(Intersection::Empty) => continue,
-            _ => return Ok(None),
-        };
-        // Counted against its own node, and against the walls' where the two are not one to the bit.
-        let own = point(p);
-        branches += (curves.iter())
-            .flat_map(|c| [c.span.min(), c.span.max()].map(|t| c.curve.point(t)))
-            .filter(|q| q.distance(own) <= tol || q.distance(node) <= tol)
-            .count();
-        held |= !points.is_empty();
-        if branches > 1 {
-            return Ok(None);
+    for (ra, pa) in &wall_a {
+        for (rb, pb) in &wall_b {
+            pay()?;
+            let Some((trig, p, stands)) = form(ra, rb) else {
+                return Ok(None);
+            };
+            let (curves, points) = match stands.answer(&trig, p, &clip(*pa, *pb), tol) {
+                Closed::Solved(Intersection::Pieces { curves, points }) => (curves, points),
+                Closed::Solved(Intersection::Empty) => continue,
+                _ => return Ok(None),
+            };
+            // Counted against its own node, and against the walls' where the two are not one to the bit.
+            let own = point(p);
+            branches += (curves.iter())
+                .flat_map(|c| [c.span.min(), c.span.max()].map(|t| c.curve.point(t)))
+                .filter(|q| q.distance(own) <= tol || q.distance(node) <= tol)
+                .count();
+            held |= !points.is_empty();
+            if branches > 1 {
+                return Ok(None);
+            }
         }
     }
     Ok(held.then_some(node))
