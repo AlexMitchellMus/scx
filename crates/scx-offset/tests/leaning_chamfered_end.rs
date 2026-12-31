@@ -12,9 +12,12 @@
 
 use core::f64::consts::{PI, SQRT_2};
 
+use scx_base::error::ErrorKind;
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath::hypot;
 use scx_offset::{Join, shell};
 use scx_surface::blend::Section;
@@ -267,6 +270,105 @@ fn the_corner_comes_apart_by_little_or_much() {
         }
     }
     wrong.done();
+}
+
+/// `b` with a wall of `wall` on its outside and no face open.
+fn grown(k: Kit, b: &Brep, wall: f64) -> Result<Brep, String> {
+    k.cx(|cx| {
+        shell(b, &[], mm(wall), Join::Extend, cx)
+            .map(|d| d.body)
+            .map_err(|e| short(&e))
+    })
+}
+
+/// The body's faces moved out: the same corner comes apart. The volumes are worked out from the sizes
+/// alone, outside the kernel, as [`ROWS`], by a coarser rule: it gives those to 2e-4. The bar and its
+/// spline copy are given one answer.
+#[test]
+fn a_wall_on_the_outside_builds() {
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        for (lean, wall, want) in [
+            (2.0, 0.2, 641.0486),
+            (-2.0, 0.2, 640.7205),
+            (0.3, 1.0, 3433.6941),
+        ] {
+            let bar = Bar::leaning(lean).chamfered(k);
+            let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+            for (body, as_what) in [(&bar, "bar"), (&copy, "spline copy")] {
+                let what = format!("{as_what}, lean {lean}, {wall} outside");
+                let faces = if lean < 0.0 { 22 } else { 20 };
+                let made = grown(k, body, wall);
+                wrong.solid((&what, k), made, (want, 5e-4), Some(faces));
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// One curve through the corner of an end that leans 8 has a crossing that is not decided; the other
+/// curve places the corner.
+#[test]
+fn a_crossing_left_open_on_one_curve_is_found_on_the_other() {
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        let made = hollow(k, &Bar::leaning(8.0).chamfered(k), 0.1);
+        wrong.solid(("lean 8, wall 0.1", k), made, (218.6123, 5e-4), Some(19));
+    }
+    wrong.done();
+}
+
+/// The sampled net of the chamfer's ruled part misses for the spline copy, and the certified one is
+/// taken in its place: the shell says so. Proved from the start it owes nothing for it.
+#[test]
+fn a_net_fitted_again_is_owed() {
+    for k in BOTH.map(Kit) {
+        let bar = Bar::leaning(0.3).chamfered(k);
+        let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+        let bottom = face_at(&copy, [10.0, 0.0, 0.0]);
+        k.cx(|cx| {
+            let made = shell(&copy, &[bottom], mm(-0.9), Join::Extend, cx).unwrap();
+            assert!((volume(&made.body) - 1848.9472).abs() < 5e-4);
+            let again = WarningKind::Sampled {
+                owed: Owed::PinRetry,
+            };
+            let said = made.report.warnings.iter().any(|w| w.kind == again);
+            assert_eq!(said, k.0 == Proofs::Sample, "{:?}", k.0);
+        });
+    }
+}
+
+/// A budget too small for the corner's search is used up, never another refusal, and a stop is a stop.
+#[test]
+fn a_small_budget_is_used_up_and_a_stop_is_a_stop() {
+    let k = Kit(Proofs::Prove);
+    let body = Bar::leaning(2.0).chamfered(k);
+    let doc = Document::default();
+    let run = |budget: Option<u64>, stopped: bool| {
+        let mut settings = Settings::new().with_proofs(Proofs::Prove);
+        if let Some(n) = budget {
+            settings = settings.with_budget(n);
+        }
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = shell(&body, &[], mm(0.2), Join::Extend, cx);
+        (made.map(|_| ()).map_err(|e| e.kind()), scratch.charged())
+    };
+    let (made, work) = run(None, false);
+    assert_eq!(made, Ok(()));
+    // from too little to enough: used up at first, built from some grant on, and nothing else
+    let mut enough = false;
+    for tenths in 0..=20 {
+        match run(Some(work / 10 * tenths), false).0 {
+            Ok(()) => enough = true,
+            Err(e) => assert!(!enough && e == ErrorKind::Exhausted, "{tenths}: {e:?}"),
+        }
+    }
+    assert!(enough);
+    assert_eq!(run(None, true).0, Err(ErrorKind::Cancelled));
 }
 
 /// `f` over `[lo, hi]`, exactly for a cubic.
