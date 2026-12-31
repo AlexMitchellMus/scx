@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`foot-left-over-a-side-moved-in`](#foot-left-over-a-side-moved-in): a plate's side moved in under the chamfered foot of a post leaves the foot whole, out over the edge.
 - [`ring-pin-chamfer-beside-where-the-seams-cross`](#ring-pin-chamfer-beside-where-the-seams-cross): the chamfer between a pin and a ring comes out too narrow, 12.8 mm3 short, where the ring's two seams cross just beside it.
 - [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
 - [`cap-with-a-corner-between-walls-held-smooth`](#cap-with-a-corner-between-walls-held-smooth): a prism's end whose outline has a corner, capped smoothly to its walls, is refused, or bulges.
@@ -11142,3 +11143,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, `boundary_surface` run): 137.415 and 126.877 with the third curves, 131.283 held G1 and 127.996 held G2, with no word. The four lines alone give the flat face of 120: only a loop of sketch curves with nothing inside is made flat.
 - scx: a flat face of 120 in each case; a curve that leaves the loop is refused by name. The curve from (0, 4) was run between lines in solidcore and between cubics on the same points in scx, which refuses it between lines (`PastTolerance`).
 - Row: PF12690. Evidence: scx-surfacing `tests/flat_loops.rs`.
+
+### `foot-left-over-a-side-moved-in`
+
+**A plate's side moved in under a post's chamfered foot leaves the foot hanging over the edge, with an underside of its own.**
+
+- Input: a plate 60 x 50 x 6 about the z axis, sharp all round; a square post of side 10 and height 8 at (20, 0), its foot chamfered 2; the side at x = 30 moved in by 4, so that it stands 1 inside the foot's edge.
+- Truth: by hand, the foot cut by the side: 16800 + 800 + 272/3 - 20/3 = 17684.
+- solidcore (pin ad0b97bd24, own probe, every fix on): 17690.666667, the foot whole, by the face offset and by the direct move. A round post of radius 5 in its place gives 17499.527964, the foot whole as well. By 2 in, clear of the foot, it is right.
+- scx (PF13159): refused, `BlendWhy::Hanging`, naming the foot. Where a round post stands on a plate with rounded corners, the face offset takes the foot off and puts it back cut.
+- Row: PF13159. Evidence: scx-offset `tests/foot_come_under.rs`.
