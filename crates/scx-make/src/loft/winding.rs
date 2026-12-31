@@ -72,15 +72,18 @@ impl Sight {
     }
 
     /// The angle the piece `p` turns by, where its control points lie to one side of the line by
-    /// more than half the resolution.
+    /// more than the resolution. A piece halved often enough does wherever the curve stays farther
+    /// off than that, and lies [`Sight::on_the_line`] where it comes nearer, however it is cut.
     fn one_side(&self, p: &[Seen]) -> Option<f64> {
         let (&[ax, ay, _], &[bx, by, _]) = (p.first()?, p.last()?);
         let (a, b) = (fmath::hypot(ax, ay), fmath::hypot(bx, by));
-        // (half way between the ends' directions)
-        let (x, y) = (ax / a + bx / b, ay / a + by / b);
+        // (by their directions: a weight common to all, however small or large, is no part of it)
+        let ([ax, ay], [bx, by]) = ([ax / a, ay / a], [bx / b, by / b]);
+        // (half way between them)
+        let (x, y) = (ax + bx, ay + by);
         let long = fmath::hypot(x, y);
         (p.iter())
-            .all(|&[px, py, w]| (px * x + py * y) / long > 0.5 * self.res * w)
+            .all(|&[px, py, w]| (px * x + py * y) / long > self.res * w)
             .then(|| fmath::atan2(ax * by - ay * bx, ax * bx + ay * by))
     }
 
@@ -151,7 +154,8 @@ impl Pieces {
                 }
             }
         }
-        Ok(Some(if to < from { -turned } else { turned }))
+        // (nothing past the largest number is taken for a turn)
+        Ok((turned.is_finite()).then_some(if to < from { -turned } else { turned }))
     }
 }
 

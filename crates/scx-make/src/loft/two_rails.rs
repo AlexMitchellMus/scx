@@ -287,7 +287,7 @@ impl Guides for Birail<'_> {
         self.rails
     }
 
-    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+    fn nodes(&self, wire: &Wire<'_>, _: &mut Budget, _: &Stop) -> Result<Vec<RailNode>, LoftError> {
         let f = match wire.at {
             WireAt::Section(0) => 0.0,
             WireAt::Section(_) => 1.0,
@@ -305,6 +305,8 @@ impl Guides for Birail<'_> {
         _span: usize,
         f: f64,
         _skin: &NurbsCurve<3>,
+        _: &mut Budget,
+        _: &Stop,
     ) -> Result<NurbsCurve<3>, LoftError> {
         self.placed(f)
     }

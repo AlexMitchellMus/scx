@@ -164,7 +164,12 @@ pub trait Guides {
     /// # Errors
     ///
     /// The guide's own: a rail that does not reach the wire.
-    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError>;
+    fn nodes(
+        &self,
+        wire: &Wire<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<RailNode>, LoftError>;
 
     /// The station between sections `span` and `span + 1` at the share `f` of the step, from
     /// `skin`, the skin's row there: a curve of `skin`'s form (its degree and knots), with
@@ -178,6 +183,8 @@ pub trait Guides {
         span: usize,
         f: f64,
         skin: &NurbsCurve<3>,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<NurbsCurve<3>, LoftError>;
 
     /// The sections the skin turns a corner at, each with how much of one it turns, where the guide has
@@ -2092,7 +2099,16 @@ pub(super) fn rounds(
     let rails = guides.rails();
     let mut wires: Vec<Held> = Vec::with_capacity(start.len());
     for (k, s) in start.into_iter().enumerate() {
-        let nodes = checked(guides, rails, &s.curve, WireAt::Section(k), k, n)?;
+        let nodes = checked(
+            guides,
+            rails,
+            &s.curve,
+            WireAt::Section(k),
+            k,
+            n,
+            budget,
+            stop,
+        )?;
         wires.push(Held {
             curve: s.curve,
             place: s.place,
@@ -2240,13 +2256,13 @@ pub(super) fn rounds(
             let f = (a.place.1 + f_end) / 2.0;
             let v = (a.v + b.v) / 2.0;
             let row = skinned.surface.iso(ParamAxis::V, v)?;
-            let curve = guides.station(span, f, &row)?;
+            let curve = guides.station(span, f, &row, budget, stop)?;
             let wire = i + 1 + added.len();
             if curve.degree() != row.degree() || curve.knots() != row.knots() {
                 return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
             }
             let at = WireAt::Station { span, f };
-            let nodes = checked(guides, rails, &curve, at, wire, n)?;
+            let nodes = checked(guides, rails, &curve, at, wire, n, budget, stop)?;
             // On the first round the sections still are at the plain loft's parameters, which a
             // station's row is read at; they move to the rails' below.
             let v = match &ways {
@@ -2366,6 +2382,7 @@ fn within(bound: SpanBound, tol: f64) -> bool {
 
 /// The guide's nodes on a wire, one per rail, each inside its rail's domain and `u` in
 /// `[0, n]`.
+#[allow(clippy::too_many_arguments)] // the wire's, the skin's form and the run's
 fn checked(
     guides: &dyn Guides,
     rails: &[NurbsCurve<3>],
@@ -2373,8 +2390,10 @@ fn checked(
     at: WireAt,
     wire: usize,
     n: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<RailNode>, LoftError> {
-    let nodes = guides.nodes(&Wire { curve, at })?;
+    let nodes = guides.nodes(&Wire { curve, at }, budget, stop)?;
     if nodes.len() != rails.len() {
         return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
     }
@@ -3743,7 +3762,12 @@ mod spacings {
             &self.rail
         }
 
-        fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+        fn nodes(
+            &self,
+            wire: &Wire<'_>,
+            _: &mut Budget,
+            _: &Stop,
+        ) -> Result<Vec<RailNode>, LoftError> {
             let [_, _, z] = start_of(wire.curve);
             let t = z / 10.0;
             Ok(vec![RailNode { t, u: 0.0 }])
@@ -3754,6 +3778,8 @@ mod spacings {
             _: usize,
             f: f64,
             row: &NurbsCurve<3>,
+            _: &mut Budget,
+            _: &Stop,
         ) -> Result<NurbsCurve<3>, LoftError> {
             if let Some(halt) = self.halt {
                 halt.set();
