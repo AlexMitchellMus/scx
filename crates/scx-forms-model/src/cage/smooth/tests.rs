@@ -189,3 +189,156 @@ fn input_no_smoothing_can_have_is_refused() {
         assert!(refused(&sheet(p(1.0, 1.0, z)), &[4], 1.0, 1));
     }
 }
+
+/// Two squares of side 1000 on the same four corners, back to back and tilted: their areas add
+/// up to nothing, so no corner has a normal and all stay. Far from the origin rounding leaves
+/// 1e-8 or so of the sum, which must not become a normal.
+#[test]
+fn a_cage_folded_flat_has_no_normal_near_the_origin_or_far_from_it() {
+    let faces = vec![vec![0, 1, 2, 3], vec![1, 0, 3, 2]];
+    for away in [Vec3::ZERO, Vec3::new(70_000.1, 60_000.3, 10_000.7)] {
+        let corners = [
+            p(0.0, 0.0, 0.0),
+            p(900.3, 0.0, 435.7),
+            p(900.3, 999.9, 435.7),
+            p(0.0, 1300.1, 0.0),
+        ];
+        let cage = Cage::new(corners.map(|q| q + away).to_vec(), faces.clone());
+        let all = [0, 1, 2, 3];
+        let even = relax(&cage, &all, Relax::EvenOut, 1.0, 3).unwrap();
+        assert_eq!(even, cage.points);
+        assert_ne!(
+            relax(&cage, &all, Relax::Smooth, 1.0, 1).unwrap(),
+            cage.points
+        );
+    }
+}
+
+/// With one face turned over the faces do not agree on a normal. Smoothing asks for none.
+#[test]
+fn evening_out_refuses_faces_that_are_not_wound_alike() {
+    let mut cage = sheet(p(1.2, 0.9, 0.6));
+    cage.faces[2].reverse();
+    let why = relax(&cage, &[4], Relax::EvenOut, 1.0, 1).unwrap_err();
+    assert!(why.to_string().contains("wound alike"), "{why}");
+    let smooth = relax(&cage, &[4], Relax::Smooth, 1.0, 1).unwrap();
+    assert_close(smooth[4], p(1.1, 0.95, 0.3));
+}
+
+/// The same cage mirrored in x, with its faces turned to keep their outside, and the same with
+/// all faces turned over, give the mirrored and the same answer. The order in which the controls
+/// are chosen, and how often, changes nothing.
+#[test]
+fn mirrored_turned_over_and_reordered_cages_give_the_same_edit() {
+    let torus = build(Primitive::Torus, [40.0; 3], [2, 1, 1], [20.0, 5.0], &[]).unwrap();
+    let mut cage = Cage::from(torus);
+    for (i, point) in cage.points.iter_mut().enumerate() {
+        let i = i as f64;
+        *point += Vec3::new(
+            fmath::sin(i),
+            fmath::sin(2.3 * i + 1.0),
+            fmath::sin(3.1 * i),
+        );
+    }
+    cage.creases = vec![Crease {
+        edge: [cage.faces[0][0], cage.faces[0][1]],
+        sharpness: 2.0,
+    }];
+    let mut over = cage.clone();
+    for face in &mut over.faces {
+        face.reverse();
+    }
+    let flip = |q: Point3| p(-q.x, q.y, q.z);
+    let mut mirrored = over.clone();
+    for point in &mut mirrored.points {
+        *point = flip(*point);
+    }
+    let all: Vec<usize> = (0..cage.points.len()).collect();
+    let backwards: Vec<usize> = all.iter().rev().chain(&all).copied().collect();
+    for how in [Relax::Smooth, Relax::EvenOut] {
+        let edit = |cage, chosen| relax(cage, chosen, how, 0.8, 4).unwrap();
+        let plain = edit(&cage, &all);
+        assert_eq!(edit(&cage, &backwards), plain);
+        let (over, mirrored) = (edit(&over, &all), edit(&mirrored, &all));
+        for ((&plain, over), mirrored) in plain.iter().zip(over).zip(mirrored) {
+            assert_close(over, plain);
+            assert_close(mirrored, flip(plain));
+        }
+    }
+}
+
+/// The middle control lies on control 1, an edge of no length: the average is still (1, 1, 0).
+/// Where the rim control's two neighbours lie on each other it has no way to slide.
+#[test]
+fn controls_that_lie_on_each_other_give_no_wrong_direction() {
+    let cage = sheet(p(1.0, 0.0, 0.0));
+    for how in [Relax::Smooth, Relax::EvenOut] {
+        let moved = relax(&cage, &[4], how, 1.0, 1).unwrap()[4];
+        assert_close(moved, p(1.0, 0.5, 0.0));
+    }
+    let mut closed = sheet(p(1.0, 1.0, 0.0));
+    closed.points[2] = closed.points[0];
+    let moved = relax(&closed, &[1], Relax::Smooth, 1.0, 1).unwrap();
+    assert_eq!(moved, closed.points);
+}
+
+/// Control 1 lies on the budget's edge at x = 100,000 and slides 2 along y, 0.00002 outside.
+#[test]
+fn a_move_out_of_the_budget_is_refused() {
+    let mut cage = sheet(p(0.0, 0.0, 0.0));
+    for (i, point) in cage.points.iter_mut().enumerate() {
+        let across = [-1.0, 0.0, 9.0][i % 3];
+        *point = p(COORDINATE_LIMIT - 10.0 - (i / 3) as f64, across, 0.0);
+    }
+    cage.points[1] = p(COORDINATE_LIMIT, 0.0, 0.0);
+    assert!(relax(&cage, &[1], Relax::Smooth, 0.0, 1).is_ok());
+    let why = relax(&cage, &[1], Relax::Smooth, 1.0, 1).unwrap_err();
+    assert!(why.to_string().contains("coordinate budget"), "{why}");
+}
+
+/// The caller hears of the work before it is done: reading the cage, then each step. It can end
+/// the edit at any of them with its own error, and four times the cage is about four times the
+/// work.
+#[test]
+fn the_work_is_told_before_it_is_done_and_a_stop_comes_out_as_itself() {
+    #[derive(Debug, PartialEq)]
+    enum Ended {
+        Cage(CageError),
+        Stopped(usize),
+    }
+    impl From<CageError> for Ended {
+        fn from(cause: CageError) -> Self {
+            Self::Cage(cause)
+        }
+    }
+    let told = |around: usize, how: Relax, stop: usize| {
+        let torus = build(
+            Primitive::Torus,
+            [40.0; 3],
+            [around, 2, 1],
+            [20.0, 5.0],
+            &[],
+        );
+        let cage = Cage::from(torus.unwrap());
+        let all: Vec<usize> = (0..cage.points.len()).collect();
+        let mut work = Vec::new();
+        let done = relax_watched(&cage, &all, how, 0.5, 5, |size| {
+            if work.len() == stop {
+                return Err(Ended::Stopped(stop));
+            }
+            work.push(size);
+            Ok(())
+        });
+        (work, done)
+    };
+    // 32 controls and quads: 32 + 128 + 32 to read, then 5 a control and 4 a quad.
+    let (work, done) = told(1, Relax::EvenOut, usize::MAX);
+    assert!(done.is_ok());
+    assert_eq!(work, [192, 288, 288, 288, 288, 288]);
+    assert_eq!(told(1, Relax::Smooth, usize::MAX).0[1], 160);
+    assert_eq!(told(4, Relax::EvenOut, usize::MAX).0[1], 4 * 288);
+    for stop in 0..6 {
+        let (work, done) = told(1, Relax::EvenOut, stop);
+        assert_eq!((work.len(), done), (stop, Err(Ended::Stopped(stop))));
+    }
+}
