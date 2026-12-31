@@ -2071,7 +2071,8 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// A sheet; its face and edges are new.
 ///
 /// The budget of `cx` is one for all of it, the making of the patch and the asking whether it
-/// folds: an answer never cost more, and what a try that led nowhere spent counts.
+/// folds: an answer was never charged more, and what a try that led nowhere spent counts. Not all
+/// reading of the input is charged: the look for corners goes over the curves' knots first.
 ///
 /// **Its side** follows the drawing (the pin's rule, solidcore 0.77.0): the face's normal is
 /// `u x v`, with `v` the way the first of the curves `v` is drawn and `u` the way the curve of
