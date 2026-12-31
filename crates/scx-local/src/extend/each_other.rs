@@ -51,6 +51,7 @@ use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 use super::{Continuation, Extended, Measure, extend_sheet_to_cut};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::merge::pay;
 use crate::remove::remove_faces;
 
 /// The angle, radians, within which a side runs along a face's edge or two faces join smooth
@@ -633,14 +634,32 @@ pub(super) fn crosses_nothing_now(
     };
     for &f in free.union(cut) {
         let piece = taken(f, cx)?;
+        let face = out.face(f).ok_or(LocalDefect::Boundary)?;
+        // the box holds the face grown by its records and the resolution
+        let reach = face.bounding_box();
+        let mut corners = BTreeSet::new();
+        if cut.contains(&f) {
+            for u in face.uses() {
+                pay(&mut budget, cx.stop, 1)?;
+                corners.insert(u.start().id());
+            }
+        }
         for &h in &faces {
             if h == f {
+                continue;
+            }
+            pay(&mut budget, cx.stop, 1)?;
+            let beside = out.face(h).ok_or(LocalDefect::Boundary)?.bounding_box();
+            if let (Some(a), Some(b)) = (reach, beside)
+                && a.are_disjoint(&b, 0.0)
+            {
                 continue;
             }
             let other = taken(h, cx)?;
             let shared = out.shared_edges(f, h);
             let crosses = if cut.contains(&f) {
-                touches_off_shared(out, (f, &piece), (h, &other), &shared, &mut budget, cx)?
+                let sides = (&piece, &other);
+                touches_off_shared(out, sides, (&corners, h), &shared, &mut budget, cx)?
             } else if shared.is_empty() {
                 meeting(&piece, &other, cx)?
             } else {
@@ -887,13 +906,14 @@ fn meets_off_shared(
     any_off_shared(edges, sheet, shared, budget, cx)
 }
 
-/// Whether faces `f` and `h` of `sheet`, each given alone too, touch anywhere but along their
-/// `shared` edges and at the corners both have: a meeting along an edge of each that is not one of
-/// those, or at a single point, counts, as one through either does.
+/// Whether a face of `sheet` and its face `h`, given alone as `piece` and `other`, touch anywhere but
+/// along their `shared` edges and at the corners both have, `corners` those of the first: a meeting
+/// along an edge of each that is not one of those, or at a single point, counts, as one through
+/// either does.
 fn touches_off_shared(
     sheet: &Brep,
-    (f, piece): (FaceId, &Brep),
-    (h, other): (FaceId, &Brep),
+    (piece, other): (&Brep, &Brep),
+    (corners, h): (&BTreeSet<VertexId>, FaceId),
     shared: &[EdgeId],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -902,22 +922,20 @@ fn touches_off_shared(
     let met = scx_boolean::intersect(piece, other, cx)
         .map_err(boolean)?
         .body;
-    let corners = |f: FaceId| -> BTreeSet<VertexId> {
-        sheet
-            .face(f)
-            .into_iter()
-            .flat_map(|x| x.uses().map(|u| u.start().id()).collect::<Vec<_>>())
-            .collect()
-    };
-    let common: Vec<Point3> = corners(f)
-        .intersection(&corners(h))
-        .filter_map(|&v| Some(sheet.vertex(v)?.point()))
-        .collect();
-    let at_corner = |p: Point3| common.iter().any(|q| q.distance(p) <= tol);
-    let mut lone = met.shells().flat_map(scx_brep::Shell::lone_vertices);
-    if lone.any(|v| !at_corner(v.point())) {
-        return Ok(true);
+    let mut common: Vec<Point3> = Vec::new();
+    for u in sheet.face(h).ok_or(LocalDefect::Boundary)?.uses() {
+        pay(budget, cx.stop, 1)?;
+        if corners.contains(&u.start().id()) {
+            common.push(u.start().point());
+        }
     }
+    for v in met.shells().flat_map(scx_brep::Shell::lone_vertices) {
+        pay(budget, cx.stop, 1 + common.len())?;
+        if !common.iter().any(|q| q.distance(v.point()) <= tol) {
+            return Ok(true);
+        }
+    }
+    pay(budget, cx.stop, met.edges().len())?;
     let edges = met.edges().filter_map(|e| match e.shape() {
         EdgeShape::Curve { curve, interval } => {
             Some((curve.clone(), [interval.min(), interval.max()]))
@@ -938,6 +956,7 @@ fn any_off_shared(
     let tol = cx.doc.resolution().zone().mm();
     let segments = line_edges(sheet, shared.iter().copied());
     for (curve, [t0, t1]) in edges {
+        pay(budget, cx.stop, 1 + shared.len())?;
         if let Curve::Line(l) = &curve
             && lies_on((l.point(t0), l.point(t1)), &segments, tol)
         {

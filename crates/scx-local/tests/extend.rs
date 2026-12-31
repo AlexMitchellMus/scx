@@ -709,6 +709,70 @@ fn an_edge_at_an_inner_corner_is_extended_up_to_a_plane() {
     assert!(rel(total_area(&long), 88.0 + 24.0) < 1e-9);
 }
 
+/// The least that is left of the edge beside the L's edge: 0.00003 builds, 0.000015 and less is used up, flat and on the cylinder. And the least a hole's side moves, both its ends at inner corners:
+/// 0.000015.
+#[test]
+fn an_edge_at_an_inner_corner_leaves_no_less_than_the_tolerance() {
+    for (el, at) in [
+        (plate(polygon(&EL), vec![]), [8.0, 5.0, 0.0]),
+        (rolled(&EL), on_rolled(8.0, 5.0)),
+    ] {
+        for by in [3e-5, 7.0 - 3e-5] {
+            let out = grows_to(&el, at, by, 88.0 + 8.0 * by);
+            assert_eq!(counts(&out), (1, 6, 6), "by {by}");
+        }
+        for by in [7.0 - 1.5e-5, 7.0 - 1e-5, 7.0 - 5e-6] {
+            let got = refused(&el, at, by);
+            assert!(matches!(got, ExtendRefusal::UsedUp(_)), "{by}: {got:?}");
+        }
+    }
+    let hole = polygon(&[[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]]);
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let holed = plate(polygon(&square), vec![hole]);
+    grows_to(&holed, [3.0, 5.0, 0.0], 1.5e-5, 84.0 + 4.0 * 1.5e-5);
+}
+
+/// The L with the end of the arm over it a face of its own: every grant gives the answer of an
+/// unlimited one or says that it ran out, by 1 (it builds), by 2 (it touches that face) and by 8 (the
+/// side is used up). A stop is a stop.
+#[test]
+fn a_short_budget_or_a_stop_at_an_inner_corner_is_said_as_such() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::error::ErrorKind;
+    let end = [[10.0, 7.0], [12.0, 7.0], [12.0, 8.0], [10.0, 8.0]];
+    let both = stitched(
+        &plate(polygon(&hook(8.0)), vec![]),
+        &plate(polygon(&end), vec![]),
+    );
+    let e = edge_through(&both, [8.0, 5.0, 0.0]);
+    let run = |d: f64, limit: u64, stop: &Stop| {
+        let (doc, mut settings, mut scratch) = (doc(), Settings::new(), Scratch::new());
+        settings.budget = limit;
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let how = Continuation::Natural;
+        extend_sheet(&both, &[e], mm(d), how, Measure::AllAlong, &mut cx)
+            .map(|x| total_area(&x.body))
+    };
+    for d in [1.0, 2.0, 8.0] {
+        let whole = run(d, u64::MAX, &Stop::new());
+        let (mut short, mut told) = (0, 0);
+        for limit in (0..300).chain((300..6000).step_by(61)) {
+            match run(d, limit, &Stop::new()) {
+                Err(err) if err.kind() == ErrorKind::Exhausted => short += 1,
+                got => {
+                    assert_eq!(format!("{got:?}"), format!("{whole:?}"), "{d} {limit}");
+                    told += 1;
+                }
+            }
+        }
+        assert!(short > 0 && told > 0, "{d}: {short} {told}");
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(run(d, u64::MAX, &stop), Err(LocalError::Stopped)));
+    }
+}
+
 /// The quarter disc of radius 10: its bottom moved down 5 keeps the arc and adds a straight
 /// edge along the arc's tangent at (10, 0) down to (10, -5). The area is `25π + 10·5`.
 #[test]

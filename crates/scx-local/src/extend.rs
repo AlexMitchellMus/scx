@@ -114,7 +114,9 @@
 //! - at an **inner corner**, where the angle inside the face is more than 180 degrees, an unpicked
 //!   neighbour of any kind is cut back on its own curve to the wall, at the crossing nearest `v`:
 //!   the sheet grows, the neighbour gets shorter. One the edge moves to the end of, or past, is
-//!   refused ([`ExtendRefusal::UsedUp`]);
+//!   refused ([`ExtendRefusal::UsedUp`]). A face grown by its trim within its surface (`curved`: a
+//!   NURBS face trimmed within its box, an edge with no closed form on a curved one) does not do
+//!   this yet, and is refused as below;
 //! - a closed picked edge takes its vertex onto its moved curve.
 //!
 //! Anywhere else a neighbour is followed forward only, away from its own edge, and only within the work
@@ -336,7 +338,9 @@ pub enum ExtendRefusal {
     /// far end or past it (SolidCraft's `sewn_along`, "runs past the end").
     PastEnd(EdgeId),
     /// The neighbour at an inner corner gets shorter as the edge moves out, and the edge moves
-    /// to its far end or past it: it is used up. A shorter distance builds. The neighbour.
+    /// to where its far end is or past it, or leaves no more of it than the section tolerance
+    /// (twice the resolution): it is used up, also where that end is on another picked edge and
+    /// moves too. The neighbour.
     UsedUp(EdgeId),
 }
 
@@ -697,9 +701,9 @@ struct Grow<'a, 'b> {
     lines: BTreeMap<EdgeId, Curve>,
     /// The neighbours cut back at an inner corner, each with its end there ([`Grow::inner`]).
     cut: BTreeSet<(EdgeId, VertexId)>,
-    /// For a face of a sheet grown alone, its edges another face of the sheet has too: none of
-    /// them is cut back, as the other face would have to follow.
-    joined: BTreeSet<EdgeId>,
+    /// For a face of a sheet grown alone, the whole sheet, its ids the same: an edge another face
+    /// has too is not cut back, as that face would have to follow.
+    whole: Option<&'b Brep>,
     /// Edges moved by their own distance rather than `d`: a plane leg's edge beside a grown
     /// NURBS face, moved through the corner the face's seam runs on to ([`Grow::nurbs`]).
     through: BTreeMap<EdgeId, f64>,
@@ -1069,7 +1073,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             corners: [Point3::ORIGIN; 8],
             lines: BTreeMap::new(),
             cut: BTreeSet::new(),
-            joined: BTreeSet::new(),
+            whole: None,
             through: BTreeMap::new(),
             mating,
             owed: Vec::new(),
@@ -1973,10 +1977,7 @@ impl Grow<'_, '_> {
                 let (k, out) = self.carried(n, v)?;
                 let on = self.filter(wall_of(e)?)?;
                 // At an inner corner the sheet grows and the neighbour gets shorter.
-                if self.mating.is_none()
-                    && !self.joined.contains(&n)
-                    && self.inner(face, [e, n], v)?
-                {
+                if self.mating.is_none() && !self.shared(n) && self.inner(face, [e, n], v)? {
                     let far = Some(self.other_end(n, v)?);
                     let p = self
                         .back(&k, old, out, &wall, on.as_ref(), far)?
@@ -2229,7 +2230,9 @@ impl Grow<'_, '_> {
 
     /// Where `k` crosses `wall` (on `on`, when given) going back from `from`, against `out`,
     /// short of the neighbour's other end `far`: the crossing nearest to `from`. `None`
-    /// without `far` or without such a crossing.
+    /// without `far` or without such a crossing. One within the tolerance of
+    /// `far` is none, and for a mate, whose surface may hold the corner already, one within it of
+    /// `from`: an extension's wall stands its whole distance from the corner.
     fn back(
         &mut self,
         k: &Curve,
@@ -2275,12 +2278,13 @@ impl Grow<'_, '_> {
             self.work.stop,
         )?;
         let tol = self.work.tol;
+        let mates = self.mating.is_some();
         let mut best: Option<(f64, Point3)> = None;
         for h in &hits {
             let CurveSurfaceHit::Point { t: th, point, .. } = h else {
                 continue;
             };
-            if point.distance(from) <= tol || point.distance(far) <= tol {
+            if point.distance(far) <= tol || (mates && point.distance(from) <= tol) {
                 continue;
             }
             if let Some(c) = on
@@ -2315,6 +2319,13 @@ impl Grow<'_, '_> {
         Ok(far.point())
     }
 
+    /// Whether another face of the sheet this face was taken from has edge `n` too.
+    fn shared(&self, n: EdgeId) -> bool {
+        self.whole
+            .and_then(|b| b.edge(n))
+            .is_some_and(|e| e.fins().len() > 1)
+    }
+
     /// The faces with a neighbour cut back at an inner corner.
     fn cut_faces(&self) -> Result<BTreeSet<FaceId>, LocalError> {
         let body = self.work.body;
@@ -2332,17 +2343,14 @@ impl Grow<'_, '_> {
     /// back along each other, are none.
     fn inner(&mut self, face: FaceId, pair: [EdgeId; 2], v: VertexId) -> Result<bool, LocalError> {
         let body = self.work.body;
-        let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        let (mut into, mut away, mut uv) = (None, None, None);
+        let (mut into, mut away, mut at) = (None, None, None);
         for e in pair {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
                 return Ok(false);
             };
-            let used = f
-                .uses()
-                .find(|u| u.record().edge == e)
-                .ok_or_else(|| absent(e.into()))?;
+            let fin = edge.fins().find(|x| x.face == face);
+            let sense = fin.ok_or_else(|| absent(e.into()))?.sense;
             // the curve's own start or end at `v`, and whether the boundary leaves `v` along it
             let starts = edge.ends()[0] == v;
             let (t, side) = if starts {
@@ -2350,7 +2358,6 @@ impl Grow<'_, '_> {
             } else {
                 (interval.max(), Approach::Below)
             };
-            let sense = used.sense();
             let along = curve.jet::<1>(t, side).d[0] * sense.sign();
             let Some(along) = along.normalized() else {
                 return Ok(false);
@@ -2360,11 +2367,15 @@ impl Grow<'_, '_> {
             } else {
                 into = Some(along.as_vec());
             }
-            uv = Some((curve.point(t), used.uv_at(t)));
+            at = Some((e, t, curve.point(t)));
         }
-        let (Some(into), Some(away), Some((p, near))) = (into, away, uv) else {
+        let (Some(into), Some(away), Some((e, t, p))) = (into, away, at) else {
             return Ok(false);
         };
+        let Some(near) = self.work.uv_on_edge(face, e, t)? else {
+            return Ok(false);
+        };
+        let f = body.face(face).ok_or_else(|| absent(face.into()))?;
         let s = f.surface().clone();
         let normal = self
             .work
@@ -3434,12 +3445,7 @@ impl Grow<'_, '_> {
         let b = alone.get(&face).ok_or_else(|| absent(face.into()))?;
         let (body, res, stop) = (self.work.body, self.work.res, self.work.stop);
         let mut g = Grow::new(b, res, &mut *self.work.budget, stop, d, None, self.measure);
-        let several = |x: &scx_brep::Edge<'_>| x.fins().len() > 1;
-        g.joined = body
-            .edges()
-            .filter(several)
-            .map(scx_brep::Edge::id)
-            .collect();
+        g.whole = Some(body);
         let plan = g.corners().and_then(|c| {
             g.corners = c;
             g.by_kind(&BTreeSet::from([e]), proofs, how)
