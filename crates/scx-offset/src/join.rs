@@ -158,7 +158,8 @@ pub fn offset_faces(
     let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
     let before = cx.scratch.charged();
     let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
-    let done = in_all(crate::shells_meet::apart(body, done, cx)?, cx)?;
+    let done = crate::shells_meet::apart(body, done, cx)?;
+    let done = in_all(crate::blends::no_foot_left(body, done, cx)?, cx)?;
     note_said(&done, before, cx);
     let done = done.say_used_up(body, &picked, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)

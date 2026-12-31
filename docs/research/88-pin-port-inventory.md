@@ -181130,3 +181130,17 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **Not read:** a picked edge to chamfer that is itself curved, and a face between them that is no flat.
 - sampled: none. retries: none. splits: none. slow-downs: one more blend and one Boolean for each pick carried, where the body was wrong before; a unit for each face of the first pass otherwise.
 - Tests: `scx-blend/tests/round_beside_a_chamfer.rs`, `scx-blend/src/insert/lead_beside.rs`.
+
+## PF13159 as built (2026-12-31): a foot that the plate's edge comes in under is not left hanging
+
+A plate's side moved in until its rounded corner lay under a boss's foot blend, which had stood wholly on the plate. The foot was left whole over the corner with an underside of its own, up to 7.6 mm3 too much on the issue's sizes, with a clean check (issue #3877). The same with a side itself, a chamfered or a sharp corner, a square post, and a pocket's wall that comes out.
+
+- **Cause.** `hanging::refused` asks the feet that the carried rounds touch before the move. This foot touched none.
+- **Asked of the result** (`scx_local::hanging_foot`), once at each public entry: `offset_faces`, `direct::move_faces`, `direct::replace_faces`, `Prepared::apply` and `scx_local::move_faces`. An underside is a face the move made, so the faces beside those are read, and the ones that were feet before and did not hang are named. This is the pin's `hanging_feet` (#39443), which counts them over the whole body before and after, told by how a foot lies and not by its surface's kind: the pin reads a torus or a cone beside a cylinder, and leaves a square post's foot hanging.
+- **The right body** (`blends::over`): the feet that come off first and go back last are also those of round upright posts that a carried round between two flat sides, or one of these sides, comes to lie under. Where these come to rest is worked out before anything is taken off. A foot that does not go back is refused by its name.
+- **Refused, not built:** the direct move; a square or rounded-box post; a plate whose corners are sharp or chamfered; a pocket's wall; a spline copy.
+- A foot that hung before the move is not asked, as before.
+- **A foot goes on round its post**: it bends along an edge, or its next piece leans up from the same flat too. One straight round or bevel between two faces is no foot: where the wall beside it goes, what is still backed stays (row PF8955), and a floor beside a leaning bar goes on (PF12109). Pieces are followed until one turns, so a straight run that was split reads as the whole one. So are the pieces of a bevel divided across its height, up to the wall, which is steeper and meets the last one in a hollow edge; a plain taper, whole or divided, ends in none and is no foot.
+- A foot that a carried round touched before the move keeps the blend's own refusal where it does not go back.
+- sampled: normals read at the middle and the quarters of an edge choose what counts as a foot, a heuristic; no proof rests on them, and one read wrong leaves a foot unasked or refuses a move. retries: none. slow-downs: the look at every move, charged; a second delete and reblend where a foot is reached. Neither timed.
+- Tests: `scx-offset/tests/foot_come_under.rs`.
