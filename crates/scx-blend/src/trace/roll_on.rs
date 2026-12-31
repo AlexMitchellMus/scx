@@ -1573,7 +1573,7 @@ pub(crate) fn chained(
         let Some(side) = side_across(body, boundary, from, at.onto, own, budget, stop)? else {
             return Ok(None);
         };
-        let section = join_link_section(body, runs, k, first.lead(), cur, swap, at);
+        let section = join_link_section(next_runs, k, first.lead(), cur, swap, at, budget, stop)?;
         // row PF12016: toward the chain's end a piece off the run's own faces comes back before it,
         // and one on them again ends as the run would have
         let returns = at.to == Toward::End && !first.faces().contains(&at.onto);
@@ -1784,38 +1784,27 @@ pub(crate) fn chained(
 /// join's ball 1.3e-5 from the link's there once the r 1 rounds' ribs were C1 cubics.
 /// `None` where the march is not toward a join, no such link is found, or two such links name
 /// different sections (the piece then ends on the run's station plane, as before).
+///
+/// # Errors
+///
+/// The budget's and the stop's ([`NextRuns::agreed`]).
+#[allow(clippy::too_many_arguments)]
 fn join_link_section(
-    body: &Brep,
-    runs: &[Run],
+    next: &mut NextRuns<'_>,
     k: usize,
     first: EdgeId,
     cur: &Run,
     swap: usize,
     at: Crossing,
-) -> Option<(Point3, Vec3)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, Vec3)>, TraceError> {
     if at.to != Toward::Join {
-        return None;
+        return Ok(None);
     }
-    let kept = *pick(&cur.faces(), 1 - swap);
-    let faces = [kept, at.onto];
-    let mut found = None;
-    for (i, r) in runs.iter().enumerate() {
-        let [f0, f1] = r.faces();
-        if i == k
-            || r.covers(first)
-            || !(faces == [f0, f1] || faces == [f1, f0])
-            || !(r.pieces().ends(body)).is_some_and(|x| x.contains(&at.vertex))
-        {
-            continue;
-        }
-        let s = joined_section(r, at.vertex)?;
-        match found {
-            None => found = Some(s),
-            Some(held) if held == s => {}
-            Some(_) => return None,
-        }
-    }
-    found
+    let faces = [at.onto, *pick(&cur.faces(), 1 - swap)];
+    let section = |r: &Run| joined_section(r, at.vertex);
+    Ok(next.agreed(k, first, faces, at.vertex, section, budget, stop)?)
 }
 
 /// Row `PF4478`: the run of the chain's other link at the join `at.vertex` that a whole

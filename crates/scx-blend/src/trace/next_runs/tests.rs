@@ -239,3 +239,104 @@ fn a_short_grant_and_a_stop_end_the_search_anywhere() {
         assert_eq!(got, Err(Halt::Stopped), "{steps}");
     }
 }
+
+/// The runs at one vertex `v` of a drum: run 0 goes over two edges to it, and the others end there
+/// too. Run 1 goes over the second of those edges alone, run 2 over the first and on to it by the
+/// second, run 3 lies on another pair of faces, and five more are longer and longer the other way,
+/// their faces in turn in either order. With run 0's first edge, the faces and `v`.
+fn at_one_vertex() -> (Brep, Vec<Over>, (EdgeId, [FaceId; 2], VertexId)) {
+    let (b, ring, [top, side]) = drum(14);
+    let to = [ring[13], ring[0]];
+    let mut runs = vec![
+        Over(EdgePieces::over(&to), [top, side]),
+        Over(EdgePieces::over(&to[1..]), [top, side]),
+        Over(EdgePieces::over(&to), [side, top]),
+        Over(EdgePieces::over(&ring[1..2]), [top, top]),
+    ];
+    for long in 1..6 {
+        let on = [[top, side], [side, top]][long % 2];
+        runs.push(Over(EdgePieces::over(&ring[1..=long]), on));
+    }
+    let v = runs[0].0.ends(&b).unwrap()[1];
+    (b, runs, (to[0], [top, side], v))
+}
+
+/// Every run that counts is read, whichever way round its faces are, and one that reads none or
+/// something else leaves no answer, the last one too; those that do not count change nothing.
+#[test]
+fn an_answer_all_must_agree_on_is_asked_of_all() {
+    let (b, runs, (edge, [top, side], v)) = at_one_vertex();
+    let mut next = NextRuns::new(&b, &runs);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut ask = |faces, says: &dyn Fn(usize) -> Option<u8>| {
+        let read = |r: &Over| says(runs.iter().position(|x| std::ptr::eq(x, r)).unwrap());
+        next.agreed(0, edge, faces, v, read, &mut budget, &stop)
+    };
+    for faces in [[top, side], [side, top]] {
+        assert_eq!(ask(faces, &|_| Some(7)), Ok(Some(7)));
+        for odd in 0..runs.len() {
+            // the run itself, the one over its first edge, the one on other faces
+            let counts = ![0, 2, 3].contains(&odd);
+            let want = Ok((!counts).then_some(7));
+            for said in [Some(8), None] {
+                let got = ask(faces, &|i| if i == odd { said } else { Some(7) });
+                assert_eq!(got, want, "{faces:?} {odd} {said:?}");
+            }
+        }
+    }
+    assert_eq!(ask([side, side], &|_| Some(7)), Ok(None));
+}
+
+/// The last run read says otherwise: a short grant or a stop anywhere before it is told as that,
+/// neither as the others' answer nor as none.
+#[test]
+fn a_late_disagreement_is_not_told_from_a_part_of_the_runs() {
+    let (b, runs, (edge, faces, v)) = at_one_vertex();
+    let last = runs.len() - 1;
+    let read = |r: &Over| Some(std::ptr::eq(r, &raw const runs[last]));
+    let on = |budget: &mut Budget, stop: &Stop| {
+        NextRuns::new(&b, &runs).agreed(0, edge, faces, v, read, budget, stop)
+    };
+    let grant = 1 << 40;
+    let mut budget = Budget::new(grant);
+    assert_eq!(on(&mut budget, &Stop::new()), Ok(None));
+    let all = grant - budget.remaining();
+    assert_eq!(on(&mut Budget::new(all), &Stop::new()), Ok(None));
+    for steps in 0..all {
+        let got = on(&mut Budget::new(steps), &Stop::new());
+        assert!(matches!(got, Err(Halt::Exhausted(_))), "{steps}");
+        let stop = Stop::new();
+        let got = stopped_at(&stop, usize::try_from(steps).unwrap(), || {
+            on(&mut Budget::unlimited(), &stop)
+        });
+        assert_eq!(got, Err(Halt::Stopped), "{steps}");
+    }
+}
+
+/// Each link of a long chain asks at both its ends for a pair of faces no run lies on: the runs
+/// elsewhere are not read again for it, and none is asked.
+#[test]
+fn runs_elsewhere_are_not_read_for_an_answer_all_must_agree_on() {
+    let cost = |n: usize| {
+        let (b, ring, [top, side]) = drum(n);
+        let runs: Vec<Over> = (ring.iter())
+            .map(|&e| Over(EdgePieces::from(e), [top, top]))
+            .collect();
+        [[side, top], [top, side]].map(|faces| {
+            let mut next = NextRuns::new(&b, &runs);
+            let grant = 1 << 40;
+            let mut budget = Budget::new(grant);
+            for (k, &edge) in ring.iter().enumerate() {
+                for v in b.edge(edge).unwrap().ends() {
+                    let read = |_: &Over| -> Option<u8> { panic!("a run on other faces is read") };
+                    let got = next.agreed(k, edge, faces, v, read, &mut budget, &Stop::new());
+                    assert_eq!(got, Ok(None));
+                }
+            }
+            grant - budget.remaining()
+        })
+    };
+    for (few, many) in cost(50).into_iter().zip(cost(200)) {
+        assert!(few >= 100 && many <= 4 * few, "{few} {many}");
+    }
+}

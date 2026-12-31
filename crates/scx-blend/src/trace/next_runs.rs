@@ -136,7 +136,7 @@ impl<'a, L: Link> NextRuns<'a, L> {
         lists: &Lists,
         key: (FaceId, VertexId),
         passed: impl Fn(usize) -> bool,
-        takes: impl Fn(&L, usize) -> bool,
+        mut takes: impl FnMut(&L, usize) -> bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<usize>, Halt> {
@@ -169,7 +169,7 @@ impl<'a, L: Link> NextRuns<'a, L> {
         edge: EdgeId,
         face: FaceId,
         vertex: VertexId,
-        takes: impl Fn(&L, usize) -> bool,
+        takes: impl FnMut(&L, usize) -> bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<usize>, Halt> {
@@ -181,6 +181,42 @@ impl<'a, L: Link> NextRuns<'a, L> {
         let over = lists.over.get(&edge).map_or(&[][..], Vec::as_slice);
         let passed = |i: usize| i == k || over.binary_search(&i).is_ok();
         self.first(lists, (face, vertex), passed, takes, budget, stop)
+    }
+
+    /// What `read` reads of every run but `k` that lies on the two `faces`, in either order, ends at
+    /// `vertex` and does not run over `edge`: none where there is no such run, where one of them
+    /// reads none, or where two read differently.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::apart`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn agreed<S: Copy + PartialEq>(
+        &mut self,
+        k: usize,
+        edge: EdgeId,
+        faces: [FaceId; 2],
+        vertex: VertexId,
+        read: impl Fn(&L) -> Option<S>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<S>, Halt> {
+        let [a, b] = faces;
+        let mut held = None;
+        // the search ends at the first run that settles that they do not agree
+        let differs = |run: &L, _: usize| {
+            if run.on() != [a, b] && run.on() != [b, a] {
+                return false;
+            }
+            match (read(run), held) {
+                (Some(s), None) => held = Some(s),
+                (Some(s), Some(h)) if s == h => {}
+                _ => return true,
+            }
+            false
+        };
+        let odd = self.off(k, edge, a, vertex, differs, budget, stop)?;
+        Ok(if odd.is_some() { None } else { held })
     }
 
     /// The vertices run `k` ends at.
