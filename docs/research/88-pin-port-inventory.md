@@ -180670,12 +180670,14 @@ between the two places, the section's and the seam's, and a face between them th
 - sampled: none. retries: none. slow-downs: a body whose section touches itself is walked once more for the warning, and the corners out of each touch are compared pair by pair, a unit each. splits: none.
 - Tests: `scx-taper/tests/opened_holes.rs`, `scx-taper/src/extrude/tips.rs`, `scx-planar/tests/offset.rs` (`past_a_touch_the_section_is_pinched`).
 
-## PF12012 as built (12-30): no wedge past a rim that slopes
+## PF12012 as built (12-31): the face a hollow's floor stands out over is named
 
-A round hollow's floor raised past the lowest place of its rim, where a chamfer or a round leads down to it, left the part of the swept space past the rim standing outside, on a clean body and unsaid (#2797). It is refused by name, `MoveRefusal::PastRim` (`scx_local` `swept::past_rim`).
+A hollow's floor raised past the lowest place of its rim, where a chamfer, a round or a cove leads down to it, keeps the hollow's outline, so that a wedge of it stands outside over the slope (#2797). That is the body Stop gives (Brett's D211, 12-31). It was made without a word beside round walls, and over the lower level of a step. Now `EndRunsOn` names that face, as it does for a lip between flat walls (D188).
 
-- **What is read:** a side of the added space that stands on a round wall, or a flat side next to one (a slot's), with a corner it shares with the moved floor and a face that slopes the way the floor went and does not come up again: flat, a round, or a cove that ends in convex edges and leans to one side at the middle of each. A cove may stand upright at the corner. A floor out whole has no such corner. A groove's side, which goes down to a fold below the floor and up again, is closed by a dam as before.
-- **Flat walls** as before: the replacement ends the floor on the chamfer, or the lip is said (`EndRunsOn`). Only a floor level with the start of a round is refused beside them too: the floor and the round are one smooth face there, and nothing ends the one on the other.
-- **Moved directly** (`direct::shoulder`): the same question of the space it adds.
-- **Open:** the floor ended on the chamfer beside a round wall too, as beside a flat one.
-- Tests: scx-offset `past_a_rim`. sampled: none. retries: none. slow-downs: a walk round each round side left standing, charged.
+- **What is read** (`scx_local` `runs_on::stands_over`), at the two public entries, on the finished body and on the warning's own grant: a side of the floor that the move made, or a piece of a wall the floor drew back along, that goes down to a face of the body given. That face looks the way the floor went and lies there below the floor's plane by the resolution or more. A curved face is asked which way it looks at three places of that edge. So it does not matter which route made the body.
+- **A hollow** is a floor with walls all round, or open to one face at most, as a slot or a notch is at the part's side. A step's end, a groove open at both ends and a plate round a post are read by the corners alone, as before.
+- **Named too:** the sides of a groove that the floor closes like a dam.
+- **Not named:** a floor level with the foot of a slope, one beside an upright face, and one come out whole.
+- **Refused,** `MoveRefusal::PastRim`: a floor that stands out past the plane of a flat wall it has used up whole. There the replacement drops the wall, and the floor grows past the hollow's outline (a D-shaped hole becomes a round one). It is read on the operation's budget with the second stops (`refuse_spent`).
+- **As before:** between flat walls square to a chamfer the floor ends on the chamfer.
+- Tests: scx-offset `past_a_rim`, scx-local `a_floor_out_over_a_slope_is_read_on_the_budget`. sampled: none. retries: none.

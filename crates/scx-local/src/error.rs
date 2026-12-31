@@ -745,9 +745,9 @@ impl fmt::Display for MoveRefusal {
                  a boss's foot or top; move it less far, or remove the hole, step or boss first",
             ),
             Self::PastRim { .. } => f.write_str(
-                "the move takes a floor past the lowest place of the rim round it, where a chamfer or a \
-                 round leads down to that rim, and part of it would stand outside; move it less far, \
-                 make the hollow with its final depth, or delete its faces to fill it",
+                "the move takes a hollow's floor past the whole of a flat wall beside it and out over the \
+                 face behind that wall, and the floor would grow past its outline there; move it less \
+                 far, make the hollow with its final depth, or delete its faces to fill it",
             ),
             Self::WebOver { .. } => f.write_str(
                 "two walls beside the moved face meet before they reach it, past the face they \

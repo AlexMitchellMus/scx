@@ -284,12 +284,14 @@ pub enum MoveRefusal {
         /// The faces moved. After an end that went round two faces beside it, those two in the order come to.
         faces: Vec<FaceId>,
     },
-    /// The floor of a hollow would go up past the lowest place of a rim a chamfer or a round leads down to, only a part
-    /// of it: that part would stand outside the chamfer as a wedge.
+    /// The floor of a hollow would go up past the whole of a flat wall beside it and out over the chamfer or another face
+    /// behind that wall, and the body made has the floor grown past the wall's plane, where the hollow never was.
+    /// Such a floor that keeps its outline is made, and that face named
+    /// ([`WarningKind::EndRunsOn`](scx_brep::op::WarningKind::EndRunsOn)).
     PastRim {
         /// The faces moved.
         faces: Vec<FaceId>,
-        /// The chamfer or round, in the body the move would have made.
+        /// The face behind the wall.
         rim: FaceId,
     },
     /// A moved face, or one beside it, is a net, the move passes other faces, and the nets the faces have to

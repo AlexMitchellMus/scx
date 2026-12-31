@@ -46,6 +46,8 @@
 //!   that is only carried along is no further past; an end that is past it with all its corners has
 //!   climbed the step, or has used the held face up.
 //!
+//! A hollow's floor past a part of its rim is told by itself, round walls or flat ([`stands_over`]).
+//!
 //! **For the refusal** ([`MoveRefusal::PassesEnd`], row PF11267), read at the same entries on the operation's
 //! own budget: such a lip with nothing left of any of the held faces it followed is a second stop, as the end
 //! of a notch moved out through its open mouth leaves a fin along the block's side. It is refused where the end
@@ -60,6 +62,7 @@
 //!   the bevel filled is asked instead, for all the end goes past besides ([`no_second_stop`]).
 mod gone_round;
 mod over_holes;
+mod stands_over;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,23 +152,6 @@ impl<'a> Meter<'a> {
         Ok(walk(self.budget, self.stop)?)
     }
 
-    /// Runs a query of a body on the budget; none where it is refused there.
-    ///
-    /// # Errors
-    ///
-    /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
-    pub fn read<T>(
-        &mut self,
-        query: impl FnOnce(&mut Budget, &Stop) -> Result<T, BodyqError>,
-    ) -> Result<Option<T>, LocalError> {
-        match query(self.budget, self.stop) {
-            Ok(x) => Ok(Some(x)),
-            Err(BodyqError::Refused(_)) => Ok(None),
-            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
-            Err(e) => Err(LocalDefect::Query(e).into()),
-        }
-    }
-
     /// The normal out of the material of `f` at the place on its surface nearest to `p`; none where it has none, or
     /// the query is refused there.
     ///
@@ -179,8 +165,12 @@ impl<'a> Meter<'a> {
         p: Point3,
     ) -> Result<Option<Vec3>, LocalError> {
         self.spend(1)?;
-        let normal = self.read(|budget, stop| outward_normal_near(body, f, p, budget, stop))?;
-        Ok(normal.flatten())
+        match outward_normal_near(body, f, p, self.budget, self.stop) {
+            Ok(n) => Ok(n),
+            Err(BodyqError::Refused(_)) => Ok(None),
+            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+            Err(e) => Err(LocalDefect::Query(e).into()),
+        }
     }
 }
 
@@ -275,6 +265,9 @@ type PlainCuts<'a> = &'a mut dyn FnMut(&mut Meter<'_>) -> Result<BTreeSet<FaceId
 /// the end: it is said, and not refused. Out through the mouth of its notch alone the end stands over
 /// it as it is, and a floor raised over flats that look one way has climbed them.
 ///
+/// Refuses it where the floor of a hollow stands out past the plane of a flat wall that it has used up
+/// ([`MoveRefusal::PastRim`], row PF12012).
+///
 /// Refuses it too where the end has gone round a second edge ([`gone_round`]). Neither is asked of an end that
 /// `plain` says is a plain cut through the body. Gives the warnings for each face
 /// that one with a wall used up runs on past.
@@ -320,6 +313,17 @@ fn refuse_spent<K>(
         };
         if cuts.contains(id) {
             continue;
+        }
+        let gone = end.walls_gone(made, &mut went, meter)?;
+        if !gone.is_empty() {
+            let mut over = None;
+            end.stands_over(picks, made, &mut went, Some(&gone), meter, |rim| {
+                over = over.or(rim);
+            })?;
+            if let Some(rim) = over {
+                let faces = vec![*id];
+                return Err(MoveRefusal::PastRim { faces, rim }.into());
+            }
         }
         let (mut spent, mut left) = (Vec::new(), false);
         let out = end.passed(picks, made, &mut went, meter, |post, told| match told {
@@ -451,7 +455,13 @@ fn passed_by<K>(
                 // [`refuse_spent`] has it.
                 Told::Spent | Told::No => {}
             })?;
-            Ok(())
+            end.stands_over(&picks, made, &mut went, None, meter, |rim| {
+                if let Some(rim) = rim {
+                    said.insert((*id, rim));
+                } else {
+                    unread.insert(*id);
+                }
+            })
         };
         one().map_err(|e| (*id, e))?;
     }

@@ -1036,3 +1036,59 @@ fn a_foot_on_the_rim_of_a_net_is_no_measured_miss() {
         assert_eq!(told, [Some(true), Some(false), None]);
     });
 }
+
+/// A hole with `n` flat walls under a chamfer, its floor raised past the rim: the chamfer is named. The reading grows
+/// with the walls and no faster. One unit short of what it needs it ends as spent, and a set stop as stopped.
+#[test]
+fn a_floor_out_over_a_slope_is_read_on_the_budget() {
+    let work = [64, 256].map(|n| {
+        with_cx(|cx| {
+            let block = between([0.; 3], [40., 40., 20.], cx);
+            let section = [[30., 20.], [40., 10.], [45., 10.], [45., 20.]];
+            let at = |y: f64| section.map(|[x, z]| Point3::new(x, y, z));
+            let corners: Vec<Point3> = at(-1.).into_iter().chain(at(41.)).collect();
+            let mut rings = vec![vec![0, 1, 2, 3], vec![7, 6, 5, 4]];
+            rings.extend((0..4).map(|i| vec![4 + i, 4 + (i + 1) % 4, (i + 1) % 4, i]));
+            let off = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+            let all = boolean(&block, &off, BooleanOp::Subtract, cx).unwrap().body;
+            let hole = prism(n, [32., 20.], 5., 6., 30., cx);
+            let body = boolean(&all, &hole, BooleanOp::Subtract, cx).unwrap().body;
+            let (floor, slope) = (
+                facing(&body, Vec3::Z, 6.),
+                facing(&body, Vec3::new(1., 0., 1.), 10.),
+            );
+            let made = move_faces(&body, &[floor], Motion::Translate(Vec3::Z * 10.), cx).unwrap();
+            let read = |budget: &mut Budget, stop: &Stop| {
+                let meter = &mut Meter::new(budget, stop);
+                let goes = Goes::By(Vec3::Z * 10.);
+                let end = End::of(&body, floor, &goes, meter)?.unwrap();
+                let mut over = BTreeSet::new();
+                end.stands_over(
+                    &BTreeSet::from([floor]),
+                    &made,
+                    &mut None,
+                    None,
+                    meter,
+                    |f| {
+                        over.insert(f);
+                    },
+                )?;
+                Ok(over)
+            };
+            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+            let over: Result<_, LocalError> = read(&mut all, &stop);
+            assert_eq!(over.unwrap(), BTreeSet::from([Some(slope)]));
+            let work = all.used();
+            assert!(read(&mut Budget::new(work), &stop).is_ok());
+            for short in [0, work / 2, work - 1] {
+                assert!(spent(&read(&mut Budget::new(short), &stop).unwrap_err()));
+            }
+            let set = Stop::new();
+            set.set();
+            let stopped = read(&mut Budget::unlimited(), &set);
+            assert!(matches!(stopped, Err(LocalError::Stopped)));
+            work
+        })
+    });
+    assert!(work[1] <= 5 * work[0], "{work:?}");
+}
