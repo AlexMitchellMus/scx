@@ -635,6 +635,13 @@
 //! pair is as clean as one face over both regions would be: a face's self-intersection is
 //! not asked here (crate doc).
 //!
+//! **Faces that part slowly** (row `PF13385`). A wall that leaves a flat face at their shared edge by
+//! less than the allowance a millimetre lies within it of the face for a while: a shared piece, with
+//! the flat face's own rims in it. That is the tip of a wedge, not two faces laid on each other.
+//! Where the faces are proved to be within the allowance of each other only between such an edge and
+//! the place where they have parted by more ([`parting`]), the rims are not scored; what the surfaces
+//! cross along still is.
+//!
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
 //! prove the two surfaces one surface with width at the pair's reach (two planes closer
@@ -945,6 +952,7 @@ mod necked;
 mod node;
 mod opposite;
 mod parted;
+mod parting;
 mod rims;
 mod ruling;
 mod shallow;
@@ -5443,6 +5451,24 @@ fn pair<'n, 'b: 'n>(
                 None => out.undecided.push(open(Why::Enclosure)),
             }
             return Ok(());
+        }
+    }
+    // Two faces that part slowly from an edge they share: the shared piece is the tip of the wedge
+    // between them, and the rims in it cross nothing (module `parting`, row PF13385).
+    // perf: asked before the rims are scored, which for such a pair can take the whole budget.
+    if items.len() > before && !shared.is_empty() && !unsettled {
+        let part = parting::faces_only_part(
+            [a.surface(), b.surface()],
+            [&pair.bounds[0].list, &pair.bounds[1].list],
+            &shared,
+            allowed,
+            budget,
+            stop,
+        );
+        match part {
+            Err(h) => return halt(h, open, out),
+            Ok(false) => {}
+            Ok(true) => items.truncate(before),
         }
     }
     let branches = if unsettled { Some(before) } else { None };
