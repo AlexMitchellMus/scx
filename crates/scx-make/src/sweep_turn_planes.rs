@@ -422,14 +422,16 @@ impl Walk<'_> {
     }
 }
 
-/// Joins in `parent` the owners of the stretches in `list`, all of one edge, that share more than `least`.
+/// Joins in `parent` the owners of the stretches in `list`, all of one edge `length` long, that share
+/// more than the zone.
 ///
 /// In the order they begin, a stretch that shares more than that with any before it shares as much with
 /// the one of them that reaches furthest, and so does that other one: one comparison each finds the same
 /// groups as all the pairs.
 fn join_overlapping(
     mut list: Vec<Kept>,
-    least: f64,
+    length: f64,
+    zone: f64,
     parent: &mut [usize],
     walk: &mut Walk<'_>,
 ) -> Result<(), SweepSolidError> {
@@ -441,7 +443,7 @@ fn join_overlapping(
     for (i, [a, b]) in list {
         walk.step()?;
         if let Some((j, end)) = furthest
-            && b.min(end) - a > least
+            && (b.min(end) - a) * length > zone
         {
             union_find::join(parent, i, j);
         }
@@ -485,7 +487,7 @@ fn joined<'a>(
         parent.push(i);
     }
     for (length, list) in on.into_values() {
-        join_overlapping(list, zone / length, &mut parent, &mut walk)?;
+        join_overlapping(list, length, zone, &mut parent, &mut walk)?;
     }
     // a group's root is the first of its fronts
     let mut out: BTreeMap<usize, Vec<Front<'a>>> = BTreeMap::new();
@@ -1223,6 +1225,43 @@ mod tests {
         }
     }
 
+    /// A box 2.2e-5 by 2.2e-5 by 4.3e-5 on a leaning axis. On its upright at x = y = 0 the sides +X and +Y
+    /// keep stretches that share 1e-5, the zone and no more: [`front_sheet`] takes the two crossings for
+    /// one, so the sides aren't joined there. As parts of the edge the overlap is rounded to more than
+    /// the zone's.
+    #[test]
+    fn fronts_that_share_the_zone_and_no_more_are_two_sheets() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let (w, h) = (0.000_022, 0.000_043);
+        let corners: Vec<Point3> = [0.0, h]
+            .into_iter()
+            .flat_map(|z| {
+                [[-w, -w], [0.0, -w], [0.0, 0.0], [-w, 0.0]].map(|[x, y]| Point3::new(x, y, z))
+            })
+            .collect();
+        let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        rings.extend([(1, 2), (2, 3), (0, 1), (3, 0)].map(|(i, j)| vec![i, j, j + 4, i + 4]));
+        let body = crate::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let origin = Point3::new(8.568_75e-5, 4.568_75e-5, 0.0);
+        let k = Vec3::new(4.0, 4.0, -1.0).normalized().unwrap().as_vec();
+        let (fronts, loose) = front_parts(&body, origin, k, zone).unwrap();
+        assert!(loose.is_empty());
+        let groups = joined(fronts, zone, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let ways: Vec<Vec<[f64; 3]>> = groups
+            .iter()
+            .map(|g| g.iter().map(|f| f.n.to_array().map(f64::round)).collect())
+            .collect();
+        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let back = |v: [f64; 3]| v.map(|c| 0.0 - c);
+        assert_eq!(ways, [vec![z, x, back(y)], vec![y, back(x)]]);
+        for group in &groups {
+            front_sheet(group, zone, &mut PlainCx::new().cx(&doc)).unwrap();
+        }
+    }
+
     /// Stretches of one edge, some apart, some touching in a point, some inside others, are joined as
     /// comparing each two of them joins them.
     #[test]
@@ -1244,11 +1283,17 @@ mod tests {
                     (i, [a as f64 / 16.0, b as f64 / 16.0])
                 })
                 .collect();
-            for least in [0.0, 1.0 / 16.0] {
+            // the zone nothing, one part of the grid, and one or two of an edge of a few zones
+            for (length, zone) in [
+                (1.0, 0.0),
+                (3.0, 3.0 / 16.0),
+                (1.6e-4, 1.0e-5),
+                (4.3e-5, 5.375e-6),
+            ] {
                 let mut want: Vec<usize> = (0..list.len()).collect();
                 for (i, [a, b]) in &list {
                     for (j, [c, d]) in &list {
-                        if b.min(*d) - a.max(*c) > least {
+                        if (b.min(*d) - a.max(*c)) * length > zone {
                             union_find::join(&mut want, *i, *j);
                         }
                     }
@@ -1259,13 +1304,13 @@ mod tests {
                     stop: &Stop::new(),
                     left: 0,
                 };
-                join_overlapping(list.clone(), least, &mut got, &mut walk).unwrap();
+                join_overlapping(list.clone(), length, zone, &mut got, &mut walk).unwrap();
                 let roots = |mut p: Vec<usize>| -> Vec<usize> {
                     (0..p.len()).map(|i| union_find::root(&mut p, i)).collect()
                 };
                 let (want, got) = (roots(want), roots(got));
                 split += usize::from(want.iter().any(|&r| r > 0));
-                assert_eq!(got, want, "{list:?} {least}");
+                assert_eq!(got, want, "{list:?} {length} {zone}");
             }
         }
         assert!(split > 100);
