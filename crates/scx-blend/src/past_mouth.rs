@@ -86,6 +86,9 @@ const PAST: f64 = 1.5;
 /// The walks over a part of several solids to find those in a tool's way, part them from the rest and put them
 /// back ([`crate::set_aside::cut_of`], which charges its Booleans alone): their boxes and picks twice, what is
 /// in space, the contacts, the cavities, three partings, the look for what a parting lost, and the joining.
+///
+/// It is a price in units of the part, paid ahead. It bounds neither the passes really made, nor what is
+/// sorted and written of the result, nor how soon a stop is noticed.
 const ASIDE: usize = 12;
 
 /// A picked edge on a mouth.
