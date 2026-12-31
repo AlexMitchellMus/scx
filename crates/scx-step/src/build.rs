@@ -2026,13 +2026,19 @@ impl Reading<'_> {
     /// `bounds`: through the mean of their corners, its normal the way they turn, each as its
     /// bound's orientation has it. Their areas are added up: a hole turns the other way and is
     /// smaller than the outline round it, so which bound is the outline need not be known.
+    /// Each corner is charged to the body's work.
     ///
     /// # Errors
     ///
     /// The face's where a bound is no polygon, as of a face without a surface;
     /// [`BuildError::Degenerate`] naming it where its polygons have no area, or so little that its
     /// direction is rounding.
-    fn plane_of(&self, id: u64, bounds: &[u64]) -> Result<file::Surface> {
+    fn plane_of(
+        &self,
+        id: u64,
+        bounds: &[u64],
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<file::Surface> {
         let mut twice = Vec3::ZERO;
         let mut corners = Vec::new();
         for &bid in bounds {
@@ -2048,6 +2054,8 @@ impl Reading<'_> {
             };
             let from = corners.len();
             for q in refs(lid, pp, 1)? {
+                rec.budget.charge(1).map_err(BuildError::Exhausted)?;
+                geom::poll(corners.len(), rec.stop).map_err(|_| BuildError::Cancelled)?;
                 let [x, y, z] = self.reader.point(q)?;
                 corners.push(Point3::new(x, y, z));
             }
@@ -2219,7 +2227,7 @@ impl Reading<'_> {
         }
         let (trimmed, given) = if surface == id {
             (
-                std::sync::Arc::new(self.plane_of(id, &bounds)?),
+                std::sync::Arc::new(self.plane_of(id, &bounds, rec)?),
                 geom::refined::Given::default(),
             )
         } else {
