@@ -1480,7 +1480,18 @@ impl<'a> Assembler<'a> {
         }
         // The list of where each face came of.
         cx.stop.check().map_err(|_| BuildError::Cancelled)?;
-        (budget.charge(self.faces.len() as u64)).map_err(BuildError::Exhausted)?;
+        let work = self.faces.len() + self.unused_numbers.len();
+        budget.charge(work as u64).map_err(BuildError::Exhausted)?;
+        let mut before = (0, None);
+        let unused_numbers = (self.unused_numbers.iter())
+            .map(|&n| {
+                // A face of a void left out is in the body no more: the one before those.
+                for f in self.faces.get(before.0..n).into_iter().flatten() {
+                    before = (before.0 + 1, f.id.or(before.1));
+                }
+                before.1
+            })
+            .collect();
         let parts = Assembled {
             recognized: self.recognized,
             raised: self.raised,
@@ -1518,11 +1529,7 @@ impl<'a> Assembler<'a> {
                 })
                 .collect(),
             left_to_fit: self.left_to_fit,
-            unused_numbers: self
-                .unused_numbers
-                .iter()
-                .map(|&n| self.faces.get(n.checked_sub(1)?)?.id)
-                .collect(),
+            unused_numbers,
             origins: (self.faces.iter())
                 .filter_map(|f| {
                     let (place, made) = f.of;
@@ -3316,13 +3323,13 @@ impl<'a> Assembler<'a> {
             }
         }
         self.notes.extend(within);
-        let outside = self.outside_voids(&body, shells, &turn, budget, stop)?;
+        let outside = self.outside_voids(&body, shells, &turn, budget, cx)?;
         turn.retain(|k| !hollow.contains(k) && !outside.contains(k));
         if turn.is_empty() && hollow.is_empty() && outside.is_empty() {
             return Ok(body);
         }
         let mut draft = body.into_draft();
-        self.leave_out(&mut draft, shells, &outside);
+        self.leave_out(&mut draft, shells, &outside, budget, stop)?;
         for &k in &turn {
             for f in self.faces.iter().filter(|f| f.shell == k) {
                 if let Some(r) = f.id.and_then(|id| draft.face_mut(id)) {
@@ -3366,7 +3373,7 @@ impl<'a> Assembler<'a> {
         shells: &[ShellPair],
         turn: &[usize],
         budget: &mut Budget,
-        stop: &Stop,
+        cx: &mut Cx<'_>,
     ) -> Result<BTreeSet<usize>> {
         // Read as a sheet, the shells of a solid enclose nothing.
         if self.kind == SolidOrSheet::Sheet {
@@ -3382,12 +3389,14 @@ impl<'a> Assembler<'a> {
             };
             list.push(hollows::Closed { plan, pair, inward });
         }
-        let lie = hollows::voids(body, &outer, &voids, budget, stop)?;
+        let lie = hollows::voids(body, &outer, &voids, budget, cx)?;
         let mut outside = BTreeSet::new();
+        let mut unasked = 0;
         for (v, lie) in voids.iter().zip(lie) {
             let shell = self.shell_entity(v.plan);
             match lie {
                 hollows::Void::Kept => {}
+                hollows::Void::Unasked => unasked += 1,
                 hollows::Void::Outside => {
                     outside.insert(v.plan);
                     self.notes.push(Note::OutsideVoidLeftOut { shell });
@@ -3400,23 +3409,48 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
+        if let Some(o) = outer.first().filter(|_| unasked > 0) {
+            self.notes.push(Note::VoidsNotPlaced {
+                outer: self.shell_entity(o.plan),
+                voids: unasked,
+            });
+        }
         Ok(outside)
     }
 
     /// Takes the plan shells `gone`, voids clear of the solid, out of `draft` and out of what is
     /// told of the body: their faces, the edges and vertices only those use, and the space each
-    /// encloses.
-    fn leave_out(&mut self, draft: &mut Draft, shells: &[ShellPair], gone: &BTreeSet<usize>) {
+    /// encloses. The number of each such face stays unused ([`Self::number_unused`]).
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`]: each face, edge and vertex of the
+    /// body is charged before any is read.
+    fn leave_out(
+        &mut self,
+        draft: &mut Draft,
+        shells: &[ShellPair],
+        gone: &BTreeSet<usize>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
         if gone.is_empty() {
-            return;
+            return Ok(());
         }
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        let work = self.faces.len() + draft.edges().len() + draft.vertices().len();
+        budget.charge(work as u64).map_err(BuildError::Exhausted)?;
         let mut entities = BTreeSet::new();
-        for f in self.faces.iter_mut().filter(|f| gone.contains(&f.shell)) {
-            if let Some(id) = f.id.take() {
+        for (k, f) in self.faces.iter_mut().enumerate() {
+            if gone.contains(&f.shell)
+                && let Some(id) = f.id.take()
+            {
                 draft.remove_face(id);
                 entities.insert(f.entity);
+                self.unused_numbers.push(k);
             }
         }
+        self.unused_numbers.sort_unstable();
         // Every edge and vertex of a solid is a face's, so one that no face is left on was theirs.
         let bare: BTreeSet<EdgeId> = draft
             .edges()
@@ -3462,6 +3496,7 @@ impl<'a> Assembler<'a> {
         self.vertices.retain(|v| !lone.contains(&v.1));
         self.proofs.retain(|p| !bare.contains(&p.edge()));
         self.raised.retain(|r| !entities.contains(&r.entity));
+        Ok(())
     }
 }
 

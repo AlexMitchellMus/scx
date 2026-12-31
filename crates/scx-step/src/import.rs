@@ -1523,7 +1523,8 @@ pub enum Note {
         shell: u64,
     },
     /// The void is not one the solid can have, or was not told to be: it is kept as the file has it,
-    /// and its volume taken from the solid's, so this is possibly a wrong body.
+    /// and its volume taken from the solid's, so this is possibly a wrong body. A void whose place
+    /// was not asked for want of budget is counted in [`Note::VoidsNotPlaced`] instead.
     VoidNotInside {
         /// The void's shell.
         shell: u64,
@@ -1532,6 +1533,16 @@ pub enum Note {
         /// What is wrong with it: [`HollowDoubt::Meets`], [`HollowDoubt::Around`] or
         /// [`HollowDoubt::Open`].
         why: HollowDoubt,
+    },
+    /// The part of the budget set aside for asking whether the solid's voids lie in it did not
+    /// suffice to place all of them. The rest are kept as the file has them, and one that lies
+    /// outside the solid takes its volume from the solid's: possibly a wrong body. More budget
+    /// can place more.
+    VoidsNotPlaced {
+        /// The solid's outer shell.
+        outer: u64,
+        /// How many of its voids were not placed.
+        voids: usize,
     },
     /// The solid's voids are triangles each written twice, and some reach outside its outer
     /// shell, so they bound no cavity: the body is a sheet of the outer shell's triangles and
