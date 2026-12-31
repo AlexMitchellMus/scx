@@ -543,7 +543,7 @@ fn rails_that_cross_off_the_walls_do_not_size_the_loft() {
     for fit in FITS {
         for rails in orders(&round(0.0, 135.0), &round(90.0, 0.0)) {
             let e = built(&circles(), &rails, fit).unwrap_err();
-            let LoftError::Refused(LoftRefusal::RailsCross { span, at, .. }) = e else {
+            let LoftError::Refused(LoftRefusal::CrossingUnsized { span, at, .. }) = e else {
                 panic!("{e:?}");
             };
             assert_eq!(span, 0);

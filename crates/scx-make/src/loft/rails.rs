@@ -59,7 +59,9 @@
 //! section's plane farther from the section than the resolution and the tolerance
 //! ([`LoftRefusal::OffSection`]); two rails at one point of a section; a station that
 //! shrinks to nothing (one rail through the middle without guiding every section at its
-//! middle, or two rails meeting); one rail found at the loft's middle between two sections,
+//! middle, or two rails meeting); two rails that pass each other round the sections, unless all of
+//! them run along the plain loft ([`LoftRefusal::RailsMeetApart`], [`LoftRefusal::CrossingUnsized`]);
+//! one rail found at the loft's middle between two sections,
 //! where a station stands or not ([`LoftRefusal::RailMeetsMiddle`]); three or more
 //! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
 
@@ -1674,7 +1676,7 @@ impl<'a> Railed<'a> {
     }
 
     /// The refusal of `span` where two rails cross at one point and the stations beside it are sized
-    /// or turned by nothing but how the two draw apart ([`LoftRefusal::RailsCross`]).
+    /// or turned by nothing but how the two draw apart ([`LoftRefusal::CrossingUnsized`]).
     ///
     /// Two points of a station that come together say where it is, and less and less of how large it
     /// is and which way it is turned: that is then the ratio of two small distances, the rails' and
@@ -1708,7 +1710,7 @@ impl<'a> Railed<'a> {
                     (Err(e), _) | (_, Err(e)) => return Err(e),
                 };
                 if !known {
-                    return Ok(Some(LoftRefusal::RailsCross { span, at, rails }));
+                    return Ok(Some(LoftRefusal::CrossingUnsized { span, at, rails }));
                 }
             }
         }

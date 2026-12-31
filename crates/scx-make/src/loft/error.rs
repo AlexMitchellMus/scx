@@ -416,8 +416,9 @@ pub enum LoftRefusal {
     /// Two rails pass each other round the sections between two of them: at one height both guide
     /// the same point of the station, but ask for points farther apart than the loft's tolerance,
     /// so no station passes through both (`PF5446`, `PF12938`). Rails that end on their own sides
-    /// of each other, or cross at one point there, are lofted; so are these with a section more
-    /// between, where that keeps them from passing.
+    /// of each other are lofted, and so are rails that pass while all run along the walls the loft
+    /// has without them; so are these with a section more between, where that keeps them from
+    /// passing.
     RailsMeetApart {
         /// Between which sections.
         span: usize,
@@ -430,7 +431,7 @@ pub enum LoftRefusal {
     /// and beside that point the stations through both would be sized and turned by how the two
     /// draw apart alone: neither only moved with the rails nor sized about their own middle. How
     /// large the loft is there is then nothing the rails say (`PF12938`).
-    RailsCross {
+    CrossingUnsized {
         /// Between which sections.
         span: usize,
         /// How far across the span they cross (`0` to `1`).
@@ -1028,7 +1029,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::TurnUndecided { .. }) => "loft_turn_undecided",
             Self::Refused(LoftRefusal::KeptPlanesLost { .. }) => "loft_kept_planes_lost",
             Self::Refused(LoftRefusal::RailsMeetApart { .. }) => "loft_rails_meet_apart",
-            Self::Refused(LoftRefusal::RailsCross { .. }) => "loft_rails_cross",
+            Self::Refused(LoftRefusal::CrossingUnsized { .. }) => "loft_crossing_unsized",
             Self::Refused(LoftRefusal::OffApex { .. }) => "loft_rail_off_apex",
             Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
             Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
@@ -1341,7 +1342,7 @@ impl fmt::Display for LoftError {
                 f,
                 "rails {a} and {b} pass each other round the sections {at} of the way across span {span}: both guide the same point there but are apart; start the rails so that they do not pass, or add a section between"
             ),
-            Self::Refused(LoftRefusal::RailsCross {
+            Self::Refused(LoftRefusal::CrossingUnsized {
                 span,
                 at,
                 rails: [a, b],
