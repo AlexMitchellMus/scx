@@ -198,6 +198,7 @@ mod delete_inside_corner;
 mod delete_later_round;
 mod delete_picked_rounds;
 mod delete_tilted_rim;
+mod dented_round;
 mod dimple_notch;
 mod dimple_notch_nurbs;
 mod dimple_wide;
