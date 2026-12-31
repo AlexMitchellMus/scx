@@ -1143,6 +1143,65 @@ mod tests {
         assert!(few <= 32, "{few}");
     }
 
+    /// A grant that ends in the search, at whichever ask, and a stop set at any of them come out as
+    /// themselves, never as a length that cannot be made.
+    #[test]
+    fn a_grant_or_a_stop_that_ends_the_search_is_its_answer() {
+        let across = |m: &Made<f64>| Ok(m.0.map(at));
+        // met, short of the distance, and past the last ask that works at once
+        for (end, d) in [(2.0, 1.0), (0.3, 1.0), (5e-8, 54.0)] {
+            for runs_on in [false, true] {
+                let by = |budget: &mut Budget, stop_after: u64| {
+                    let stop = Stop::new();
+                    let pay = |b: &mut Budget| -> Result<()> {
+                        if stop.is_set() {
+                            return Err(SurfaceError::Stopped);
+                        }
+                        b.charge(1).map_err(SurfaceError::Exhausted)?;
+                        if b.used() == stop_after {
+                            stop.set();
+                        }
+                        Ok(())
+                    };
+                    let made = |e: f64, b: &mut Budget| -> Result<Option<Made<f64>>> {
+                        pay(b)?;
+                        Ok((e <= end).then_some((Some(e), 0.0)))
+                    };
+                    let ahead = |e: f64, b: &mut Budget| {
+                        pay(b)?;
+                        Ok((e <= end).then_some(1.0))
+                    };
+                    let runs = runs_on.then_some(RunsOn {
+                        side: 1.0,
+                        at: &ahead,
+                    });
+                    solve(&made, &across, runs.as_ref(), 1e-12, 1.0, d, budget)
+                        .map(|(_, b)| b.mid())
+                };
+                let plenty = &mut Budget::unlimited();
+                let want = by(plenty, u64::MAX);
+                assert_eq!(want.is_ok(), end > d, "{end} {runs_on}: {want:?}");
+                let need = plenty.used();
+                assert_eq!(
+                    by(&mut Budget::new(need), u64::MAX),
+                    want,
+                    "{end} {runs_on}"
+                );
+                for k in 0..need {
+                    let short = by(&mut Budget::new(k), u64::MAX);
+                    assert!(
+                        matches!(short, Err(SurfaceError::Exhausted(x)) if x.limit == k),
+                        "{end} {runs_on} at {k} of {need}: {short:?}"
+                    );
+                    if k > 0 {
+                        let cut = by(&mut Budget::unlimited(), k);
+                        assert_eq!(cut, Err(SurfaceError::Stopped), "{end} {runs_on} at {k}");
+                    }
+                }
+            }
+        }
+    }
+
     /// The speed at the side bounds nothing past it: a length that shoots up within the least step is
     /// below that step, whether the step was made first or not.
     #[test]

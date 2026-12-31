@@ -245,9 +245,14 @@ fn a_round_that_cannot_run_on_is_refused_for_little() {
         }
         let e = ends(100);
         assert!(unextended(&e), "{g:?}: {e:?}");
-        // a grant that ends in the search ends the deletion
-        let e = ends(3);
-        assert_eq!(e.kind(), ErrorKind::Exhausted, "{g:?}: {e:?}");
+        // the least grant that comes to this answer: a grant that ends before it, wherever, ends the
+        // deletion
+        let need = (0..=100).find(|&k| unextended(&ends(k))).unwrap();
+        assert!(need > 3, "{g:?}: {need}");
+        for limit in 0..need {
+            let e = ends(limit);
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{g:?} {limit}: {e:?}");
+        }
         let cx = &mut PlainCx::new();
         let e = delete_faces(&input, &[round, g], &mut cx.cx_stopping(&doc, &stop)).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Cancelled, "{g:?}: {e:?}");
