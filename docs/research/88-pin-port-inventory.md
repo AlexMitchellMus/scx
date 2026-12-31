@@ -180679,9 +180679,13 @@ beside one of them (the near round) moved, there is no edge to take that round b
   round stays. The near one keeps its radius, or takes the new one asked for, and stays tangent to its flat and
   to the far round. Closer, the joint leans. Apart, it rises until it runs along the flat's normal, at a height
   of the sum of the radii; from there a wall opens (`replace_faces_walled`), new, with the joint edge as its
-  origin. A wall exactly one resolution high is made, a thinner one is not, wherever the body stands: the height
-  is compared with an allowance for the rounding of the coordinates it is read from, under 1e-8 mm at 100 m from
-  the origin. Two axes that lean from each other are parallel only if they part by no more than the resolution
+  origin. A wall exactly one resolution high is made, a thinner one is not. Before one is written its two rails
+  are laid out in space at the ends of the joint and measured there, against the resolution less half of what the
+  finish allows an edge for rounding (`least_apart_along`: a coordinate by its share of the direction, so how far
+  out the body stands along its rounds adds nothing). So far out along the wall itself that this rule tells
+  nothing, the height in the section and the distance of the rails have to agree, or the move is refused
+  (`BlendWhy::InDoubt`; Transform Face names the round, `TouchesBlend`). Two axes that lean from each other are
+  parallel only if they part by no more than the resolution
   over the rounds' whole length.
 - **Both flats**: alike, the step goes along; apart from an upright joint, each round goes with its own flat.
   Anything else would shift a round sideways and nothing says which: `BlendWhy::WhichHolds`, in either order.
