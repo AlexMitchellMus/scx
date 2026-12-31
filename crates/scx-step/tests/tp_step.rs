@@ -2529,6 +2529,50 @@ fn faces_without_a_surface_lie_on_the_plane_of_their_polygons() {
     }
 }
 
+/// A shell of `FACE_SURFACE`s with `FACE`s of polygons among them is the whole block. 0.8.0 read
+/// the first alone, and gave them as a sheet where the caller asked for that: they keep the
+/// numbers they had in it, and the others come after them. Of `FACE`s alone each has its place.
+#[test]
+fn faces_of_polygons_are_numbered_after_the_faces_read_before() {
+    let corners: Vec<V> = (0..8).map(box_corner).collect();
+    let faces: [([usize; 4], V, V); 6] = [
+        ([0, 2, 3, 1], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        ([4, 5, 7, 6], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([2, 6, 7, 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([1, 3, 7, 5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    for (without, want) in [
+        (&[0, 2, 4][..], [3, 0, 4, 1, 5, 2]),
+        (&[5], [0, 1, 2, 3, 4, 5]),
+        (&[0], [5, 0, 1, 2, 3, 4]),
+        (&[], [0, 1, 2, 3, 4, 5]),
+        (&[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]),
+    ] {
+        let mut w = W::default();
+        let points: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
+        let mut fs = Vec::new();
+        for (k, (at, n, x)) in faces.iter().enumerate() {
+            let around = list(&at.map(|c| points[c]));
+            let polygon = w.add(format!("POLY_LOOP('',({around}))"));
+            let bound = w.add(format!("FACE_OUTER_BOUND('',#{polygon},.T.)"));
+            fs.push(if without.contains(&k) {
+                w.add(format!("FACE('',(#{bound}))"))
+            } else {
+                let plane = w.plane(corners[at[0]], *n, *x);
+                w.add(format!("FACE_SURFACE('',(#{bound}),#{plane},.T.)"))
+            });
+        }
+        let shell = closed_shell(&mut w, &fs);
+        let solid = w.add(format!("FACETED_BREP('',#{shell})"));
+        let s = built(&w.file(&[solid]));
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{without:?}");
+        near(vol(&s), 6000.0);
+        assert_eq!(s.face_numbers(), want, "{without:?}");
+    }
+}
+
 /// A polygon that is no convex one: its corners' turns disagree, its area does not. An L of
 /// 10 by 10 less 6 by 6, started at its inner corner, 5 high: 320 mm^3.
 #[test]

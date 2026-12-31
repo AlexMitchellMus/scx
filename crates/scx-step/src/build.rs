@@ -888,6 +888,15 @@ fn finished(
         return Err(refused);
     }
     parts.raised.sort_by_key(|r| r.entity);
+    // The faces of polygons are their own surface ([`FacePlan::surface`]).
+    let flat: BTreeSet<u64> = faces_of(body)
+        .filter(|f| f.surface == f.entity)
+        .map(|f| f.entity)
+        .collect();
+    let read_since = (parts.faces.iter())
+        .filter(|(entity, _)| flat.contains(entity))
+        .map(|&(_, id)| id)
+        .collect();
     Ok(Built {
         entity: body.entity,
         number: body.number,
@@ -905,6 +914,7 @@ fn finished(
         vertices: parts.vertices,
         stitch,
         surfaces: None,
+        read_since,
     })
 }
 
