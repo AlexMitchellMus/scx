@@ -505,6 +505,82 @@ fn the_foot_that_changes_is_the_one_below_the_picked_top() {
     });
 }
 
+/// A rectangle 3 by 8 whose long side stands 0.5 from the corner (10, 10) of the foot, square to the
+/// direction `degrees` there. Its box overlaps the foot's both ways and so do the two along the foot's own
+/// sides: only its own side parts the two.
+fn beside_the_corner(degrees: f64) -> [[f64; 2]; 4] {
+    let (x, y) = (
+        fmath::cos(degrees.to_radians()),
+        fmath::sin(degrees.to_radians()),
+    );
+    [[0.5, -4.], [3.5, -4.], [3.5, 4.], [0.5, 4.]]
+        .map(|[out, along]| [10. + x * out - y * along, 10. + y * out + x * along])
+}
+
+/// A neighbour at an angle to the picked block, as a post and as a hole.
+#[test]
+fn a_neighbour_turned_to_the_boss_is_kept_too() {
+    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let plate = slab(cx);
+        for turned in [30., 45., 60.] {
+            let at = beside_the_corner(turned);
+            for (z, op, net) in [([0., 7.], Union, 168.), ([-9., 9.], Subtract, -96.)] {
+                let other = prism(&at, z, cx);
+                let base = boolean(&plate, &other, op, cx).unwrap().body;
+                let b = boolean(&base, cube, Union, cx).unwrap().body;
+                let lid = top(&b);
+                let deck = b.faces().find(|f| f.loops().len() == 3).unwrap().id();
+                for degrees in [45_f64, 60.] {
+                    let angle = degrees.to_radians();
+                    let [added, _] = areas(10., fmath::tan(angle));
+                    let hinge = (Point3::new(0., 0., 10.), angle);
+                    for done in tilt(&b, lid, hinge, AtPlate::Stop, cx) {
+                        let done = done.unwrap();
+                        close(valid(&done.body, cx), PLATE + net + 10. * added);
+                        assert_eq!(done.changes.faces.kept(deck), [deck]);
+                        let now = done.body.face(deck).unwrap();
+                        assert_eq!(now.loops().len(), 3);
+                        let foot = 10. * 10. / fmath::tan(angle);
+                        close(area(&done.body, deck), 720. - 24. - foot);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// With two neighbours on the plate the stop is refused by name; [`AtPlate::CutIn`] makes the tilt.
+#[test]
+fn two_neighbours_are_refused_by_name() {
+    use scx_boolean::{BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let mut b = boolean(&slab(cx), cube, Union, cx).unwrap().body;
+        for x in [12., 17.] {
+            let post = prism(
+                &[[x, 0.], [x + 3., 0.], [x + 3., 3.], [x, 3.]],
+                [0., 4.],
+                cx,
+            );
+            b = boolean(&b, &post, Union, cx).unwrap().body;
+        }
+        let lid = top(&b);
+        let slope = fmath::tan(60_f64.to_radians());
+        let [added, cut] = areas(10., slope);
+        let at = (Point3::new(0., 0., 10.), 60_f64.to_radians());
+        for done in tilt(&b, lid, at, AtPlate::Stop, cx) {
+            let named = LocalCause::Move(MoveUnsupported::StopAtPlate { face: lid });
+            assert_eq!(done.err(), Some(LocalError::Unsupported(named)));
+        }
+        for done in tilt(&b, lid, at, AtPlate::CutIn, cx) {
+            close(
+                valid(&done.unwrap().body, cx),
+                PLATE + 72. + 10. * (added - cut),
+            );
+        }
+    });
+}
+
 /// The square opening used to rule out stopping. Keep the cut-in and
 /// whole-block removal checks on this same plate as well.
 #[test]
