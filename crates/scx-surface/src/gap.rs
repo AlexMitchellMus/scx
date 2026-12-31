@@ -5891,7 +5891,9 @@ fn same_curve_overhang(
 /// negative and sum to one) of corresponding control points, so the farthest such pair
 /// bounds `|a(t) - b(t')|` with `t'` the corresponding parameter. Forwards `t' = t`, so
 /// `[lo, hi]` must lie within `b_range`; backwards `t'` is `t` reflected, so `b_range` must
-/// hold `b`'s whole domain. `None` for any other pair.
+/// hold `b`'s whole domain. `[lo, hi]` must lie within the domain: past it the end piece goes on
+/// and the basis functions are negative there, so the points bound nothing. `None` for any other
+/// pair.
 fn shared_net_bound(
     a: &Curve,
     (lo, hi): (f64, f64),
@@ -5902,6 +5904,10 @@ fn shared_net_bound(
         return None;
     };
     if a.degree() != b.degree() || a.points().len() != b.points().len() {
+        return None;
+    }
+    let own = a.domain();
+    if !(own.min() <= lo && hi <= own.max()) {
         return None;
     }
     let forwards =

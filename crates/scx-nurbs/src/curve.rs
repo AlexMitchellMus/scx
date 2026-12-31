@@ -95,8 +95,8 @@ pub fn less_point(h: [f64; 3], w: Option<f64>, c: [f64; 3]) -> ([f64; 3], f64) {
 
 impl NurbsCurve<3> {
     /// The curve moved by `-c`, its stored numerators kept ([`less_point`]), and how far at most
-    /// a point of it lies from its exact place: a point is a mean of the control points, so the
-    /// most any of them is off.
+    /// a point of it on its domain lies from its exact place: a point there is a mean of the
+    /// control points, so the most any of them is off. Past the domain it says nothing.
     ///
     /// # Errors
     ///
@@ -135,7 +135,8 @@ impl NurbsCurve<3> {
 
     /// [`NurbsCurve::less`] of the spans over `[lo, hi]` alone ([`NurbsCurve::spans_over`]):
     /// their knots and control points as they are stored, so the same curve there, and past
-    /// the domain's end where they hold the end span.
+    /// the domain's end where they hold the end span. How far a point is off is bounded on the
+    /// domain only: infinite where `[lo, hi]` runs past it.
     ///
     /// # Errors
     ///
@@ -156,7 +157,10 @@ impl NurbsCurve<3> {
                 Self::from_valid_parts(knots, held.to_vec(), rational)
             }
         };
-        part.less(c)
+        let (moved, off) = part.less(c)?;
+        let d = self.domain();
+        let inside = d.min() <= lo && hi <= d.max();
+        Ok((moved, if inside { off } else { f64::INFINITY }))
     }
 }
 
@@ -1481,7 +1485,8 @@ mod tests {
             let at = |k: f64| e.min() + (e.max() - e.min()) * k;
             for (lo, hi) in [(-0.1, 0.2), (0.3, 0.3), (0.4, 0.7), (0.8, 1.1), (0.0, 1.0)] {
                 let (lo, hi) = (at(lo), at(hi));
-                let (part, _) = n.less_over(c, lo, hi).unwrap();
+                let (part, off) = n.less_over(c, lo, hi).unwrap();
+                assert_eq!(off.is_finite(), e.min() <= lo && hi <= e.max());
                 assert_eq!(part.points().len(), n.spans_over(lo, hi).2);
                 for k in 0..=8 {
                     let t = lo + (hi - lo) * f64::from(k) / 8.0;

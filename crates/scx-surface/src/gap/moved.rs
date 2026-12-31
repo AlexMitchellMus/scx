@@ -29,7 +29,9 @@ pub(super) struct Pair {
 
 /// `a` and `b` moved so that the middle of `a`'s ends and midpoint is the origin. `None` where
 /// that leaves more than a quarter of the coordinates of `a` (it stands there already, or is as
-/// large as it is far), for a parabola or a hyperbola, or where a moved curve cannot be made.
+/// large as it is far), for a parabola or a hyperbola, for a spline asked past its domain, where
+/// the rounding of its moved points is not bounded by theirs ([`in_domain`]), or where a moved
+/// curve cannot be made.
 ///
 /// # Errors
 ///
@@ -41,6 +43,9 @@ pub(super) fn pair(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Pair>, GapError> {
+    if !(in_domain(a, a_over) && in_domain(b, b_over)) {
+        return Ok(None);
+    }
     let ends = [a_over.0, f64::midpoint(a_over.0, a_over.1), a_over.1].map(|t| a.point(t));
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in ends {
@@ -83,6 +88,19 @@ pub(super) fn pair(
         off
     };
     Ok(off.is_finite().then_some(Pair { a, b, off }))
+}
+
+/// Whether `curve` over `[lo, hi]` stays in its domain where it is a spline: there each point is a
+/// mean of the control points, so it is moved from its exact place by no more than one of them.
+/// Past the domain the end piece goes on, and what each point is off grows with the way out.
+fn in_domain(curve: &Curve, (lo, hi): (f64, f64)) -> bool {
+    match curve {
+        Curve::Nurbs(n) => {
+            let d = n.domain();
+            d.min() <= lo && hi <= d.max()
+        }
+        _ => true,
+    }
 }
 
 /// The control points copied for a budget unit: a unit is a point of a search, a curve's

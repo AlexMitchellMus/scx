@@ -4,9 +4,12 @@
 //!
 //! The control points stand on a grid of 2^-20 mm, so a move by whole millimetres is exact at
 //! every place here and the moved pair's distance is the pair's own.
+//!
+//! Past its knots a spline runs on along its end piece, where its control points bound nothing.
 
 #![allow(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "fixtures of known-good values; a failure fails the test"
 )]
 
@@ -174,6 +177,75 @@ fn the_move_takes_no_more_than_the_stretch_asked() {
         m.used()
     });
     assert!(work[1] <= work[0] + work[0] / 10, "{work:?}");
+}
+
+/// `points` on the knots 0, 0, 1, 2, 2: two straight pieces, each running on past its end.
+fn bent(points: [[f64; 3]; 3]) -> Curve {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ))
+}
+
+/// Both one-sided gaps of `a` and `b` over `over` hold `truth`, and tell it from 1e-5.
+fn both_hold(a: &Curve, b: &Curve, over: [f64; 2], truth: f64, what: &str) {
+    let over = Extent1d::new(over[0], over[1]).unwrap();
+    for (a, b) in [(a, b), (b, a)] {
+        let mut m = Budget::new(20_000);
+        let aim = Aim::Against(1e-5);
+        let got = curve_curve_gap(a, &over, b, &over, aim, &mut m, &Stop::new());
+        let got = got.unwrap_or_else(|e| panic!("{what} {over:?}: {e:?}"));
+        // the way back is shorter than `truth` by 2e-12 of it
+        let near = truth * (1.0 - 1e-11);
+        assert!(
+            got.lower() <= truth && near <= got.upper(),
+            "{what} {over:?}: {got:?}"
+        );
+        assert_eq!(
+            got.exceeds(1e-5),
+            Some(truth > 1e-5),
+            "{what} {over:?}: {got:?}"
+        );
+    }
+}
+
+/// Two lines that leave one another by 2e-6 a unit from the middle knot on, asked nine units past
+/// the last knot and, run backwards, before the first: 2e-5 apart there and 2e-6 within the knots.
+/// The far first pole is not among those moved, and the others stand 2e-6 apart at most.
+#[test]
+fn a_spline_past_its_knots_is_not_held_by_its_points() {
+    for x in [0.0, 1e5] {
+        let line = |z: f64| [[x - 1.0, 0.0, 1e5 * z], [x, 0.0, 0.0], [x + 1.0, 0.0, z]];
+        let back = |z: f64| {
+            let [p, q, r] = line(z);
+            [r, q, p]
+        };
+        let ahead = [0.0, 2e-6].map(|z| bent(line(z)));
+        let before = [0.0, 2e-6].map(|z| bent(back(z)));
+        for (over, truth) in [([1.0, 11.0], 2e-5), ([1.0, 5.0], 8e-6), ([1.0, 2.0], 2e-6)] {
+            both_hold(&ahead[0], &ahead[1], over, truth, "past the last");
+            let over = [2.0 - over[1], 2.0 - over[0]];
+            both_hold(&before[0], &before[1], over, truth, "before the first");
+        }
+    }
+}
+
+/// The same where every pole of the one stands within 2e-6 of the other's, so that the whole nets,
+/// not moved, are read alike too: at the origin the bound of the poles stated 2e-6 for 3.8e-5.
+#[test]
+fn near_poles_do_not_hold_two_splines_past_their_knots() {
+    for x in [0.0, 1e5] {
+        let line = |z: f64| [[x - 1.0, 0.0, 0.0], [x, 0.0, -z], [x + 1.0, 0.0, z]];
+        let [a, b] = [0.0, 2e-6].map(|z| bent(line(z)));
+        both_hold(&a, &b, [1.0, 11.0], 3.8e-5, "past the last");
+        both_hold(&a, &b, [1.0, 2.0], 2e-6, "within");
+        let [a, b] = [0.0, 2e-6].map(|z| {
+            let [p, q, r] = line(z);
+            bent([r, q, p])
+        });
+        both_hold(&a, &b, [-9.0, 1.0], 3.8e-5, "before the first");
+        both_hold(&a, &b, [0.0, 1.0], 2e-6, "within");
+    }
 }
 
 /// Two curves too large to be read to the width asked: the search ends by itself, says that
