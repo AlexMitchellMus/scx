@@ -219,13 +219,12 @@ fn contacts(t: &Track, z: Ivl) -> [f64; 2] {
         let (at, part) = share(a.sine(), a.radius, a.fall, true);
         at * part
     });
-    let to = match flat(b) {
+    let to = if let Some(off) = flat(b) {
         // a side's own radius is told from its axis, and B's lies `apart` from A's
-        Some(off) => apart - off,
-        None => {
-            let (at, part) = share(b.sine(), b.radius, b.fall, false);
-            apart - (apart - at) * part
-        }
+        apart - off
+    } else {
+        let (at, part) = share(b.sine(), b.radius, b.fall, false);
+        apart - (apart - at) * part
     };
     [from.lo, to.hi]
 }

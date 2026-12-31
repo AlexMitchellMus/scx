@@ -526,7 +526,7 @@ fn a_budget_that_ends_in_a_trial_names_no_size() {
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
     let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
     let asks = [ask(sides, 3.0)];
-    let (doc, stop) = (Document::default(), scx_num::budget::Stop::new());
+    let (doc, stop) = (Document::default(), Stop::new());
     let mut named = Vec::new();
     for limit in (0..24).map(|i| 1_u64 << i) {
         let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
