@@ -1428,15 +1428,15 @@ pub(super) fn closed(
     put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::of_move)
 }
 
-/// Whether `asks` is every face of `body`, and those are pieces of one torus, sphere or net, or nets that are
-/// revolutions about one axis and run on into each other at every edge. One net that closes on itself is too:
+/// Whether `asks` is every face of `body`, and those are pieces of one torus, sphere or net, nets on one ring,
+/// or nets that are revolutions about one axis and run on into each other at every edge. One net that closes on itself is too:
 /// its own edges are no meets of two faces.
 ///
 /// # Errors
 ///
 /// A stop; the budget's exhaustion.
 // perf: only where every face is asked: a unit for each face, and one for each point of the nets compared; for
-// nets that are not one, their points once more and the proof along each edge.
+// nets that are not one, their points up to twice more and the proof along each edge.
 pub(super) fn in_pieces(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1448,7 +1448,12 @@ pub(super) fn in_pieces(
     };
     let round = match first {
         Surface::Torus(_) | Surface::Sphere(_) => count > 1,
-        Surface::Nurbs(_) => count > 1 || closes_on_itself(body),
+        Surface::Nurbs(_) => {
+            count > 1 || {
+                meter.spend(body.edges().len())?;
+                closes_on_itself(body)
+            }
+        }
         _ => false,
     };
     if !round || asks.len() < count {
@@ -1476,7 +1481,19 @@ pub(super) fn in_pieces(
     if one {
         return Ok(true);
     }
-    // Each net may be cut to its own face: they are read as revolutions then (`crate::revolved`).
+    // Each net may be cut to its own face. Pieces of one ring run on into each other wherever they meet; other
+    // nets are read as revolutions, and each of their edges is looked at (`crate::revolved`).
+    let ring = meter.walk(|budget, stop| {
+        crate::revolved::is_one_ring(body, budget, stop).map_err(|e| match e {
+            OffsetError::Exhausted => CurveError::Exhausted(Exhausted {
+                limit: budget.limit(),
+            }),
+            _ => CurveError::Stopped,
+        })
+    })?;
+    if ring {
+        return Ok(true);
+    }
     for f in body.faces() {
         if !matches!(f.surface(), Surface::Nurbs(_)) {
             return Ok(false);

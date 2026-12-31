@@ -153,7 +153,7 @@ pub(crate) struct Carried {
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`].
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn carry(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -183,6 +183,10 @@ pub(crate) fn carry(
         )
     }) else {
         stop.check().map_err(|_| OffsetError::Stopped)?;
+        cx.scratch.note_unreported(budget.used());
+        if budget.used() > budget.limit() {
+            return Err(OffsetError::Exhausted);
+        }
         return Ok(None);
     };
     // Each face's new surface, its uv map and its distance along its natural normal.

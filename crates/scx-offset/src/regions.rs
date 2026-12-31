@@ -1782,7 +1782,7 @@ fn add_side(
 /// `None` for any other surface: the generator as NURBS (exact for a conic) proved a circular arc within
 /// `tol` ([`scx_curve::Curve::as_arc`], the pin's `create_analytic_curve` read-back). A net is read
 /// only where the operation `promotes` geometry; a stored revolution always.
-fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution> {
+pub(crate) fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution> {
     let (n, o, axis, gap) = match s {
         Surface::Procedural(p) => {
             let scx_surface::Definition::Revolution(r) = p.definition() else {
@@ -1823,18 +1823,18 @@ fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution
 }
 
 /// A revolution of a circular arc ([`arc_revolution`]).
-struct ArcRevolution {
+pub(crate) struct ArcRevolution {
     /// A point of the axis.
-    origin: Point3,
+    pub origin: Point3,
     /// The axis's unit direction.
-    axis: Vec3,
+    pub axis: Vec3,
     /// The circle's centre.
-    centre: Point3,
+    pub centre: Point3,
     /// The centre's distance from the axis in the generator's half-plane, negative past the
     /// axis.
-    rho: f64,
+    pub rho: f64,
     /// The circle's radius.
-    radius: f64,
+    pub radius: f64,
 }
 
 impl ArcRevolution {
