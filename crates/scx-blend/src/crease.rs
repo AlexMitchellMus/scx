@@ -10572,10 +10572,14 @@ fn touched_walls(
 /// leave to read the hole in the other face from, and the wall was taken for a feature the round strays into.
 ///
 /// A wall counts where it stands at a sharp convex edge of the face, and the edge comes into the strip
-/// between the rounded edge and the rail by more than `zone`, between the edge's own ends ([`Strip`]): the wall goes down from there
-/// into what the round takes. A boss's wall, at a concave edge, does not count. With such a wall go the
+/// between the rounded edge and the rail by more than `zone`, between the rounded edge's own ends
+/// ([`Strip`]): the wall goes down from there into what the round takes. A boss's wall, at a concave edge, does not count. With such a wall go the
 /// faces it meets at sharp concave edges, and those they meet so: the floor of a pocket so shallow that
 /// the round takes some of it.
+///
+/// Round an arc, the loop that holds the arc is not read: past the arc's ends it is the face's own outline,
+/// whose walls [`side_runs_past`] and the ends' cuts answer for, not an opening's. A whole circle has no ends,
+/// and its loop may hold an opening joined to it by the face's seam (as in [`openings`]).
 ///
 /// The edge is searched at [`Strip::STATIONS`] places and between the best of them. A place found in the
 /// strip shows that the edge enters it; an entry between the places that is not found leaves the refusal.
@@ -10607,24 +10611,35 @@ fn opened_walls(
         let Some(strip) = Strip::of(&t, r.start, foot, zone) else {
             continue;
         };
-        for u in face.uses() {
-            cx.stop.check()?;
-            budget.charge(1)?;
-            let edge = u.edge();
-            let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                continue;
-            };
-            if edge.id() == r.edge || !strip.entered(curve, interval, zone, budget, cx.stop)? {
-                continue;
-            }
-            if bend_read(body, edge.id(), size, budget, cx.stop)? != Some(Bend::Convex) {
-                continue;
-            }
-            for g in edge.fins() {
+        for l in face.loops() {
+            let mut own = false;
+            for u in l.uses() {
                 cx.stop.check()?;
                 budget.charge(1)?;
-                if !r.faces.contains(&g.face) && out.insert(g.face) {
-                    next.push(g.face);
+                own |= u.record().edge == r.edge;
+            }
+            if own && !t.whole {
+                continue;
+            }
+            for u in l.uses() {
+                cx.stop.check()?;
+                budget.charge(1)?;
+                let edge = u.edge();
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    continue;
+                };
+                if edge.id() == r.edge || !strip.entered(curve, interval, zone, budget, cx.stop)? {
+                    continue;
+                }
+                if bend_read(body, edge.id(), size, budget, cx.stop)? != Some(Bend::Convex) {
+                    continue;
+                }
+                for g in edge.fins() {
+                    cx.stop.check()?;
+                    budget.charge(1)?;
+                    if !r.faces.contains(&g.face) && out.insert(g.face) {
+                        next.push(g.face);
+                    }
                 }
             }
         }
