@@ -21,11 +21,12 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, UseGeom};
+use scx_brep::{Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Use, UseGeom};
 use scx_curve::nurbs_form::FormMap;
 use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -300,14 +301,30 @@ pub(crate) enum Image {
 }
 
 /// The image of `e`, an edge with a use on a spline face, read off its recorded uses;
-/// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge or
-/// pcurve recorded with a gap past the resolution's `zone`, or an edge with no pcurve. An
+/// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge with no
+/// pcurve, or one of two faces recorded, or with a pcurve recorded, with a gap past the
+/// resolution's `zone`. A rim of a NURBS face may have a gap short of [`MAX_ACCURACY_RATIO`] zones,
+/// where the full check calls an edge too wide, if it ends at its vertices ([`ends_met`]): its image
+/// is made on the offset's net from its pcurve. Where the solid has the sheet's own edge, `wall` thick
+/// from it, that keeps its curve and its gap, and the gap must be less than `wall`: a curve farther
+/// off the sheet than that may lie past the other side. An
 /// edge shared with any analytic face, plane or curved, takes the spline's net image.
-pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
+pub(crate) fn image_of(e: Edge<'_>, zone: Length, wall: Option<f64>) -> Result<Option<Image>, ()> {
     let mut spline = None;
     let mut iso = None;
     let mut other = None;
-    let past = |r: Option<&Recorded>| r.is_some_and(|r| r.acc.length() > zone);
+    let mut uses = e.uses();
+    let rim = match (uses.next(), uses.next()) {
+        (Some(u), None) => matches!(u.face().surface(), Surface::Nurbs(_)) && ends_met(e, u, zone),
+        _ => false,
+    };
+    let most = (zone.mm() * MAX_ACCURACY_RATIO).min(wall.unwrap_or(f64::INFINITY));
+    let past = |r: Option<&Recorded>| {
+        r.is_some_and(|r| {
+            let gap = r.acc.length();
+            gap > zone && !(rim && gap.mm() < most)
+        })
+    };
     let mut gap = past(e.accuracy());
     for u in e.uses() {
         let face = u.face();
@@ -347,6 +364,24 @@ pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
         // wall, row `PF5878`): the spline's net carries it
         _ => iso.map(Some).ok_or(()),
     }
+}
+
+/// Whether the curve of `e` and its pcurve in the use `u` both end within `zone` of its vertices. The
+/// walls on two rims share the edge over the vertex between them: a wall ruled from the one to the
+/// offset of the other would be off that edge where either ends off it.
+fn ends_met(e: Edge<'_>, u: Use<'_>, zone: Length) -> bool {
+    let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: on, .. }) =
+        (e.shape(), u.geom())
+    else {
+        return true;
+    };
+    let face = u.face().surface();
+    [(e.start(), interval.min()), (e.end(), interval.max())]
+        .into_iter()
+        .all(|(v, t)| {
+            let near = |p: Point3| v.point().distance(p) <= zone.mm();
+            near(curve.point(t)) && near(face.point(on.point(t)))
+        })
 }
 
 /// The parameter of its spline faces' one surface that `e` closes: `e` is used on two iso
