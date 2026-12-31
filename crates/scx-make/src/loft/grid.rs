@@ -256,9 +256,37 @@ struct OnLine {
 }
 
 /// The curve of the edge on a side of a wall, given as its column, its band and the side in
-/// [`Wall::sides`]' order, as the walls stand; `None` for a side that is a point.
-type SideCurve<'a> =
-    dyn FnMut(&[Wall], (usize, usize, usize)) -> Result<Option<(Curve, Extent1d)>, MakeError> + 'a;
+/// [`Wall::sides`]' order, as the walls stand; `None` for a side that is a point. It pays before it
+/// makes the curve: one unit for a line, one a control point for any other, for reading it on a
+/// plane too.
+type SideCurve<'a> = dyn FnMut(
+        &[Wall],
+        (usize, usize, usize),
+        &mut Pay<'_>,
+    ) -> Result<Option<(Curve, Extent1d)>, MakeError>
+    + 'a;
+
+/// Charges units for work that is begun after it.
+type Pay<'a> = dyn FnMut(usize) -> Result<(), MakeError> + 'a;
+
+/// The skin's `row` over `on` as an edge's curve, and the shift it is written by where that is over
+/// its `own` length: where `on` is too short for it (the heal's rule, decided here: test 14 reads the
+/// radius against the parameter's length, PF3602); its pcurves follow. The shift reads and copies the
+/// whole row, so the row is paid for first, whether or not there is one.
+fn row_over(
+    row: &Arc<NurbsCurve<3>>,
+    on: Extent1d,
+    own: bool,
+    pay: &mut Pay<'_>,
+) -> Result<((Curve, Extent1d), Option<ParamShift>), MakeError> {
+    pay(row.points().len())?;
+    let moved = (own.then(|| length_shift(row, on)).flatten())
+        .and_then(|s| Some((s, shifted_nurbs(row, s)?, s.extent(on)?)));
+    Ok(match moved {
+        Some((s, c, over)) => ((Curve::Nurbs(Arc::new(c)), over), Some(s)),
+        None => ((Curve::Nurbs(Arc::clone(row)), on), None),
+    })
+}
 
 impl Grid<'_> {
     /// Writes the faces into `asm`.
@@ -376,68 +404,68 @@ impl Grid<'_> {
             .map_err(failed)?;
         // The curve of the row edge at level `i` of column `j`, as the walls stand, and the shift
         // it is written by.
-        let row_curve = |asm: &Assembly<'_>, walls: &[Wall], j: usize, i: usize| {
-            let (Some(Some(row)), Some(&[u, next])) = (rows.get(i), self.us.get(j..j + 2)) else {
-                return Err(bad());
+        let row_curve =
+            |asm: &Assembly<'_>, walls: &[Wall], j: usize, i: usize, pay: &mut Pay<'_>| {
+                let (Some(Some(row)), Some(&[u, next])) = (rows.get(i), self.us.get(j..j + 2))
+                else {
+                    return Err(bad());
+                };
+                let on = span(u, next)?;
+                let below = match i.checked_sub(1) {
+                    None if self.across => Some(((j + n - shift % n) % n, bands - 1)),
+                    below => below.map(|i| (j, i)),
+                };
+                let below = below.map(|(j, i)| (j, i, 2));
+                let above = (i < bands).then_some((j, i, 0));
+                if Self::is_line(walls, bands, [below, above]) {
+                    pay(1)?;
+                    let ends = [corner(j, i)?, corner(j + 1, i)?];
+                    return Ok((straight_between(asm, ends)?, None));
+                }
+                let own = self.own_length.get(j).copied().unwrap_or(false);
+                row_over(row, on, own, pay)
             };
-            let on = span(u, next)?;
-            let below = match i.checked_sub(1) {
-                None if self.across => Some(((j + n - shift % n) % n, bands - 1)),
-                below => below.map(|i| (j, i)),
-            };
-            let below = below.map(|(j, i)| (j, i, 2));
-            let above = (i < bands).then_some((j, i, 0));
-            if Self::is_line(walls, bands, [below, above]) {
-                let ends = [corner(j, i)?, corner(j + 1, i)?];
-                return Ok((straight_between(asm, ends)?, None));
-            }
-            // Over its length where `on` is too short for it (the heal's rule, decided here: test
-            // 14 reads the radius against the parameter's length, PF3602); its pcurves follow.
-            let own = self.own_length.get(j).copied().unwrap_or(false);
-            let moved = (own.then(|| length_shift(row, on)).flatten())
-                .and_then(|s| Some((s, shifted_nurbs(row, s)?, s.extent(on)?)));
-            Ok(match moved {
-                Some((s, c, over)) => ((Curve::Nurbs(Arc::new(c)), over), Some(s)),
-                None => ((Curve::Nurbs(Arc::clone(row)), on), None),
-            })
-        };
         // The curve of the edge across band `i` at column line `j`, as the walls stand.
-        let column_curve = |asm: &Assembly<'_>, walls: &[Wall], j: usize, i: usize| {
-            let (Some(Some(column)), Some(&[a, b])) = (columns.get(j), self.vs.get(i..i + 2))
-            else {
-                return Err(bad());
+        let column_curve =
+            |asm: &Assembly<'_>, walls: &[Wall], j: usize, i: usize, pay: &mut Pay<'_>| {
+                let (Some(Some(column)), Some(&[a, b])) = (columns.get(j), self.vs.get(i..i + 2))
+                else {
+                    return Err(bad());
+                };
+                let before = match j.checked_sub(1) {
+                    None if self.round => Some(n - 1),
+                    before => before,
+                };
+                let beside = [before.map(|j| (j, i, 1)), (j < n).then_some((j, i, 3))];
+                if Self::is_line(walls, bands, beside) {
+                    pay(1)?;
+                    return straight_between(asm, [corner(j, i)?, corner(j, i + 1)?]);
+                }
+                pay(column.points().len())?;
+                Ok((Curve::Nurbs(Arc::clone(column)), span(a, b)?))
             };
-            let before = match j.checked_sub(1) {
-                None if self.round => Some(n - 1),
-                before => before,
-            };
-            let beside = [before.map(|j| (j, i, 1)), (j < n).then_some((j, i, 3))];
-            if Self::is_line(walls, bands, beside) {
-                return straight_between(asm, [corner(j, i)?, corner(j, i + 1)?]);
-            }
-            Ok((Curve::Nurbs(Arc::clone(column)), span(a, b)?))
-        };
         if self.flat != Flat::Skin {
             // The curve of side `k` of the wall at `(j, i)`; none for a side that is a point.
             let asm = &*asm;
-            let mut curve = |walls: &[Wall], (j, i, k): (usize, usize, usize)| {
-                let row = |i: usize| {
-                    let (j, i) = on(j, i);
-                    let there = rows.get(i).is_some_and(Option::is_some);
-                    (there.then(|| row_curve(asm, walls, j % n, i))).transpose()
+            let mut curve =
+                |walls: &[Wall], (j, i, k): (usize, usize, usize), pay: &mut Pay<'_>| {
+                    let row = |i: usize, pay: &mut Pay<'_>| {
+                        let (j, i) = on(j, i);
+                        let there = rows.get(i).is_some_and(Option::is_some);
+                        (there.then(|| row_curve(asm, walls, j % n, i, pay))).transpose()
+                    };
+                    let column = |j: usize, pay: &mut Pay<'_>| {
+                        let j = j % lines;
+                        let there = columns.get(j).is_some_and(Option::is_some);
+                        (there.then(|| column_curve(asm, walls, j, i, pay))).transpose()
+                    };
+                    match k {
+                        0 => Ok(row(i, pay)?.map(|(c, _)| c)),
+                        1 => column(j + 1, pay),
+                        2 => Ok(row(i + 1, pay)?.map(|(c, _)| c)),
+                        _ => column(j, pay),
+                    }
                 };
-                let column = |j: usize| {
-                    let j = j % lines;
-                    let there = columns.get(j).is_some_and(Option::is_some);
-                    (there.then(|| column_curve(asm, walls, j, i))).transpose()
-                };
-                match k {
-                    0 => Ok(row(i)?.map(|(c, _)| c)),
-                    1 => column(j + 1),
-                    2 => Ok(row(i + 1)?.map(|(c, _)| c)),
-                    _ => column(j),
-                }
-            };
             let before = budget.used();
             let kept = self.keep_skin(
                 &mut walls,
@@ -450,6 +478,8 @@ impl Grid<'_> {
             kept?;
         }
         let walls = walls;
+        // Writing the edges and the faces is not charged.
+        let free: &mut Pay<'_> = &mut |_| Ok(());
         let wall = |j: usize, i: usize| walls.get(j * bands + i).ok_or(bad());
         // The row edges written on a parameter of their own ([`length_shift`]).
         let mut shifts: Vec<(EdgeId, ParamShift)> = Vec::new();
@@ -496,7 +526,7 @@ impl Grid<'_> {
                         continue;
                     }
                     let ends = [corner(j, i)?, corner(j + 1, i)?];
-                    let (curve, shift) = row_curve(asm, &walls, j, i)?;
+                    let (curve, shift) = row_curve(asm, &walls, j, i, free)?;
                     let e = asm.edge(curve.0, curve.1, ends)?;
                     if let Some(s) = shift {
                         shifts.push((e, s));
@@ -515,7 +545,7 @@ impl Grid<'_> {
             let mut made = Vec::with_capacity(bands);
             for i in 0..bands {
                 let ends = [corner(j, i)?, corner(j, i + 1)?];
-                let curve = column_curve(asm, &walls, j, i)?;
+                let curve = column_curve(asm, &walls, j, i, free)?;
                 made.push(Some(asm.edge(curve.0, curve.1, ends)?));
             }
             across.push(made);
@@ -780,8 +810,9 @@ impl Grid<'_> {
         let bands = self.vs.len().saturating_sub(1).max(1);
         // Nearer than this the hull of its net settles a wall, whatever its edges are.
         let settled = 0.25 * res.zone().mm();
-        let mut left: Vec<usize> = (0..walls.len()).collect();
-        while let Some(at) = left.pop() {
+        // The walls from the last to the first, those to be read again before them.
+        let (mut first, mut again) = ((0..walls.len()).rev(), Vec::new());
+        while let Some(at) = again.pop().or_else(|| first.next()) {
             stop.check().map_err(LoftError::Stopped)?;
             budget.charge(1).map_err(LoftError::Exhausted)?;
             let (j, i) = (at / bands, at % bands);
@@ -793,12 +824,12 @@ impl Grid<'_> {
             let mut taken = true;
             for side in 0..4 {
                 stop.check().map_err(LoftError::Stopped)?;
-                if let Some((c, over)) = curve(walls, (j, i, side))? {
-                    let work = match &c {
-                        Curve::Nurbs(c) => c.points().len() as u64,
-                        _ => 1,
-                    };
-                    budget.charge(work).map_err(LoftError::Exhausted)?;
+                let pay = &mut |units: usize| {
+                    let paid = budget.charge(units as u64);
+                    paid.map_err(|e| LoftError::Exhausted(e).into())
+                };
+                if let Some((c, over)) = curve(walls, (j, i, side), pay)? {
+                    stop.check().map_err(LoftError::Stopped)?;
                     taken = pcurve_of(&c, &surface, over, res).is_ok();
                 }
                 if !taken {
@@ -808,7 +839,7 @@ impl Grid<'_> {
             if !taken && let Some(wall) = walls.get_mut(at) {
                 wall.plane = None;
                 let beside = self.beside(j, i);
-                left.extend(beside.iter().flatten().map(|&(j, i, _)| j * bands + i));
+                again.extend(beside.iter().flatten().map(|&(j, i, _)| j * bands + i));
             }
         }
         Ok(())
@@ -1246,7 +1277,7 @@ fn point(c: &NurbsCurve<3>, u: f64, side: Approach) -> Result<Point3, MakeError>
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
-    use super::{Asked, Flat, Grid, Points, Wall, off_line, thin_point};
+    use super::{Asked, Flat, Grid, Pay, Points, Wall, off_line, row_over, thin_point};
     use crate::MakeError;
     use crate::loft::LoftError;
     use scx_curve::{Curve, Line};
@@ -1254,8 +1285,9 @@ mod tests {
     use scx_num::extent1d::Extent1d;
     use scx_num::units::Resolution;
     use scx_num::vector3d::Point3;
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
+    use std::sync::Arc;
 
     const ZONE: f64 = 1e-5;
 
@@ -1346,17 +1378,19 @@ mod tests {
                 stop.set();
             }
             let mut reads = 0;
-            let mut curve = |walls: &[Wall], (j, _, k): (usize, usize, usize)| {
-                reads += 1;
-                if reads == end {
-                    stop.set();
-                }
-                let sides = walls.get(j).unwrap().sides();
-                let side = sides.get(k).unwrap();
-                let (a, b) = (*side.first().unwrap(), *side.last().unwrap());
-                let over = Extent1d::new(0.0, 1.0).unwrap();
-                Ok(Some((Curve::Line(Line::new(a, b - a).unwrap()), over)))
-            };
+            let mut curve =
+                |walls: &[Wall], (j, _, k): (usize, usize, usize), pay: &mut Pay<'_>| {
+                    pay(1)?;
+                    reads += 1;
+                    if reads == end {
+                        stop.set();
+                    }
+                    let sides = walls.get(j).unwrap().sides();
+                    let side = sides.get(k).unwrap();
+                    let (a, b) = (*side.first().unwrap(), *side.last().unwrap());
+                    let over = Extent1d::new(0.0, 1.0).unwrap();
+                    Ok(Some((Curve::Line(Line::new(a, b - a).unwrap()), over)))
+                };
             let mut budget = Budget::new(limit);
             let got = grid.keep_skin(
                 &mut walls,
@@ -1371,14 +1405,44 @@ mod tests {
         let never = usize::MAX;
         assert_eq!(kept(10, never), (Ok(vec![true, true, true, false]), 5, 10));
         for limit in 0..10 {
-            let (got, ..) = kept(limit, never);
+            let (got, reads, _) = kept(limit, never);
+            // the wall alone: no curve is begun
+            assert!(limit > 1 || reads == 0, "{limit}: {reads}");
             let out = matches!(got, Err(MakeError::Loft(LoftError::Exhausted(_))));
             assert!(out, "{limit}: {got:?}");
         }
-        for end in 0..5 {
+        // the last too: heard before the curve is taken onto the plane
+        for end in 0..=5 {
             let (got, reads, _) = kept(u64::MAX, end);
             let stopped = matches!(got, Err(MakeError::Loft(LoftError::Stopped(_))));
             assert!(stopped && reads == end, "{end}: {got:?} after {reads}");
+        }
+    }
+
+    /// A row of three points, 100 long, on one unit of `u` and on 100: only the first is moved to its
+    /// own length. Each is paid for by its points, once, and a grant that does not hold them ends it.
+    #[test]
+    fn a_row_is_paid_for_before_it_is_moved() {
+        for (end, moves) in [(1.0, true), (100.0, false)] {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5 * end, end, end]).unwrap();
+            let points = vec![[0.0, 0.0, 0.0], [50.0, 0.0, 0.0], [100.0, 0.0, 0.0]];
+            let row = Arc::new(NurbsCurve::new(knots, points, None).unwrap());
+            let on = Extent1d::new(0.0, end).unwrap();
+            let asked = |own: bool, limit: u64| {
+                let (mut budget, mut bills) = (Budget::new(limit), Vec::new());
+                let mut pay = |units: usize| {
+                    bills.push(units);
+                    let paid = budget.charge(units as u64);
+                    paid.map_err(|e| LoftError::Exhausted(e).into())
+                };
+                let got = row_over(&row, on, own, &mut pay);
+                (got.map(|(_, shift)| shift.is_some()), bills)
+            };
+            assert_eq!(asked(true, 3), (Ok(moves), vec![3]), "{end}");
+            assert_eq!(asked(false, 3), (Ok(false), vec![3]), "{end}");
+            let (short, bills) = asked(true, 2);
+            let out = matches!(short, Err(MakeError::Loft(LoftError::Exhausted(_))));
+            assert!(out && bills == [3], "{end}: {short:?}");
         }
     }
 }
