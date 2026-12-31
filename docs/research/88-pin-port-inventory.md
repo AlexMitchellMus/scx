@@ -180676,21 +180676,30 @@ A step no higher than its two radii together has no wall: its hollow round runs 
 beside one of them (the near round) moved, there is no edge to take that round back to and roll it on again.
 
 - **The law** (`scx_local::s_joint`, read in the section of two parallel cylinders or two coaxial tori). The far
-  round stays. The near one keeps its radius, or takes the new one asked for, and stays tangent to its flat and to
-  the far round. Closer, the joint leans. Apart, it rises until it runs along the flat's normal, at a height of the
-  sum of the radii; from there a wall opens (`replace_faces_walled`), new, with the joint edge as its origin. A wall
-  exactly one resolution high is made, a thinner one is not.
+  round stays. The near one keeps its radius, or takes the new one asked for, and stays tangent to its flat and
+  to the far round. Closer, the joint leans. Apart, it rises until it runs along the flat's normal, at a height
+  of the sum of the radii; from there a wall opens (`replace_faces_walled`), new, with the joint edge as its
+  origin. A wall exactly one resolution high is made, a thinner one is not, wherever the body stands: the height
+  is compared with an allowance for the rounding of the coordinates it is read from, under 1e-8 mm at 100 m from
+  the origin. Two axes that lean from each other are parallel only if they part by no more than the resolution
+  over the rounds' whole length.
 - **Both flats**: alike, the step goes along; apart from an upright joint, each round goes with its own flat.
   Anything else would shift a round sideways and nothing says which: `BlendWhy::WhichHolds`, in either order.
-- **A round picked too** follows each call's own rule, as beside a wall. Offset Face: a new radius, `r + d` for the
-  hollow one and `r - d` for the outer, `d` out of the material (row PF3512). `direct::move_faces` with a
-  translation: the radius stays. `direct::move_faces` with `Motion::Offset`, without the round it runs into:
-  `TouchesBlend`.
+- **A round picked too** follows each call's own rule, as beside a wall. Offset Face: a new radius, `r + d` for
+  the hollow one and `r - d` for the outer, `d` out of the material (row PF3512). `direct::move_faces` with a
+  translation: the radius stays, and the round rolls, where the move is the flat's normal move and a slide along
+  the round's own axis. Asked to go across its axis too it is refused, `TouchesBlend`. `direct::move_faces` with
+  `Motion::Offset`, without the round it runs into: `TouchesBlend`.
 - **Transform Face** takes the hollow rounds along and leaves outer ones, as it does beside a wall.
-- **Spline copies** (`scx_boolean::with_rounds`): the nets of the two rounds are read as the cylinders and tori they
-  are proved to be over their whole domain within the approximation tolerance, then the same route is taken.
+- **Spline copies** (`scx_boolean::with_rounds`): the body is read by `with_analytics` first, by its own rules.
+  A round still on a net then is written as a cylinder or torus where the net is certified to lie within the
+  approximation tolerance of one over its whole domain, on the side the face needs. Then the same route is
+  taken.
 - **Round a rounded corner of the plan** each round of the chain rolls along its partner where the flats come
-  closer. Apart, a wall along a chain is not made, and the move is refused.
+  closer. Apart, a wall along a chain is not made, and the move is refused. So is a wall round an axis where the
+  joint circle is cut in two, as by the ends of two seams that stand at different places.
+- **Refusals.** `Size`: the flats close up on the rounds. `PastEnd`: the joint would run past the end of the far
+  round. `Supports`: a round also rests on something else along the joint, a flat wall for half its length.
 
-Before, some of these came out wrong and passed the full check: the round was made again on a sharp edge, past the
-upright, where the round that stays had the larger radius (#3790).
+Before, some of these came out wrong and passed the full check: the round was made again on a sharp edge, past
+the upright, where the round that stays had the larger radius (#3790).

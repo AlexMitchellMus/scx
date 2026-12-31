@@ -27,7 +27,7 @@ use crate::thin::outward_plane;
 /// What [`s_step`] makes of a pick.
 pub(super) enum Answer {
     /// The move, made.
-    Made(Done<Moved>),
+    Made(Box<Done<Moved>>),
     /// It is no move of a flat beside an S: the general way.
     Other,
     /// This picked round of an S is asked to go across its axis: the general way puts it there, and what it
@@ -82,7 +82,7 @@ pub(super) fn s_step(
     let made = cx.metered(&mut budget, |cx| {
         offset_unsaid(body, &asks, Join::Extend, cx)
     })?;
-    Ok(Answer::Made(made.kind()))
+    Ok(Answer::Made(Box::new(made.kind())))
 }
 
 /// The flats [`asked`] finds, each with its own way, or why it finds none.

@@ -441,7 +441,7 @@ fn edit(
         let mut across = None;
         if let Request::Motion(by) = request {
             match cx.metered(&mut budget, |cx| s_step::s_step(body, faces, by, cx))? {
-                s_step::Answer::Made(done) => return Ok(done),
+                s_step::Answer::Made(done) => return Ok(*done),
                 s_step::Answer::Other => {}
                 s_step::Answer::Across(round) => across = Some(round),
             }

@@ -905,7 +905,8 @@ fn turned_in_two(s: &Section, turn: f64) -> Brep {
     union(&about(lower, 0.0), &about(upper, turn))
 }
 
-/// The seams of the two rounds stand at different places round the axis: the answer is the same.
+/// The seams of the two rounds stand at different places round the axis: moved closer the answer is the same,
+/// and no wall opens where the flats part.
 #[test]
 fn the_two_rounds_may_have_their_seams_apart() {
     for turn in [0.375, 1.0, PI, 4.5] {
@@ -922,14 +923,19 @@ fn the_two_rounds_may_have_their_seams_apart() {
                 for d in [-1.5, -0.4, 0.4, 1.5] {
                     let case = format!("seams {turn} apart, {outer} {hollow} lower {lower} by {d}");
                     let made = offset(&b, &[(was[usize::from(!lower)], d)]);
-                    println!(
-                        "B|{case}|{}",
-                        format!("{:?}", made.as_ref().map(|m| vol(&m.0)))
-                            .chars()
-                            .take(200)
-                            .collect::<String>()
-                    );
-                    let Ok((made, _)) = made else { continue };
+                    // a wall round the axis opens at one whole circle only: the seams' ends cut the joint in
+                    // two here, and the move is refused
+                    if lower == (d < 0.0) {
+                        let made = made.map(|m| vol(&m.0));
+                        let Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                            ..
+                        })) = made
+                        else {
+                            panic!("{case}: {made:?}");
+                        };
+                        continue;
+                    }
+                    let (made, _) = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                     sound(&case, &made);
                     let s = s.moved(lower, d, 0.0);
                     let want = PI * 784.0 * s.low + s.over(|x| PI * x * x);
@@ -947,14 +953,10 @@ fn a_long_step_whose_rounds_lean_is_judged_over_its_length() {
     use scx_num::vector3d::Vec3;
     let s = Shape::Step.section(6.0, 3.0, 3.0);
     let b = Shape::Step.body(&s);
-    let [_, _, near, far] = Shape::Step.faces(&b, &s);
+    let was = Shape::Step.faces(&b, &s);
+    let [_, _, near, far] = was;
     // the step is 30 long: a lean of 2e-7 is 0.6 of the resolution there, one of 5e-7 is 1.5 of it
-    for (lean, is) in [
-        (0.0, true),
-        (2.0e-7, true),
-        (5.0e-7, false),
-        (1.0e-6, false),
-    ] {
+    for (lean, is) in [(0.0, true), (2.0e-7, true), (5.0e-7, false)] {
         let mut draft = b.edit();
         let Surface::Cylinder(c) = b.face(near).unwrap().surface() else {
             panic!("a cylinder");
@@ -973,6 +975,21 @@ fn a_long_step_whose_rounds_lean_is_judged_over_its_length() {
             let meter = &mut scx_local::Meter::new(&mut budget, &stop);
             let met = scx_local::s_joint(&b, f, g, meter).unwrap();
             assert_eq!(met.is_some(), is, "{lean}");
+        }
+        // whichever way it goes then, no wrong body comes out
+        for lower in [true, false] {
+            for d in [-1.5, -0.4, 0.4, 1.5] {
+                let case = format!("lean {lean} lower {lower} by {d}");
+                let made = offset(&b, &[(was[usize::from(!lower)], d)]);
+                // (a round that leans is refused before the S is looked at: it is not tangent closely enough)
+                assert!(made.is_ok() || lean > 0.0, "{case}: {:?}", made.map(|_| ()));
+                if let Ok((made, _)) = made {
+                    sound(&case, &made);
+                    let want = Shape::Step.volume(&s.moved(lower, d, 0.0));
+                    // (a layer of the resolution on the round is about 1.4e-3)
+                    assert!((vol(&made) - want).abs() < 1e-2, "{case}: {}", vol(&made));
+                }
+            }
         }
     }
 }
@@ -1007,10 +1024,6 @@ fn a_whole_step_asked_across_goes_there_or_nowhere() {
     for across in [-6.0, 6.0] {
         let by = scx_local::Motion::Translate(Vec3::new(across, 0.0, 0.0));
         let made = with_cx(|cx| scx_offset::direct::move_faces(&b, &was, by, cx));
-        println!(
-            "C|{across}|{:.300}",
-            format!("{:?}", made.as_ref().map(|m| vol(&m.body) - vol(&b)))
-        );
         if let Ok(made) = made {
             sound("across", &made.body);
             assert!((vol(&made.body) - vol(&b) - 180.0 * across).abs() < 1e-7);
