@@ -15,7 +15,8 @@
 //!    puts first, over the parameters of the vertices' feet on the curve; on a closed curve the
 //!    end is taken past the start, a whole turn when the vertices are one. A closed B-spline
 //!    (no period, its ends within the allowance) is whole from one vertex, and a piece of it
-//!    through its closing point runs forward to the domain's end or from its start. One vertex
+//!    through its closing point runs forward to the domain's end or from its start; one from the
+//!    end to the start alone is the gap between them, a line. One vertex
 //!    on a curve whose ends do not meet (a turn written as a spline that runs on past it) is
 //!    the loop between the curve's two certified passes through it. On an open
 //!    curve whose feet run against `same_sense`, the vertices are believed: the edge is turned
@@ -915,12 +916,47 @@ impl<'a> Assembler<'a> {
             })
     }
 
+    /// Whether an edge from `ends[0]`, its foot at `t0`, to `ends[1]`, its foot at `t1`, is the gap
+    /// a bounded `curve` that closes within the allowance leaves between its end and its start,
+    /// and not the curve: the feet are within the zone of those two ends, along the curve. Where
+    /// the ends meet but for a rounding, a foot there may be at either of them and tells nothing,
+    /// so the two points must also be no farther apart than twice the gap. Two points closer than
+    /// that are read as the gap, as the file says, even where the gap is only a rounding.
+    pub(crate) fn over_the_gap(
+        &self,
+        curve: &Curve,
+        [t0, t1]: [f64; 2],
+        ends: [Point3; 2],
+    ) -> bool {
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return false;
+        };
+        if t1 >= t0 {
+            return false;
+        }
+        let gap = (curve.point(whole.max()) - curve.point(whole.min())).length();
+        let zone = self.resolution().zone().mm();
+        let beside = |lo: f64, hi: f64| {
+            hi - lo <= 1e-9 * whole.length()
+                || Extent1d::new(lo, hi).is_some_and(|piece| {
+                    let short = curve.length_at_most(piece, zone, SEAM_PIECE_PIECES);
+                    matches!(short, Ok(Some(true)))
+                })
+        };
+        gap <= self.allowance()
+            && (ends[1] - ends[0]).length() <= 2.0 * gap
+            && beside(t0, whole.max())
+            && beside(whole.min(), t1)
+    }
+
     /// Whether `curve` from the foot of `ends[0]` to that of `ends[1]` (forward round a
     /// period; either way on an open curve) is certified no longer than `limit` (mm): the
     /// feet charged to `budget`, the length settled within the pin's `SEAM_PIECE_PIECES`
     /// pieces. `None` where a foot or the length is not settled. `curve_entity` names the
-    /// curve to a foot's error.
+    /// curve to a foot's error. An edge over the gap of a curve that closes only within the
+    /// allowance is as long as its two ends are apart.
     pub fn length_at_most(
+        &self,
         curve: &Curve,
         ends: [Point3; 2],
         limit: f64,
@@ -932,6 +968,9 @@ impl<'a> Assembler<'a> {
         let mut t1 = Self::foot(curve, ends[1], curve_entity, budget, stop).ok()?;
         if let Some(period) = curve.domain().period() {
             t1 = t0 + (t1 - t0).rem_euclid(period);
+        }
+        if self.over_the_gap(curve, [t0, t1], ends) {
+            return Some((ends[1] - ends[0]).length() <= limit);
         }
         let piece = Extent1d::new(t0.min(t1), t0.max(t1))?;
         curve
@@ -1072,6 +1111,15 @@ impl<'a> Assembler<'a> {
                 // two passes through the vertex (the pin's `loop_on_open_curve`).
                 (t0, t1) = self.loop_on_open_curve(&curve, whole, s.1, [id, g], budget, stop)?;
             }
+        } else if self.over_the_gap(&curve, [t0, t1], [s.1, t.1]) {
+            // From the end of a curve that closes only within the allowance to its start: the
+            // edge is the gap between them, which the curve does not run over.
+            curve = Curve::Line(Line::through(s.1, t.1).map_err(|e| BuildError::Geometry {
+                entity: id,
+                cause: GeomCause::Curve(e),
+            })?);
+            (t0, t1) = (0.0, 1.0);
+            self.notes.push(Note::SegmentBetweenVertices { edge: id });
         } else if let ParamDomain::Bounded(whole) = curve.domain()
             && t1 < t0
             && (curve.point(whole.max()) - curve.point(whole.min())).length() <= self.allowance()

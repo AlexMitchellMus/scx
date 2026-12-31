@@ -12475,11 +12475,15 @@ fn a_disk_whose_rim_is_open_past_the_uncertainty_is_no_wall() {
 
 /// A flat disk of radius 3 in a ring of radius 6, whose common rim closes only within the
 /// uncertainty: a spline from (3, 0) round to (3, -`gap`), and a second edge on it from there
-/// back to (3, 0).
-fn disk_in_a_ring_with_an_open_rim(gap: f64) -> Exchange {
+/// back to (3, 0). The vertices at (3, 0) and (3, -`gap`) are moved by `off` times the gap.
+fn disk_in_a_ring_with_an_open_rim(gap: f64, off: [V; 2]) -> Exchange {
     let mut w = W::default();
     let (r, up, x) = (3.0, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let [a, b, c] = [[r, 0.0], [r, -gap], [2.0 * r, 0.0]].map(|[x, y]| w.vertex([x, y, 0.0]));
+    let [a, b] = [0, 1].map(|i| {
+        let [x, y, z] = off[i].map(|o| o * gap);
+        w.vertex([r + x, y - [0.0, gap][i], z])
+    });
+    let c = w.vertex([2.0 * r, 0.0, 0.0]);
     let rim = oval_to(&mut w, r, 0.0, Some(0), 1.0, gap);
     let round = w.add(format!("EDGE_CURVE('',#{a},#{b},#{rim},.T.)"));
     let short = w.add(format!("EDGE_CURVE('',#{b},#{a},#{rim},.T.)"));
@@ -12501,22 +12505,246 @@ fn disk_in_a_ring_with_an_open_rim(gap: f64) -> Exchange {
     w.file_in(&[sheet], 0.01, false)
 }
 
-/// The edge over the gap of a rim that closes only within the uncertainty is not the whole rim
-/// a second time, so the disk between the two is no wall. The body itself still reads that edge
-/// as the whole rim, and its findings name the two.
+/// The area of each face of `b`, in its order.
+fn face_areas(b: &Built) -> Vec<f64> {
+    (b.body.faces())
+        .map(|f| {
+            scx_mass::face_area(
+                f,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::default(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .collect()
+}
+
+/// The two edges of an open rim ([`oval_to`]) of radius 3 at `z`: from (3, 0) round to (3, -`gap`),
+/// and from there back over the gap, against the rim's curve where `turned`. With them the vertex
+/// at (3, 0), and whether each is run forward by a loop that goes round the rim's way.
+fn open_rim(w: &mut W, z: f64, gap: f64, turned: bool) -> (u64, [(u64, bool); 2]) {
+    let [a, b] = [0.0, -gap].map(|y| w.vertex([3.0, y, z]));
+    let on = oval_to(w, 3.0, z, Some(0), 1.0, gap);
+    let round = w.add(format!("EDGE_CURVE('',#{a},#{b},#{on},.T.)"));
+    let short = if turned {
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{on},.F.)"))
+    } else {
+        w.add(format!("EDGE_CURVE('',#{b},#{a},#{on},.T.)"))
+    };
+    (a, [(round, true), (short, !turned)])
+}
+
+/// A rod of radius 3 and height 5 between two [`open_rim`]s, its side cut along a line at (3, 0), the
+/// seam of its cylinder at `seam` round the axis.
+fn rod_with_open_rims(gap: f64, seam: f64, turned: bool) -> Exchange {
+    let mut w = W::default();
+    let (h, up) = (5.0, [0.0, 0.0, 1.0]);
+    let x = [fmath::cos(seam), fmath::sin(seam), 0.0];
+    let [(a, low), (b, high)] = [0.0, h].map(|z| open_rim(&mut w, z, gap, turned));
+    let line = w.line_edge((a, [3.0, 0.0, 0.0]), (b, [3.0, 0.0, h]), true);
+    let mut run = |es: &[(u64, bool)]| {
+        let es: Vec<u64> = es.iter().map(|&(e, s)| w.oe(e, s)).collect();
+        w.bound(&es, true, true)
+    };
+    let back = |[r, s]: [(u64, bool); 2]| [(s.0, !s.1), (r.0, !r.1)];
+    let [high_s, high_r] = back(high);
+    let loops = [
+        run(&back(low)),
+        run(&high),
+        run(&[low[0], low[1], (line, true), high_s, high_r, (line, false)]),
+    ];
+    let low = w.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let high = w.plane([0.0, 0.0, h], up, [1.0, 0.0, 0.0]);
+    let axis = w.axis([0.0; 3], up, x);
+    let side = w.add(format!("CYLINDRICAL_SURFACE('',#{axis},{})", real(3.0)));
+    let faces =
+        [(loops[0], low), (loops[1], high), (loops[2], side)].map(|(l, on)| w.face(&[l], on, true));
+    let shell = w.add(format!("CLOSED_SHELL('',({}))", list(&faces)));
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('rod',#{shell})"));
+    w.file_in(&[solid], 0.01, false)
+}
+
+/// A flat disk of radius 3 whose rim, a spline, closes but for a rounding of `gap`: one edge the whole of
+/// it from a vertex at `from` to one at `to`, both beside its joint, and a line back.
+fn disk_with_a_closed_rim(gap: f64, [from, to]: [V; 2], along: bool) -> Exchange {
+    let mut w = W::default();
+    let [a, b] = [from, to].map(|p| w.vertex(p));
+    let rim = oval_to(&mut w, 3.0, 0.0, Some(0), 1.0, gap);
+    let round = if along {
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{rim},.T.)"))
+    } else {
+        w.add(format!("EDGE_CURVE('',#{b},#{a},#{rim},.F.)"))
+    };
+    let back = w.line_edge((b, to), (a, from), true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let edges = [w.oe(round, along), w.oe(back, true)];
+    let disk = w.bound(&edges, true, true);
+    let face = w.face(&[disk], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+    w.file_in(&[sheet], 0.01, false)
+}
+
+/// The gaps of a rim that closes only within the uncertainty of 0.01, on both sides of the zone a
+/// short edge is collapsed in (1e-5).
+const RIM_GAPS: [f64; 6] = [2e-6, 9e-6, 1.1e-5, 0.001, 0.005, 0.009];
+
+/// The edge over the gap of a rim that closes only within the uncertainty is that gap and not the
+/// whole rim a second time: the disk and the ring round it have their own areas, and together the
+/// whole of the outer circle. The rim's last quarter runs to (3, -gap), which adds `3 gap (1 - pi/4)`.
+/// Nor is the disk between the two edges a wall. The vertices may lie beside the rim's ends, and a
+/// hair (4e-7) or more inside the rim.
 #[test]
-fn a_disk_whose_rim_closes_within_the_uncertainty_is_no_wall() {
-    for gap in [0.001, 0.005, 0.009] {
-        let b = try_built(&disk_in_a_ring_with_an_open_rim(gap))
-            .unwrap_or_else(|e| panic!("{gap}: {e}"));
+fn the_edge_over_the_gap_of_an_open_rim_is_not_the_rim() {
+    use std::f64::consts::FRAC_PI_4;
+    let on = [0.0; 3];
+    for gap in RIM_GAPS {
+        let hair = 4e-7 / gap;
+        for off in [
+            [on, on],
+            [on, [0.0, -hair, 0.0]],
+            [[0.0, hair, 0.0], [0.0, -hair, 0.0]],
+            [on, [0.0, -0.8, 0.0]],
+            [on, [0.0, 0.45, 0.0]],
+            [on, [1.5, 0.0, 0.0]],
+            [[0.0, -0.3, 0.0], on],
+            [[0.0, 0.0, 0.8], on],
+            [[0.0, -0.3, 0.0], [0.0, 0.3, 0.0]],
+        ] {
+            let what = format!("{gap}, off by {off:?} of it");
+            let b = try_built(&disk_in_a_ring_with_an_open_rim(gap, off))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(hairpins_of(&b), 0, "{what}: {:?}", b.notes);
+            // in the zone the gap is no edge, and its two vertices are one
+            let [a, z] = off;
+            let [x, y, z] = sub3([z[0], z[1] - 1.0, z[2]], a);
+            let long = gap * fmath::hypot(fmath::hypot(x, y), z);
+            let edges = 2 + usize::from(long > 1e-5);
+            assert_eq!(counts(&b), [1, 1, 2, edges, edges], "{what}");
+            assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+            assert!(b.findings.undecided.is_empty(), "{what}");
+            // not where a vertex farther than the zone inside the rim leaves it a piece of the rim
+            if off[1][1] != -0.8 || gap < 1e-3 {
+                let told = |n: &Note| match n {
+                    Note::EdgeCollapsed { .. } => long <= 1e-5,
+                    Note::SegmentBetweenVertices { .. } => long > 1e-5,
+                    _ => false,
+                };
+                assert!(b.notes.iter().any(told), "{what}: {:?}", b.notes);
+            }
+            let disk = 9.0 * PI + 3.0 * gap * (1.0 - FRAC_PI_4);
+            let got = face_areas(&b);
+            for (got, want) in got.into_iter().zip([disk, 36.0 * PI - disk]) {
+                assert!(
+                    (got - want).abs() <= 1e-6 + gap * gap,
+                    "{what}: {got}, {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The same edge bounds a rod's cap and its side: read as the whole rim it covered the side twice,
+/// and the rod was refused. It is the rod, wherever the side's seam lies, also through the gap, and
+/// whichever way the edge is written.
+#[test]
+fn a_rod_whose_rims_close_within_the_uncertainty_is_read() {
+    for gap in RIM_GAPS {
+        for seam in [0.0, 2.0, 6.0, -gap / 6.0] {
+            for turned in [false, true] {
+                let what = format!("{gap}, seam at {seam}, {turned}");
+                let b = try_built(&rod_with_open_rims(gap, seam, turned))
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+                // in the zone the gaps are no edges
+                let of = if gap > 1e-5 {
+                    [2, 2, 3, 5, 4]
+                } else {
+                    [2, 2, 3, 3, 2]
+                };
+                assert_eq!(counts(&b), of, "{what}");
+                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                assert!(b.findings.undecided.is_empty(), "{what}");
+                near(vol(&b), 45.0 * PI);
+            }
+        }
+    }
+}
+
+/// A rim open by hardly more than a rounding, the two vertices no farther apart than that: the edge
+/// between them collapses, with healing and without, and no line of no length is asked for.
+#[test]
+fn a_rim_open_by_a_rounding_alone_is_read_with_healing_and_without() {
+    for heal in [true, false] {
+        let mut opts = ReadOptions::default();
+        opts.heal = heal;
+        for gap in [1e-7, 1e-9, 1e-11, 1e-12, 4e-13, 1e-14] {
+            let what = format!("{gap}, healing {heal}");
+            let disk = disk_in_a_ring_with_an_open_rim(gap, [[0.0; 3]; 2]);
+            let b = try_built_with(&disk, &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(counts(&b), [1, 1, 2, 2, 2], "{what}");
+            assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+            for (got, want) in face_areas(&b).into_iter().zip([9.0 * PI, 27.0 * PI]) {
+                assert!((got - want).abs() <= 1e-6, "{what}: {got}, {want}");
+            }
+            for turned in [false, true] {
+                let rod = rod_with_open_rims(gap, 2.0, turned);
+                let b = try_built_with(&rod, &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(counts(&b), [2, 2, 3, 3, 2], "{what}, {turned}");
+                assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                near(vol(&b), 45.0 * PI);
+            }
+        }
+    }
+}
+
+/// A vertex too far beside the rim's end (about 1.7 times the gap) leaves the edge over the gap the
+/// whole rim, which the findings name. The disk between the two is still no wall: left out as one, the
+/// ring would lose its hole and nothing would tell.
+#[test]
+fn a_vertex_far_beside_an_open_rim_is_named_and_the_disk_kept() {
+    for gap in RIM_GAPS {
+        let far = disk_in_a_ring_with_an_open_rim(gap, [[0.0; 3], [1.8, 0.0, 0.0]]);
+        let b = try_built(&far).unwrap_or_else(|e| panic!("{gap}: {e}"));
         assert_eq!(hairpins_of(&b), 0, "{gap}: {:?}", b.notes);
-        assert_eq!(counts(&b), [1, 1, 2, 3, 3], "{gap}");
+        assert_eq!(b.body.faces().len(), 2, "{gap}");
+        let twice =
+            |f: &scx_check::Finding| matches!(f, scx_check::Finding::EdgesWithinCoincidence { .. });
         assert!(
-            (b.findings.list.iter())
-                .any(|f| matches!(f, scx_check::Finding::EdgesWithinCoincidence { .. })),
+            b.findings.list.iter().any(twice),
             "{gap}: {:?}",
             b.findings.list
         );
+    }
+}
+
+/// Where a rim closes but for a rounding, a vertex beside its joint may have its foot at either end of
+/// it, so the feet alone do not tell a gap: an edge between two such vertices, farther apart than the
+/// ends, is the whole rim.
+#[test]
+fn a_closed_rim_between_two_vertices_at_its_joint_stays_whole() {
+    let mut shapes = vec![(0.0, [[3.0, 5e-4, 0.0], [3.0, -5e-4, 0.0]])];
+    for d in [1e-9, 2e-6] {
+        let [out, on, into] = [d, 0.0, -d].map(|d| [3.0 + d, 0.0, 0.0]);
+        let [over, under] = [0.5 * d, -0.5 * d].map(|z| [3.0, 0.0, z]);
+        shapes.extend([[out, on], [on, out], [out, into], [over, under]].map(|s| (0.0, s)));
+    }
+    // the first vertex nearer the rim's end, the second nearer its start: read as the gap, were it
+    // not for their distance
+    let (gap, on) = (1e-9, [3.0, 0.0, 0.0]);
+    shapes.push((gap, [[3.0 + 2e-6, -gap, 0.0], on]));
+    shapes.push((gap, [[3.0, -gap, 2e-6], on]));
+    for (gap, ends) in shapes {
+        for along in [true, false] {
+            let what = format!("{gap}, {ends:?}, {along}");
+            let b = try_built(&disk_with_a_closed_rim(gap, ends, along))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+            near(sheet_area(&b), 9.0 * PI);
+        }
     }
 }
 

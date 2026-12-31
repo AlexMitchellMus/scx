@@ -1077,7 +1077,8 @@ pub enum Note {
     /// A straight edge (a line, or a B-spline whose control points lie on one line within
     /// the allowance) whose vertices both lie far off it: read as the segment between its
     /// vertices (the pin's "edges whose vertices lie off their curve read as the segment
-    /// between them", #26236).
+    /// between them", #26236). Or an edge from the end of a curve that closes only within the
+    /// allowance to its start, over the gap the curve leaves.
     SegmentBetweenVertices {
         /// The `EDGE_CURVE`.
         edge: u64,

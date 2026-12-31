@@ -2250,7 +2250,8 @@ impl Reading<'_> {
         let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
         let same = run.ok()?.same;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
-        Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
+        self.asm
+            .length_at_most(&curve, [s, t], zone, g, budget, stop)
     }
 
     fn vertex(&mut self, id: u64) -> Result<Corner> {
