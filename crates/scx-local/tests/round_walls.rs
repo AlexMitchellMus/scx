@@ -344,7 +344,8 @@ fn a_dome_turned_about_its_centre_keeps_its_volume() {
         },
         2.0 / 3.0 * PI * 125.0,
     );
-    assert!(d.report.work <= 2, "{}", d.report.work);
+    // Two for the move, six to read that the dome passes no end.
+    assert!(d.report.work <= 8, "{}", d.report.work);
 }
 
 /// The body's geometry, record by record: each vertex's point, each edge's shape and each
