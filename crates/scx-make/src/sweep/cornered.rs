@@ -1732,8 +1732,8 @@ impl Section<'_> {
     /// the axis is one interval (its outer loop monotone along the axis), each slice's far
     /// end at least the farthest such point's distance from the axis (a lead point is no
     /// nearer the axis than its own slice's, so it lies in the annulus the arc sweeps at its
-    /// height). [`FarEnd::Whole`] (the cutter unchanged) where any of that is not so, or for a
-    /// path not in the corner's plane.
+    /// height). [`FarEnd::Whole`] (the cutter unchanged) where any of that is not so, or for an
+    /// arc not turning in the corner's plane ([`Self::axis_along`]).
     ///
     /// Where all of that holds but the lead itself reaches past the plane (its section's
     /// reach back across it more than the joint's distance from it, along `lead`: an arc
@@ -1769,14 +1769,8 @@ impl Section<'_> {
         let n = if exit { normal } else { -normal };
         let v = n.cross(u);
         let off = m.at - centre;
-        // the arc in the corner's plane: its axis along the corner's, within the zone over
-        // the section's farthest point from the axis
-        let span = off.length()
-            + self
-                .reach(m.at, off)
-                .abs()
-                .max(self.reach(m.at, -off).abs());
-        if axis.as_vec().cross(u).length() * span > self.zone {
+        // the arc in the corner's plane
+        if !self.axis_along(m, u, centre, axis) {
             return FarEnd::Whole;
         }
         let Some(side) = u.cross(far - centre).normalized() else {
@@ -6250,6 +6244,91 @@ mod tests {
         ] {
             assert!(matches!(e, Some(MakeError::Stopped(_))), "{e:?}");
         }
+    }
+
+    /// A corner after an arc of 300 degrees about `+z`, the line out of it climbing off the arc's
+    /// plane, so that the two axes are `tilt` apart. The cutter is kept short of the arc's far end
+    /// where that moves no point of the section by more than the zone, 1e-5: `tilt` times the
+    /// radius and the section's farthest reach from the joint, in the plane or along the axis.
+    #[test]
+    fn a_cutter_is_kept_short_by_the_sections_own_reach_from_the_axis() {
+        let (sin, cos) = (3.0_f64.sqrt() / 2.0, 0.5);
+        let stop = Halt::new();
+        let mut wrong = Vec::new();
+        for (radius, reach, high, tilt, short) in [
+            (100.0, 5.0, 1.0, 0.0, true),
+            // 105 * 5e-8 = 5.25e-6
+            (100.0, 5.0, 1.0, 5e-8, true),
+            // 105 * 2e-7 = 2.1e-5
+            (100.0, 5.0, 1.0, 2e-7, false),
+            (0.1, 0.05, 0.01, 0.0, true),
+            // 0.15 * 5e-5 = 7.5e-6
+            (0.1, 0.05, 0.01, 5e-5, true),
+            // 0.15 * 8e-5 = 1.2e-5
+            (0.1, 0.05, 0.01, 8e-5, false),
+            // a high section: 1.1 * 2e-5 = 2.2e-5
+            (0.1, 0.05, 1.0, 2e-5, false),
+        ] {
+            let arc = Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: UnitVec3::Z,
+                start: Point3::new(radius, 0.0, 0.0),
+                angle: 5.0 * core::f64::consts::FRAC_PI_3,
+            };
+            let out = Vec3::new(cos, -sin, 0.0);
+            let from = Vec3::new(sin, cos, 0.0);
+            let m = Mitre {
+                at: Point3::ORIGIN + out * radius,
+                from: from.normalized().unwrap(),
+                // `from x to` is (tilt / 4, -tilt sin / 2, 1 / 2) but for its length
+                to: Vec3::new(cos, sin, tilt / 2.0).normalized().unwrap(),
+                corner: 0,
+            };
+            let apart = m.frame().unwrap().1.cross(Vec3::Z).length();
+            assert!((apart - tilt).abs() <= 1e-6 * tilt, "{apart} {tilt}");
+            let at = [
+                Point2::new(-reach, -high),
+                Point2::new(reach, -high),
+                Point2::new(reach, high),
+                Point2::new(-reach, high),
+            ];
+            let outer = [0, 1, 2, 3].map(|i| Segment::line(at[i], at[(i + 1) % 4]));
+            let sec = Section {
+                outer: &outer,
+                origin: m.at,
+                x: out,
+                y: Vec3::Z,
+                zone: 1e-5,
+                stop: &stop,
+            };
+            let mut c = LeadCut {
+                frame: Frame::new(m.at, Vec3::Z, Vec3::X).unwrap(),
+                cut: vec![
+                    Point2::new(-reach, 0.0),
+                    Point2::new(reach, 0.0),
+                    Point2::new(reach, reach),
+                    Point2::new(-reach, reach),
+                ],
+                kept: Vec::new(),
+                wedge: Vec::new(),
+                height: 2.0 * high,
+                short: false,
+                alone: false,
+                crossing: false,
+                run_cut: None,
+                locus: None,
+            };
+            let far = sec.short_of_far_end(&mut c, &m, (true, from, reach), &arc);
+            let as_said = if short {
+                matches!(far, FarEnd::Short { .. })
+            } else {
+                matches!(far, FarEnd::Whole)
+            };
+            if !as_said || c.short != short {
+                wrong.push((radius, high, tilt));
+            }
+        }
+        assert!(wrong.is_empty(), "radius, half height, tilt: {wrong:?}");
     }
 
     /// What [`located`] finds and pays for a disc of radius 1, `off` to the left of the path and drawn
