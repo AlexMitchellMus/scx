@@ -378,8 +378,9 @@ impl<'a> Floors<'a> {
     /// The region lies in the hull of its section's three corners at both ends (a concave round
     /// bends in towards the edge), so a wall none of the six is past is not reached. Only a wall
     /// that the whole face lies behind is one of these ([`Side`]): it takes off the region nothing that
-    /// stands over the face. The edge lies behind it too. The other foot need not: a boss that widens past
-    /// the face comes through the wall carried on, and stands bare there. Any other rim leaves the region
+    /// stands over the face. The edge lies behind it too. The other foot lies behind a flat one too, but
+    /// need not a round one: a boss that widens past a disc comes through the disc's side carried on, and
+    /// stands bare there. Any other rim leaves the region
     /// as it was, and what then hangs over it is refused ([`super::sides::lips`]). A rim that ends
     /// where the round does is that end's cut.
     ///
@@ -421,7 +422,7 @@ impl<'a> Floors<'a> {
         let edge = corners(Vec3::new(0.0, 0.0, 0.0));
         let feet = r.feet.map(corners);
         for (k, f) in r.faces.iter().enumerate() {
-            let Some(rail) = feet.get(k) else {
+            let (Some(rail), Some(other)) = (feet.get(k), feet.get(1 - k)) else {
                 continue;
             };
             if !self.0.contains_key(f) {
@@ -443,6 +444,11 @@ impl<'a> Floors<'a> {
                 }
                 // (one that is no number is not kept)
                 if !edge.iter().all(|q| height(q).hi <= -tol) {
+                    continue;
+                }
+                // past a flat side the flat of a chamfer may land instead ([`super::landing`])
+                let flat = matches!(w.side, Side::Flat { .. });
+                if flat && !other.iter().all(|q| height(q).hi <= -tol) {
                     continue;
                 }
                 let (face, wall) = (w.face, w.side.continued());
