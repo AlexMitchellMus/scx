@@ -11187,3 +11187,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
 - Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
 - Row: none.
+
+### `bowed-wall-far-from-the-origin-is-square`
+
+**A spline wall that bows is told as square to a face when the body lies far from the origin.**
+- Input: a prism 4 x 3 and 5 high whose walls are nets that bow by 1e-4 mm halfway up, moved 1e6 along x.
+- Truth: the walls aren't straight; at the origin solidcore says so too.
+- solidcore (ad0b97bd24, by reading, not run): `query/walls_square.rs` `rows_moved_along` lets a row be off by 1e-9 of the first row's largest coordinate, so by 1e-3 mm there, and a loft end follows walls that aren't there.
+- scx (PR #4048): `Draft::Other`. The limit goes by the wall's own size and by what a file with six decimals may be off by, 2e-6 mm.
+- Evidence: `crates/scx-bodyq/tests/walls.rs` `a_wall_that_bows_is_not_square_wherever_the_body_lies`.
+- Row: PF13410.
