@@ -17,11 +17,11 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size};
-use scx_bodyq::{Tangency, tangent_all_along};
+use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size, blend_between};
+use scx_bodyq::{PointClass, Tangency, classify_point, tangent_all_along};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::Outcome;
-use scx_brep::{Brep, EdgeShape, FaceId, Located};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, Located};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -835,4 +835,293 @@ fn corners_and_grooves_at_random() {
         made > 50 && small > 5 && large > 5,
         "{made} {small} {large}"
     );
+}
+
+/// What `run` gives under a budget of `limit` units.
+fn within(b: &Brep, asks: &[BetweenAsk], limit: u64) -> Result<BlendedBetween, BetweenError> {
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    blend_between(
+        b,
+        asks,
+        &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+    )
+}
+
+/// A hole or a void under the floor of a groove, clear of the round, stays as it is: the round adds
+/// what it adds without it, and the hole is open all the way. The walls run on through all of them.
+#[test]
+fn what_lies_under_a_groove_stays() {
+    for under in [10.0, 3.0] {
+        let g = Groove { under, ..STD };
+        let plain = bar(&g.drawn(), 30.0);
+        // the walls' line is 3.46 under the floor, these 1.5 or 2
+        for deep in [1.5, 2.0] {
+            let y = under - deep;
+            for (tool, along) in [
+                (
+                    cylinder([-40.0, y, 15.0], [1.0, 0.0, 0.0], 0.9, 80.0),
+                    [1.0, 0.0, 0.0],
+                ),
+                (
+                    cylinder([0.0, y, -1.0], [0.0, 0.0, 1.0], 0.9, 40.0),
+                    [0.0, 0.0, 1.0],
+                ),
+                (
+                    block([-0.5, y - 0.4, 10.0], [0.5, y + 0.4, 20.0]),
+                    [0.0, 0.0, 0.3],
+                ),
+            ] {
+                let b = cut(&plain, &tool);
+                let what = format!("{deep} under the floor along {along:?}, {under} thick");
+                let [first, second] = g.walls(&b);
+                for sides in [[first.clone(), second.clone()], [second, first]] {
+                    let fills = 30.0 * g.fills(10.0);
+                    let out = built(&b, &one(sides, 10.0), 10.0, fills, 1e-9, &what);
+                    assert_eq!(faces(out.body()), faces(&b), "{what}");
+                    for i in -14..=14 {
+                        let t = f64::from(i);
+                        let p = p3(t * along[0], y, 15.0 + t * along[2]);
+                        let at =
+                            classify_point(out.body(), p, &mut Budget::unlimited(), &Stop::new());
+                        let Ok(PointClass::In(region)) = at else {
+                            panic!("{what}, {t}: {at:?}");
+                        };
+                        let region = out.body().region(region).unwrap();
+                        assert!(!region.is_solid(), "{what}, {t}: filled");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A loose part in what the round fills, and a void or a hole in what it takes off, are in the way:
+/// whole in it, out at one end, or through. The first is named also where the floor has rounded
+/// corners, which is built the other way. Past the round both stay.
+#[test]
+fn nothing_is_lost_in_what_goes() {
+    let ball = |c: [f64; 3], r: f64| {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let f = Frame::new(p3(c[0], c[1], c[2]), z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        with_cx(|cx| scx_make::sphere(&f, mm(r), cx)).unwrap().body
+    };
+    let up = [0.0, 0.0, 1.0];
+    let g = STD;
+    let plain = bar(&g.drawn(), 30.0);
+    let at = [p3(2.0, 10.0, 15.0), p3(-2.0, 10.0, 15.0)];
+    for floor in [plain.clone(), fillet(&plain, &at, 1.0).unwrap()] {
+        for (part, what) in [
+            (ball([0.0, 13.0, 15.0], 0.8), "a ball"),
+            (cylinder([0.0, 13.0, 5.0], up, 0.8, 20.0), "a rod in it"),
+            (cylinder([0.0, 13.0, 5.0], up, 0.8, 40.0), "out at the top"),
+            (
+                cylinder([0.0, 13.0, -15.0], up, 0.8, 40.0),
+                "out at the bottom",
+            ),
+            (cylinder([0.0, 13.0, -15.0], up, 0.8, 80.0), "through"),
+        ] {
+            let b = union(&floor, &part);
+            assert_eq!(shells(&b), 2, "{what}");
+            refused(&b, &one(g.walls(&b), 10.0), what);
+        }
+        let b = union(&plain, &ball([0.0, 20.0, 15.0], 0.8));
+        let fills = 30.0 * g.fills(10.0);
+        built(
+            &b,
+            &one(g.walls(&b), 10.0),
+            10.0,
+            fills,
+            1e-9,
+            "over the round",
+        );
+    }
+    let sharp = block([0.0; 3], [30.0, 30.0, 40.0]);
+    let chamfered = chamfer(&sharp, &[p3(0.0, 0.0, 20.0)], 1.0).unwrap();
+    let leaning = cut(&sharp, &beyond([1.0, 0.0, 0.0], [-1.0, -1.0 / 1.5, 0.015]));
+    let sides = |b: &Brep| {
+        [
+            over(b, [[5.0, 0.0], [9.0, 0.0]]),
+            over(b, [[0.0, 5.0], [0.0, 9.0]]),
+        ]
+    };
+    for corner in [chamfered, leaning] {
+        for (part, what) in [
+            (ball([1.05, 1.05, 30.0], 0.15), "a void"),
+            (cylinder([1.05, 1.05, 30.0], up, 0.15, 20.0), "a blind hole"),
+        ] {
+            let b = cut(&corner, &part);
+            let e = refused(&b, &one(sides(&b), 5.0), what);
+            assert!(matches!(e, BetweenError::InTheWay { .. }), "{what}: {e:?}");
+        }
+    }
+}
+
+/// Walls, floors and ends stored as nets that lie in planes get the round the planes get, built
+/// either way, and a wall stays a net. (An end may come out as its plane.) With promotion off a net is no flat wall.
+#[test]
+fn spline_copies_are_rounded_as_their_planes() {
+    let sharp = block([0.0; 3], [30.0, 30.0, 40.0]);
+    let corner = |b: &Brep| {
+        [
+            over(b, [[5.0, 0.0], [9.0, 0.0]]),
+            over(b, [[0.0, 5.0], [0.0, 9.0]]),
+        ]
+    };
+    let at = [p3(2.0, 10.0, 15.0), p3(-2.0, 10.0, 15.0)];
+    let grooves = [STD, Groove { under: 1.0, ..STD }].map(|g| bar(&g.drawn(), 30.0));
+    let soft = fillet(&grooves[0], &at, 1.0).unwrap();
+    let chamfered = chamfer(&sharp, &[p3(0.0, 0.0, 20.0)], 1.0).unwrap();
+    let leaning = cut(&sharp, &beyond([1.0, 0.0, 0.0], [-1.0, -1.0 / 1.5, 0.015]));
+    let thin = Groove { under: 1.0, ..STD };
+    for (b, sides, r, what) in [
+        (&grooves[0], STD.walls(&grooves[0]), 10.0, "a groove"),
+        (&grooves[1], thin.walls(&grooves[1]), 10.0, "a thin one"),
+        (&soft, STD.walls(&soft), 10.0, "a rounded floor"),
+        (&chamfered, corner(&chamfered), 5.0, "a chamfer"),
+        (&leaning, corner(&leaning), 5.0, "a strip that leans"),
+    ] {
+        let plain = run(b, &one(sides.clone(), r)).unwrap();
+        let change = vol(plain.body()) - vol(b);
+        let is_flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
+        let all: Vec<FaceId> = b.faces().filter(is_flat).map(scx_brep::Face::id).collect();
+        let walls = sides.concat();
+        let rest: Vec<FaceId> = all.iter().copied().filter(|f| !walls.contains(f)).collect();
+        for nets in [&all, &walls, &rest, &sides[0], &sides[1]] {
+            let what = format!("{what}, {} nets", nets.len());
+            let copy = scx_bodyq::nurbs_twin_of(b, nets).unwrap().body;
+            let [first, second] = sides.clone();
+            for sides in [sides.clone(), [second, first]] {
+                let out = built(&copy, &one(sides, r), r, change, 1e-9, &what);
+                assert_eq!(faces(out.body()), faces(plain.body()), "{what}");
+                for f in nets.iter().filter(|f| walls.contains(f)) {
+                    for g in out.done.changes.faces.kept(*f) {
+                        let net = matches!(
+                            out.body().face(g).map(scx_brep::Face::surface),
+                            Some(Surface::Nurbs(_))
+                        );
+                        assert!(net, "{what}: {f:?} is a net still");
+                    }
+                }
+            }
+        }
+        let copy = scx_bodyq::nurbs_twin_of(b, &all).unwrap().body;
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        assert!(
+            blend_between(&copy, &one(sides, r), &mut cx).is_err(),
+            "{what}"
+        );
+    }
+}
+
+/// A stop and a spent budget end it as what they are, wherever they do, built either way: the least
+/// grant that builds is found, one unit less is short, and no grant gives another refusal.
+#[test]
+fn a_stop_and_a_budget_end_a_round_between_flats() {
+    let g = STD;
+    let plain = bar(&g.drawn(), 30.0);
+    let at = [p3(2.0, 10.0, 15.0), p3(-2.0, 10.0, 15.0)];
+    let slanted = cut(&plain, &beyond([0.0, 0.0, 20.0], [-0.25, 0.0, 1.0]));
+    for b in [plain.clone(), fillet(&plain, &at, 1.0).unwrap(), slanted] {
+        let asks = one(g.walls(&b), 10.0);
+        let short = |limit: u64| match within(&b, &asks, limit) {
+            Ok(_) => false,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                true
+            }
+        };
+        let (mut lo, mut hi) = (0, 1_u64 << 24);
+        assert!(short(lo) && !short(hi));
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if short(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        for i in 0..200 {
+            assert!(short(lo * i / 200), "{i} of 200 parts of {lo}");
+        }
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        stop.set();
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = blend_between(&b, &asks, &mut cx).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+        // and one set on the way, from another thread: it ends the operation as a stop, or comes
+        // too late
+        for i in 0..40 {
+            let (stop, mut scratch) = (Stop::new(), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = std::thread::scope(|on| {
+                on.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(100 * i));
+                    stop.set();
+                });
+                blend_between(&b, &asks, &mut cx)
+            });
+            if let Err(e) = got {
+                assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+            }
+        }
+    }
+    // a ball too small: spent, or the refusal for the size, with a radius only where one was tried
+    let asks = one(g.walls(&plain), 2.5);
+    let mut seen = [0; 3];
+    for i in 0..400 {
+        match within(&plain, &asks, 25 * i) {
+            Err(BetweenError::TooSmall { fits: None, .. }) => seen[1] += 1,
+            Err(BetweenError::TooSmall { fits: Some(r), .. }) => {
+                seen[2] += 1;
+                run(&plain, &one(g.walls(&plain), r.mm())).unwrap();
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+                seen[0] += 1;
+            }
+            Ok(_) => panic!("built"),
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// The work grows with the faces between the walls and with the stretches, no faster.
+#[test]
+fn the_work_grows_with_the_body() {
+    // a floor in `n` flats, sagging in the middle
+    let floor = |n: u32| {
+        let mut drawn = STD.drawn().to_vec();
+        let sag = (1..n).map(|i| {
+            let x = 2.0 - 4.0 * f64::from(i) / f64::from(n);
+            [x, 10.0 - 0.25 * (4.0 - x * x)]
+        });
+        drawn.splice(5..5, sag);
+        bar(&drawn, 30.0)
+    };
+    let sides = |b: &Brep| {
+        let d = STD.drawn();
+        [over(b, [d[3], d[4]]), over(b, [d[5], d[6]])]
+    };
+    let parted = |n: u32| {
+        let mut b = bar(&STD.drawn(), 4.0 * f64::from(n) - 1.0);
+        for i in 1..n {
+            let z = 4.0 * f64::from(i) - 1.0;
+            b = cut(&b, &block([-50.0, 0.5, z], [50.0, 90.0, z + 1.0]));
+        }
+        b
+    };
+    let work = |b: &Brep, n: usize| {
+        let out = run(b, &one(sides(b), 10.0)).unwrap();
+        full_clean(out.body(), "many");
+        assert_eq!(out.made.len(), n);
+        out.done.report.work as f64
+    };
+    let [few, many] = [8, 32].map(|n| work(&floor(n), 1));
+    assert!(many < 4.0 * few, "{few} {many}");
+    let [few, many] = [4_u32, 16].map(|n| work(&parted(n), n as usize));
+    assert!(many < 5.0 * few, "{few} {many}");
 }

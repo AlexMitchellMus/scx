@@ -18,11 +18,15 @@
 //! in the way ([`BetweenError::InTheWay`]). A ball that reaches one of those faces is too small,
 //! and the refusal names the least radius that is not.
 //!
-//! **How it is built.** The faces between the walls are deleted, the walls run on to the line they
-//! cross in, and that edge is rounded as [`crate::blend`] rounds any, with all it does at an
-//! edge's ends. Where the walls cannot run on that far (a thin plate under a groove, a bore beside
-//! a corner) the round's own filling is made instead, along the faces between, and united with the
-//! body or taken from it. It needs flat faces between that run along the line, and flat ends.
+//! **How it is built.** One of two ways, told by the shape before either is begun
+//! ([`Flats::section`]). Where the faces between are flat and run along the line, one beside the
+//! next, and the round ends on flat faces, its own filling is made along them and united with the
+//! body or taken from it. It needs nothing of what lies past those faces: a thin plate under a
+//! groove, a hole there or a bore beside a corner stays as it is. Between other faces (a strip that
+//! leans or stops part way, a floor with rounded corners) or other ends (a bore across the groove)
+//! those faces are deleted, the walls run on to the line they cross in, and that edge is rounded as
+//! [`crate::blend`] rounds any, with all it does at an edge's ends. There the walls must be able to
+//! run on that far.
 //!
 //! **What is in the way.** The round may change the two walls, the faces between them and the
 //! faces at its two ends. It must keep clear of every other face, and none may lie in what it
@@ -35,26 +39,29 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use scx_bodyq::{PointClass, classify_point_under, face_range_along, faces_contact};
 use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, Warning};
-use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, Origin, Origins};
+use scx_brep::{
+    Brep, Changes, Draft, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, Origin, Origins,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::blend::Section;
-use scx_surface::{Aim, Surface};
+use scx_surface::{Aim, Plane, Surface};
 
 use super::blocks::ends_along;
 use super::lid::Work;
 use super::section::Ball;
-use super::wall::{STRAY, Seat, Wall};
+use super::wall::{STRAY, Seat, Wall, flat_form};
 use super::{
     Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, asked_face, definition,
     filling_faces, from_filling, metered, one, prism, radius, restated, touched,
 };
+use crate::flat_end::plane_of;
 use crate::keep_features::operand_origins;
 use crate::{BlendAsk, BlendOptions, Blended, MadeBlend, Size, blend_with};
 
@@ -302,6 +309,8 @@ pub(super) struct Flats<'a> {
     wedge: Wedge,
     rims: Rims,
     ask: usize,
+    /// The radius asked.
+    r: f64,
     /// Whether the first ask for the round names the sides the other way round.
     turned: bool,
 }
@@ -327,43 +336,158 @@ pub(super) fn fill(
             asks: [ask, other.ask],
         });
     }
-    let before = budget.used();
-    let flats = Flats::read(body, sides, walls, (ask, turned), budget, cx.stop);
-    let flats = flats.map_err(|e| match (e, shared) {
-        (BetweenError::Wall { .. } | BetweenError::NoBall, Some(edge)) => {
-            BetweenError::SharedEdge { edge }
-        }
-        (e, _) => e,
-    })?;
-    cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
-    let pieces = match flats.pieces(size, budget, cx) {
-        Ok(pieces) => pieces,
-        Err(None) => return Err(flats.too_small(size, budget, cx)?),
-        Err(Some(e)) => return Err(e),
-    };
-    let ends_it =
-        |e: &BetweenError| matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted);
-    // the walls run on to their line; where they cannot, the filling is made on its own
-    let refusal = match flats.run_on(size, &pieces, budget, cx) {
-        Err(e) if !ends_it(&e) => e,
-        done => return done,
-    };
-    match flats.own(size, &pieces, budget, cx) {
-        Err(e) if !ends_it(&e) => Err(match e {
-            BetweenError::InTheWay { .. } => e,
-            _ => refusal,
-        }),
-        done => done,
+    let asked = (ask, turned, size);
+    let (flats, pieces) = Flats::stretches(body, sides, (walls, shared), asked, budget, cx)?;
+    let nets = flats.nets(&pieces, budget, cx)?;
+    if nets.is_empty() {
+        return flats.build(size, &pieces, budget, cx);
     }
+    // built on the planes the nets lie in, as between planes; what stays of a net is put back
+    let mut draft = body.clone().into_draft();
+    for net in &nets {
+        put_on(&mut draft, net.face, &net.plane, budget, cx)?;
+    }
+    let (planes, _) = draft.finish(cx.doc).map_err(|_| BetweenError::Definition)?;
+    let (flats, pieces) = Flats::stretches(&planes, sides, (walls, shared), asked, budget, cx)?;
+    let mut made = flats.build(size, &pieces, budget, cx)?;
+    let kept = (made.changes.faces).kept_index(|n| work_paid(budget, cx, n as u64))?;
+    let mut draft = made.body.into_draft();
+    for net in &nets {
+        for f in kept.of(net.face) {
+            let same = (draft.face(f)).is_some_and(|f| f.record().surface == net.plane);
+            if same {
+                put_on(&mut draft, f, &net.own, budget, cx)?;
+            }
+        }
+    }
+    made.body = draft
+        .finish(cx.doc)
+        .map_err(|_| BetweenError::Definition)?
+        .0;
+    Ok(made)
+}
+
+/// A flat face the round may change that is stored as a net, and the plane the net lies in.
+struct Net {
+    face: FaceId,
+    own: Surface,
+    plane: Surface,
+}
+
+/// Puts the face `f` on `surface`, which holds its edges as its own does and faces the same way.
+/// It stays as it is where an edge has no exact place on it: both are within [`STRAY`] of the
+/// resolution of each other.
+fn put_on(
+    draft: &mut Draft,
+    f: FaceId,
+    surface: &Surface,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), BetweenError> {
+    let mut loops = Vec::new();
+    for l in &draft
+        .face(f)
+        .ok_or(BetweenError::Definition)?
+        .record()
+        .loops
+    {
+        work_paid(budget, cx, l.uses.len() as u64)?;
+        loops.push(l.uses.iter().map(|u| (u.edge, u.sense)).collect::<Vec<_>>());
+    }
+    if let Ok(loops) = draft.exact_loops(surface, &loops, cx.doc) {
+        let put = draft.edit_face(f, |rec| {
+            rec.surface = surface.clone();
+            rec.loops = loops;
+        });
+        put.ok_or(BetweenError::Definition)?;
+    }
+    Ok(())
 }
 
 impl<'a> Flats<'a> {
+    /// The walls read, with the stretches the ball rolls along between them.
+    fn stretches(
+        body: &'a Brep,
+        sides: &'a [Vec<FaceId>; 2],
+        (walls, shared): ([&Wall<'_>; 2], Option<EdgeId>),
+        asked: (usize, bool, f64),
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Self, Vec<Piece>), BetweenError> {
+        let before = budget.used();
+        let flats = Self::read(body, sides, walls, asked, budget, cx.stop);
+        let flats = flats.map_err(|e| match (e, shared) {
+            (BetweenError::Wall { .. } | BetweenError::NoBall, Some(edge)) => {
+                BetweenError::SharedEdge { edge }
+            }
+            (e, _) => e,
+        })?;
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        let (_, _, size) = asked;
+        match flats.pieces(size, budget, cx) {
+            Ok(pieces) => Ok((flats, pieces)),
+            Err(None) => Err(flats.too_small(size, budget, cx)?),
+            Err(Some(e)) => Err(e),
+        }
+    }
+
+    /// The nets among the flat faces the round of `pieces` may change: the walls, the faces
+    /// between them and the ends. An end the round leaves an arc in may have no exact place on its
+    /// net any more, and stays the plane ([`put_on`]).
+    fn nets(
+        &self,
+        pieces: &[Piece],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Vec<Net>, BetweenError> {
+        let before = budget.used();
+        let mut work = Work {
+            budget,
+            stop: cx.stop,
+        };
+        let mut out = Vec::new();
+        for face in self.may_change(pieces, &mut work)? {
+            let f = self.body.face(face).ok_or(BetweenError::Definition)?;
+            if !(cx.settings.promotes() && matches!(f.surface(), Surface::Nurbs(_))) {
+                continue;
+            }
+            let Some((o, n)) = flat_form(self.body, f, work.budget, work.stop)? else {
+                continue;
+            };
+            let plane = plane_at(o, n).ok_or(BetweenError::Definition)?;
+            let own = f.surface().clone();
+            out.push(Net { face, own, plane });
+        }
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        Ok(out)
+    }
+
+    /// The round of `pieces`, one of two ways (module docs, "How it is built").
+    fn build(
+        &self,
+        size: f64,
+        pieces: &[Piece],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Filled, BetweenError> {
+        // told by the shape alone, for all stretches at once: neither is tried after the other
+        let before = budget.used();
+        let sections = self.sections(pieces, budget, cx.stop);
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        match sections? {
+            Some(sections) => self.own(size, pieces, &sections, budget, cx),
+            None => self.run_on(size, pieces, budget, cx),
+        }
+    }
+
     fn read(
         body: &'a Brep,
         sides: &'a [Vec<FaceId>; 2],
         walls: [&Wall<'_>; 2],
-        (ask, turned): (usize, bool),
+        (ask, turned, r): (usize, bool, f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, BetweenError> {
@@ -412,6 +536,7 @@ impl<'a> Flats<'a> {
             wedge,
             rims,
             ask,
+            r,
             turned,
         })
     }
@@ -474,6 +599,9 @@ impl<'a> Flats<'a> {
         let mut work = Work { budget, stop };
         let tol = LEAST_ZONES * self.zone();
         for (i, rims) in self.rims.iter().enumerate() {
+            for on in rims.values() {
+                work.pay(on.len() as u64)?;
+            }
             let all = || rims.values().flatten();
             if all().all(|r| r.over[1] <= t + tol) {
                 // a wall that goes on over a line on it is short only of the face not named
@@ -549,6 +677,7 @@ impl<'a> Flats<'a> {
         let mut shared = None;
         // edges that go, on a face that ends the round
         let mut along_end = Vec::new();
+        let mut on_both = BTreeMap::new();
         let mut next = VecDeque::from([start]);
         while let Some(face) = next.pop_front() {
             if !seen.insert(face) {
@@ -557,7 +686,8 @@ impl<'a> Flats<'a> {
             let Some(i) = self.side_of(face) else {
                 let f = self.body.face(face).ok_or(BetweenError::Definition)?;
                 work.pay(f.uses().count() as u64)?;
-                let free = self.runs_through(&f, last) && self.within(f, work)?;
+                let free =
+                    self.runs_through(&f, last, &mut on_both, work)? && self.within(f, work)?;
                 if !free || self.touched(face, t, work)? {
                     return Err(Some(BetweenError::InTheWay { face }));
                 }
@@ -583,6 +713,7 @@ impl<'a> Flats<'a> {
             }
             .insert(face);
             for rim in one(&self.rims, i).get(&face).into_iter().flatten() {
+                work.pay(1)?;
                 let Some(g) = rim.beyond else {
                     return Err(Some(BetweenError::WallCut { edge: rim.edge }));
                 };
@@ -645,33 +776,57 @@ impl<'a> Flats<'a> {
     /// has two stretches on what ends it, with a side between them either way round. A strip that
     /// stops before the end of the round is ended by a face on both walls, or runs out in a point
     /// of the edge they share; such a face touches both.
-    fn runs_through(&self, f: &Face<'_>, last: &BTreeSet<FaceId>) -> bool {
+    fn runs_through(
+        &self,
+        f: &Face<'_>,
+        last: &BTreeSet<FaceId>,
+        on_both: &mut BTreeMap<FaceId, bool>,
+        work: &mut Work<'_>,
+    ) -> Result<bool, BetweenError> {
         let mut loops = f.loops();
         let (Some(outline), None) = (loops.next(), loops.next()) else {
-            return false;
+            return Ok(false);
         };
-        if self.on_both(f) {
-            return true;
+        if self.on_both(f.id(), on_both, work)? {
+            return Ok(true);
         }
-        let at_end: Vec<bool> = outline
-            .uses()
-            .map(|u| {
-                beyond(&u.edge(), f.id()).is_some_and(|g| {
-                    last.contains(&g) || self.body.face(g).is_some_and(|g| self.on_both(&g))
-                })
-            })
-            .collect();
+        let mut at_end = Vec::new();
+        for u in outline.uses() {
+            work.pay(1)?;
+            at_end.push(match beyond(&u.edge(), f.id()) {
+                Some(g) => last.contains(&g) || self.on_both(g, on_both, work)?,
+                None => false,
+            });
+        }
         let turns = at_end.iter().zip(at_end.iter().cycle().skip(1));
-        turns.filter(|(a, b)| a != b).count() == 4
+        Ok(turns.filter(|(a, b)| a != b).count() == 4)
     }
 
-    /// Whether `f`, no wall, has an edge on each.
-    fn on_both(&self, f: &Face<'_>) -> bool {
-        let beside: BTreeSet<usize> = f
-            .uses()
-            .filter_map(|u| self.side_of(beyond(&u.edge(), f.id())?))
-            .collect();
-        self.side_of(f.id()).is_none() && beside.len() == 2
+    /// Whether the face `f`, no wall, has an edge on each. `known`: the answers so far, as many
+    /// edges of one face may ask for the same neighbour.
+    fn on_both(
+        &self,
+        f: FaceId,
+        known: &mut BTreeMap<FaceId, bool>,
+        work: &mut Work<'_>,
+    ) -> Result<bool, BetweenError> {
+        if let Some(&told) = known.get(&f) {
+            return Ok(told);
+        }
+        let mut beside = [false; 2];
+        if self.side_of(f).is_none() {
+            for u in self.body.face(f).into_iter().flat_map(Face::uses) {
+                work.pay(1)?;
+                match beyond(&u.edge(), f).and_then(|g| self.side_of(g)) {
+                    Some(0) => beside[0] = true,
+                    Some(_) => beside[1] = true,
+                    None => {}
+                }
+            }
+        }
+        let told = beside == [true; 2];
+        known.insert(f, told);
+        Ok(told)
     }
 
     /// Whether the whole of the face `f` lies between the walls' planes, on the ball's side of
@@ -709,7 +864,7 @@ impl<'a> Flats<'a> {
         let seat = &self.wedge.seat;
         let edges = |work: &mut Work<'_>| span(self.body, &[f.id()], d, seat, work);
         match f.surface() {
-            Surface::Plane(_) => return edges(work),
+            s if plane_of(s, self.zone() * STRAY).is_some() => return edges(work),
             Surface::Cylinder(c)
                 if Vec3::from(c.frame().z()).cross(seat.z).length() <= PARALLEL =>
             {
@@ -754,10 +909,11 @@ impl<'a> Flats<'a> {
 
     /// Whether `g` lies in the plane of wall `i`: the wall goes on there.
     fn goes_on(&self, i: usize, g: FaceId) -> bool {
-        let Some(Surface::Plane(p)) = self.body.face(g).map(Face::surface) else {
+        let tol = self.zone() * STRAY;
+        let plane = (self.body.face(g)).and_then(|g| plane_of(g.surface(), tol));
+        let Some((o, n)) = plane else {
             return false;
         };
-        let (o, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
         let Wedge {
             seat, out, apex, ..
         } = &self.wedge;
@@ -848,34 +1004,7 @@ impl<'a> Flats<'a> {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<BetweenError, BetweenError> {
-        let far = |rims: &BTreeMap<FaceId, Vec<Rim>>| {
-            let all = rims.values().flatten().map(|r| r.over[1]);
-            all.fold(f64::NEG_INFINITY, f64::max)
-        };
-        let [a, b] = &self.rims;
-        let tol = 2.0 * LEAST_ZONES * self.zone();
-        let most = (far(a).min(far(b)) - tol) / self.wedge.reach;
-        let mut fits = |r: f64| match self.pieces(r, budget, cx) {
-            Ok(_) => Ok(true),
-            Err(Some(e)) if matches!(e.kind(), ErrorKind::Cancelled) => Err(e),
-            Err(_) => Ok(false),
-        };
-        let mut found = None;
-        if most > r && fits(most)? {
-            let (mut lo, mut hi) = (r, most);
-            for _ in 0..HALVINGS {
-                let mid = 0.5 * (lo + hi);
-                if hi - lo <= tol {
-                    break;
-                }
-                if fits(mid)? {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            found = Some(Length::from_mm(hi));
-        }
+        // before any size is tried: a budget that ends in the search leaves the refusal without one
         let [a, b] = self.sides;
         let first = a.first().copied().ok_or(BetweenError::NoFaces)?;
         let aim = Aim::Width(self.zone());
@@ -884,6 +1013,36 @@ impl<'a> Flats<'a> {
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
         let near = near.map_err(|e| BetweenError::clearance(e, first))?;
+        let far = |rims: &BTreeMap<FaceId, Vec<Rim>>| {
+            let all = rims.values().flatten().map(|r| r.over[1]);
+            all.fold(f64::NEG_INFINITY, f64::max)
+        };
+        let [a, b] = &self.rims;
+        let tol = 2.0 * LEAST_ZONES * self.zone();
+        let most = (far(a).min(far(b)) - tol) / self.wedge.reach;
+        let mut fits = |r: f64| match self.pieces(r, budget, cx) {
+            Ok(_) => Ok(Some(true)),
+            Err(Some(e)) if matches!(e.kind(), ErrorKind::Cancelled) => Err(e),
+            Err(Some(e)) if matches!(e.kind(), ErrorKind::Exhausted) => Ok(None),
+            Err(_) => Ok(Some(false)),
+        };
+        let mut found = None;
+        if most > r && fits(most)? == Some(true) {
+            let (mut lo, mut hi) = (r, most);
+            for _ in 0..HALVINGS {
+                let mid = 0.5 * (lo + hi);
+                if hi - lo <= tol {
+                    break;
+                }
+                match fits(mid)? {
+                    Some(true) => hi = mid,
+                    Some(false) => lo = mid,
+                    // `hi` was tried and fits, if not as the least
+                    None => break,
+                }
+            }
+            found = Some(Length::from_mm(hi));
+        }
         Ok(BetweenError::TooSmall {
             ask: self.ask,
             gap: Length::from_mm(near.gap.upper()),
@@ -906,8 +1065,9 @@ impl<'a> Flats<'a> {
             })
             .map_err(BetweenError::sharp)?;
         let sharp = deleted.body;
+        let kept = (deleted.changes.faces).kept_index(|n| work_paid(budget, cx, n as u64))?;
         let sides = self.sides.each_ref().map(|side| {
-            let kept = side.iter().flat_map(|&f| deleted.changes.faces.kept(f));
+            let kept = side.iter().flat_map(|&f| kept.of(f));
             kept.collect::<BTreeSet<FaceId>>()
         });
         let meets = |e: &Edge<'_>| {
@@ -915,7 +1075,13 @@ impl<'a> Flats<'a> {
                 .iter()
                 .all(|side| e.fins().any(|x| side.contains(&x.face)))
         };
-        let edges: Vec<EdgeId> = sharp.edges().filter(meets).map(Edge::id).collect();
+        let mut edges: Vec<EdgeId> = Vec::new();
+        for e in sharp.edges() {
+            work_paid(budget, cx, 1)?;
+            if meets(&e) {
+                edges.push(e.id());
+            }
+        }
         if edges.is_empty() {
             return Err(BetweenError::NotPlaced);
         }
@@ -931,8 +1097,10 @@ impl<'a> Flats<'a> {
             .map_err(BetweenError::round)?;
         let rounds: Vec<FaceId> = made.iter().map(crate::MadeFace::face).collect();
         let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
+        let made: BTreeSet<FaceId> = rounds.iter().copied().collect();
         for (f, from) in &mut changes.faces.created {
-            if rounds.contains(f) {
+            work_paid(budget, cx, 1)?;
+            if made.contains(f) {
                 // as a filling's faces, it stands for nothing of the body
                 *from = Origins::new(vec![Origin::Free]);
             }
@@ -953,9 +1121,17 @@ impl<'a> Flats<'a> {
         &self,
         r: f64,
         pieces: &[Piece],
+        sections: &[Along],
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Filled, BetweenError> {
+        let may = self.may_change(
+            pieces,
+            &mut Work {
+                budget,
+                stop: cx.stop,
+            },
+        )?;
         let ball = self.wedge.ball(r);
         let op = if self.wedge.open {
             BooleanOp::Union
@@ -966,17 +1142,21 @@ impl<'a> Flats<'a> {
         let mut changes: Option<Changes> = None;
         let mut rounds: Vec<FaceId> = Vec::new();
         let mut warnings = Vec::new();
-        for piece in pieces {
-            let (tool, round) = self.tool(&ball, piece, budget, cx)?;
+        for (piece, section) in pieces.iter().zip(sections) {
+            let (tool, round) = self.tool(&ball, piece, section, budget, cx)?;
             let run = |cx: &mut Cx<'_>| boolean(&body, &tool, op, cx);
             let done = metered(budget, cx, run, |d| d.report.work)?;
             let filling = filling_faces(&done.changes);
-            for f in touched([&body, &done.body], &done.changes, &filling) {
+            let mut work = Work {
+                budget,
+                stop: cx.stop,
+            };
+            for f in touched([&body, &done.body], &done.changes, &filling, &mut work)? {
                 let was = match &changes {
                     None => Some(f),
                     Some(c) => asked_face(self.body, c, f),
                 };
-                let own = was.is_some_and(|f| self.changes(pieces, f));
+                let own = was.is_some_and(|f| may.contains(&f));
                 if let (Some(face), false) = (was, own) {
                     return Err(BetweenError::InTheWay { face });
                 }
@@ -984,10 +1164,13 @@ impl<'a> Flats<'a> {
             let [made] = from_filling(&done.changes, round)[..] else {
                 return Err(BetweenError::NotPlaced);
             };
-            rounds = rounds
-                .iter()
-                .flat_map(|&f| done.changes.faces.kept(f))
-                .collect();
+            let kept = done.changes.faces.kept_index(|n| work.pay(n as u64))?;
+            let mut still = Vec::with_capacity(rounds.len() + 1);
+            for &f in &rounds {
+                work.pay(1)?;
+                still.extend(kept.of(f));
+            }
+            rounds = still;
             rounds.push(made);
             warnings.extend(done.report.warnings);
             let step = operand_origins(done.changes, |_| vec![Origin::Free]);
@@ -1001,12 +1184,65 @@ impl<'a> Flats<'a> {
         self.finished(r, pieces, made, &rounds, (budget, cx))
     }
 
-    /// Whether the round of `pieces` may change the face `f`.
-    fn changes(&self, pieces: &[Piece], f: FaceId) -> bool {
-        self.side_of(f).is_some()
-            || pieces.iter().any(|p| {
-                p.between.contains(&f) || p.ends.iter().flatten().any(|end| end.beyond == f)
-            })
+    /// The faces the round of `pieces` may change.
+    fn may_change(
+        &self,
+        pieces: &[Piece],
+        work: &mut Work<'_>,
+    ) -> Result<BTreeSet<FaceId>, BetweenError> {
+        let mut out = BTreeSet::new();
+        let sides = self.sides.iter().flatten().copied();
+        let of = |p: &Piece| {
+            let ends = p.ends.iter().flatten().map(|end| end.beyond);
+            p.between.iter().copied().chain(ends).collect::<Vec<_>>()
+        };
+        for f in sides.chain(pieces.iter().flat_map(of)) {
+            work.pay(1)?;
+            out.insert(f);
+        }
+        Ok(out)
+    }
+
+    /// The section of each of `pieces` along the faces between the walls, or none where one of them
+    /// has none ([`Self::section`]).
+    fn sections(
+        &self,
+        pieces: &[Piece],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<Along>>, BetweenError> {
+        let mut work = Work { budget, stop };
+        let mut out = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            let Some(section) = self.section(piece, &mut work)? else {
+                return Ok(None);
+            };
+            out.push(section);
+        }
+        Ok(Some(out))
+    }
+
+    /// The section of `piece` through the faces between the walls and its two ends, where those
+    /// faces are flat, run along the walls' line and lie one beside the next, and each end is one
+    /// flat surface over the whole corner, clear of the other. None where not.
+    fn section(&self, piece: &Piece, work: &mut Work<'_>) -> Result<Option<Along>, BetweenError> {
+        let Some(corners) = self.corners(piece, work)? else {
+            return Ok(None);
+        };
+        // the ends, over the walls' whole corner and out to where the ball touches them
+        let mut over = corners.clone();
+        over.push(self.wedge.apex);
+        over.extend(self.wedge.ball(self.r).feet);
+        let low = self.end_over(piece, 0, &over, work)?;
+        let high = self.end_over(piece, 1, &over, work)?;
+        let (Some(low), Some(high)) = (low, high) else {
+            return Ok(None);
+        };
+        let clear = high.over[0] - low.over[1] > LEAST_ZONES * self.zone();
+        Ok(clear.then_some(Along {
+            corners,
+            ends: [low, high],
+        }))
     }
 
     /// The filling of `piece` as a body of its own, along the faces between the walls, and its
@@ -1015,15 +1251,19 @@ impl<'a> Flats<'a> {
         &self,
         ball: &Ball,
         piece: &Piece,
+        section: &Along,
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<(Brep, FaceId), BetweenError> {
         let Wedge { seat, apex, .. } = &self.wedge;
         let zone = self.zone();
-        let between = self.corners(piece)?;
+        let Along {
+            corners: between,
+            ends: [low, high],
+        } = section;
         let [a, b] = ball.feet;
         let mut corners = vec![a];
-        corners.extend(&between);
+        corners.extend(between);
         corners.push(b);
         let twice: f64 = corners
             .iter()
@@ -1042,11 +1282,7 @@ impl<'a> Flats<'a> {
             return Err(BetweenError::Definition);
         };
         outline.push(Segment::arc(ball.centre, last, first, Sense::Reversed));
-        let open = corners.clone();
-        // the ends, over the walls' whole corner
-        corners.push(*apex);
-        let low = self.end_over(piece, 0, &corners)?;
-        let high = self.end_over(piece, 1, &corners)?;
+        let open = corners;
         let refused = |at: usize| {
             let end = one(&piece.ends, 0).get(at);
             end.map_or(BetweenError::Definition, |end| BetweenError::EndNotSquare {
@@ -1054,9 +1290,10 @@ impl<'a> Flats<'a> {
                 face: end.beyond,
             })
         };
-        if high.over[0] - low.over[1] <= LEAST_ZONES * zone {
-            return Err(refused(0));
-        }
+        let refused_face = |at: usize| {
+            let end = one(&piece.ends, 0).get(at);
+            end.map(|end| end.beyond).ok_or(BetweenError::Definition)
+        };
         let level = |over: [f64; 2]| over[1] - over[0] <= zone * STRAY;
         let past = |over: [f64; 2]| if level(over) { 0.0 } else { over[1] - over[0] };
         let heights = [low.over[0] - past(low.over), high.over[1] + past(high.over)];
@@ -1073,7 +1310,7 @@ impl<'a> Flats<'a> {
             let room = hit(near, to, &open).unwrap_or(0.0);
             seat.at(near + to * (0.5 * room), 0.5 * (low.over[1] + high.over[0]))
         };
-        for (at, end) in [(0, &low), (1, &high)] {
+        for (at, end) in [(0, low), (1, high)] {
             if level(end.over) {
                 continue;
             }
@@ -1086,10 +1323,10 @@ impl<'a> Flats<'a> {
             )?;
             let whole = &sides.done.body;
             let proofs = cx.settings.proofs;
-            let Ok(PointClass::In(lump)) =
-                classify_point_under(whole, inside, proofs, budget, cx.stop)
-            else {
-                return Err(refused(at));
+            let lump = match classify_point_under(whole, inside, proofs, budget, cx.stop) {
+                Ok(PointClass::In(lump)) => lump,
+                Ok(_) => return Err(refused(at)),
+                Err(e) => return Err(BetweenError::clearance(e.into(), refused_face(at)?)),
             };
             let part = whole.part(&[lump], cx.doc);
             body = part.map_err(|_| refused(at))?.0;
@@ -1105,65 +1342,84 @@ impl<'a> Flats<'a> {
     }
 
     /// The corners of the section through the faces between the walls, from the first wall to
-    /// the second: flat faces, each beside the next along the line.
-    fn corners(&self, piece: &Piece) -> Result<Vec<Point2>, BetweenError> {
+    /// the second, where each face is flat and beside the next all along the line.
+    fn corners(
+        &self,
+        piece: &Piece,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Vec<Point2>>, BetweenError> {
         let (zone, seat) = (self.zone(), &self.wedge.seat);
-        let [first, second] = &piece.on;
-        // the corner between the faces `from` and the face `to`
-        let corner = |from: &dyn Fn(FaceId) -> bool, to: FaceId| {
-            let f = self.body.face(to)?;
-            let mut all = f
-                .uses()
-                .map(scx_brep::Use::edge)
-                .filter(|e| beyond(e, to).is_some_and(from))
-                .flat_map(|e| [e.start().point(), e.end().point()])
-                .map(|p| flat(p - seat.origin, seat).to_point());
-            let at = all.next()?;
-            all.all(|p| p.distance(at) <= zone).then_some(at)
-        };
-        let mut out = Vec::new();
-        let mut left: Vec<FaceId> = piece.between.clone();
-        let mut last: Option<FaceId> = None;
-        while !left.is_empty() {
-            let from = |f: FaceId| last.map_or_else(|| first.contains(&f), |l| l == f);
-            let found = left.iter().enumerate().find_map(|(i, &f)| {
-                let plane = matches!(self.body.face(f)?.surface(), Surface::Plane(_));
-                plane.then_some((i, corner(&from, f)?))
-            });
-            let refused =
-                left.first()
-                    .map_or(BetweenError::Definition, |&face| BetweenError::InTheWay {
-                        face,
-                    });
-            let (i, at) = found.ok_or(refused)?;
-            out.push(at);
-            last = Some(left.remove(i));
+        // what lies beside each face, and the corner it is met in: none where that is no one point
+        let mut beside: BTreeMap<FaceId, BTreeMap<Beside, Option<Point2>>> = BTreeMap::new();
+        for &id in &piece.between {
+            let f = self.body.face(id).ok_or(BetweenError::Definition)?;
+            if flat_form(self.body, f, work.budget, work.stop)?.is_none() {
+                return Ok(None);
+            }
+            let all = beside.entry(id).or_default();
+            for e in f.uses().map(scx_brep::Use::edge) {
+                work.pay(1)?;
+                let Some(g) = beyond(&e, id) else { continue };
+                let to = self.side_of(g).map_or(Beside::Face(g), Beside::Wall);
+                for p in [e.start().point(), e.end().point()] {
+                    let p = flat(p - seat.origin, seat).to_point();
+                    let at = all.entry(to).or_insert(Some(p));
+                    *at = at.filter(|q| q.distance(p) <= zone);
+                }
+            }
         }
-        let last = last.ok_or(BetweenError::Definition)?;
-        let end = corner(&|f| second.contains(&f), last);
-        out.push(end.ok_or(BetweenError::InTheWay { face: last })?);
-        Ok(out)
+        let corner = |f: FaceId, to: Beside| beside.get(&f)?.get(&to).copied().flatten();
+        // one face beside the first wall, and from each one more until all are passed
+        let all = piece.between.iter().copied();
+        let starts = all.filter(|&f| corner(f, Beside::Wall(0)).is_some());
+        let [start] = starts.collect::<Vec<_>>()[..] else {
+            return Ok(None);
+        };
+        let mut out: Vec<Point2> = corner(start, Beside::Wall(0)).into_iter().collect();
+        let mut passed = BTreeSet::from([start]);
+        let mut last = start;
+        while passed.len() < piece.between.len() {
+            let mut next = Vec::new();
+            for (&to, at) in beside.get(&last).into_iter().flatten() {
+                work.pay(1)?;
+                if let (Beside::Face(g), Some(at)) = (to, *at)
+                    && beside.contains_key(&g)
+                    && !passed.contains(&g)
+                {
+                    next.push((g, at));
+                }
+            }
+            let [(g, at)] = next[..] else {
+                return Ok(None);
+            };
+            out.push(at);
+            passed.insert(g);
+            last = g;
+        }
+        let Some(end) = corner(last, Beside::Wall(1)) else {
+            return Ok(None);
+        };
+        out.push(end);
+        Ok(Some(out))
     }
 
-    /// The lower end of `piece` (`at` 0) or the upper one, over `corners`: one flat surface.
+    /// The lower end of `piece` (`at` 0) or the upper one, over `corners`: one flat surface, or
+    /// none.
     fn end_over(
         &self,
         piece: &Piece,
         at: usize,
         corners: &[Point2],
-    ) -> Result<EndOver, BetweenError> {
+        work: &mut Work<'_>,
+    ) -> Result<Option<EndOver>, BetweenError> {
         let seat = &self.wedge.seat;
         let mut found: Option<(Surface, Vec<f64>)> = None;
         for end in piece.ends.iter().filter_map(|ends| ends.get(at)) {
-            let refused = BetweenError::EndNotSquare {
-                edge: end.edge,
-                face: end.beyond,
+            let f = self.body.face(end.beyond).ok_or(BetweenError::Definition)?;
+            let Some((o, n)) = flat_form(self.body, f, work.budget, work.stop)? else {
+                return Ok(None);
             };
-            let surface = self.body.face(end.beyond).map(Face::surface);
-            let Some(by @ Surface::Plane(plane)) = surface else {
-                return Err(refused);
-            };
-            let (o, n) = (plane.frame().origin(), Vec3::from(plane.frame().z()));
+            work.pay(corners.len() as u64)?;
             let rise = n.dot(seat.z);
             let heights: Vec<f64> = corners
                 .iter()
@@ -1174,11 +1430,14 @@ impl<'a> Flats<'a> {
                 pairs.all(|(a, b)| (a - b).abs() <= self.zone())
             };
             if !heights.iter().all(|h| h.is_finite()) {
-                return Err(refused);
+                return Ok(None);
             }
             match &found {
-                None => found = Some((by.clone(), heights)),
-                Some((_, all)) if !near(all) => return Err(refused),
+                None => {
+                    let by = plane_at(o, n).ok_or(BetweenError::Definition)?;
+                    found = Some((by, heights));
+                }
+                Some((_, all)) if !near(all) => return Ok(None),
                 Some(_) => {}
             }
         }
@@ -1187,7 +1446,7 @@ impl<'a> Flats<'a> {
             heights.iter().copied().fold(f64::INFINITY, f64::min),
             heights.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         ];
-        Ok(EndOver { by, over })
+        Ok(Some(EndOver { by, over }))
     }
 
     /// The rounds named, once nothing but what the ball may change is changed (module docs,
@@ -1203,10 +1462,22 @@ impl<'a> Flats<'a> {
         let ball = self.wedge.ball(r);
         let seat = &self.wedge.seat;
         let zone = self.zone();
-        let ids = self.body.faces().map(Face::id);
-        let others: Vec<FaceId> = ids.filter(|&f| !self.changes(pieces, f)).collect();
-        if let Some(&face) = others.iter().find(|&&f| changes.faces.kept(f).is_empty()) {
-            return Err(BetweenError::InTheWay { face });
+        let mut work = Work {
+            budget,
+            stop: cx.stop,
+        };
+        let may = self.may_change(pieces, &mut work)?;
+        let kept = changes.faces.kept_index(|n| work.pay(n as u64))?;
+        let mut others: Vec<FaceId> = Vec::new();
+        for face in self.body.faces().map(Face::id) {
+            work.pay(1)?;
+            if may.contains(&face) {
+                continue;
+            }
+            if kept.of(face).next().is_none() {
+                return Err(BetweenError::InTheWay { face });
+            }
+            others.push(face);
         }
         if let Some(face) = self.apart((&body, rounds), &others, budget, cx)? {
             return Err(BetweenError::InTheWay { face });
@@ -1217,6 +1488,16 @@ impl<'a> Flats<'a> {
         };
         let mut made = Vec::with_capacity(rounds.len());
         let mut heights = Vec::with_capacity(rounds.len());
+        // the stretches by how high they start: none reaches over another's
+        let mut stretches: Vec<([f64; 2], &Piece)> = Vec::with_capacity(pieces.len());
+        for p in pieces {
+            let [first, _] = &p.ends;
+            let [low, high] = first[..] else {
+                return Err(BetweenError::Definition);
+            };
+            stretches.push(([low.height, high.height], p));
+        }
+        stretches.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
         for &face in rounds {
             let radius = match body.face(face).map(Face::surface) {
                 Some(Surface::Cylinder(c)) => c.radius().mm(),
@@ -1229,10 +1510,10 @@ impl<'a> Flats<'a> {
             heights.push(over);
             // the stretch it is of: the lowest places each wall's face
             let mid = 0.5 * (over[0] + over[1]);
-            let piece = pieces.iter().find(|p| {
-                let [a, b] = [0, 1].map(|at| p.ends[0].get(at).map(|e| e.height));
-                a.is_some_and(|a| a <= mid) && b.is_some_and(|b| mid <= b)
-            });
+            let at = stretches.partition_point(|(over, _)| over[0] <= mid);
+            let piece = (at.checked_sub(1).and_then(|at| stretches.get(at)))
+                .filter(|(over, _)| mid <= over[1])
+                .map(|(_, p)| p);
             let piece = piece.ok_or(BetweenError::NotPlaced)?;
             let mut feet = Vec::with_capacity(2);
             for (ends, foot) in piece.ends.iter().zip(ball.feet) {
@@ -1256,6 +1537,7 @@ impl<'a> Flats<'a> {
         if made.len() < pieces.len() {
             return Err(BetweenError::NotPlaced);
         }
+        heights.sort_by(|a, b| a[0].total_cmp(&b[0]));
         // none of the others may lie in what was filled or taken off
         for &face in &others {
             work.pay(1)?;
@@ -1264,7 +1546,9 @@ impl<'a> Flats<'a> {
                 continue;
             };
             let h = seat.height(p);
-            let along = heights.iter().any(|o| h >= o[0] - zone && h <= o[1] + zone);
+            let at = heights.partition_point(|o| o[0] - zone <= h);
+            let along = (at.checked_sub(1).and_then(|at| heights.get(at)))
+                .is_some_and(|o| h <= o[1] + zone);
             if !(along && self.wedge.holds(&ball, p, zone)) {
                 continue;
             }
@@ -1282,6 +1566,45 @@ impl<'a> Flats<'a> {
             warnings,
         })
     }
+}
+
+/// What lies beside a face between the walls: a wall, by its side, or another face.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Beside {
+    Wall(usize),
+    Face(FaceId),
+}
+
+/// The section of a stretch along the flat faces between the walls.
+struct Along {
+    /// Its corners, from the first wall to the second.
+    corners: Vec<Point2>,
+    /// The lower end and the upper one.
+    ends: [EndOver; 2],
+}
+
+/// The plane through `o` square to the unit `n`, whose normal is `n`.
+fn plane_at(o: Point3, n: Vec3) -> Option<Surface> {
+    let least = [n.x, n.y, n.z].map(f64::abs);
+    let x = if least[0] <= least[1] && least[0] <= least[2] {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if least[1] <= least[2] {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    Some(Surface::Plane(Plane::new(Frame::new(o, n, x)?)))
+}
+
+/// Looks at the stop and charges `units`, noted as work done.
+fn work_paid(budget: &mut Budget, cx: &mut Cx<'_>, units: u64) -> Result<(), BetweenError> {
+    Work {
+        budget,
+        stop: cx.stop,
+    }
+    .pay(units)?;
+    cx.scratch.note_charged(units);
+    Ok(())
 }
 
 /// A flat end of a filling, and the heights it reaches over it.
