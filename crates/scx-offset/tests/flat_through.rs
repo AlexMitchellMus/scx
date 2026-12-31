@@ -435,8 +435,8 @@ fn no_offset_reports_more_work_than_its_limit() {
             costs.push((name, entry, work, least - work));
         }
     }
-    // The work, and how much more than that the least limit is: the check at the
-    // end shares what is left between pairs of faces. A move reads the floor's four sides for a
+    // The work, and how much more than that the least limit is. An offset's gate pays for coming to each pair
+    // of faces, by the loops and uses of the two (row PF13293): 352 to 440 units. A move reads the floor's four sides for a
     // bevel, five units, and the floor and what is beside it for a slide, 19 units
     // (the pick, the cap, 4 uses of 2 faces each, and 5 faces). Past a bore a Boolean that keeps
     // one side of a cut is made, which looks through its sections for a ring's strip: one unit for
@@ -475,13 +475,13 @@ fn no_offset_reports_more_work_than_its_limit() {
     // edges, and the 3 at its first corner, where the walls grow with it and the look ends. That is 42. Past or over
     // a bore it is 12, and 13 for the pocket, as the bore's wall is among the last faces.
     let pinned = [
-        ("slot past a bore", "offset", 1608, 0),
+        ("slot past a bore", "offset", 2048, 0),
         ("slot past a bore", "move", 2011, 0),
-        ("pocket past a bore", "offset", 1304, 12),
+        ("pocket past a bore", "offset", 1720, 0),
         ("pocket past a bore", "move", 1602, 0),
-        ("slot over a bore", "offset", 1392, 0),
+        ("slot over a bore", "offset", 1788, 0),
         ("slot over a bore", "move", 1455, 0),
-        ("slot", "offset", 1030, 0),
+        ("slot", "offset", 1382, 0),
         ("slot", "move", 1179, 0),
     ];
     // Add the shelf searches to the pinned construction costs.
