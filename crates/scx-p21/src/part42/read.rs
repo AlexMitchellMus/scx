@@ -209,8 +209,9 @@ pub struct Reader<'a> {
 /// The curves or the surfaces read.
 struct Kept<K, T> {
     /// What is the same wherever it is read from, with the levels nested in it: a result, or a
-    /// failure of the entity itself (no levels), so that a large list with a fault at its end is
-    /// walked once. A failure of what is nested in it is not here. What is nested is read before
+    /// failure of the entity itself, so that a large list with a fault at its end is walked once
+    /// for each depth at most, and once where nothing is nested in it. A failure of what is nested
+    /// in it is not here. What is nested is read before
     /// the rest of an entity, so reading it again goes down to the one at fault in no more steps
     /// than the nesting limit allows, and tells of the depth and the way there as they are from
     /// where it is read. A failure here holds no text out of the file ([`bare`]).
@@ -1099,10 +1100,9 @@ impl<'a> Reader<'a> {
                 kept.partial.insert((key, depth), read.clone());
             }
             Err(_) if below => {}
-            Err(_) => {
-                kept.whole.insert(key, (got.clone(), 0));
-            }
-            Ok(_) => {
+            // A fault of its own is found once what is nested in it has been read: past the limit
+            // with that, the depth is at fault, as for a reader that never read it.
+            _ => {
                 kept.whole.insert(key, (got.clone(), levels));
             }
         }

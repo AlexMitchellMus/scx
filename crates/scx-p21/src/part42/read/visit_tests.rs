@@ -408,20 +408,25 @@ fn a_long_chain_read_from_its_inner_end_stays_within_the_limit() {
     }
 }
 
-/// Curves on many surfaces, each swept from the curve before: every one is nested past the limit,
-/// and reading them all costs what their number does.
+/// Curves on two surfaces each, both swept from the curve before: all but the first few are nested
+/// past the limit, by two to the power of the levels many ways, and reading them all costs what
+/// their number does.
 #[test]
 fn curves_nested_past_the_limit_are_read_once_for_each_depth() {
     let points = |n: u64| {
         let mut more = "#26=VECTOR('',#2,1.);".to_owned();
         for k in 0..n {
             let (c, on) = (1000 + 10 * k, if k == 0 { 6 } else { 990 + 10 * k });
-            write!(more, "#{c}=SURFACE_CURVE('',#{},(", c + 1).unwrap();
-            for s in 2..8 {
-                write!(more, "{}#{}", if s == 2 { "" } else { "," }, c + s).unwrap();
-            }
-            write!(more, "),.CURVE_3D.);#{}=CIRCLE('',#4,3.);", c + 1).unwrap();
-            for s in 2..8 {
+            write!(
+                more,
+                "#{c}=SURFACE_CURVE('',#{},(#{},#{}),.CURVE_3D.);#{}=CIRCLE('',#4,3.);",
+                c + 1,
+                c + 2,
+                c + 3,
+                c + 1
+            )
+            .unwrap();
+            for s in 2..4 {
                 write!(
                     more,
                     "#{}=SURFACE_OF_LINEAR_EXTRUSION('',#{on},#26);",
@@ -433,10 +438,63 @@ fn curves_nested_past_the_limit_are_read_once_for_each_depth() {
         let ex = file(&more);
         let mut reader = Reader::new(&ex, MM);
         for k in (0..n).rev() {
-            assert!(reader.curve(1000 + 10 * k).is_ok());
+            let curve = reader.curve(1000 + 10 * k).unwrap();
+            // Two levels a curve. A curve at the limit has no room for its circle, so the surfaces
+            // swept from it are lost.
+            let whole = 2 * (usize::try_from(k).unwrap() + 1);
+            let read = if whole > MAX_GEOM_DEPTH {
+                MAX_GEOM_DEPTH - 1
+            } else {
+                whole
+            };
+            assert_eq!(nested(&curve), read, "{k}");
         }
         reader.points_read.into_inner()
     };
     let [twenty, forty, eighty] = [20, 40, 80].map(points);
     assert_eq!(eighty - forty, 2 * (forty - twenty));
+}
+
+/// A trim with a fault of its own, far out on a chain: it says the fault where the chain under it is
+/// within the limit and the depth where it is not, whether or not it was read before from less deep.
+#[test]
+fn a_fault_of_its_own_is_told_alike_in_every_order() {
+    // Trim #20 lies on six more and has a sense that is none.
+    let mut inner = String::new();
+    for k in 30..36 {
+        let on = if k == 35 { 6 } else { k + 1 };
+        write!(
+            inner,
+            "#{k}=TRIMMED_CURVE('',#{on},(0.),(1.),.T.,.PARAMETER.);"
+        )
+        .unwrap();
+    }
+    let bad = "#20=TRIMMED_CURVE('',#30,(0.),(1.),7,.PARAMETER.);";
+    // The circle is seven levels under #20.
+    for over in 1..=MAX_GEOM_DEPTH {
+        let ex = file(&format!("{}{bad}{inner}", chain(over, 20)));
+        let alone = Reader::new(&ex, MM).curve(1000).unwrap_err();
+        let deep = matches!(
+            alone.innermost(),
+            P21Error::Exhausted(Limit::TooDeep { .. })
+        );
+        assert_eq!(deep, over + 7 > MAX_GEOM_DEPTH, "{over}");
+        // From the inner end, and from the outer one: the same each time.
+        for up in [true, false] {
+            let mut reader = Reader::new(&ex, MM);
+            let mut trims: Vec<u64> = (0..over as u64).map(|k| 1000 + k).collect();
+            trims.push(20);
+            if up {
+                trims.reverse();
+            }
+            for id in trims {
+                assert_eq!(
+                    reader.curve(id),
+                    Reader::new(&ex, MM).curve(id),
+                    "{over}, {up}, #{id}"
+                );
+            }
+            assert_eq!(reader.curve(1000).unwrap_err(), alone, "{over}, {up}");
+        }
+    }
 }
