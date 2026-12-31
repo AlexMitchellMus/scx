@@ -48,6 +48,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use crate::boolean::RegionBooleanError;
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
+use crate::general::SMOOTH;
 use crate::pinch::position;
 use crate::region::{Loop, Region};
 use crate::segment::Segment;
@@ -399,7 +400,8 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
 
 /// The offset of `region` as [`offset_within`], its joints paid for: two units each before it is
 /// read, since the walls it moves on are read here and once more where its seam is written
-/// ([`JointPlan::through`]). `stop` is asked before each. The search for the first event is not
+/// ([`JointPlan::through`]). `stop` is asked
+/// first, joints or none, and before each. The search for the first event is not
 /// charged.
 ///
 /// # Errors
@@ -413,8 +415,10 @@ pub fn offset_charged(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Offset, PastError> {
+    let ask = || stop.check().map_err(|_| RegionBooleanError::Stopped);
+    ask().map_err(PastError::Arrangement)?;
     build(region, draft, corner, reach, &mut || {
-        stop.check().map_err(|_| RegionBooleanError::Stopped)?;
+        ask()?;
         budget.charge(2).map_err(RegionBooleanError::Exhausted)
     })
     .map_err(PastError::Arrangement)
@@ -741,7 +745,7 @@ impl Offset {
                 [span(a), span(b)],
                 self.tol,
             );
-            let ang_tol = self.straight_on([self.piece_car(left), car_b]);
+            let smooth = self.runs_on([self.piece_car(left), car_b], t_in, t_out);
             let mut turn = t_in.cross(t_out);
             // A cusp (the tangent reverses) has no turn to read by the cross product: it turns
             // a half turn, to the left where the region between the pieces is the wedge of
@@ -752,7 +756,6 @@ impl Offset {
             if cusp {
                 turn = cusp_turn(a, b);
             }
-            let smooth = t_in.dot(t_out) > 0.0 && turn.abs() <= ang_tol;
             let gap = turn * dir < 0.0;
             // Two loops' corners tip to tip, and the wedge between them more than a half turn:
             // no corner rule says how the two tips go on past each other. A loop that keeps to
@@ -857,21 +860,26 @@ impl Offset {
         Ok(())
     }
 
-    /// The turn up to which two pieces on `cars` run on smoothly: the one that parts their ends
-    /// by the resolution over the loop's own size. A line meets a line or a circle in a seam of
-    /// closed form at any turn above it. Two circles that turn as little are all but one: read
-    /// over the draft asked for where that is less, as
-    /// [`smooth_joint_moved`](crate::smooth_joint_moved) reads a joint of any two curves, their
-    /// moved ends stay within the resolution of each other, and they run on as one.
-    fn straight_on(&self, cars: [Carrier; 2]) -> f64 {
-        let over = match cars {
-            [Carrier::Circle { .. }, Carrier::Circle { .. }] => {
-                let moved = self.reach * self.slope.abs();
-                moved.max(self.tol).min(self.scale)
-            }
-            _ => self.scale,
-        };
-        self.tol / over
+    /// Whether two pieces on `cars` whose tangents at their joint are `t` and `u` run on
+    /// smoothly. A line meets a line or a circle in a seam of closed form at any turn, and does
+    /// so above the one that parts their ends by the resolution over the loop's own size. Two
+    /// circles that turn little are all but one: their ends, each moved along its own normal, are
+    /// `moved |t - u|` apart after the draft asked for, however far that is, and within the
+    /// resolution they run on as one, as [`smooth_joint_moved`](crate::smooth_joint_moved) reads a
+    /// joint of any two curves. Under a draft without an end only one direction is smooth.
+    fn runs_on(&self, cars: [Carrier; 2], t: V, u: V) -> bool {
+        if t.dot(u) <= 0.0 {
+            return false;
+        }
+        if let [Carrier::Circle { .. }, Carrier::Circle { .. }] = cars {
+            let (moved, gap) = (self.reach * self.slope.abs(), t.sub(u).norm());
+            return if moved.is_finite() {
+                moved * gap <= self.tol
+            } else {
+                gap <= SMOOTH
+            };
+        }
+        t.cross(u).abs() <= self.tol / self.scale
     }
 
     fn piece_car(&self, k: usize) -> Carrier {

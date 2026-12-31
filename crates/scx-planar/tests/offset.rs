@@ -981,6 +981,55 @@ fn arcs_part_where_their_moved_ends_do() {
     }
 }
 
+/// The ends' own distance decides, `2 d sin(turn / 2)` after moving `d`: at a turn that is not
+/// small under a short travel, and at a small one over a travel far longer than the loop.
+#[test]
+fn a_joint_is_smooth_by_the_distance_of_its_moved_ends() {
+    let kind = |r: &Region, degrees: f64, moved: f64, piece: usize| {
+        let draft = draft(degrees);
+        let o = offset_within(r, draft, Corner::Extend, moved / draft.slope().abs());
+        o.plan()[0].pieces[piece].end.unwrap().kind
+    };
+    for (turn, moved, want) in [
+        (30.0_f64, 1.93e-5, Joint::Smooth),
+        (30.0, 1.95e-5, Joint::Meet),
+        (30.0, 2.01e-5, Joint::Meet),
+        (20.0, 2.87e-5, Joint::Smooth),
+        (20.0, 2.90e-5, Joint::Meet),
+    ] {
+        let r = round_in_two(turn.to_radians());
+        assert_eq!(kind(&r, 0.5, moved, 4), want, "{turn} over {moved}");
+    }
+    // two quarters about centres 1e-6 apart both ways: the directions 1e-6 apart
+    let round = |out: f64| {
+        let (a, b, c) = (p(1.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0));
+        let sides = [p(-1.0, -1.0), p(1.0, -1.0)];
+        region(
+            vec![
+                Segment::arc(p(0.0, 0.0), a, b, Sense::Forward),
+                Segment::arc(p(out, -out), b, c, Sense::Forward),
+                Segment::line(c, sides[0]),
+                Segment::line(sides[0], sides[1]),
+                Segment::line(sides[1], a),
+            ],
+            vec![],
+        )
+    };
+    for (moved, want) in [
+        (9.0, Joint::Smooth),
+        (11.0, Joint::Meet),
+        (100.0, Joint::Meet),
+    ] {
+        assert_eq!(kind(&round(1e-6), -30.0, moved, 0), want, "over {moved}");
+    }
+    assert_eq!(kind(&round(0.0), -30.0, 100.0, 0), Joint::Smooth);
+    // a travel without an end
+    for (out, want) in [(0.0, Joint::Smooth), (1e-6, Joint::Meet)] {
+        let o = offset(&round(out), draft(-30.0), Corner::Extend);
+        assert_eq!(o.plan()[0].pieces[0].end.unwrap().kind, want, "{out}");
+    }
+}
+
 /// A line that touches a round at the joint they share, drawn a hair to either side of touching:
 /// the joint moves as the exact one does, `sqrt(4 r d)` along the line, whichever side it is.
 #[test]
@@ -1010,6 +1059,22 @@ fn a_touch_out_by_a_hair_is_a_touch() {
             }
         }
     }
+}
+
+/// A stop that is set is heard without a joint to pay for.
+#[test]
+fn a_disc_hears_the_stop() {
+    let disc = Segment::circle(p(0.0, 0.0), 5.0, Sense::Forward);
+    let r = region(vec![disc], vec![]);
+    let run = |stop: &Stop| {
+        let mut none = Budget::new(0);
+        offset_charged(&r, draft(3.0), Corner::Extend, 0.2, &mut none, stop).map(|_| ())
+    };
+    let stop = Stop::new();
+    assert_eq!(run(&stop), Ok(()));
+    stop.set();
+    let stopped = PastError::Arrangement(RegionBooleanError::Stopped);
+    assert_eq!(run(&stop), Err(stopped));
 }
 
 /// Two units a joint, each taken before the joint is read: the grant that is enough, one less,
