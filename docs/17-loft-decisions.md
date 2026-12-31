@@ -164,6 +164,10 @@ The cases, two circles of 8 or two squares of 16, 30 apart:
 | 225 degrees round, past one that stays at 100 degrees | 2,002.47 | 6,031.86 |
 | 2.4 and 2 sides round the prism, scale and stretch | 8,521.92 and 7,987.18 | 7,680 |
 
+A rail counts as on the walls only if that is proved over its whole length, within the loft's tolerance. One that
+leaves them for a short way between two sections guides the loft, so two rails up the prism that go 0.2 out and
+back over 1.875 of its height give 7,686 and not 7,680.
+
 Off those walls the rails guide the loft as before, but by this rule each is asked which way round it goes.
 
 **Known, and no reason to ask again by itself:** the stretch fit widens a section only along the line between its
