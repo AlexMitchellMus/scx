@@ -216,10 +216,17 @@ fn a_new_loft_is_spaced_by_the_circles_and_not_by_their_control_points() {
 }
 
 /// The narrow neck: 0.52 wide by the control points where 24 is drawn, and 24 by the curves. The
-/// volume is solidcore's.
+/// volume is solidcore's, also with the circles drawn in halves and in thirds.
 #[test]
 fn a_neck_stays_as_wide_as_drawn() {
-    let sections = stack(&[20.0, 12.0, 20.0], &[0.0, 16.0, 160.0], 1, 0.0);
+    let drawn = |arcs| stack(&[20.0, 12.0, 20.0], &[0.0, 16.0, 160.0], arcs, 0.0);
+    for arcs in [2, 3] {
+        is(
+            volume_of(&solid(&drawn(arcs), NEW).unwrap()),
+            116_156.349_175_928,
+        );
+    }
+    let sections = drawn(1);
     for rules in [NEW, PINS, SAVED.with_curve_spacing(true)] {
         is(
             volume_of(&solid(&sections, rules).unwrap()),
