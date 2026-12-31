@@ -1392,6 +1392,9 @@ struct Soup {
     /// Where it was taken along, the faces round the edges that had to give way or are told ([`again::Went::told`]):
     /// none has its back in the result.
     fronts: BTreeSet<Src>,
+    /// Where faces go both ways, those at an edge that turned as two faces came onto one plane
+    /// ([`again::Followed::unread`]), with the edge: such a one has no back in the result, but for a riser's.
+    unread: BTreeMap<Src, again::Pair>,
     /// The polygons and the planes as solved, before the weld, where an edge turned and nothing was taken along.
     stood: Option<(Vec<Poly>, Builder)>,
 }
@@ -1464,23 +1467,26 @@ impl Soup {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(again::Pair, Src)>, OffsetError> {
-        let Some((polys, planes)) = &self.stood else {
+        if self.stood.is_none() && self.unread.is_empty() {
             return Ok(None);
-        };
+        }
         read(budget, outs.len(), stop)?;
         let backs = outs.iter().filter(|o| o.back).flat_map(|o| &o.srcs);
         let backs: BTreeSet<Src> = backs.copied().collect();
-        if backs.is_empty() {
-            return Ok(None);
+        if let Some((&back, &at)) = self.unread.iter().find(|u| backs.contains(u.0)) {
+            return Ok(Some((at, back)));
         }
+        let Some((polys, planes)) = self.stood.as_ref().filter(|_| !backs.is_empty()) else {
+            return Ok(None);
+        };
         // perf: the raw offset taken along once, only where the result has the back of a face.
         let (mut along, mut planes) = (polys.clone(), planes.clone());
         let none = BTreeSet::new();
         let went = taken_along(&mut along, &self.on, &mut planes, ins, &none, budget, stop)?;
-        let told = went.told(budget, stop)?;
+        let told = went.told(None, budget, stop)?;
         Ok(went.gave.iter().zip(told).find_map(|(g, told)| {
             let back = g.own().iter().find(|&s| backs.contains(s))?;
-            (told || g.moved && g.whole).then_some((g.pair, *back))
+            (told || g.ran == again::Ran::Moved && g.whole).then_some((g.pair, *back))
         }))
     }
 
@@ -1833,14 +1839,50 @@ impl Soup {
         }
         let mut followed = None;
         let mut fronts = BTreeSet::new();
-        if let Reading::Along(wrong) = &*reading {
+        let mut unread = BTreeMap::new();
+        // perf: a copy of the raw offset where an edge turned, for a look at the edges that closed.
+        let mut stood = (matches!(reading, Reading::Stands(_)) && !turns.is_empty() && !fine)
+            .then(|| (polys.clone(), b.clone()));
+        // Some faces go in and some out: there is no body as given to hold the raw offset to, and a piece counted wrong
+        // may look the right way. So it is taken along from the start where all is told of an edge that gave way.
+        let both_ways = ins.iter().any(|i| i.d > 0.0) && ins.iter().any(|i| i.d < 0.0);
+        // perf: every corner of the raw offset once for each edge that closes, where one turned.
+        if both_ways && let Some((mut net, mut planes)) = stood.clone() {
+            let none = BTreeSet::new();
+            let went = taken_along(&mut net, &on, &mut planes, ins, &none, budget, stop)?;
+            let ways = ins.iter().map(|i| (Src::Face(i.id), i.d)).collect();
+            let told = went.told(Some(&ways), budget, stop)?;
+            for (gave, _) in went.gave.iter().zip(told).filter(|g| g.1) {
+                fronts.extend(&gave.faces);
+            }
+            read(budget, backs.len(), stop)?;
+            for at in &went.at {
+                // One between two levels is a riser's, and that comes back turned over as they pass one another.
+                let riser = |x: &Round| {
+                    let ends = x.ends[0].zip(x.ends[1]);
+                    ends.is_some_and(|((p, _), (q, _))| p != q && b.parallel(p, q))
+                };
+                let turned = backs.values().filter(|x| !riser(x));
+                let not_read = turned.filter(|x| at.unread.contains(&x.at));
+                unread.extend(not_read.flat_map(|x| {
+                    let faces = x.faces.into_iter().flatten();
+                    faces.map(|i| (Src::Face(i.id), x.at))
+                }));
+            }
+            if let Some(at) = went.at.filter(|_| !fronts.is_empty()) {
+                (polys, b) = (net, planes);
+                (followed, stood) = (Some(at), None);
+                *reading = Reading::Along(BTreeSet::new());
+            }
+        }
+        if let (Reading::Along(wrong), None) = (&*reading, &followed) {
             // perf: only where it is known to be wrong as it stands: every corner of the raw offset once for each
             // edge that closes.
             if fine {
                 return Err(topology(asks));
             }
             let went = taken_along(&mut polys, &on, &mut b, ins, wrong, budget, stop)?;
-            let told = went.told(budget, stop)?;
+            let told = went.told(None, budget, stop)?;
             for (gave, told) in went.gave.iter().zip(told) {
                 if told || wrong.contains(&gave.pair) {
                     fronts.extend(&gave.faces);
@@ -1848,9 +1890,6 @@ impl Soup {
             }
             followed = Some(went.at.ok_or_else(|| topology(asks))?);
         }
-        // perf: a copy of the raw offset where an edge turned, for a look at the edges that closed ([`Self::gave_way`]).
-        let stood = (matches!(reading, Reading::Stands(_)) && !turns.is_empty() && !fine)
-            .then(|| (polys.clone(), b.clone()));
         let mut since: BTreeMap<FaceId, f64> = BTreeMap::new();
         for (&i, &at) in followed.iter().flat_map(|f| &f.since) {
             if let Some(Src::Face(f)) = polys.get(i).map(|p| p.src) {
@@ -1872,6 +1911,7 @@ impl Soup {
             over: Vec::new(),
             trimmed: Vec::new(),
             fronts,
+            unread,
             stood,
         };
         soup.welded = soup.weld(tol, told);
@@ -5320,6 +5360,7 @@ mod tests {
             over: Vec::new(),
             since: BTreeMap::new(),
             fronts: BTreeSet::new(),
+            unread: BTreeMap::new(),
             stood: None,
             trimmed: Vec::new(),
             looks: BTreeMap::new(),
