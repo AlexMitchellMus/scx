@@ -2120,6 +2120,29 @@ fn still_feet(
     }))
 }
 
+/// The foot `back` from `p` along the unit vector `into`, where it is on the plane `face` with the frame `at`:
+/// inside it, on its edge, or past that edge by within one resolution, including the boundary. The ball of a round
+/// as high as its wall has its foot on the wall's edge, and it comes out past that by a rounding or not (scx
+/// issue 3986). It says where a feature to be kept is looked for, and is no rule for what is thin enough to go.
+fn foot_on(
+    face: scx_brep::Face<'_>,
+    at: &Frame,
+    (p, into, back): (Point3, Vec3, f64),
+    resolution: scx_num::units::Resolution,
+) -> Option<Point3> {
+    let on = |foot: Point3| {
+        let o = foot - at.origin();
+        let uv = Point2::new(o.dot(*at.x()), o.dot(*at.y()));
+        !matches!(
+            face.record().contains_uv(uv),
+            None | Some(scx_brep::UvSide::Outside)
+        )
+    };
+    let short = back - resolution.zone().mm();
+    let foot = p + into * back;
+    (on(foot) || (short > 0.0 && on(p + into * short))).then_some(foot)
+}
+
 /// The feet of a concave blend of `size` along a straight edge between two planes, in the section at `p`
 /// on it, by the wedge there. `None` for any other edge, and where a foot lies off its
 /// face: there the ball rolls on past the face, and its feet are others.
@@ -2154,20 +2177,10 @@ fn flat_feet(
         };
         let face = body.face(id)?;
         // a net proved a plane has parameters of its own
-        let on = |foot: Point3| {
-            let (o, f) = (foot - plane.frame().origin(), plane.frame());
-            let uv = Point2::new(o.dot(*f.x()), o.dot(*f.y()));
-            matches!(face.surface(), Surface::Plane(_))
-                && !matches!(
-                    face.record().contains_uv(uv),
-                    None | Some(scx_brep::UvSide::Outside)
-                )
-        };
-        // on its edge too: the ball of a round as high as its wall, whose foot comes out past that edge by
-        // a rounding or not (scx issue 3986). Past it by less than the resolution is on it
-        let short = back - body.resolution().zone().mm();
-        let foot = p + into * back;
-        (on(foot) || (short > 0.0 && on(p + into * short))).then_some(foot)
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            return None;
+        }
+        foot_on(face, plane.frame(), (p, into, back), body.resolution())
     };
     let ([a, b], [to_a, to_b], [back_a, back_b]) = (faces, into, at.setbacks);
     Some([foot(a, to_a, back_a)?, foot(b, to_b, back_b)?])
@@ -7090,7 +7103,7 @@ fn open_beside(
         let held = sides.flat_map(solids).collect();
         Ok((own, apart_from(&void.body, &held)))
     })?;
-    let cut = crate::carry_on::without(&void.body, &others, cx)?.ok_or_else(not_told)?;
+    let cut = less_solids(since, &void.body, &others, cx)?.ok_or_else(not_told)?;
     // the mouths on the support alone: the cut's other ends stay where they are
     let on = reading(since, cx, |budget, cx| {
         Walk::new(budget, cx.stop).steps(own.len())?;
@@ -7639,6 +7652,67 @@ fn carried_over(
     )?;
     carry_made_by(made, corners, &mapped, after, &mut |n| walk.steps(n))?;
     changes.then_by(mapped, after, |o| o, |n| walk.steps(n))
+}
+
+/// `first` and then `next`, which made `after`, every entry and origin paid for before it is read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn then_paid(
+    first: Changes,
+    next: Changes,
+    after: &Brep,
+    walk: &mut Walk<'_>,
+) -> Result<Changes, InsertError> {
+    first.then_by(next, after, |o| o, |n| walk.steps(n))
+}
+
+/// A Boolean's changes with all that its tool gave named as new, paid for as in [`then_paid`].
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn tool_is_new(step: Changes, walk: &mut Walk<'_>) -> Result<Changes, InsertError> {
+    step.map_operand_origins_by(
+        |_, _, pay| {
+            pay(1)?;
+            Ok(vec![Origin::Free])
+        },
+        |n| walk.steps(n),
+    )
+}
+
+/// The solid regions of `body` in id order. Each slot of its table is paid for before it is read, freed ones too.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn solid_regions(body: &Brep, walk: &mut Walk<'_>) -> Result<Vec<scx_brep::RegionId>, InsertError> {
+    let mut solid = Vec::new();
+    for slot in 0..u32::try_from(body.region_slots()).unwrap_or(u32::MAX) {
+        walk.step()?;
+        let region = body.region(scx_brep::RegionId::from_raw(slot));
+        solid.extend(region.filter(|r| r.is_solid()).map(scx_brep::Region::id));
+    }
+    Ok(solid)
+}
+
+/// `within` less its solid regions `others` ([`crate::carry_on::without`]), all it reads paid for.
+///
+/// # Errors
+///
+/// As there; a spent budget and a stop.
+fn less_solids(
+    since: u64,
+    within: &Brep,
+    others: &[scx_brep::RegionId],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    reading(since, cx, |budget, cx| {
+        let mut walk = Walk::new(budget, cx.stop);
+        crate::carry_on::without(within, others, &mut |n| walk.steps(n), cx)
+    })
 }
 
 /// The box of `face`, grown (`whole`) or its surface's own, all that a first read of it goes through paid for
@@ -8250,8 +8324,7 @@ fn kept_in_steps(
             held.joined.extend(above(&past.body, o, up));
             let apart = held.apart(&past.body).ok_or_else(not_told)?;
             if !apart.is_empty() {
-                let piece =
-                    crate::carry_on::without(&past.body, &apart, cx)?.ok_or_else(not_told)?;
+                let piece = less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?;
                 let parted = operand_origins(past.changes, |_| vec![Origin::Free]);
                 tool = Kit {
                     changes: tool.changes.then(parted, &piece, |o| o),
@@ -8336,7 +8409,7 @@ fn kept_in_steps(
         let told = if held.is_empty() {
             None
         } else {
-            crate::carry_on::without(&bosses.body, &others, cx)?
+            less_solids(since, &bosses.body, &others, cx)?
         };
         let boss = Kit {
             body: told.ok_or_else(not_told)?,
@@ -8519,8 +8592,7 @@ fn kept_in_steps(
             );
             let apart = held.apart(&taken.body).ok_or_else(not_told)?;
             if !apart.is_empty() {
-                let piece =
-                    crate::carry_on::without(&taken.body, &apart, cx)?.ok_or_else(not_told)?;
+                let piece = less_solids(since, &taken.body, &apart, cx)?.ok_or_else(not_told)?;
                 near = Some(piece);
             }
         }
@@ -11846,6 +11918,37 @@ mod tests {
             assert!(matches!(ends, Err(InsertError::Exhausted(_))), "{what}");
             let stops = every_stop(|walk| keeps_behind(&body, cut, walk));
             assert!(stops > 1, "{what}: {stops}");
+        }
+    }
+
+    /// A foot is on its wall up to one resolution past the edge, that boundary included, and no further (scx issue
+    /// 3986). A wall 30 high, asked upwards from its foot.
+    #[test]
+    fn a_foot_is_on_the_wall_within_one_resolution_of_its_edge() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let size = [80.0, 10.0, 30.0].map(Length::from_mm);
+        let wall = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc));
+        let wall = wall.unwrap().body;
+        let front = wall.faces().find(|f| {
+            let b = f.bounding_box().unwrap();
+            b.max().y < 1.0
+        });
+        let front = front.unwrap();
+        let Surface::Plane(plane) = front.surface() else {
+            panic!("a plane");
+        };
+        let p = Point3::new(20.0, 0.0, 0.0);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let on = |over: f64| {
+            let at = (p, up, 30.0 + over);
+            foot_on(front, plane.frame(), at, wall.resolution()).map(|q| q.z)
+        };
+        for over in [-1.0, 0.0, 3.6e-15, 9.99e-6, 1e-5] {
+            assert_eq!(on(over), Some(30.0 + over), "{over}");
+        }
+        for over in [1.001e-5, 1.0] {
+            assert_eq!(on(over), None, "{over}");
         }
     }
 

@@ -15,7 +15,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, blend_with};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
@@ -212,34 +212,175 @@ fn the_order_of_the_picks_does_not_matter() {
     }
 }
 
+/// The grooves of [`grooved`], half as wide as they are: one wider than the hole, whose mouth is a hole in its
+/// ceiling, so that the hole is lifted, and one narrower, that the hole cuts the sides of, so that the air in the
+/// boss is filled.
+const WIDE: f64 = 0.32;
+const NARROW: f64 = 0.12;
+
+/// A blind hole to `end` beside a bore from the boss's top, both under the chamfer, the blind one open into a
+/// groove below, `half` to each side of its axis; and the volume the groove, the hole and the bore take from the
+/// part and its chamfer.
+fn grooved(end: f64, half: f64) -> (Brep, f64) {
+    let r = 0.23;
+    let bore = rod([9.58, AT[1], 0.0], UP, 0.27, [8.25, 20.0], 0.0);
+    let blind = union(
+        &rod([10.42, AT[1], 0.0], UP, r, [7.0, end], 0.0),
+        &block([10.42 - half, -31.0, -1.0], [10.42 + half, -2.5, 8.0]),
+    );
+    // what of the hole's section lies in the groove, for 1 of its height
+    let d = half.min(r);
+    let both = 2.0 * (d * (r * r - d * d).sqrt() + r * r * fmath::asin(d / r));
+    // the chamfer stands 5 over the plate's top on the boss's axis
+    let bored = PI * 0.27 * 0.27 * 6.75;
+    let gone = bored + 2.0 * half * 27.5 * 8.0 + PI * r * r * (end - 7.0) - both;
+    (cut(&cut(&bossed(0.0), &bore), &blind), gone)
+}
+
+/// The air of a bore open at the boss's top is told from that of a hole beside it in the same boss, which stays
+/// joined to a groove: the one goes on up through the chamfer, the other ends where it was drilled.
+#[test]
+fn a_groove_beside_an_open_bore_keeps_its_end() {
+    let (ask, fill) = fills()[0].clone();
+    for (end, half) in [(10.4, WIDE), (10.85, WIDE), (10.4, NARROW), (10.85, NARROW)] {
+        let (part, gone) = grooved(end, half);
+        for proofs in BOTH {
+            let what = format!("to {end} groove {half} {proofs:?}");
+            let made = blended(&part, &ask, FOOT, proofs).done.body;
+            full_clean(&made, &what);
+            close(vol(&made), PLATE + fill - gone, 1e-9, &what);
+            let of = about(&made, [10.42, AT[1], 0.0], 0.23);
+            assert!((top(&made, &of) - end).abs() < 1e-9, "{what}");
+        }
+    }
+}
+
+/// A hole to 10.2 with most of a ball over its end, 0.4 in radius about 10.4, its poles beside it; and what the two
+/// take. From the hole the ball's one edge is not told to be no hole in it, so the ball is lifted first and the
+/// rest in a second round.
+fn ball_ended() -> (Brep, f64) {
+    let at = frame(p3(AT[0], AT[1], 10.4), Vec3::new(1.0, 0.0, 0.0), UP);
+    let most = with_cx(|cx| scx_make::sphere(&at, mm(0.4), cx)).unwrap();
+    let tool = union(&rod(AT, UP, 0.8, [-1.0, 10.2], 0.0), &most.body);
+    // the ball less its cap below 10.2, 0.2 high
+    let ball = 4.0 / 3.0 * 0.064 - 0.04 * (0.4 - 0.2 / 3.0);
+    let gone = PI * (0.64 * 10.2 + ball);
+    (cut(&bossed(0.0), &tool), gone)
+}
+
+/// A stepped hole comes back whole whichever step was drilled first, and where its inner step ends in a ball.
+#[test]
+fn a_stepped_hole_comes_back_whole() {
+    let wide = rod(AT, UP, 0.8, [-1.0, 10.2], 0.0);
+    let deep = rod(AT, UP, 0.5, [-1.0, 10.6], 0.0);
+    let stepped = PI * (0.64 * 10.2 + 0.25 * 0.4);
+    let (ball, of_ball) = ball_ended();
+    for (part, gone, name) in [
+        (cut(&cut(&bossed(0.0), &wide), &deep), stepped, "wide first"),
+        (cut(&cut(&bossed(0.0), &deep), &wide), stepped, "deep first"),
+        (ball, of_ball, "ball"),
+    ] {
+        for (ask, fill) in fills() {
+            for proofs in BOTH {
+                let what = format!("{:?} {name} {proofs:?}", ask.size);
+                let made = blended(&part, &ask, FOOT, proofs).done.body;
+                full_clean(&made, &what);
+                close(vol(&made), PLATE + fill - gone, 1e-9, &what);
+            }
+        }
+    }
+}
+
+/// Sets the stop where the phase `at` begins.
+struct StopAt<'a> {
+    stop: &'a Stop,
+    at: &'static str,
+}
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase(self.at) {
+            self.stop.set();
+        }
+    }
+}
+
+/// A stop set as a second step's history is joined to the first's, as the air is picked, as the open part of it is
+/// taken out and as its names are put together comes out as a stop. Each of the two parts gets there: with no
+/// stop set there the blend would be made.
+#[test]
+fn a_stop_between_the_steps_is_heard() {
+    let mut missed = Vec::new();
+    for (part, phases) in [
+        (ball_ended().0, &["hole.next_step"][..]),
+        (
+            grooved(10.4, NARROW).0,
+            &["hole.pick_air", "hole.open_air", "hole.air_names"][..],
+        ),
+    ] {
+        let ask = [BlendAsk {
+            edges: edges_at(&part, &[FOOT]),
+            ..fills()[0].0.clone()
+        }];
+        for &at in phases {
+            let (doc, settings) = (scx_brep::Document::default(), Settings::new());
+            let (stop, mut scratch) = (Stop::new(), Scratch::new());
+            let trace = StopAt { stop: &stop, at };
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            let made = blend_with(&part, &ask, &BlendOptions::default(), &mut cx);
+            match made {
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Cancelled, "{at}: {e}"),
+                Ok(_) => missed.push(at),
+            }
+        }
+    }
+    assert!(missed.is_empty(), "never begun: {missed:?}");
+}
+
 /// Lifting the hole and cutting it again are paid for with the rest: the work of the whole is enough, one unit less
-/// or any part of it is said to be spent, and no hole is filled on the way.
+/// or any part of it is said to be spent, and no hole is filled on the way. So for one hole, a stepped one,
+/// for one lifted in two steps, and for grooves beside an open bore.
 #[test]
 fn a_spent_budget_is_said_and_fills_nothing() {
-    let part = cut(&bossed(0.0), &rod(AT, UP, 0.5, [-1.0, 10.5], 0.3));
-    let ask = [BlendAsk {
-        edges: edges_at(&part, &[FOOT]),
-        ..fills()[0].0.clone()
-    }];
-    let within = |settings: Settings, stop: &Stop| {
-        let (doc, mut scratch) = (scx_brep::Document::default(), Scratch::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-        blend_with(&part, &ask, &BlendOptions::default(), &mut cx).map(|b| b.done.report.work)
-    };
-    let free = Stop::new();
-    let whole = within(Settings::new(), &free).unwrap();
-    assert_eq!(
-        within(Settings::new().with_budget(whole), &free).unwrap(),
-        whole
+    let stepped = union(
+        &rod(AT, UP, 0.8, [-1.0, 10.2], 0.0),
+        &rod(AT, UP, 0.5, [9.0, 10.6], 0.0),
     );
-    for limit in (0..32).map(|i| whole * i / 32).chain([whole - 1]) {
-        let e = within(Settings::new().with_budget(limit), &free).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {whole}: {e}");
+    let one = cut(&bossed(0.0), &rod(AT, UP, 0.5, [-1.0, 10.5], 0.3));
+    for (part, name) in [
+        (one, "one"),
+        (cut(&bossed(0.0), &stepped), "stepped"),
+        (ball_ended().0, "ball"),
+        (grooved(10.4, WIDE).0, "wide groove"),
+        (grooved(10.4, NARROW).0, "narrow groove"),
+    ] {
+        let ask = [BlendAsk {
+            edges: edges_at(&part, &[FOOT]),
+            ..fills()[0].0.clone()
+        }];
+        let within = |settings: Settings, stop: &Stop| {
+            let (doc, mut scratch) = (scx_brep::Document::default(), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            blend_with(&part, &ask, &BlendOptions::default(), &mut cx).map(|b| b.done.report.work)
+        };
+        let granted = |limit: u64| within(Settings::new().with_budget(limit), &Stop::new());
+        let free = Stop::new();
+        let whole = within(Settings::new(), &free).unwrap();
+        assert_eq!(granted(whole).unwrap(), whole, "{name}");
+        let parts = (0..32).map(|i| whole * i / 32);
+        for limit in parts.chain(whole - 16..whole) {
+            let e = granted(limit).unwrap_err();
+            assert_eq!(
+                e.kind(),
+                ErrorKind::Exhausted,
+                "{name} {limit} of {whole}: {e}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let e = within(Settings::new(), &stop).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{name}: {e}");
     }
-    let stop = Stop::new();
-    stop.set();
-    let e = within(Settings::new(), &stop).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
 }
 
 /// The hole's faces go by their old names: each is one face after the blend, and that one lies in the hole.
