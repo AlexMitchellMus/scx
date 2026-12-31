@@ -23,18 +23,22 @@
 //! every region it comes to over a joint, as it would end the edge in one piece. Past a turn it may no
 //! longer lead away from the edge ([`leads_away`]). Then it would take a whole strip of the next region as soon
 //! as it touches the joint, a jump over the size, and may leave part of a picked edge sharp. So that
-//! is refused by name ([`InsertError::EndPlaneStays`]), from the same depth on from which the plane cuts at all.
+//! is refused by name ([`InsertError::EndPlaneStays`]), from the same depth on from which the plane cuts at all:
+//! the resolution, less what rounding leaves open ([`reaches`]). Where the next piece turns, no separation along
+//! it is computed, so it cannot be established that the plane leads away, and it is refused alike.
 //! A blend by the rule before D166 ([`crate::EndStyle::AsBefore`]) keeps the body it had, the plane ending the
 //! first piece only, and says so ([`Dropped`]).
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Event};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::tol::rounding_along;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
-    Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, in_one_piece, keep_side, on_round,
-    unit,
+    Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, half_of, in_one_piece, on_round,
+    paid, unit,
 };
 use crate::InsertError;
 use crate::crease_end::EndWall;
@@ -83,26 +87,47 @@ impl Carried {
         }
     }
 
-    /// Whether it takes something of the section with these corners, `tol` deep or more.
+    /// Whether it takes something of the section with these corners, `tol` deep or more. The section lies in
+    /// the plane of `joint`, where the lines of the region along `d` are cut.
     fn stands_in(
         &self,
         section: &[Point3],
+        (joint, d): (Plane, Vec3),
         tol: f64,
         pay: &mut impl FnMut(usize) -> Result<(), InsertError>,
     ) -> Result<bool, InsertError> {
         match self {
             Self::Wall(w) => stands_in(w, section, tol, pay),
-            Self::Flat(p) => Ok(section.len() > 2 && depth(*p, section) >= tol),
+            Self::Flat(p) => Ok(section.len() > 2 && reaches(*p, section, (joint, d), tol)),
         }
     }
 }
 
-/// How deep behind the plane the farthest point of `section` lies: 0 where none does.
+/// How deep behind the plane the farthest point of `section` lies: under 0 where all lie before it.
 fn depth((at, n): Plane, section: &[Point3]) -> f64 {
     section
         .iter()
         .map(|p| -(*p - at).dot(n))
-        .fold(0.0, f64::max)
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Whether `section` reaches `tol` or more behind the plane. What rounding leaves open counts as reached: the
+/// plane, the joint and the section are read off the body, and come out some roundings apart with the place of a
+/// seam or the order of the picks. Read sharply, a depth of just the resolution was reached in one and not
+/// in the other.
+///
+/// The rounding is that of two places parted along the plane's normal ([`rounding_along`], twice, as
+/// [`scx_num::tol::least_apart_along`] has it). A corner is where a line along `d` meets the plane of `joint`, and
+/// what that plane is off by moves the corner by as much over the cosine between the two.
+fn reaches((at, n): Plane, section: &[Point3], (joint, d): (Plane, Vec3), tol: f64) -> bool {
+    let mut most = [0.0_f64; 3];
+    for p in section.iter().chain([&at, &joint.0]) {
+        for (m, c) in most.iter_mut().zip(p.to_array()) {
+            *m = m.max(c.abs());
+        }
+    }
+    let doubt = 2.0 * rounding_along(n, most).mm() / d.dot(joint.1).abs();
+    depth((at, n), section) >= tol - doubt
 }
 
 /// Whether the plane a round ends on leads away from the next edge, which runs in the unit direction
@@ -204,10 +229,11 @@ pub(super) fn passed(
                         .zip(r_end(rounds, at))
                         .zip(ends_of.get(at.0))
                         .and_then(|((a, &v), cuts)| Part::of(a, v, cuts, at.1));
-                    let Some(section) = near.map(|p| before(&p.near, &clear)) else {
+                    let Some(near) = near else {
                         break;
                     };
-                    if wall.stands_in(&section, tol, &mut pay)? {
+                    let section = before(&near.near, &clear);
+                    if wall.stands_in(&section, (near.joint, near.d), tol, &mut pay)? {
                         let Carried::Flat(p) = wall else {
                             return Ok(Err(RollWhy::Crowded { vertex: v }));
                         };
@@ -238,7 +264,7 @@ pub(super) fn passed(
                 let own = shared.is_none();
                 let (near, joint) = shared.unwrap_or((part.near, part.joint));
                 let section = before(&near, &clear);
-                if !wall.stands_in(&section, tol, &mut pay)? {
+                if !wall.stands_in(&section, (joint, part.d), tol, &mut pay)? {
                     clear.push(joint);
                     continue;
                 }
@@ -310,17 +336,10 @@ pub(super) fn end(
                 Ok(w) => w,
                 Err(why) => return Ok(Err(why)),
             },
-            Carried::Flat((at, n)) => {
-                let far = |b: scx_num::extent3d::Extent3d| {
-                    (b.corners().iter().map(|q| (*q - *at).length())).fold(0.0, f64::max)
-                };
-                // any direction in the plane does
-                let side = if n.z.abs() < 0.5 { Vec3::Z } else { Vec3::X };
-                let Some((far, along)) = w.bounding_box().map(far).zip(unit(n.cross(side))) else {
-                    return Ok(Err(short));
-                };
-                keep_side(&w, *at, *n, along, 1.0 + 2.0 * far, cx)?
-            }
+            Carried::Flat(p) => match before_plane(&w, *p, budget, cx)? {
+                Some(w) => w,
+                None => return Ok(Err(short)),
+            },
         };
         if !in_one_piece(&w, budget, cx.stop)? {
             return Ok(Err(short));
@@ -333,6 +352,48 @@ pub(super) fn end(
     }
     Ok(Ok((w, round)))
 }
+
+/// `w` on the side of the plane its normal points to. `None` for a region without a box.
+///
+/// # Errors
+///
+/// The Boolean's; a spent budget and a stop as themselves, whichever step met them.
+// perf: a unit for each corner and face of the half-space and for each face and edge of the region, whose box is
+// read, then one Boolean, for each piece a plane ends past a joint
+fn before_plane(
+    w: &Brep,
+    (at, n): Plane,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, CreaseError> {
+    /// The corners and the faces of the half-space's box.
+    const BOX: usize = 8 + 6;
+    cx.trace.event(Event::Phase(FLAT_END));
+    cx.stop.check().map_err(|_| CreaseError::Stopped)?;
+    let read = BOX + w.faces().len() + w.edges().len();
+    budget.charge(read as u64).map_err(CreaseError::Exhausted)?;
+    let far = |b: scx_num::extent3d::Extent3d| {
+        (b.corners().iter().map(|q| (*q - at).length())).fold(0.0, f64::max)
+    };
+    // any direction in the plane does
+    let side = if n.z.abs() < 0.5 { Vec3::Z } else { Vec3::X };
+    let Some((far, along)) = w.bounding_box().map(far).zip(unit(n.cross(side))) else {
+        return Ok(None);
+    };
+    let cut = |cx: &mut Cx<'_>| half_of(w, at, n, along, 1.0 + 2.0 * far, cx);
+    let made = paid(budget, cx, cut).map_err(|e| match e.kind() {
+        ErrorKind::Cancelled => CreaseError::Stopped,
+        ErrorKind::Exhausted => CreaseError::Exhausted(Exhausted {
+            limit: budget.limit(),
+        }),
+        _ => e,
+    })?;
+    cx.trace.event(Event::Phase("crease.flat_end.cut"));
+    Ok(Some(made))
+}
+
+/// The phase a region's cut at a round's flat end begins with.
+const FLAT_END: &str = "crease.flat_end";
 
 /// An end of a round: the round's index, and which of its ends.
 type End = (usize, usize);
@@ -602,5 +663,89 @@ mod tests {
         assert_eq!(half, [p(0.5, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.5, 2.0)]);
         assert_eq!(clip(&square, p(0.0, 0.0), x).len(), 4);
         assert!(clip(&square, p(3.0, 0.0), x).is_empty());
+    }
+
+    /// Sets the stop where a phase begins.
+    struct StopAt<'a>(&'a Stop, &'static str);
+
+    impl scx_brep::op::Trace for StopAt<'_> {
+        fn event(&self, event: Event) {
+            if event == Event::Phase(self.1) {
+                self.0.set();
+            }
+        }
+    }
+
+    /// The cut at a flat end is paid whole, on what the budget has left: with one unit less than it takes, or
+    /// any less, it ends as a spent budget, and two of them one after the other are held to one balance. A stop
+    /// before it, or as it begins, comes out as a stop.
+    #[test]
+    fn the_cut_at_a_flat_end_is_paid() {
+        let doc = scx_brep::Document::default();
+        let settings = scx_brep::op::Settings::new();
+        let size = [scx_num::units::Length::from_mm(10.0); 3];
+        let cube = scx_testkit::bodies::made::block(&scx_num::frame::Frame::WORLD, size, &doc);
+        let cube = cube.unwrap().body;
+        let n = unit(Vec3::new(1.0, 0.5, 0.0)).unwrap();
+        let ends = cube.bounding_box().unwrap().corners();
+        let middle = ends[0] + (ends[7] - ends[0]) * 0.5;
+        let run = |planes: &[Plane], grant: u64, stop: &Stop, trace: &dyn scx_brep::op::Trace| {
+            let mut scratch = scx_brep::op::Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, trace);
+            let mut budget = Budget::new(grant);
+            let mut cut = |w: Brep, p: &Plane| before_plane(&w, *p, &mut budget, &mut cx);
+            let made = (planes.iter()).try_fold(cube.clone(), |w, p| cut(w, p).map(Option::unwrap));
+            (made, budget.used())
+        };
+        let none = &scx_brep::op::NoTrace;
+        let planes = [(middle, n), (middle + n * 2.0, n)];
+        let (made, one) = run(&planes[..1], u64::MAX, &Stop::new(), none);
+        assert_eq!(made.unwrap().faces().len(), 6);
+        let (made, both) = run(&planes, u64::MAX, &Stop::new(), none);
+        made.unwrap();
+        // the half-space's box, the six faces and twelve edges of the cube, and a Boolean on top
+        assert!(one > 14 + 18 && both > one + 14 + 18, "{one}, {both}");
+        for (planes, whole) in [(&planes[..1], one), (&planes[..], both)] {
+            assert!(run(planes, whole, &Stop::new(), none).0.is_ok());
+            for grant in 0..whole {
+                let (made, used) = run(planes, grant, &Stop::new(), none);
+                let limit = match made {
+                    Err(CreaseError::Exhausted(e)) => e.limit,
+                    made => panic!("{grant} of {whole}: {:?}", made.map(|_| ())),
+                };
+                assert!(limit == grant && used > grant, "{used} of {grant}");
+            }
+        }
+        let set = Stop::new();
+        set.set();
+        let (made, used) = run(&planes, u64::MAX, &set, none);
+        assert!(matches!(made, Err(CreaseError::Stopped)) && used == 0);
+        let stop = Stop::new();
+        let (made, _) = run(&planes, u64::MAX, &stop, &StopAt(&stop, FLAT_END));
+        assert!(matches!(made, Err(CreaseError::Stopped)));
+    }
+
+    /// A section just the resolution deep behind a plane is reached, wherever rounding puts it, near the origin
+    /// and far from it; a millionth of the resolution less is not.
+    #[test]
+    fn a_depth_in_doubt_is_reached() {
+        const TOL: f64 = 1e-5;
+        for far in [0.0, 1000.0] {
+            for turn in 0..360 {
+                let (s, c) = scx_num::fmath::sin_cos(f64::from(turn).to_radians());
+                let n = Vec3::new(c, s, 0.0);
+                let across = Vec3::new(-s, c, 0.0);
+                let at = Point3::new(far, -far, 3.0);
+                let deep = |by: f64| {
+                    let p = at - n * by;
+                    [p, p + across + n * 2.0, p + Vec3::Z + n]
+                };
+                let reached = |by: f64| reaches((at, n), &deep(by), ((at, across), across), TOL);
+                assert!(reached(TOL), "{far}, {turn}");
+                assert!(reached(TOL * 1.000_01), "{far}, {turn}");
+                assert!(!reached(TOL * 0.999_99), "{far}, {turn}");
+                assert!(!reached(-1.0), "{far}, {turn}");
+            }
+        }
     }
 }

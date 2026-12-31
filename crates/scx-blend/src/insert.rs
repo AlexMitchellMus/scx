@@ -1557,9 +1557,10 @@ pub enum InsertError {
         face: FaceId,
     },
     /// A round that ends at `end` on the tangent plane of the face there ([`crate::SurfaceExtension::Tangent`])
-    /// turns at `joint` into the picked edge `edge`, and the plane, carried on, comes to the joint and does not
-    /// lead away from that edge: it would leave a strip along it, or part of it sharp (#3729). A smaller size,
-    /// or a round that follows the end face ([`crate::SurfaceExtension::Follow`]), may be built.
+    /// turns at `joint` into the picked edge `edge`, and the plane, carried on, comes to the joint, and it is not
+    /// established that it leads away from that edge: from a straight one it does not, and would leave a strip
+    /// along it, or part of it sharp (#3729); along a curved one it is not computed. A smaller size, or a round
+    /// that follows the end face ([`crate::SurfaceExtension::Follow`]), may be built.
     EndPlaneStays {
         /// The edge past the joint.
         edge: EdgeId,
@@ -1568,6 +1569,8 @@ pub enum InsertError {
         /// The round's end the plane stands at.
         end: VertexId,
         /// The radius, in millimetres, at which the plane just comes to the joint; `None` where that is not told.
+        /// It is a radius of contact, and no promise: at it, or close below it, the round may be refused for
+        /// another reason, as for an edge it leaves too short.
         most: Option<f64>,
     },
     /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
@@ -2756,7 +2759,7 @@ impl fmt::Display for InsertError {
             Self::EndPlaneStays { most, .. } => {
                 write!(
                     f,
-                    "the flat end of the round comes to the turn into this edge and does not lead away from it; "
+                    "the flat end of the round comes to the turn into this edge, and it cannot be established that it leads away from it; "
                 )?;
                 if let Some(most) = most {
                     write!(f, "use a radius below {most:.4} mm, ")?;

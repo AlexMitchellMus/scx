@@ -23,7 +23,9 @@ use scx_blend::{
     BlendAsk, BlendOptions, EndStyle, InsertError, Size, SurfaceExtension, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, NotHonoured, PlainCx, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{
+    Cx, Event, NoTrace, NotHonoured, PlainCx, Scratch, Settings, Trace, Warning, WarningKind,
+};
 use scx_brep::{Brep, Document, EdgeId, Entity, VertexId};
 use scx_check::Scope;
 use scx_make::{Span, cylinder, extrude};
@@ -40,6 +42,8 @@ use scx_surface::blend::Section;
 
 use super::chamfer_split_edge_end::{BOTH, Plate, mm, outline};
 use super::plan::as_nurbs;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The far side of the plate.
 const FAR: f64 = 5.0;
@@ -299,6 +303,166 @@ fn a_plane_that_leads_away_comes_to_the_joint_without_a_jump() {
                 (got - sum).abs() < 1e-5,
                 "{slope}, {deep}: {got}, not {sum}"
             );
+        }
+    }
+}
+
+/// Just the resolution behind the plane, and a rounding of the size either way, is reached, wherever the seam lies,
+/// in either order of the picks, mirrored, and with a face as a spline copy: the round is refused by
+/// name, or says that the plane was dropped. A millionth of the resolution less is not reached.
+#[test]
+fn just_the_resolution_is_reached_from_every_seam() {
+    let steep = fmath::tan(30.0_f64.to_radians());
+    let seams = [
+        (0.0, false),
+        (200.0, false),
+        (35.127, true),
+        (70.244, false),
+        (108.862, true),
+    ];
+    for (slope, seams) in [
+        (steep, &seams[..]),
+        (1.0 / 2.4, &seams[1..2]),
+        (1.0, &seams[1..2]),
+    ] {
+        let most = comes_to_joint(2.0, slope);
+        let hair = 1e-5 * 2.6 * most / 2.0;
+        let just = most + hair;
+        for &(seam, mirror) in seams {
+            let mut plate = Plate::new(outline(&[2.0], slope), seam, mirror);
+            // spline copies of the two faces at the first edge, and of the end face where that is built
+            let first = plate.body.edge(plate.edges[0]).unwrap();
+            let mut faces: Vec<_> = first.fins().map(|f| f.face).collect();
+            if seam > 100.0 && mirror {
+                let arc = |f: &scx_brep::Face<'_>| {
+                    matches!(f.surface(), scx_surface::Surface::Cylinder(_))
+                };
+                faces.extend(plate.body.faces().find(arc).map(scx_brep::Face::id));
+            }
+            let copies: Vec<Brep> = faces.iter().map(|&f| as_nurbs(&plate.body, f)).collect();
+            for (r, reached) in [
+                (most + 0.999_999 * hair, false),
+                (just.next_down(), true),
+                (just, true),
+                (just.next_up(), true),
+                (most + 1.000_001 * hair, true),
+            ] {
+                let sum = taken(&plate.line, r, false);
+                let exact = BOTH.map(|p| (p, &plate.body));
+                for (proofs, body) in exact.into_iter().chain(copies.iter().map(|c| (BOTH[0], c))) {
+                    for _ in 0..2 {
+                        plate.edges.reverse();
+                        let ask = |ends| {
+                            let tangent = SurfaceExtension::Tangent;
+                            rounded(body, &plate.edges, (r, ends), tangent, proofs)
+                        };
+                        let row = format!("{slope}, {seam}, {r}");
+                        let (got, said) = ask(EndStyle::AsBefore).unwrap();
+                        assert!((got - sum).abs() < 1e-5, "{row}: {got}, not {sum}");
+                        assert_eq!(dropped(&said).len(), usize::from(reached), "{row}");
+                        match ask(EndStyle::Square) {
+                            Err(InsertError::EndPlaneStays { .. }) if reached => {}
+                            Ok((got, _)) if !reached => {
+                                assert!((got - sum).abs() < 1e-5, "{row}: {got}, not {sum}");
+                            }
+                            got => panic!("{row}: {got:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Counts how often a region's cut at a flat end begins and is made, and sets the stop as one begins.
+struct Cuts<'a> {
+    begun: AtomicUsize,
+    made: AtomicUsize,
+    stop: &'a Stop,
+    stop_at: usize,
+}
+
+impl Trace for Cuts<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("crease.flat_end")
+            && self.begun.fetch_add(1, Ordering::Relaxed) + 1 == self.stop_at
+        {
+            self.stop.set();
+        }
+        if event == Event::Phase("crease.flat_end.cut") {
+            self.made.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The plane cuts the two pieces past the first joint one after the other. A stop as either cut begins ends the
+/// round as a stop, and a grant that ends inside the second as a spent budget. (One that would end in the first is
+/// spent before, by the plan: `crease::walls_past` has the two cuts alone, at every grant.)
+#[test]
+fn a_grant_or_a_stop_ends_in_the_cut() {
+    let line = vec![
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 0.0),
+        Point2::new(2.0, 0.1),
+        Point2::new(5.0, 0.7),
+    ];
+    let plate = Plate::new(line, 0.0, false);
+    for proofs in BOTH {
+        let run = |grant: u64, stop_at: usize| {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs).with_budget(grant);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let trace = Cuts {
+                begun: AtomicUsize::new(0),
+                made: AtomicUsize::new(0),
+                stop: &stop,
+                stop_at,
+            };
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            let ask = BlendAsk {
+                edges: plate.edges.clone(),
+                size: Size::Radius(mm(3.0)),
+                section: Section::Circle,
+            };
+            let opts = BlendOptions {
+                ends: EndStyle::Square,
+                ..BlendOptions::default()
+            };
+            let made = blend_with(&plate.body, &[ask], &opts, &mut cx);
+            let count = |n: &AtomicUsize| n.load(Ordering::Relaxed);
+            (made, count(&trace.begun), count(&trace.made))
+        };
+        let (whole, begun, cut) = run(u64::MAX, 0);
+        let work = whole.unwrap().done.report.work;
+        assert_eq!((begun, cut), (2, 2), "{proofs:?}");
+        for nth in [1, 2] {
+            let (made, begun, cut) = run(u64::MAX, nth);
+            assert!(matches!(made, Err(InsertError::Stopped)), "{nth}: {made:?}");
+            assert_eq!((begun, cut), (nth, nth - 1));
+        }
+        // the least grant at which `there` holds
+        let least = |there: &dyn Fn(u64) -> bool| {
+            let (mut under, mut to) = (0, work);
+            while to - under > 1 {
+                let mid = under + (to - under) / 2;
+                if there(mid) {
+                    to = mid;
+                } else {
+                    under = mid;
+                }
+            }
+            to
+        };
+        let from = least(&|g| run(g, 0).1 == 2);
+        let past = least(&|g| run(g, 0).2 == 2);
+        assert!(past - from > 50, "{from}, {past} of {work}");
+        for grant in (from..past).step_by(5).chain([past - 1]) {
+            let (made, begun, cut) = run(grant, 0);
+            assert!(
+                matches!(made, Err(InsertError::Exhausted(_))),
+                "{grant} of {work}: {made:?}"
+            );
+            assert_eq!((begun, cut), (2, 1), "{grant} of {work}");
         }
     }
 }
