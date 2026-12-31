@@ -384,7 +384,7 @@ fn open_cut(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(Some(Cut::None));
     };
-    let mut inside = |p: Point3| {
+    let mut inside = |p: Point3| -> Result<Option<f64>, OffsetSheetsError> {
         if own.iter().any(|&q| (p - q).length() <= sew) {
             return Ok(None);
         }
