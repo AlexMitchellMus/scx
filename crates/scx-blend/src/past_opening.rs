@@ -3609,10 +3609,11 @@ fn cut_blends_for(
     };
     let mut out = CutBlends::default();
     for mf in made {
-        if split_edges.contains(&mf.edge) || !adding.contains(&mf.edge) {
+        if !adding.contains(&mf.edge) {
             continue;
         }
-        if is_exit_edge(mf.edge) {
+        // The blend of another edge the same opening parts (a wall's second foot) must be cut too.
+        if split_edges.contains(&mf.edge) || is_exit_edge(mf.edge) {
             on_out(mf.face, &mut out.extra_own);
         } else {
             out.has_other = true;
@@ -3671,6 +3672,7 @@ fn in_lumps(body: &Brep, f: FaceId, lumps: &[RegionId]) -> bool {
 fn clip_to_blend(
     taken: &Done<NoItems>,
     own_lumps: &[RegionId],
+    fills: &[Brep],
     plan: &PastOpening,
     blends: &CutBlends,
     tool: &mut Brep,
@@ -3734,6 +3736,30 @@ fn clip_to_blend(
             };
             let far = if way > 0.0 { hi } else { -lo };
             limit = limit.max(far);
+        }
+        // The opening's own filling ends on the faces it comes out through, so the cut goes as far.
+        'fills: for fill in fills {
+            let moved = if axis_aligned(run) {
+                None
+            } else {
+                let Some(moved) = in_frame(fill, &plan.frame, m, cx)? else {
+                    unread = true;
+                    break;
+                };
+                Some(moved)
+            };
+            for f in fill.faces().map(scx_brep::Face::id) {
+                let Some([lo, hi]) = face_z_levels(fill, moved.as_ref(), f, &plan.frame, m, cx)?
+                else {
+                    unread = true;
+                    break 'fills;
+                };
+                limit = limit.max(if way > 0.0 { hi } else { -lo });
+            }
+        }
+        // The boxes above reach past their faces by the part's resolution: no reason to cut further.
+        if limit <= cut_at * way + 2.0 * taken.body.resolution().zone().mm() {
+            limit = cut_at * way;
         }
         if unread || limit >= level * way - plan.tolerance {
             continue;
@@ -3821,7 +3847,7 @@ fn short_of_others(
     };
     let pieces: Vec<RegionId> = taken.body.lumps().collect();
     if pieces.len() == 1 && inside(&taken.body, plan.beyond, m, cx)? == Some(true) {
-        if clip_to_blend(&taken, &pieces, plan, blends, &mut tool, m, cx)?.is_none() {
+        if clip_to_blend(&taken, &pieces, fills, plan, blends, &mut tool, m, cx)?.is_none() {
             return Ok(None);
         }
         return Ok(Some(vec![tool]));
@@ -3889,7 +3915,7 @@ fn short_of_others(
     if own_lumps.is_empty() {
         return Ok(Some(cuts));
     }
-    if clip_to_blend(&taken, &own_lumps, plan, blends, &mut tool, m, cx)?.is_none() {
+    if clip_to_blend(&taken, &own_lumps, fills, plan, blends, &mut tool, m, cx)?.is_none() {
         return Ok(None);
     }
     for piece in &others {

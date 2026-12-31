@@ -3646,3 +3646,123 @@ fn a_window_in_a_leaning_wall_near_a_corner_leaves_the_next_wall_alone() {
     }
     assert!(out.is_empty(), "{out:#?}");
 }
+
+/// An upright cylinder standing at `at`, its seam `deg` round from x.
+fn upright(at: [f64; 3], r: f64, h: f64, deg: f64) -> Brep {
+    let a = deg.to_radians();
+    let f = frame(at, [0.0, 0.0, 1.0], [fmath::cos(a), fmath::sin(a), 0.0]);
+    with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body)
+}
+
+/// The edges of `b` on the level circle of radius `r` about `at`.
+fn level_circle(b: &Brep, at: [f64; 3], r: f64) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve { curve, interval } => {
+                [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                    let p = curve.point(interval.evaluate(*t));
+                    let off = fmath::hypot(p.x - at[0], p.y - at[1]) - r;
+                    off.abs() < 1e-6 && (p.z - at[2]).abs() < 1e-6
+                })
+            }
+            scx_brep::EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A plate 180 square, its top at z 0, with a post of radius 5 on it at [`POST`]. The post is far from
+/// every opening below. Its foot is blended in the same call, so that there is another blend that adds
+/// material: only then the cut of an opening is ended where the blends over it end.
+fn plate_with_a_post() -> Brep {
+    union(
+        &block([-90.0, -90.0, -5.0], [180.0, 180.0, 5.0]),
+        &upright(POST, 5.0, 20.0, 0.0),
+    )
+}
+
+const POST: [f64; 3] = [0.0, 70.0, 0.0];
+
+/// A disc of radius 24.5 on a plate, a boss of radius 18 on it, and a slot along x right through both,
+/// from 3 under the disc's top to 1 over it. The blend of 5 at the boss's foot stands over the slot as
+/// far as the disc's rim. The rim's arc across the slot's floor reaches further out there than the
+/// slot's walls do, and the slot has to stay open up to it.
+#[test]
+fn a_slot_through_a_boss_on_a_disc_is_open_up_to_the_discs_rim() {
+    let top = [0.0, 0.0, 8.0];
+    let whole = union(
+        &union(&plate_with_a_post(), &upright([0.0; 3], 24.5, 8.0, 90.0)),
+        &upright(top, 18.0, 25.0, 90.0),
+    );
+    let mut out = Vec::new();
+    for half in [3.0, 8.0] {
+        let slot = block([-50.0, -half, 5.0], [100.0, 2.0 * half, 4.0]);
+        for round in [true, false] {
+            let case = format!("slot {} wide, round {round}", 2.0 * half);
+            out.extend(before_and_after(&case, (&whole, &slot), |b| {
+                vec![
+                    asked(level_circle(b, top, 18.0), round, 5.0),
+                    asked(level_circle(b, POST, 5.0), round, 2.0),
+                ]
+            }));
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// A round wall 2 thick on a plate, its inner foot blended by 5, and a window through it flush with the
+/// plate, from y -6 to 30. The outer face's arcs reach furthest out at y 0: with the seam there that is
+/// an end of theirs, else a place between their end and their middle. The window has to be open up to
+/// there wherever the outer face's seam lies.
+#[test]
+fn a_window_in_a_round_wall_is_open_up_to_the_walls_outer_face() {
+    let plate = plate_with_a_post();
+    let window = block([4.0, -6.0, 0.0], [60.0, 36.0, 2.0]);
+    let mut out = Vec::new();
+    for seam in [0.0, 20.0, 90.0, 180.0] {
+        let wall = cut(
+            &upright([0.0; 3], 42.0, 25.0, seam),
+            &upright([0.0, 0.0, -1.0], 40.0, 30.0, 90.0),
+        );
+        let whole = union(&plate, &wall);
+        for round in [true, false] {
+            let case = format!("outer seam {seam}, round {round}");
+            out.extend(before_and_after(&case, (&whole, &window), |b| {
+                vec![
+                    asked(level_circle(b, [0.0; 3], 40.0), round, 5.0),
+                    asked(level_circle(b, POST, 5.0), round, 2.0),
+                ]
+            }));
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// A flat wall 2 thick on a plate, blended at both feet, by 5 before it and by 1 behind it, and a
+/// window 1 high through it. The blend behind the wall is the window's to cut like the one before it:
+/// the window has to be open on both sides.
+#[test]
+fn a_window_in_a_wall_blended_at_both_feet_is_open_on_both_sides() {
+    let whole = union(
+        &plate_with_a_post(),
+        &block([0.0, -40.0, 0.0], [2.0, 80.0, 25.0]),
+    );
+    let mut out = Vec::new();
+    for ([y0, y1], round) in [
+        ([-3.0, 3.0], true),
+        ([-3.0, 3.0], false),
+        ([-10.0, 5.0], true),
+    ] {
+        // from where the one blend ends to where the other does
+        let window = block([-5.0, y0, 0.0], [8.0, y1 - y0, 1.0]);
+        let case = format!("window from y {y0} to {y1}, round {round}");
+        out.extend(before_and_after(&case, (&whole, &window), |b| {
+            vec![
+                asked(feet_along_y(b, &[0.0], 0.0), round, 5.0),
+                asked(feet_along_y(b, &[2.0], 0.0), round, 1.0),
+                asked(level_circle(b, POST, 5.0), round, 2.0),
+            ]
+        }));
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
