@@ -180,6 +180,12 @@ const RUN_HALVINGS: u32 = 8;
 /// The most times a run-on's end is brought in at one number of stations ([`station_meet_from`]).
 const RUN_ENDS: u32 = 4;
 
+/// The most stations a piece, checks aside, whose steps on a run-on are asked twice
+/// ([`Walk::twice`]): the first two counts, where a step is an eighth of the piece or more. Asked of
+/// every step, the check added half and more to the cost of shells that never need it. Of closer
+/// stations the fit alone is asked, whose error has to fall as they double.
+const ASKED_UP_TO: usize = 4;
+
 /// Whether the meet of `[sa, sb]` at the parameters `x` runs along the unit `along` to
 /// [`LEAST_ALONG`]; false where the offsets are tangent there.
 fn runs_along([sa, sb]: [&Surface; 2], x: [f64; 4], along: Vec3) -> bool {
@@ -231,6 +237,9 @@ struct Walk<'a> {
     offsets: [&'a Surface; 2],
     /// The run-on's point and direction at a parameter.
     path: &'a dyn Fn(f64) -> Option<(Point3, Vec3)>,
+    /// The source crease's own parameters, where the steps past them, on its run-on, are asked
+    /// twice ([`Walk::twice`]).
+    asked_past: Option<Extent1d>,
     /// The crease's own parameters on both offsets, from those nearby.
     here: &'a CreaseFeet<'a>,
     within: f64,
@@ -276,8 +285,38 @@ impl Walk<'_> {
         }))
     }
 
+    /// Whether two half steps from `w` come to the same station `p` at `t` as the one step did.
+    /// The offsets may meet more than once in the plane there, and past a touch end one step can
+    /// land on another meet: which one it finds turns on the rounding, so on where the body lies.
+    /// Two samples that agree are no proof that it is the same meet.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a half step, and the
+    /// inversions' own.
+    fn twice(
+        &self,
+        w: Walked,
+        (t, p): (f64, Point3),
+        budget: &mut Budget,
+    ) -> Result<bool, OffsetError> {
+        let mut at = w;
+        for next in [f64::midpoint(w.t, t), t] {
+            pay(budget, self.stop)?;
+            let Some((reached, q)) = self.step(at, next, budget)? else {
+                return Ok(false);
+            };
+            if next == t {
+                return Ok(p.distance(q) <= self.within);
+            }
+            at = reached;
+        }
+        Ok(true)
+    }
+
     /// The station at `t` from the place `w`: in one step, else in halved ones, which are kept
-    /// only where the meet runs along ([`runs_along`]). A halved step is finite and goes strictly
+    /// only where the meet runs along ([`runs_along`]). A step that is asked twice is taken in
+    /// one only where two half steps come to the same station. A halved step is finite and goes strictly
     /// towards `t`, and one that rounds to `t` is the last: between two neighbouring numbers
     /// there is no step to halve. `Err` with the last place reached.
     ///
@@ -291,7 +330,12 @@ impl Walk<'_> {
         t: f64,
         budget: &mut Budget,
     ) -> Result<Result<(Walked, Point3), Walked>, OffsetError> {
-        if let Some(found) = self.step(w, t, budget)? {
+        let asked = self
+            .asked_past
+            .is_some_and(|own| !(own.min() <= t && t <= own.max()));
+        if let Some(found) = self.step(w, t, budget)?
+            && (!asked || self.twice(w, (t, found.1), budget)?)
+        {
             return Ok(Ok(found));
         }
         let least = (t - w.t).abs() / f64::from(1_u32 << RUN_HALVINGS);
@@ -756,14 +800,15 @@ fn station_meet_from(
     // laid to the nearer end, by up to a last halved step
     let mut brought = [0; 2];
     let mut halved = false;
-    let walk = Walk {
-        offsets: [sa, sb],
-        path: &path,
-        here: &here,
-        within,
-        stop,
-    };
     'laid: loop {
+        let walk = Walk {
+            offsets: [sa, sb],
+            path: &path,
+            asked_past: (n <= ASKED_UP_TO).then_some(interval),
+            here: &here,
+            within,
+            stop,
+        };
         stop.check().map_err(|_| OffsetError::Stopped)?;
         // The pieces the stations are laid in, `2 n` spans each: from the start both ways, cut at
         // the `joints` (each a junction of the fitted meet) between the meet's ends. A joint a
@@ -3482,6 +3527,7 @@ mod tests {
         let walk = Walk {
             offsets: [&walls[0], &walls[1]],
             path: &path,
+            asked_past: None,
             here: &here,
             within: 1e-5,
             stop,
@@ -3561,6 +3607,84 @@ mod tests {
         // in the middle, and in the last step
         for at in [steps / 2, steps] {
             assert_eq!(run(1000, at).0, Err(OffsetError::Stopped), "step {at}");
+        }
+    }
+
+    /// The plane `y = 0` meets the cylinder of radius 1 about the x axis along `z = 1` and along
+    /// `z = -1`. A step past the crease that starts nearer the wrong one finds it, and is halved
+    /// where it is asked twice, as two half steps come to the other; a step along the crease is
+    /// taken as it is. The half steps cost a unit each and ask the stop first.
+    #[test]
+    fn a_step_past_the_crease_that_lands_on_another_meet_is_halved() {
+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let round = scx_surface::Cylinder::new(
+            Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap(),
+            Length::from_mm(1.0),
+            scx_num::frame::Sense::Forward,
+        );
+        let walls = [
+            Surface::Plane(plane(Point3::ORIGIN, Vec3::Y)),
+            Surface::Cylinder(round.unwrap()),
+        ];
+        let path = |t: f64| Some((Point3::new(t, 0.0, 1.0), Vec3::X));
+        let feet = |t: f64, z: f64| {
+            let at = Point3::new(t, 0.0, z);
+            let [a, b] = [&walls[0], &walls[1]].map(|s| {
+                let foot = s.invert(at, None, None, &mut Budget::unlimited(), &Stop::new());
+                foot.unwrap().foot().at
+            });
+            [a.x, a.y, b.x, b.y]
+        };
+        // the walk from 1.5 to 2, asked twice past `end`, its first guess at `z = first`,
+        // `stop` set in the step `stop_at`
+        let run = |end: Option<f64>, first: f64, grant: u64, stop_at: u32| {
+            let (stop, steps) = (Stop::new(), AtomicU32::new(0));
+            let here = |t: f64, _: Point3, _: [f64; 4], _: &mut Budget| {
+                let k = steps.fetch_add(1, Relaxed) + 1;
+                if k == stop_at {
+                    stop.set();
+                }
+                Ok(Some(feet(t, if k == 1 { first } else { 1.0 })))
+            };
+            let walk = Walk {
+                offsets: [&walls[0], &walls[1]],
+                path: &path,
+                asked_past: end.map(|end| Extent1d::new(0.0, end).unwrap()),
+                here: &here,
+                within: 1e-5,
+                stop: &stop,
+            };
+            let start = Walked {
+                t: 1.5,
+                near: feet(1.5, 1.0),
+                crease: feet(1.5, 1.0),
+                halved: false,
+            };
+            let mut budget = Budget::new(grant);
+            let got = walk.to(start, 2.0, &mut budget);
+            let got = got.map(|r| r.map(|(w, p)| (w.halved, p.z.round())).map_err(|w| w.t));
+            (got, budget.used())
+        };
+        // (asked past, first guess), the walk's answer and its units
+        for (end, first, want, units) in [
+            (None, 1.0, (false, 1.0), 0),
+            (Some(2.0), 1.0, (false, 1.0), 0),
+            (Some(2.0), -1.0, (false, -1.0), 0),
+            (Some(1.5), 1.0, (false, 1.0), 2),
+            (Some(1.5), -1.0, (true, 1.0), 4),
+            (Some(1.0), 1.0, (false, 1.0), 2),
+        ] {
+            let what = format!("end {end:?}, first guess {first}");
+            assert_eq!(run(end, first, 64, 0), (Ok(Ok(want)), units), "{what}");
+            assert_eq!(run(end, first, units, 0).0, Ok(Ok(want)), "{what}");
+            for grant in 0..units {
+                let got = run(end, first, grant, 0).0;
+                assert_eq!(got, Err(OffsetError::Exhausted), "{what}, {grant} units");
+            }
+            for at in 1..=u32::try_from(units).unwrap() {
+                let got = run(end, first, 64, at).0;
+                assert_eq!(got, Err(OffsetError::Stopped), "{what}, step {at}");
+            }
         }
     }
 

@@ -134,6 +134,33 @@ fn open_at_both_ends_2_3_thick() {
     shelled(2.3, true, 2_222.310_501);
 }
 
+/// The loft standing askew, closed: at 2.3 the first long steps past two creases' ends landed on
+/// another meet of the walls, which one by the rounding, so that the shell built where it stands
+/// on XY and was refused when turned.
+#[test]
+fn closed_wherever_it_stands() {
+    let turned = |a: f64, c: f64| {
+        let (sa, ca) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+        let (sc, cc) = (scx_num::fmath::sin(c), scx_num::fmath::cos(c));
+        let q = |v: Vec3| {
+            let v = Vec3::new(v.x * ca - v.y * sa, v.x * sa + v.y * ca, v.z);
+            Vec3::new(v.x, v.y * cc - v.z * sc, v.y * sc + v.z * cc)
+        };
+        let to = Point3::new(3.7, -11.3, 5.9);
+        scx_num::math::Affine::from_axes(q(Vec3::X), q(Vec3::Y), q(Vec3::Z), to)
+    };
+    for (t, a, by_hand) in [
+        (2.3, 0.0, 2_777.747_739),
+        (2.3, std::f64::consts::PI, 2_777.747_739),
+        (2.25, std::f64::consts::FRAC_PI_6, 2_735.588_456),
+    ] {
+        let doc = Document::default();
+        let mut b = square_to_circle().edit();
+        b.transform(&turned(a, 0.6 * a), &doc).unwrap();
+        solid(&b.finish(&doc).unwrap().0, t, false, by_hand);
+    }
+}
+
 /// The first fit on both walls reads 5.25e-6 off them, just over the tolerance, and closer
 /// stations bring it down.
 #[test]
