@@ -12,8 +12,8 @@ use scx_num::units::Length;
 use scx_nurbs::Approach;
 
 use super::super::{
-    BlendAsk, Brep, Budget, Curve, EdgeId, EdgeShape, Extent1d, FaceId, InsertError, Ivl, Point3,
-    Stop, UseGeom, Vec3,
+    BlendAsk, Brep, Budget, Curve, EdgeId, EdgeShape, Extent1d, FaceId, InsertError, Ivl, Stop,
+    UseGeom, Vec3,
 };
 use crate::flat::pay;
 use crate::{PlanError, TraceError};
@@ -438,8 +438,9 @@ impl Guide {
                     return Ok(Seen::Done(walked.ends(tol)));
                 } else if deep.hi <= tol {
                     if walked.inside {
-                        // back at the edge carried on: the flat goes on beyond it
-                        return open;
+                        // back at the edge carried on, and the flat goes on beyond it: as at an end
+                        // where the side goes out, the chamfer stops there
+                        return Ok(Seen::Done(walked.ends(tol)));
                     }
                     if deep.hi < -tol {
                         return Ok(Seen::Done(Beyond::Ends));
@@ -657,6 +658,7 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
     use scx_surface::blend::Section;
 
     use super::*;
@@ -867,15 +869,25 @@ mod tests {
         }
     }
 
-    /// Where the side comes back to the edge carried on before it is a foot in, what the chamfer takes is
-    /// not known, and any round beside it is carried.
+    /// Where the side comes back to the edge carried on before it is a foot in, the chamfer goes on that
+    /// far.
     #[test]
     fn a_side_that_never_is_a_foot_in() {
-        // at most 0.967 inside
+        // at most 0.967 inside, and back 50.8 degrees round
         let part = half_disc(-3.8);
+        let at = |turn: f64, r: f64| {
+            let turn = turn.to_radians();
+            [
+                r * scx_num::fmath::cos(turn),
+                -r * scx_num::fmath::sin(turn),
+            ]
+        };
+        for (turn, r, want) in [(40.0, 9.1, true), (40.0, 8.9, false), (50.0, 9.1, true)] {
+            let (rail, over) = straight(at(turn, r), at(turn, r - 0.05));
+            assert_eq!(held(&part, equal(1.0), &rail, over), want, "{turn} {r}");
+        }
         let (rail, over) = straight([-1.0, -5.0], [1.0, -5.0]);
-        assert!(!held(&part, equal(0.9), &rail, over));
-        assert!(held(&part, equal(1.0), &rail, over));
+        assert!(!held(&part, equal(1.0), &rail, over));
     }
 
     /// [`half_disc`] with a spline of the same ends for its arc, its inner poles at `(10 - lean, high)`.
@@ -930,7 +942,7 @@ mod tests {
         let circle = Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap();
         for turn in [0.3, 1.5, 3.0, 5.0] {
             let over = Extent1d::new(0.2, 0.2 + turn).unwrap();
-            let c = copy(&Curve::Circle(circle.clone()), over);
+            let c = copy(&Curve::Circle(circle), over);
             let (mut b, stop) = (Budget::unlimited(), Stop::new());
             let (on, d) = copied_arc(&c, over, 1e-5, &mut b, &stop).unwrap().unwrap();
             let Curve::Nurbs(n) = &c else { unreachable!() };
