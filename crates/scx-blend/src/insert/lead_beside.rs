@@ -108,7 +108,7 @@ impl LeadBeside {
         let mut n = crate::runout::outward(body, f);
         if n.is_none()
             && let Some(face) = body.face(f)
-            && let Some(acc) = scx_num::units::Accuracy::new(body.resolution().approx())
+            && let Some(acc) = Accuracy::new(body.resolution().approx())
         {
             crate::flat::pay_wall(face, budget, stop)?;
             if let Some(p) = crate::flat::proved_plane(body, f, acc, budget, stop)? {
