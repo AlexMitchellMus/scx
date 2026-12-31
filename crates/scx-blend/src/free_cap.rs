@@ -1087,14 +1087,16 @@ pub(crate) fn end_hold(
         return Ok(None);
     };
     if others.len() == 3 {
+        if !cliffs {
+            return Ok(None);
+        }
+        if let Some(held) = held_at_overhang(body, (v, e), others, supports, budget, stop)? {
+            return Ok(held.map(EndHold::Crowded));
+        }
         return Ok(
-            if cliffs && !closes_at_overhang(body, (v, e), others, supports, budget, stop)? {
-                match holding_end_face(body, others, supports, budget, stop)? {
-                    Holding::One(f) => Some(EndHold::Two(f)),
-                    Holding::Neither | Holding::Both => None,
-                }
-            } else {
-                None
+            match holding_end_face(body, others, supports, budget, stop)? {
+                Holding::One(f) => Some(EndHold::Two(f)),
+                Holding::Neither | Holding::Both => None,
             },
         );
     }
@@ -3799,15 +3801,7 @@ fn walls(
             } else {
                 None
             }?;
-            // the curved face closes the end only beside a flush overhang, on its tangent plane
-            let over = || {
-                let out = -leaving(body, e, v)?;
-                let taus = side_edges(body, v, e, supports)?.map(|(_, tau)| tau);
-                let normals = [normals[0]?, normals[1]?];
-                flush_overhang(body, v, (supports, ends), (normals, taus), out)
-            };
-            return (on.face != bent || middle.len() == 1 && over().is_some())
-                .then_some(Walls::Plane(on));
+            return (on.face != bent).then_some(Walls::Plane(on));
         }
         [false, false] => return None,
     }
@@ -4170,27 +4164,30 @@ fn flat_work(body: &Brep, faces: impl IntoIterator<Item = FaceId>) -> usize {
         .sum()
 }
 
-/// Whether the end of the round of `e` at `v` is closed beside a flush overhang
-/// ([`flush_overhang`]). No end face holds the end then: a flat net underside holds the landing's
-/// side edge only as the underside's plane does, along the landing (row `PF13148`).
+/// What holds the end of the round of `e` at `v` beside a flush overhang ([`flush_overhang`], row
+/// `PF13148`); the outer `None` at any other end. A flat end face holds nothing (`Some(None)`): its
+/// plane closes the end ([`walls`]). A curved one is the surface the round is cut by, the rail on the
+/// wall run on to it. The underside never holds the end: a net's surface holds the landing's side edge
+/// only as the plane it lies on does, along the landing.
 ///
 /// # Errors
 ///
-/// [`PlanError::Exhausted`] and [`PlanError::Stopped`], from reading a curved end face's normal.
-fn closes_at_overhang(
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`], from reading a curved end face's normal and the
+/// nets' control points.
+fn held_at_overhang(
     body: &Brep,
     (v, e): (VertexId, EdgeId),
     others: &[EdgeId],
     supports: [FaceId; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
+) -> Result<Option<Option<Held>>, PlanError> {
     let (Some((_, ends)), Some(sides), Some(back)) = (
         corner::two_end_faces(body, others, supports),
         side_edges(body, v, e, supports),
         leaving(body, e, v),
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut meter = Meter { budget, stop };
     match meter.pay(flat_work(body, supports.into_iter().chain(ends))) {
@@ -4212,12 +4209,30 @@ fn closes_at_overhang(
             }
         };
         let Some(read) = read else {
-            return Ok(false);
+            return Ok(None);
         };
         *n = read;
     }
     let taus = sides.map(|(_, tau)| tau);
-    Ok(flush_overhang(body, v, (supports, ends), (normals, taus), -back).is_some())
+    let found = flush_overhang(body, v, (supports, ends), (normals, taus), -back);
+    let Some(EndPlane { face, .. }) = found else {
+        return Ok(None);
+    };
+    if is_flat(body, face) {
+        return Ok(Some(None));
+    }
+    let [(first, _), (second, _)] = sides;
+    let (side, wall) = if face == ends[0] {
+        (first, supports[1])
+    } else {
+        (second, supports[0])
+    };
+    Ok(Some(Some(Held {
+        face,
+        sides: [Some(side), None],
+        on: wall,
+        meets: wall,
+    })))
 }
 
 /// The end plane where one side edge is a cliff and the other a sharp edge of the round's own
