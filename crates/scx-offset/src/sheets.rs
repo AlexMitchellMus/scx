@@ -215,7 +215,8 @@ pub enum OffsetSheetsError {
         /// A point where they cross; `None` where it couldn't be decided.
         at: Option<Point3>,
     },
-    /// The look for crossing faces did not finish: the budget ran out, or the caller stopped it.
+    /// Under [`SheetCorners::Extended`], joining the offsets or the look for crossing faces did not
+    /// finish: the budget ran out, or the caller stopped it.
     Check(CheckError),
     /// The stitch refused or could not finish.
     Stitch(Box<StitchError>),
@@ -387,7 +388,7 @@ impl fmt::Display for OffsetSheetsError {
                     ),
                 }
             }
-            Self::Check(e) => write!(f, "the look for offsets that cross did not finish: {e}"),
+            Self::Check(e) => write!(f, "joining the offsets did not finish: {e}"),
             Self::Stitch(_) => f.write_str("the offset faces could not be stitched"),
             Self::Defect(c) => write!(f, "offset_sheets defect: {c}"),
         }
@@ -517,9 +518,15 @@ pub fn offset_sheets_with(
     }
     let met = match corners {
         SheetCorners::Apart => Vec::new(),
-        SheetCorners::Extended => {
-            corner::meet(body, &mut sheets, &made, &mut images, sew.mm(), cx)?
-        }
+        SheetCorners::Extended => corner::meet(
+            body,
+            &mut sheets,
+            &made,
+            &mut images,
+            sew.mm(),
+            &mut budget,
+            cx,
+        )?,
     };
     // The images of one edge on the faces it joined, and nothing else, are sewn: a moved edge
     // or corner that comes to lie on another face's is an accident of the distance (#33587).
@@ -559,7 +566,7 @@ pub fn offset_sheets_with(
     }
     let mut done = stitched.done;
     if corners == SheetCorners::Extended {
-        corner::all_joined(&met, &faces, &done.body, sew.mm())?;
+        corner::all_joined(&met, &faces, &done.body, sew.mm(), &mut budget, cx.stop)?;
         let mark = cx.scratch.owed_mark();
         for owed in corner::none_cross(&faces, &done.body, cx)? {
             cx.scratch.owe(owed, None);

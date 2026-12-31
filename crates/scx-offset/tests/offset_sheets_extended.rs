@@ -557,3 +557,50 @@ fn a_smooth_edge_moved_by_two_distances_meets_or_is_refused() {
         assert!(matches!(why, NotJoined::Mate(_)), "{a} and {b}: {why:?}");
     }
 }
+
+/// Of three walls on one edge any two are joined where they face one way, whichever of the three the
+/// edge names first and whichever is asked first, and refused as facing apart where they don't.
+#[test]
+fn two_of_three_walls_on_an_edge_are_told_by_their_own_sides() {
+    let doc = Document::default();
+    let ends = [[0.0, 50.0], [80.0, 0.0], [-80.0, 0.0]];
+    for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        // the wall over [0.0, 50.0] is drawn towards the edge, the other two away from it
+        let sheets = order.map(|i| {
+            let chain = if i == 0 {
+                [ends[0], [0.0, 0.0]]
+            } else {
+                [[0.0, 0.0], ends[i]]
+            };
+            walls(&chain).0
+        });
+        let body = scx_stitch::stitch(
+            &sheets.each_ref(),
+            scx_stitch::Want::Sheets,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .done
+        .body;
+        let spine = body.edges().find(|e| e.fins().len() == 3).unwrap();
+        let fins: Vec<_> = spine.fins().collect();
+        let (mut joined, mut apart) = (0, 0);
+        for a in &fins {
+            for b in fins.iter().filter(|b| b.face != a.face) {
+                match moved(&body, &[a.face, b.face], 5.0) {
+                    Ok(made) => {
+                        assert_ne!(a.sense, b.sense, "{order:?}");
+                        assert_eq!(made.done.body.edges().len(), 7, "{order:?}");
+                        joined += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(a.sense, b.sense, "{order:?}");
+                        assert_eq!(corner(e).2, NotJoined::FacingApart, "{order:?}");
+                        apart += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((joined, apart), (4, 2), "{order:?}");
+    }
+}
