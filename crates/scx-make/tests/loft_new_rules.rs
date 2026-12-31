@@ -460,6 +460,48 @@ fn weights_alike_to_a_part_in_1e12_are_none() {
     assert!((by(1.0 + 1e-6, NEW) - 17_891.050_462).abs() < 1e-5);
 }
 
+/// The same loops begun at each of their four joints and run either way, their weights a hair apart: the
+/// spacing goes by the least and the greatest weight, 1.6e-12 and 8e-13 apart, and not by the first one.
+#[test]
+fn where_a_section_starts_does_not_say_whether_its_weights_are_alike() {
+    let (r, z) = ([20.0, 10.0, 20.0], [0.0, 5.0, 40.0]);
+    for (off, new) in [(8e-13, 17_891.046_843_267), (4e-13, 18_967.695_016_127)] {
+        let at = [1.0, 1.0 + off, 1.0, 1.0 - off];
+        for (start, back) in (0..4).flat_map(|k| [(k, false), (k, true)]) {
+            let section = |s: &Vec<PatchSide>| -> Vec<PatchSide> {
+                let mut sides: Vec<PatchSide> = (s.iter().enumerate())
+                    .map(|(i, side)| {
+                        let copied = copy(side, 1.0);
+                        let Curve::Nurbs(c) = &copied.curve else {
+                            panic!("{:?}", copied.curve)
+                        };
+                        let mut points = c.points().to_vec();
+                        let mut weights = vec![at[i], 1.0, at[(i + 1) % 4]];
+                        if back {
+                            points.reverse();
+                            weights.reverse();
+                        }
+                        let knots = c.knot_vector().clone();
+                        let curve = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+                        PatchSide::new(Curve::Nurbs(Arc::new(curve)), copied.interval)
+                    })
+                    .collect();
+                sides.rotate_left(start);
+                if back {
+                    sides.reverse();
+                }
+                sides
+            };
+            let loops: Vec<_> = rings(&r, &z, 4, 0.0).iter().map(section).collect();
+            is(volume_of(&capped(&loops, 3, NEW).unwrap()), new);
+            is(
+                volume_of(&capped(&loops, 3, SAVED).unwrap()),
+                18_967.695_016_127,
+            );
+        }
+    }
+}
+
 /// The quarter circle `side` as a spline of weights 1, `middle` and 1: near a parabola where that is near 1.
 fn with_middle(side: &PatchSide, middle: f64) -> PatchSide {
     let copied = copy(side, 1.0);

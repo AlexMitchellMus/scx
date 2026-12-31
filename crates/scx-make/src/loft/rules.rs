@@ -91,7 +91,7 @@ pub struct LoftRules {
     /// **A section's weights count by their ratios alone**: all of one section multiplied by one number
     /// draw the same curve and give the same loft, up to rounding. Without this rule they can give another one or none.
     ///
-    /// A section whose weights are all alike, to a part in 1e12, is one without weights. The spacing
+    /// A section whose least and greatest weights are alike to a part in 1e12 is one without weights. The spacing
     /// jumps there: control points that lie far off a curve space it themselves where the weights are
     /// alike, and by the curve where one differs by 2e-12. The poles of quarter circles with weights of 1
     /// throughout, widths 20, 10 and 20 at 0, 5 and 40, give 18,967.7 mm³, and with a middle weight

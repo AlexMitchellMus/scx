@@ -1865,6 +1865,7 @@ pub fn loft_capped(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftCapped>, MakeError> {
+    rules.check()?;
     let loops: Vec<[&[PatchSide]; 1]> = sections.iter().map(|s| [s.as_slice()]).collect();
     loft_capped_loops(&loops, degree, rules, cx)
 }

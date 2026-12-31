@@ -409,8 +409,11 @@ fn curved(wires: &CompatibleCurves<3>) -> bool {
     let columns = wires.knot_vector().point_count().max(1);
     wires.weights().is_some_and(|w| {
         w.chunks(columns).any(|row| {
-            let first = row.first().copied().unwrap_or(1.0);
-            row.iter().any(|w| (w / first - 1.0).abs() > ALIKE)
+            // (the least against the greatest: against the first it would go by where the section starts)
+            let [least, most] = row.iter().fold([f64::INFINITY, 0.0], |[least, most], &w| {
+                [w.min(least), w.max(most)]
+            });
+            most / least - 1.0 > ALIKE
         })
     })
 }

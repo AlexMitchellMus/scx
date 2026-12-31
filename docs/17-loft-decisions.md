@@ -79,7 +79,7 @@ An open surface loft of degree 2 keeps the degree it is asked for.
 - All the weights of a section times one number are the same curve, and the same loft. Solidcore spaces them
   alike but fits them as written: with quarter circles of 20, 10, 20 at 0, 5, 40 and factors of 1, 2, 3 it gives
   23,859.480 in place of 16,624.367, and with 1, 0.62, 1 nothing.
-- Weights that are alike to a part in 1e12 are none, and the section is spaced by its control points. This is a
+- Weights of which the least and the greatest are alike to a part in 1e12 are none, wherever the section starts, and the section is spaced by its control points. This is a
   jump. The poles of those quarter circles with weights of 1 throughout give 18,967.695, and with a middle
   weight of 1 + 2e-12 they give 17,891.047. Solidcore gives the same two and jumps at any difference, 1e-13
   included. An edit of a weight too small to see can therefore change the wall.
