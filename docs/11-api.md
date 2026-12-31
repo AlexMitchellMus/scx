@@ -266,9 +266,9 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-field-gpu`](api/scx-field-gpu.md) | 2 | WGSL point sampling for preview. Results are estimates, never certificates. Host applications own device selection and dispatch. See README.md. | 3 |
 | [`scx-field-mesh`](api/scx-field-mesh.md) | 2 | Conservative octree pruning followed by dual contouring at a common finest depth. | 69 |
 | [`scx-interchange`](api/scx-interchange.md) | 2 | Geometry services for interchange (IFC) source geometry: placements and profile sweeps (`geometry`, `extrusion`, `sweep`), geometry decoded from a file's numbers (`decode`), ear-clip triangulation (`triangulate`), planar faces recovered from source facets (`faces`, `boundary`) and the triangle mesh they share (`mesh`). | 127 |
-| [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 642 |
+| [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 643 |
 | [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 649 |
-| [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 1830 |
+| [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 1834 |
 | [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 873 |
 | [`scx-drawing`](api/scx-drawing.md) | 4 | Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and centre marks, on `scx-planar`'s validated regions. | 138 |
 | [`scx-dxf`](api/scx-dxf.md) | 4 | solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2). | 116 |
@@ -291,10 +291,10 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-stitch`](api/scx-stitch.md) | 8 | Stitching sheets into one body (74 §4.3, ST1 to ST3). | 57 |
 | [`scx-boolean`](api/scx-boolean.md) | 9 | The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4). | 151 |
 | [`scx-import-sc`](api/scx-import-sc.md) | 9 | solidcorex step-11 helper: opening the bodies solidcore saved (research 86 §7), without the pin. | 189 |
-| [`scx-make`](api/scx-make.md) | 10 | Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role. | 630 |
+| [`scx-make`](api/scx-make.md) | 10 | Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role. | 632 |
 | [`scx-fabrication`](api/scx-fabrication.md) | 11 | Fabrication features: the cuts that let parts made separately fit together. This crate is the home of the fabrication family (FC1). Tab and slot and other joints land here later. | 36 |
 | [`scx-frames`](api/scx-frames.md) | 11 | Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, `gusset`); section corners (FR5, `corners`); plates over a joint of members (PF5076, `joint_plate`, `joint_lines`) and what an end plate asks of the wall behind it (`end_plate`). | 202 |
-| [`scx-local`](api/scx-local.md) | 11 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 330 |
+| [`scx-local`](api/scx-local.md) | 11 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 331 |
 | [`scx-mesh`](api/scx-mesh.md) | 11 | Triangle meshes (research 78 §3, task ME1). | 123 |
 | [`scx-repair`](api/scx-repair.md) | 11 | Certified repair of bodies (research 75, tasks RP1-RP8): `heal` with items per defect, `sew` within a gap, `patch_holes`, `rebuild_analytic`, and `repair`'s list of steps; none needing Booleans. | 73 |
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 11 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 385 |
