@@ -31,7 +31,7 @@
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -44,6 +44,9 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, Joined, fit_within};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Procedural, Smoothness, Surface, UvMap};
+
+use crate::error::OffsetError;
+use crate::spline_rim::Why;
 
 /// The fit's degree: the pin's `ApproximateCurve` makes cubic rails, as [`VolumeMap`]'s
 /// fitted images are.
@@ -72,7 +75,7 @@ pub enum Rail {
     /// The fitter refused, ran out of budget or was stopped.
     Fit(FitError),
     /// On a NURBS net on the source's `uv` (a revolution's offset), the image has neither its
-    /// exact restriction nor a fit certified within the aim.
+    /// exact restriction nor a fit certified within the aim. A spent budget or a stop there is [`Self::Fit`].
     OnNet,
 }
 
@@ -246,8 +249,17 @@ pub(super) fn image(
     let procedural = match surface {
         Surface::Procedural(p) => p,
         Surface::Nurbs(net) if *map == UvMap::IDENTITY => {
-            let fit = crate::spline_rim::image(net, pcurve, over, aim, budget, stop)
-                .map_err(|_| Rail::OnNet)?;
+            let fit =
+                crate::spline_rim::image(net, pcurve, over, aim, budget, stop).map_err(|why| {
+                    match why {
+                        Why::Spent(OffsetError::Stopped) => Rail::Fit(Stopped.into()),
+                        Why::Spent(_) => {
+                            let limit = budget.limit();
+                            Rail::Fit(Exhausted { limit }.into())
+                        }
+                        Why::Line | Why::Fit | Why::Unproven => Rail::OnNet,
+                    }
+                })?;
             return Ok(Image {
                 curve: fit.curve,
                 pcurve: pcurve.clone(),
@@ -446,7 +458,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::error::OffsetError;
     use scx_curve::{Line, Line2};
     use scx_num::frame::Frame;
     use scx_num::vector2d::Vec2;
@@ -761,10 +772,11 @@ mod tests {
     /// surface with no rail has none.
     #[test]
     fn a_stopped_or_spent_rail_is_not_a_missing_image() {
-        let made = |s: &Surface, budget: u64, stop: &Stop| {
+        let along = |s: &Surface, p: &Curve2, budget: u64, stop: &Stop| {
             let (map, budget) = (&UvMap::IDENTITY, &mut Budget::new(budget));
-            crate::sheets::rail_image(s, map, &across(0.5), unit(), 1e-6, budget, stop)
+            crate::sheets::rail_image(s, map, p, unit(), 1e-6, budget, stop)
         };
+        let made = |s: &Surface, budget: u64, stop: &Stop| along(s, &across(0.5), budget, stop);
         let (clear, stop) = (Stop::new(), Stop::new());
         stop.set();
         let s = revolved();
@@ -776,6 +788,22 @@ mod tests {
         ));
         let flat = Surface::Plane(Plane::new(Frame::WORLD));
         assert!(made(&flat, u64::MAX, &clear).unwrap().is_none());
+
+        // the same on its net, along a line and along a bent pcurve, which is fitted
+        let Surface::Procedural(p) = &s else {
+            panic!("a revolution is procedural")
+        };
+        let net = Surface::Nurbs(Arc::clone(p.shared_net()));
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, 0.5], [0.5, 0.7], [1.0, 0.5]];
+        let bent = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        for p in [&across(0.5), &bent] {
+            assert!(along(&net, p, u64::MAX, &clear).unwrap().is_some());
+            let short = along(&net, p, 0, &clear);
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{p:?}");
+        }
+        let stopped = along(&net, &bent, u64::MAX, &stop);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
     }
 
     fn run(s: &Surface, map: &UvMap, p: &Curve2) -> Result<Image, Rail> {

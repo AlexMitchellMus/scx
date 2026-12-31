@@ -40,7 +40,7 @@ use crate::net::certified_offset_net;
 
 mod image;
 
-pub(crate) use image::{Fitted, also_holds, image};
+pub(crate) use image::{Fitted, Why, also_holds, image};
 
 /// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
 /// procedural one that is not a blend (its offset is a blend).
@@ -196,7 +196,7 @@ impl Place {
         };
         match image(net, pcurve, interval, aim, budget, stop) {
             Ok(fit) => Ok(Some(fit)),
-            Err(image::Why::Spent(e)) => Err(e),
+            Err(Why::Spent(e)) => Err(e),
             Err(_) => Ok(None),
         }
     }

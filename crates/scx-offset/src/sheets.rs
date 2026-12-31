@@ -47,6 +47,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::FitError;
 use scx_stitch::{
     NoItems, Seam, SolidFault, StitchError, StitchRefusal, StitchReport, Want, stitch_along,
 };
@@ -226,6 +227,14 @@ impl OffsetSheetsError {
             | Self::Pcurves { .. }
             | Self::SidesCross { .. } => ErrorKind::Refused,
             Self::Faces(e) => e.kind(),
+            Self::Edge {
+                why: EdgeImage::Rail(Rail::Fit(FitError::Exhausted(_))),
+                ..
+            } => ErrorKind::Exhausted,
+            Self::Edge {
+                why: EdgeImage::Rail(Rail::Fit(FitError::Stopped(_))),
+                ..
+            } => ErrorKind::Cancelled,
             Self::NeedsEdgeCurves { .. } | Self::Edge { .. } => ErrorKind::Unsupported,
             Self::Stitch(e) => stitch_kind(e),
             Self::Defect(_) => ErrorKind::Defect,
@@ -1173,8 +1182,7 @@ fn translated(surface: &Surface, l: &Line, interval: Extent1d, d: f64) -> bool {
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the fit's on a procedural surface; on a NURBS net
-/// the rail names no cause ([`Rail::OnNet`]), and it is `None`.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the fit's.
 pub(crate) fn rail_image(
     surface: &Surface,
     map: &UvMap,
