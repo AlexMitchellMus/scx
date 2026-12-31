@@ -195,6 +195,9 @@ struct Out {
     strays: bool,
     /// Whether it is the back of a face: it looks the other way than what it came of.
     back: bool,
+    /// Of such a one, the faces and steps it is the back of: those whose outline runs round it the other way
+    /// round. `srcs` does not name one that also has a piece here the right way round.
+    behind: Vec<Src>,
 }
 
 impl Out {
@@ -1747,7 +1750,19 @@ impl Soup {
         if let Some((&back, &at)) = self.unread.iter().find(|u| backs.contains(u.0)) {
             return Ok(Some((at, back)));
         }
-        if backs.is_empty() {
+        // Of a face that has a piece here the right way round too. Where one face alone moved past one that stays, such a
+        // back bounds the lip that is meant to stand there.
+        read(budget, ins.len(), stop)?;
+        let moved = ins.iter().filter(|i| i.d != 0.0).map(|i| Src::Face(i.id));
+        let moved: BTreeSet<Src> = moved.collect();
+        let mut behind: BTreeSet<Src> = BTreeSet::new();
+        if moved.len() > 1 {
+            for o in outs {
+                read(budget, o.behind.len(), stop)?;
+                behind.extend(&o.behind);
+            }
+        }
+        if backs.is_empty() && behind.is_empty() {
             return Ok(None);
         }
         let went = match self.stood.take() {
@@ -1758,7 +1773,9 @@ impl Soup {
         };
         let told = went.told(None, budget, stop)?;
         Ok(went.gave.iter().zip(told).find_map(|(g, told)| {
-            let back = g.own().iter().find(|&s| backs.contains(s))?;
+            let together = g.faces.iter().filter(|&f| moved.contains(f)).count() > 1;
+            let is_back = |s: &&Src| backs.contains(s) || together && behind.contains(s);
+            let back = g.own().iter().find(is_back)?;
             (told || g.ran == again::Ran::Moved && g.whole).then_some((g.pair, *back))
         }))
     }
@@ -2988,6 +3005,7 @@ impl Soup {
                     inside: lift(get(&inside, 0, Point2::new(0.0, 0.0))),
                     strays: false,
                     back: false,
+                    behind: Vec::new(),
                 });
             }
         }
@@ -2997,6 +3015,7 @@ impl Soup {
             for face in &mut faces {
                 let (up, q) = (face.n.dot(g.m) > 0.0, flat(face.inside));
                 let mut stands = false;
+                let mut behind = Vec::new();
                 // By name: the weld may have taken polygons out.
                 for (src, round) in cop.around(q, budget, stop)? {
                     // A step's own face is of no face given.
@@ -3004,7 +3023,10 @@ impl Soup {
                         || self.swept.is_empty() && cop.looks_up(src),
                         |n| n.dot(g.m) > 0.0,
                     );
-                    stands |= out == up && if up { round > 0 } else { round < 0 };
+                    if (round > 0) == up {
+                        stands |= out == up;
+                        behind.push(src);
+                    }
                 }
                 if stands || !cop_was.named(up, q, budget, stop)?.is_empty() {
                     continue;
@@ -3013,6 +3035,7 @@ impl Soup {
                     return Err(topology(asks));
                 }
                 face.back = true;
+                face.behind = behind;
                 // The pieces' ends are the corners of the loops.
                 for l in &face.loops {
                     read(budget, l.len() * cuts.len(), stop)?;
@@ -5427,6 +5450,7 @@ mod tests {
                 inside: (p + q + up) * 0.5,
                 strays: false,
                 back: true,
+                behind: Vec::new(),
             }
         };
         let edge = [ZERO, Vec3::new(10.0, 0.0, 0.0)];
@@ -5530,6 +5554,7 @@ mod tests {
                     inside: a,
                     strays: false,
                     back: false,
+                    behind: Vec::new(),
                 }
             })
             .collect();
@@ -5940,6 +5965,7 @@ mod tests {
             inside: Vec3::ZERO,
             strays: false,
             back: true,
+            behind: Vec::new(),
         };
         let ask = |soup: &Soup, by, outs: &[Out], close: &[Vec3], limit, stop: &Stop| {
             let mut reading = Reading::Stands(BTreeSet::new());

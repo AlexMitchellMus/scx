@@ -262,6 +262,7 @@ mod rims_stop_at_uprights;
 mod ring_groove_post;
 mod ring_in_pieces;
 mod ring_side;
+mod roof_past_the_next_wall;
 mod roof_with_a_valley;
 mod round_at_recess;
 mod round_beside_split_lid;
