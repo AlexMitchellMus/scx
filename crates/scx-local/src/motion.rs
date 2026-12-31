@@ -99,14 +99,17 @@ use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, Event, Report, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{Definition, OffsetError, Surface, same_surface};
+use scx_surface::{
+    ApproximateError, Definition, OffsetError, ProceduralError, RevolvedError, ScrewedError,
+    Surface, SurfaceError, same_surface,
+};
 
 use crate::blend::stored_supports;
 use crate::draft::out_side;
@@ -330,7 +333,7 @@ pub enum MoveUnsupported {
         face: FaceId,
     },
     /// A NURBS face's offset could not be fitted: the base has no normal at a corner of the
-    /// box, the fit or the fold check met its limits, or the budget ran out (`LO4n`).
+    /// box, or the fit or the fold check met its own limits (`LO4n`). A spent budget is told as such.
     OffsetFit {
         /// The face.
         face: FaceId,
@@ -1505,7 +1508,7 @@ fn nurbs_offset(
     let (base, over) = continued(s, face)?;
     let (made, _) = base
         .offset(d, over, aim, budget, stop)
-        .map_err(|e| nurbs_offset_cause(e, face))?;
+        .map_err(|e| nurbs_offset_cause(e, face, budget.limit()))?;
     let Surface::Procedural(p) = &made else {
         return Ok(made);
     };
@@ -1533,7 +1536,6 @@ fn revolved_offset(
     budget: &mut Budget,
     stop: &scx_num::budget::Stop,
 ) -> Result<Surface, LocalError> {
-    use scx_surface::RevolvedError;
     // The route reads the whole (continued) surface; the box is not read.
     let (base, over) = continued(s, face)?;
     match base.offset(d, over, aim, budget, stop) {
@@ -1546,15 +1548,12 @@ fn revolved_offset(
         Err(OffsetError::Revolved(
             RevolvedError::Fold { radius, .. } | RevolvedError::Collapses { radius },
         )) => Err(MoveRefusal::OffsetFolds { face, radius }.into()),
-        Err(OffsetError::Revolved(RevolvedError::Stopped)) => Err(LocalError::Stopped),
         Ok((Surface::Procedural(_), _))
         | Err(OffsetError::Revolved(
-            RevolvedError::Undecided { .. }
-            | RevolvedError::NotWithin { .. }
-            | RevolvedError::Exhausted,
+            RevolvedError::Undecided { .. } | RevolvedError::NotWithin { .. },
         )) => Err(MoveUnsupported::OffsetUnproven { face }.into()),
         Ok((made, _)) => Ok(made),
-        Err(e) => Err(nurbs_offset_cause(e, face)),
+        Err(e) => Err(nurbs_offset_cause(e, face, budget.limit())),
     }
 }
 
@@ -1590,14 +1589,21 @@ fn continued(s: &Surface, face: FaceId) -> Result<(Surface, Extent2d), LocalErro
     Ok((base, over))
 }
 
-fn nurbs_offset_cause(e: OffsetError, face: FaceId) -> LocalError {
+/// Why `face` has no offset. The stop, and the caller's budget of `limit` spent, are told as such; a fit past its
+/// aim and a check past its own halvings have the kind [`ErrorKind::Exhausted`] too, and are the move's cause.
+fn nurbs_offset_cause(e: OffsetError, face: FaceId, limit: u64) -> LocalError {
     match e {
         OffsetError::NotFinite { .. } => MoveRefusal::NotFinite.into(),
         OffsetError::Overflow => MoveRefusal::OffsetOverflow { face }.into(),
-        OffsetError::Definition(scx_surface::ProceduralError::SelfIntersecting {
-            radius, ..
-        }) => MoveRefusal::OffsetFolds { face, radius }.into(),
-        OffsetError::Definition(c) if c.kind() == ErrorKind::Cancelled => LocalError::Stopped,
+        OffsetError::Definition(ProceduralError::SelfIntersecting { radius, .. }) => {
+            MoveRefusal::OffsetFolds { face, radius }.into()
+        }
+        OffsetError::Definition(ProceduralError::Fit(ApproximateError::Exhausted(_)))
+        | OffsetError::Revolved(RevolvedError::Exhausted)
+        | OffsetError::Screwed(ScrewedError::Exhausted) => {
+            SurfaceError::Exhausted(Exhausted { limit }).into()
+        }
+        e if e.kind() == ErrorKind::Cancelled => LocalError::Stopped,
         _ => MoveUnsupported::OffsetFit { face }.into(),
     }
 }

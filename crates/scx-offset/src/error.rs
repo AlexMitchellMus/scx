@@ -21,7 +21,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
 use scx_surface::blend::{Section, Size};
-use scx_surface::{Definition, OffsetError as SurfaceOffsetError, Surface};
+use scx_surface::{
+    ApproximateError, Definition, OffsetError as SurfaceOffsetError, ProceduralError,
+    RevolvedError, ScrewedError, Surface,
+};
 
 use crate::sheets::OffsetSheetsError;
 
@@ -126,6 +129,32 @@ impl OffsetSurfaceError {
             Self::Stopped => "offset_surface_stopped",
             Self::Surface(_) => "offset_surface_failed",
         }
+    }
+}
+
+impl OffsetSurfaceError {
+    /// The stop, or the caller's budget spent, as the operation's own error. `None` for a refusal of the offset
+    /// itself: a fit past its aim and a check past its own halvings are such, though their kind is
+    /// [`ErrorKind::Exhausted`] too.
+    pub(crate) const fn halt(&self) -> Option<OffsetError> {
+        match self {
+            Self::Surface(SurfaceOffsetError::Definition(e)) => halt_of_definition(e),
+            Self::Surface(
+                SurfaceOffsetError::Revolved(RevolvedError::Exhausted)
+                | SurfaceOffsetError::Screwed(ScrewedError::Exhausted),
+            ) => Some(OffsetError::Exhausted),
+            e if matches!(e.kind(), ErrorKind::Cancelled) => Some(OffsetError::Stopped),
+            _ => None,
+        }
+    }
+}
+
+/// [`OffsetSurfaceError::halt`] of an offset by its definition.
+pub(crate) const fn halt_of_definition(e: &ProceduralError) -> Option<OffsetError> {
+    match e {
+        ProceduralError::Fit(ApproximateError::Exhausted(_)) => Some(OffsetError::Exhausted),
+        e if matches!(e.kind(), ErrorKind::Cancelled) => Some(OffsetError::Stopped),
+        _ => None,
     }
 }
 

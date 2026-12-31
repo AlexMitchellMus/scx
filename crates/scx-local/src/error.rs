@@ -19,7 +19,7 @@ use scx_make::{EditableError, MakeError};
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::net_edit::NetEditError;
 use scx_nurbs_surface::offset_field::FieldError;
-use scx_surface::{OffsetError, SurfaceError};
+use scx_surface::{ApproximateError, OffsetError, ProceduralError, SurfaceError};
 
 use crate::cvs::{NetRefusal, NetUnsupported};
 use crate::delete::{DeleteRefusal, DeleteUnsupported};
@@ -229,14 +229,16 @@ impl LocalError {
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
     /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
     /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764; the clip of a prism's end,
-    /// row PF10840, or the turn of parallel ends, and a face's exact form or image, row PF11032).
-    /// [`LocalError::Boolean`] keeps the Boolean's own kind.
+    /// row PF10840, the turn of parallel ends, and a move's tangency test, and a face's exact form or
+    /// image, row PF11032). [`LocalError::Boolean`] keeps the Boolean's own kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(LocalCause::Move(
-                MoveUnsupported::ClipBudget { .. } | MoveUnsupported::CarryExhausted,
+                MoveUnsupported::ClipBudget { .. }
+                | MoveUnsupported::CarryExhausted
+                | MoveUnsupported::TangencyUndecided { .. },
             ))
             | Self::Defect(
                 LocalDefect::Curve(CurveError::Exhausted(_))
@@ -297,6 +299,7 @@ impl LocalError {
     /// `cause`, of continuing `face`'s surface past its sides: [`LocalDefect::Extension`]
     /// naming the face; a spent budget or a stop as itself.
     pub(crate) fn extension(face: FaceId, cause: SurfaceError) -> Self {
+        let cause = halt_of_fit(cause);
         match cause {
             SurfaceError::Stopped | SurfaceError::Exhausted(_) => cause.into(),
             cause => Self::Defect(LocalDefect::Extension { face, cause }),
@@ -433,9 +436,23 @@ impl From<CurveError> for LocalError {
     }
 }
 
+/// `e`, with the stop or the spent budget of a procedural surface's fit as the surface's own: both are the
+/// caller's, not a fault of the fit.
+fn halt_of_fit(e: SurfaceError) -> SurfaceError {
+    match e {
+        SurfaceError::Procedural(ProceduralError::Fit(ApproximateError::Stopped(_))) => {
+            SurfaceError::Stopped
+        }
+        SurfaceError::Procedural(ProceduralError::Fit(ApproximateError::Exhausted(spent))) => {
+            SurfaceError::Exhausted(spent)
+        }
+        e => e,
+    }
+}
+
 impl From<SurfaceError> for LocalError {
     fn from(e: SurfaceError) -> Self {
-        match e {
+        match halt_of_fit(e) {
             SurfaceError::Stopped => Self::Stopped,
             e => Self::Defect(LocalDefect::Surface(e)),
         }
@@ -1330,7 +1347,7 @@ impl scx_brep::Located for LocalRefusal {
 #[cfg(test)]
 mod tests {
     use scx_brep::Located;
-    use scx_num::budget::Exhausted;
+    use scx_num::budget::{Exhausted, Stopped};
     use scx_num::error::ErrorKind;
 
     use super::*;
@@ -1348,6 +1365,32 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exhausted);
         let e = LocalError::extension(face, SurfaceError::Stopped);
         assert_eq!(e, LocalError::Stopped);
+    }
+
+    /// The same for a stop and a spent budget inside a procedural surface's fit; a fit that fails for its own
+    /// reason is a defect.
+    #[test]
+    fn a_fits_stop_and_spent_budget_are_the_callers() {
+        let fit = |e| SurfaceError::Procedural(ProceduralError::Fit(e));
+        let face = FaceId::from_raw(4);
+        let both = |e: ApproximateError| {
+            [
+                LocalError::from(fit(e)),
+                LocalError::extension(face, fit(e)),
+            ]
+        };
+        for e in both(ApproximateError::Stopped(Stopped)) {
+            assert_eq!(e, LocalError::Stopped);
+        }
+        let spent = Exhausted { limit: 7 };
+        for e in both(ApproximateError::Exhausted(spent)) {
+            let own = LocalDefect::Surface(SurfaceError::Exhausted(spent));
+            assert_eq!(e, LocalError::Defect(own));
+            assert_eq!(e.kind(), ErrorKind::Exhausted);
+        }
+        for e in both(ApproximateError::RunsIn) {
+            assert_eq!(e.kind(), ErrorKind::Defect, "{e:?}");
+        }
     }
 
     /// A maker's stop and a full table keep their kinds in a local defect; its own fault is one.
