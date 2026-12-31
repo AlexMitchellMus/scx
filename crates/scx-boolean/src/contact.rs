@@ -5219,6 +5219,23 @@ fn on_face(
             operand,
             face: f,
         }))?;
+    // The ring a round edge is the seam of, for [`crate::rim_crossings::seam_past_a_rim`], and how far its net
+    // is from it. perf: a net's reading, made once.
+    let mut own_ring = None;
+    if matches!(curve, Curve::Circle(_))
+        && matches!(fc.surface(), Surface::Torus(_) | Surface::Nurbs(_))
+    {
+        let mut fins = ed.fins();
+        if let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next())
+            && x.face == y.face
+            && let Some(wall) = ops.of(side).face(x.face)
+        {
+            let read = readings.of(ops, side, wall, budget, stop)?;
+            own_ring = Some(read.map_or_else(|| (wall.surface(), 0.0), |r| (r.surface(), r.gap)))
+                .filter(|(s, _)| matches!(s, Surface::Torus(_)))
+                .map(|(s, gap)| (s.clone(), gap));
+        }
+    }
     // The cylinder a straight edge is the seam of, for [`crate::rim_crossings::past_a_rim`]: a net that is
     // one is read as it, as the other face is below (PF11532). perf: a net's reading, made once.
     let mut own_wall = None;
@@ -6084,11 +6101,14 @@ fn on_face(
     }
     // #3604: a round's own seam that dips through another round, deepest past that one's rail, crosses
     // it on its way there ([`crate::rim_crossings::seam_past_a_rim`]).
-    if given.edge(side, e, f).is_none() && by_form.is_none() && !is_read {
+    if given.edge(side, e, f).is_none()
+        && by_form.is_none()
+        && let Some((own, own_gap)) = &own_ring
+    {
         let crossings = crate::rim_crossings::seam_past_a_rim(
-            (ops.of(side), ed),
+            (ops.of(side), ed, own),
             (fc, &surface, &over),
-            (res, gap),
+            (res, gap + own_gap),
             budget,
             stop,
         )

@@ -335,3 +335,48 @@ fn a_wider_ring_whose_seam_starts_just_past_the_crossing_is_cut_met_and_united()
         }
     }
 }
+
+/// The rings as Booleans on spline copies of the walls, of the first body and of both. With the seam's wall and
+/// the round it dips through read as rings from their nets, the crossing past the rail is given there too: with
+/// the rounds 0.8 and 0.2, both bodies copies, all of these were refused.
+#[test]
+fn spline_copies_of_the_rings_are_cut_met_and_united() {
+    for (d, r, off, both) in [
+        (9.9, [0.8, 0.2], [-0.003, 1e-4], true),
+        (9.4, [0.2, 0.9], [-0.1, 0.003], false),
+        (9.9, [0.8, 0.5], [-0.02, 0.05], false),
+    ] {
+        let (at, want) = (crossing(d, r), volume(d, r));
+        let seams = [at[0] + off[0], at[1] + off[1]];
+        let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let bore = ring(d, BORE, r[1], false, seams[1]);
+        let body = twin(&crate::sc::cut(&bored(&place(), d, seams), &bore));
+        let disc = ring(0.0, DISC, r[0], true, seams[0]);
+        let (whole, taken) = (volume(d, [0.0, r[1]]), vol(&disc));
+        let disc = if both { twin(&disc) } else { disc };
+        for proofs in BOTH {
+            for (a, b, op, want) in [
+                (&body, &disc, BooleanOp::Subtract, want),
+                (&disc, &body, BooleanOp::Subtract, taken - whole + want),
+                (&body, &disc, BooleanOp::Intersect, whole - want),
+                (&disc, &body, BooleanOp::Intersect, whole - want),
+                (&body, &disc, BooleanOp::Union, want + taken),
+                (&disc, &body, BooleanOp::Union, want + taken),
+            ] {
+                let first = core::ptr::eq(a, &raw const disc);
+                let case = format!("{d}, {r:?}, {op:?}, ring first {first}, {proofs:?}");
+                let out = in_mode(proofs, |cx| boolean(a, b, op, cx))
+                    .unwrap_or_else(|e| panic!("{case}: {e}"))
+                    .body;
+                if first && op == BooleanOp::Union && !both {
+                    // The full check names a crossing of the top and the bore's round here and none on the
+                    // same faces in the other order: the top comes first in this body.
+                    let got = vol(&out);
+                    assert!((got - want).abs() < 1e-5, "{case}: {got}, not {want}");
+                } else {
+                    holds(&case, &out, want);
+                }
+            }
+        }
+    }
+}

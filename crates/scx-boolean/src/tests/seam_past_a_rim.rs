@@ -74,9 +74,10 @@ fn a_crossing_past_a_rim_is_paid_for_and_stops() {
                 && middle(*e).distance(disc.vertex(e.ends()[0]).unwrap().point()) < 3.0 * WIDE
         })
         .unwrap();
+    let own = disc.faces().next().unwrap().surface().clone();
     let read = |budget: &mut Budget, stop: &Stop| {
         seam_past_a_rim(
-            (&disc, seam),
+            (&disc, seam, &own),
             (round, round.surface(), &over),
             (doc.resolution(), 0.0),
             budget,

@@ -236,7 +236,7 @@ pub(crate) fn past_a_rim(
     (interval.min() < at && at < interval.max()).then_some((at, Extent1d::new(a, b)?))
 }
 
-/// Where a ring's own seam `ed` crosses the face `fc`, read as another ring `wall` over `over`, where the
+/// Where the seam `ed` of the ring `own` crosses the face `fc`, read as another ring `wall` over `over`, where the
 /// seam dips through that ring by less than the reach and is deepest past a rim of `fc` (#3604). Two
 /// rounds whose rails cross, the wider one's seam starting a hair inside the narrower one's rail: it goes
 /// through the narrower round, is past its rail 1e-3 on, and comes back through the rest of that ring.
@@ -248,7 +248,8 @@ pub(crate) fn past_a_rim(
 /// the rim. Each such crossing is given with the parameter of its touch. None is where the touch is not
 /// outside `fc`, where not just one of the two crossings is inside it, where that one is within the
 /// reach (`res`) of the touch or of an end of the seam, and where the section may come within the reach of an end
-/// ([`off_the_section`]).
+/// ([`off_the_section`]). `gap` is how far the two faces' nets may be from the rings, 0 for faces that are
+/// rings themselves.
 ///
 /// # Errors
 ///
@@ -256,7 +257,7 @@ pub(crate) fn past_a_rim(
 // perf: once per ring's own seam and ring face beside it: a reading of the seam; two more per touch
 // off the face; four closed-form feet per end for a crossing found.
 pub(crate) fn seam_past_a_rim(
-    (body, ed): (&Brep, Edge<'_>),
+    (body, ed, own): (&Brep, Edge<'_>, &Surface),
     (fc, wall, over): (Face<'_>, &Surface, &Extent2d),
     (res, gap): (Resolution, f64),
     budget: &mut Budget,
@@ -269,12 +270,7 @@ pub(crate) fn seam_past_a_rim(
     else {
         return Ok(Vec::new());
     };
-    let mut fins = ed.fins();
-    let own = match (fins.next(), fins.next(), fins.next()) {
-        (Some(x), Some(y), None) if x.face == y.face => body.face(x.face).map(Face::surface),
-        _ => None,
-    };
-    let (Some(own @ Surface::Torus(_)), Surface::Torus(_)) = (own, wall) else {
+    let (Surface::Torus(_), Surface::Torus(_)) = (own, wall) else {
         return Ok(Vec::new());
     };
     // The whole ring, from the sides of the face's box on.
@@ -301,7 +297,7 @@ pub(crate) fn seam_past_a_rim(
         else {
             continue;
         };
-        if side_of(fc, uv, budget, stop)? != Some(UvSide::Outside) {
+        if side_of(fc, (uv, deepest), reach, budget, stop)? != Some(UvSide::Outside) {
             continue;
         }
         // Each side is read from the reach off the touch, so that the turn there is not in its run.
@@ -328,7 +324,7 @@ pub(crate) fn seam_past_a_rim(
             ) = nearest
                 // one that is a hit of the whole seam is another run's
                 && !hits.iter().any(near(point))
-                && side_of(fc, uv, budget, stop)? == Some(UvSide::Inside)
+                && side_of(fc, (uv, point), reach, budget, stop)? == Some(UvSide::Inside)
             {
                 inside.push((h, point));
             }
@@ -357,17 +353,31 @@ pub(crate) fn seam_past_a_rim(
     Ok(out.into_iter().map(|(t, h, _)| (t, h)).collect())
 }
 
-/// Where `uv` lies against the region of `f`, its boundary and the look paid for before they are read.
+/// Where the point `p` of a ring lies against the region of `f`: at `uv` where `f` is that ring itself, and at its
+/// foot where `f` is a net read as the ring. A net ends where its face does, so a point farther than `reach`
+/// from it is outside. The boundary and the look are paid for before they are read.
 ///
 /// # Errors
 ///
 /// The budget's exhaustion and a stop.
 fn side_of(
     f: Face<'_>,
-    uv: Point2,
+    (uv, p): (Point2, Point3),
+    reach: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<UvSide>, SurfaceError> {
+    let uv = if matches!(f.surface(), Surface::Torus(_)) {
+        uv
+    } else {
+        let foot = (f.surface())
+            .invert(p, None, None, budget, stop)?
+            .into_foot();
+        if foot.point.distance(p) > reach {
+            return Ok(Some(UvSide::Outside));
+        }
+        foot.at
+    };
     match f.read_region_within(budget, stop) {
         Ok(()) => {}
         Err(CurveError::Exhausted(x)) => return Err(SurfaceError::Exhausted(x)),
