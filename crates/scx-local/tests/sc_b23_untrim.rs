@@ -448,6 +448,30 @@ fn bored(r: f64, big: f64) -> f64 {
     r * r * sum * 2.0 * PI / f64::from(n)
 }
 
+/// The seam of `body`'s one face, the edge it uses twice, stays more than `radius` from the line through
+/// `axis`'s origin along its z, on the side z points to: it doesn't run through the bore there. Neither the
+/// area nor the check tells: the loops enclose the same area with the seam across the hole.
+fn seam_clear_of(body: &Brep, axis: &Frame, radius: f64, what: &str) {
+    let mut seams = 0;
+    for e in body.edges().filter(|e| e.fins().len() == 2) {
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        seams += 1;
+        for i in 0_u16..=1000 {
+            let t = interval.min() + interval.length() * f64::from(i) / 1000.0;
+            let from = curve.point(t) - axis.origin();
+            let along = from.dot(axis.z().as_vec());
+            let off = (from - axis.z().as_vec() * along).length();
+            assert!(
+                along < 0.0 || off > radius,
+                "{what}: seam {off} from the bore's axis"
+            );
+        }
+    }
+    assert_eq!(seams, 1, "{what}");
+}
+
 /// Pieces of solids, cut by Booleans, with a bore that stays: half a rod, and a wall in three steps that
 /// winds round by 1.3 turns, so that the bore can be over the place where the old box starts, at turn 0 or
 /// 1. The bore is in the whole face either way, wherever the surface's own seam is. The same on a ball,
@@ -489,20 +513,26 @@ fn a_bore_stays_in_the_whole_face_of_a_piece_that_winds_round() {
             let stairs = (steps.iter()).fold(shape, |b, &(a, h)| without(&b, a, h));
             for (a, z) in [(0.25, 3.0), (0.05, 4.0), (1.0, 16.0), (1.2, 16.0)] {
                 // on the ball the bore points at the centre, so it takes a cap
-                let tool = if round {
-                    let to = Vec3::new(
-                        fmath::cos(2.0 * PI * a),
-                        fmath::sin(2.0 * PI * a),
-                        (z - 10.0) / 10.0,
-                    );
+                let (sin, cos) = fmath::sin_cos(2.0 * PI * a);
+                let out = Vec3::new(cos, sin, 0.0);
+                let along = if round {
+                    let to = Vec3::new(cos, sin, (z - 10.0) / 10.0);
                     let to = *to.normalized().unwrap();
-                    let o = Point3::new(0.0, 0.0, 10.0) + to * 4.0;
-                    rod(&frame_along(o, to), 1.0, 10.0)
+                    frame_along(Point3::new(0.0, 0.0, 10.0) + to * 4.0, to)
                 } else {
-                    bore(a, z)
+                    turned([4.0 * cos, 4.0 * sin, z], out, 0.3)
                 };
-                let body = less(&stairs, &tool);
-                whole_lacks(&body, area, lacks, &format!("{what}, bore at {a}, {z}"));
+                let body = less(&stairs, &rod(&along, 1.0, 10.0));
+                let what = format!("{what}, ball {round}, bore at {a}, {z}");
+                whole_lacks(&body, area, lacks, &what);
+                let f = body.faces().find(|f| match f.surface() {
+                    Surface::Cylinder(c) => (c.radius().mm() - 10.0).abs() < 1e-9,
+                    s => matches!(s, Surface::Sphere(_)),
+                });
+                let f = f.unwrap().id();
+                let holes = Holes::Kept(LoopId::holes_of(&body, f).unwrap());
+                let back = run(&body, f, Untrim::Whole { holes }).unwrap();
+                seam_clear_of(&back.done.body, &along, 1.0, &what);
             }
         }
     }
