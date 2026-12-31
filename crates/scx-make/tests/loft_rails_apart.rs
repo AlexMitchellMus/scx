@@ -1104,3 +1104,71 @@ fn rails_on_the_walls_of_three_curved_sections_keep_the_loft_of_the_same_rules()
         }
     }
 }
+
+/// The same cylinder drawn in two or three arcs, cut at places a drilled hole's seam may stand at:
+/// by the rule it is left as it is too.
+#[test]
+fn a_cylinder_cut_in_arcs_is_left_by_the_rule() {
+    let cylinder = core::f64::consts::PI * 64.0 * HIGH;
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for (cut, arcs) in [(0.6131, 2), (1.226, 3), (1.9, 2)] {
+        let at = |k: u32| {
+            let a = cut + core::f64::consts::TAU * f64::from(k % arcs) / f64::from(arcs);
+            Point2::new(8.0 * fmath::cos(a), 8.0 * fmath::sin(a))
+        };
+        let sections = [0.0, HIGH].map(|z| {
+            let arc = |k| Segment::arc(Point2::new(0.0, 0.0), at(k), at(k + 1), Sense::Forward);
+            Section::new(level(z), (0..arcs).map(arc).collect())
+        });
+        for (a, b) in [
+            ((0.0, 225.0), (100.0, 0.0)),
+            ((0.0, 170.0), (180.0, 170.0)),
+            ((40.0, -90.0), (200.0, -90.0)),
+        ] {
+            let rails = orders(&helix(a.0, a.1), &helix(b.0, b.1));
+            for (fit, rails) in FITS.into_iter().zip(rails) {
+                let what = format!("{cut} {arcs}: {a:?} {b:?} {fit:?}");
+                let (body, _) = built_by(rule, &sections, &rails, fit)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&body, &what);
+                let v = volume(&body);
+                assert!((v - cylinder).abs() < 1e-4 * cylinder, "{what}: {v}");
+            }
+        }
+    }
+}
+
+/// Rails off the walls are asked their way round by the rule: a helix of 225 or 360 degrees that swells
+/// out by a fifth half way and passes a rail that swells alike, but stays. Sent the short way it doesn't pass
+/// it, and the loft shrank to a third and less without a refusal; the way it runs the two pass
+/// where no size is told, and the loft is refused.
+#[test]
+fn a_long_rail_off_the_walls_is_not_sent_the_short_way_by_the_rule() {
+    let swollen = |from: f64, by: f64| {
+        let at = |i: u32| {
+            let f = f64::from(i) / 720.0;
+            let (r, a) = (
+                8.0 * (1.0 + 0.8 * f * (1.0 - f)),
+                (from + by * f).to_radians(),
+            );
+            [r * fmath::cos(a), r * fmath::sin(a), HIGH * f]
+        };
+        polyline((0..=720).map(at).collect())
+    };
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for (by, stays) in [(225.0, 100.0), (-225.0, -100.0), (360.0, 200.0)] {
+        for (fit, rails) in FITS
+            .into_iter()
+            .zip(orders(&swollen(0.0, by), &swollen(stays, 0.0)))
+        {
+            let made = built_by(rule, &circles(), &rails, fit).map(|(body, _)| volume(&body));
+            let named = matches!(
+                &made,
+                Err(LoftError::Refused(
+                    LoftRefusal::RailsMeetApart { .. } | LoftRefusal::CrossingUnsized { .. }
+                ))
+            );
+            assert!(named, "{by} past {stays} {fit:?}: {made:?}");
+        }
+    }
+}

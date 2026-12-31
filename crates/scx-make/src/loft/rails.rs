@@ -2361,7 +2361,7 @@ impl<'a> Railed<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(Vec<f64>, bool)>, LoftError> {
-        let Some(mut more) = self.rounds_more(span, rounds, about, runs, budget, stop)? else {
+        let Some((mut more, _)) = self.rounds_more(span, rounds, about, runs, budget, stop)? else {
             return Ok(None);
         };
         if more.iter().any(|&by| by != 0.0) {
@@ -2413,10 +2413,11 @@ impl<'a> Railed<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Vec<f64>>, LoftError> {
-        let Some(more) = self.rounds_more(span, rounds, about, runs, budget, stop)? else {
+        let Some((more, first)) = self.rounds_more(span, rounds, about, runs, budget, stop)? else {
             return Ok(None);
         };
-        if more.iter().all(|&by| by == 0.0) {
+        let alike = more.iter().all(|&by| by == 0.0);
+        if alike && first == Some(0.0) {
             return Ok(None);
         }
         let n = self.pieces as f64;
@@ -2424,9 +2425,17 @@ impl<'a> Railed<'a> {
             (ways.iter().zip(&more).map(|(d, more)| d + n * (more + by))).collect()
         };
         let (least, tied) = self.least(ways, &more);
-        let mut asked = vec![(ways.to_vec(), 0.0), (on(least), 0.0)];
-        if tied {
-            asked.push((on(least - 1.0), 0.0));
+        // (the rails' own way as it is, too: all of them may go the longer way side by side)
+        let lifts = [Some(least), tied.then_some(least - 1.0), first];
+        let mut asked = vec![(ways.to_vec(), 0.0)];
+        for by in lifts.into_iter().flatten() {
+            let on = on(by);
+            if asked.iter().all(|(ways, _)| *ways != on) {
+                asked.push((on, 0.0));
+            }
+        }
+        if asked.len() < 2 {
+            return Ok(None);
         }
         let mut read = 0_u32;
         for i in 1..FOLLOWED {
@@ -2472,7 +2481,7 @@ impl<'a> Railed<'a> {
     }
 
     /// How many whole rounds each rail goes more than its guided point's `rounds`, against the first
-    /// rail's; `None` where the turns don't tell.
+    /// rail's, and how many that one does where its turn tells; `None` where the turns don't tell.
     fn rounds_more(
         &self,
         span: usize,
@@ -2481,7 +2490,7 @@ impl<'a> Railed<'a> {
         runs: &mut Option<Vec<Option<Pieces>>>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Vec<f64>>, LoftError> {
+    ) -> Result<Option<(Vec<f64>, Option<f64>)>, LoftError> {
         let runs = if let Some(runs) = runs {
             runs
         } else {
@@ -2506,7 +2515,9 @@ impl<'a> Railed<'a> {
             }
             more.push(by.round());
         }
-        Ok((more.len() == rounds.len()).then_some(more))
+        let first = first.filter(|by: &f64| (by - by.round()).abs() <= 0.25);
+        let first = first.map(|by| by.round() + 0.0);
+        Ok((more.len() == rounds.len()).then_some((more, first)))
     }
 
     /// Of each rail that goes half round `span` or more by `ways` (`rounds`, `half`), that way or the other,
