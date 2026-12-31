@@ -20,6 +20,7 @@ mod bevel_under_foot;
 mod bevels_meet_on_a_cap;
 mod blend_history;
 mod blunt_end;
+mod both_mouths_rounded;
 mod cap_meets_ball;
 mod capsule_wall;
 mod cavity_past_zone;
