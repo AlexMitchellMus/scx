@@ -19,7 +19,8 @@
 
 use core::f64::consts::TAU;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, RegionId};
@@ -238,7 +239,9 @@ impl Form {
 #[derive(Debug, Clone)]
 struct Link {
     form: Form,
-    faces: Vec<FaceId>,
+    /// One list for all the links on one line or circle: a side of many faces apart on one line has
+    /// as many links there as faces.
+    faces: Rc<[FaceId]>,
     /// Its ends, in the order it runs with the way out on the right; the two are one where it is a
     /// whole circle.
     ends: [Point2; 2],
@@ -481,12 +484,13 @@ impl<'a> Reading<'a> {
         let mut same: Vec<Same> = Vec::new();
         let mut solid = None;
         // the faces to read, with the edge a face not named was come to over
-        let mut next: Vec<(FaceId, Option<EdgeId>)> = asked.iter().map(|&f| (f, None)).collect();
-        next.reverse();
+        work.pay(asked.len() as u64)?;
+        let mut next: VecDeque<(FaceId, Option<EdgeId>)> =
+            asked.iter().map(|&f| (f, None)).collect();
         let mut seen: BTreeSet<FaceId> = asked.iter().copied().collect();
         let mut stops = Vec::new();
         let mut hollow = true;
-        while let Some((face, past)) = next.pop() {
+        while let Some((face, past)) = next.pop_front() {
             // its outline is walked for how far it reaches and then for its edges
             wall::outlines_paid(self.body, &[face], work.budget, work.stop)?;
             let (form, of) = self.form(face)?;
@@ -519,7 +523,7 @@ impl<'a> Reading<'a> {
                 };
                 if on {
                     seen.insert(g);
-                    next.insert(0, (g, Some(edge.id())));
+                    next.push_back((g, Some(edge.id())));
                 } else {
                     stops.push((at, edge.id()));
                 }
@@ -547,7 +551,13 @@ impl<'a> Reading<'a> {
         if hollow {
             return Err(BetweenError::Wall { face: first });
         }
-        let links: Vec<Link> = same.into_iter().flat_map(|s| s.links(self.zone)).collect();
+        let mut links: Vec<Link> = Vec::new();
+        for s in same {
+            // its faces are listed once, its stretches sorted
+            let sorts = u64::from(s.over.len().checked_ilog2().unwrap_or(0)) + 1;
+            work.pay(s.faces.len() as u64 + s.over.len() as u64 * sorts)?;
+            links.extend(s.links(self.zone));
+        }
         let chain = self.joined(&links, stops, work)?;
         Ok((chain, solid.ok_or(BetweenError::NoFaces)?))
     }
@@ -624,7 +634,10 @@ impl<'a> Reading<'a> {
         stops: Vec<(Point2, EdgeId)>,
         work: &mut Work<'_>,
     ) -> Result<Chain, BetweenError> {
-        work.pay((links.len() * links.len()) as u64)?;
+        // each step along the chain looks through all the links, and is paid for before it does: a
+        // side in many pieces is refused after the first
+        let all = links.len() as u64;
+        work.pay(all)?;
         let runs = |a: &Link, b: &Link| {
             let ([_, p], [q, _]) = (a.ends, b.ends);
             !a.whole()
@@ -644,33 +657,47 @@ impl<'a> Reading<'a> {
             .iter()
             .position(|l| l.past.is_none())
             .ok_or(BetweenError::NoFaces)?;
-        let mut order = std::collections::VecDeque::from([first]);
+        let mut order = VecDeque::from([first]);
+        let mut met = vec![false; links.len()];
+        let mut new = |i: usize| {
+            met.get_mut(i)
+                .is_some_and(|met| !std::mem::replace(met, true))
+        };
+        new(first);
         let mut closed = links.get(first).is_some_and(Link::whole);
         let mut at = first;
-        while let Some(next) = after(at) {
+        loop {
+            work.pay(all)?;
+            let Some(next) = after(at) else {
+                break;
+            };
             if next == first {
                 closed = true;
                 break;
             }
-            if order.contains(&next) {
+            if !new(next) {
                 break;
             }
             order.push_back(next);
             at = next;
         }
         at = first;
-        while !closed && let Some(next) = before(at) {
-            if order.contains(&next) {
-                break;
+        if !closed {
+            loop {
+                work.pay(all)?;
+                let Some(next) = before(at).filter(|&i| new(i)) else {
+                    break;
+                };
+                order.push_front(next);
+                at = next;
             }
-            order.push_front(next);
-            at = next;
         }
+        work.pay(all)?;
         let (on, off): (Vec<_>, Vec<_>) = links
             .iter()
             .enumerate()
             .filter(|(_, l)| l.past.is_none())
-            .partition(|(i, _)| order.contains(i));
+            .partition(|(i, _)| met.get(*i) == Some(&true));
         if !off.is_empty() {
             let fewer = if on.len() < off.len() { &on } else { &off };
             let face = fewer.first().and_then(|(_, l)| l.faces.first().copied());
@@ -722,10 +749,11 @@ impl Same {
                 *first = [from, (start + round - from + whole).max(long)];
             }
         }
+        let faces: Rc<[FaceId]> = self.faces.into();
         out.into_iter()
             .map(|[from, long]| Link {
                 form: self.form,
-                faces: self.faces.clone(),
+                faces: Rc::clone(&faces),
                 ends: [from, from + long].map(|s| self.form.point(s)),
                 long: long.min(round),
                 past: self.past,
@@ -842,7 +870,9 @@ impl Gap {
             }
         }
         let [p, q] = middles.first().copied().ok_or(BetweenError::NoBall)?;
-        // each faces the other there
+        // each faces the other there; then every link and stop is told anew from there
+        let stops = a.stops.len() + b.stops.len();
+        work.pay((named_a.len() + named_b.len() + a.links.len() + b.links.len() + stops) as u64)?;
         let faces = |links: &[Link], p: Point2, to: Vec2| {
             let near = links
                 .iter()
@@ -886,8 +916,16 @@ impl Gap {
     /// The ball of radius `r` in front of the gap, or `behind` it, that touches both sides and
     /// stands clear of the rest of them; where `past`, one that touches a side past where its
     /// chain ends.
-    fn ball(&self, r: f64, behind: bool, past: bool) -> Option<Touching> {
+    fn ball(
+        &self,
+        r: f64,
+        behind: bool,
+        past: bool,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Touching>, BetweenError> {
         let [a, b] = &self.chains;
+        let both = (a.links.len() + b.links.len()) as u64;
+        work.pay(both)?;
         let moved = |c: &Chain| {
             let links = c.links.iter().map(|l| l.form.moved(r));
             links.collect::<Vec<_>>()
@@ -895,6 +933,7 @@ impl Gap {
         let (from_a, from_b) = (moved(a), moved(b));
         let mut best: Option<Touching> = None;
         for (i, (on_a, form_a)) in a.links.iter().zip(&from_a).enumerate() {
+            work.pay(b.links.len() as u64)?;
             for (k, (on_b, form_b)) in b.links.iter().zip(&from_b).enumerate() {
                 let (Some(form_a), Some(form_b)) = (form_a, form_b) else {
                     continue;
@@ -910,12 +949,14 @@ impl Gap {
                         a.reaches(i, feet[0], past, self.zone),
                         b.reaches(k, feet[1], past, self.zone),
                     ];
-                    let clear = || {
-                        [a, b]
-                            .iter()
-                            .all(|c| past || c.near(centre) >= r - self.zone)
-                    };
-                    if on == [true; 2] && clear() {
+                    if on != [true; 2] {
+                        continue;
+                    }
+                    if !past {
+                        // both chains are walked for how near they come
+                        work.pay(both)?;
+                    }
+                    if past || [a, b].iter().all(|c| c.near(centre) >= r - self.zone) {
                         best = Some(Touching {
                             ball: Ball {
                                 radius: r,
@@ -928,7 +969,7 @@ impl Gap {
                 }
             }
         }
-        best
+        Ok(best)
     }
 
     /// The balls the asks `asked` want in front and behind.
@@ -940,44 +981,49 @@ impl Gap {
     ) -> Result<[Touching; 2], BetweenError> {
         let zone = self.zone;
         let [front, behind] = asked;
-        let [n, m] = self.chains.each_ref().map(|c| c.links.len());
-        let once = (n * m) as u64;
-        work.pay(2 * once)?;
         let apart = |f: &Touching, b: &Touching| waist(&f.ball, &b.ball) > LEAST_ZONES * zone;
         // the least radius that fits; none where the budget ends before the search does, which
         // leaves the refusal as it is
-        let mut fits = |ask: usize| -> Result<Option<Length>, BetweenError> {
-            // it reads both balls some hundred times
-            match work.pay(256 * once) {
-                Err(BetweenError::Exhausted(_)) => return Ok(None),
-                paid => paid?,
-            }
+        let fits = |ask: usize, work: &mut Work<'_>| -> Result<Option<Length>, BetweenError> {
             let at = |of: usize, r: f64| if of == ask { r } else { radius(asks, of) };
             let pair = Pair {
                 shapes: [Shape::Flat; 2],
                 apart: self.wide,
             };
+            let mut ended = None;
             let least = pair.least(zone / (64.0 * f64::EPSILON), |r| {
-                let f = self.ball(at(front, r), false, false);
-                let b = self.ball(at(behind, r), true, false);
-                f.zip(b).is_some_and(|(f, b)| apart(&f, &b))
+                if ended.is_some() {
+                    return false;
+                }
+                let mut ball = |ask, behind| self.ball(at(ask, r), behind, false, work);
+                match ball(front, false).and_then(|f| Ok(f.zip(ball(behind, true)?))) {
+                    Ok(found) => found.is_some_and(|(f, b)| apart(&f, &b)),
+                    Err(e) => {
+                        ended = Some(e);
+                        false
+                    }
+                }
             });
-            Ok(least.map(Length::from_mm))
+            match ended {
+                None => Ok(least.map(Length::from_mm)),
+                Some(BetweenError::Exhausted(_)) => Ok(None),
+                Some(e) => Err(e),
+            }
         };
         let mut ball = |ask: usize, behind: bool| {
             let r = radius(asks, ask);
             if r * f64::EPSILON * 64.0 > zone {
                 return Err(BetweenError::TooLarge { ask });
             }
-            let Some(found) = self.ball(r, behind, false) else {
+            let Some(found) = self.ball(r, behind, false, work)? else {
                 if 2.0 * r <= self.wide + zone {
                     return Err(BetweenError::TooSmall {
                         ask,
                         gap: Length::from_mm(self.wide),
-                        fits: fits(ask)?,
+                        fits: fits(ask, work)?,
                     });
                 }
-                return Err(self.stopped(r, behind));
+                return Err(self.stopped(r, behind, work)?);
             };
             if found.ball.bow() <= zone {
                 return Err(BetweenError::TooLarge { ask });
@@ -994,7 +1040,7 @@ impl Gap {
             return Err(BetweenError::RollsThrough {
                 asks: asked,
                 ask,
-                fits: fits(ask)?,
+                fits: fits(ask, work)?,
             });
         }
         let mut feet = f.ball.feet.iter().zip(&b.ball.feet);
@@ -1011,29 +1057,39 @@ impl Gap {
 
     /// Why no ball of radius `r`, wide enough for the gap, touches both sides there: the edge a
     /// side ends at before it, if one does.
-    fn stopped(&self, r: f64, behind: bool) -> BetweenError {
-        let Some(found) = self.ball(r, behind, true) else {
-            return BetweenError::NoBall;
+    fn stopped(
+        &self,
+        r: f64,
+        behind: bool,
+        work: &mut Work<'_>,
+    ) -> Result<BetweenError, BetweenError> {
+        let Some(found) = self.ball(r, behind, true, work)? else {
+            return Ok(BetweenError::NoBall);
         };
         for ((chain, &link), &foot) in self.chains.iter().zip(&found.links).zip(&found.ball.feet) {
             if chain.reaches(link, foot, false, self.zone) {
                 continue;
             }
+            work.pay(chain.stops.len() as u64)?;
             let near = |p: &Point2| (*p - foot).length();
             let stop = chain
                 .stops
                 .iter()
                 .min_by(|a, b| near(&a.0).total_cmp(&near(&b.0)));
             if let Some(&(_, edge)) = stop {
-                return BetweenError::WallCut { edge };
+                return Ok(BetweenError::WallCut { edge });
             }
         }
-        BetweenError::NoBall
+        Ok(BetweenError::NoBall)
     }
 
     /// The pieces the filling runs along: of the first side from behind to in front, and of the
     /// second from in front to behind.
-    fn pieces(&self, [f, b]: &[Touching; 2]) -> Result<[Vec<Piece>; 2], BetweenError> {
+    fn pieces(
+        &self,
+        [f, b]: &[Touching; 2],
+        work: &mut Work<'_>,
+    ) -> Result<[Vec<Piece>; 2], BetweenError> {
         let least = LEAST_ZONES * self.zone;
         let [[f_a, f_b], [b_a, b_b]] = [f, b].map(|t| {
             let [i, k] = t.links;
@@ -1041,6 +1097,7 @@ impl Gap {
             [(i, p), (k, q)]
         });
         let [on_a, on_b] = &self.chains;
+        work.pay((on_a.links.len() + on_b.links.len()) as u64)?;
         let a = on_a.between(b_a, f_a, least).ok_or(BetweenError::NoBall)?;
         let b = on_b.between(f_b, b_b, least).ok_or(BetweenError::NoBall)?;
         for (chain, pieces) in [(on_a, &a), (on_b, &b)] {
@@ -1247,7 +1304,9 @@ impl Reading<'_> {
         };
         let mut seen = BTreeSet::new();
         let mut told: BTreeMap<FaceId, bool> = BTreeMap::new();
-        for &face in &link.faces {
+        work.pay(link.faces.len() as u64)?;
+        let faces: BTreeSet<FaceId> = link.faces.iter().copied().collect();
+        for &face in link.faces.iter() {
             let Some(f) = self.body.face(face) else {
                 continue;
             };
@@ -1259,7 +1318,7 @@ impl Reading<'_> {
                     .map(|x| x.face)
                     .find(|x| *x != face)
                     .filter(|_| two);
-                let inner = two && other.is_none_or(|g| link.faces.contains(&g));
+                let inner = two && other.is_none_or(|g| faces.contains(&g));
                 if inner || !seen.insert(edge.id()) {
                     continue;
                 }
@@ -1446,7 +1505,7 @@ pub(super) fn fill(
     };
     let asked = named_rounds(in_front, gap, asks, work.budget)?;
     let found = across.balls(asked, asks, &mut work)?;
-    let [pieces_a, pieces_b] = across.pieces(&found)?;
+    let [pieces_a, pieces_b] = across.pieces(&found, &mut work)?;
     let [on_a, on_b] = &across.chains;
     let mut reads = Vec::with_capacity(pieces_a.len() + pieces_b.len());
     for (chain, pieces) in [(on_a, &pieces_a), (on_b, &pieces_b)] {
@@ -1584,4 +1643,103 @@ fn corners(outline: &[Segment]) -> [Point2; 4] {
         }
     }
     [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)]
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::budget::{Budget, Stop};
+
+    use super::*;
+
+    fn link(at: Point2, to: Point2, out: Vec2) -> Link {
+        Link {
+            form: Form::Flat { at, out },
+            faces: Rc::from([]),
+            ends: [at, to],
+            long: (to - at).length(),
+            past: None,
+        }
+    }
+
+    /// A thousand faces apart on one line are listed once, not once for each of their links.
+    #[test]
+    fn faces_apart_on_one_line_are_listed_once() {
+        let n = 1024_u32;
+        let same = Same {
+            form: Form::Flat {
+                at: Point2::new(0.0, 0.0),
+                out: Vec2::new(1.0, 0.0),
+            },
+            faces: (0..n).map(FaceId::from_raw).collect(),
+            over: (0..n).map(|i| [2.0 * f64::from(i), 1.0]).collect(),
+            past: None,
+        };
+        let links = same.links(1e-5);
+        assert_eq!(links.len(), n as usize);
+        let first = &links[0].faces;
+        assert_eq!(first.len(), n as usize);
+        assert!(links.iter().all(|l| Rc::ptr_eq(&l.faces, first)));
+    }
+
+    /// Every place a ball may be at is held against both sides whole, and that is paid for: here
+    /// against each of `n` ledges in turn, all but the last of them with another in the way.
+    #[test]
+    fn a_ball_held_against_long_sides_is_paid_for() {
+        let gap = |n: u32| {
+            let wall = link(
+                Point2::new(0.0, 0.0),
+                Point2::new(0.0, 1e4),
+                Vec2::new(1.0, 0.0),
+            );
+            let ledge = |i: u32| {
+                let y = 10.0 + f64::from(n - i);
+                let ends = [Point2::new(0.0, y), Point2::new(9.0, y)];
+                link(ends[0], ends[1], Vec2::new(0.0, -1.0))
+            };
+            let chain = |links| Chain {
+                links,
+                closed: false,
+                stops: Vec::new(),
+            };
+            Gap {
+                chains: [chain(vec![wall]), chain((0..n).map(ledge).collect())],
+                seat: Seat {
+                    origin: Point3::new(0.0, 0.0, 0.0),
+                    x: Vec3::new(1.0, 0.0, 0.0),
+                    y: Vec3::new(0.0, 1.0, 0.0),
+                    z: Vec3::new(0.0, 0.0, 1.0),
+                },
+                wide: 1.0,
+                zone: 1e-5,
+            }
+        };
+        let ball = |n: u32, limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let mut work = Work {
+                budget: &mut budget,
+                stop,
+            };
+            let found = gap(n).ball(3.0, false, false, &mut work);
+            found.map(|t| (t.map(|t| t.ball.centre), budget.used()))
+        };
+        let stop = Stop::new();
+        let [few, many] = [16, 64].map(|n| {
+            let (centre, used) = ball(n, u64::MAX, &stop).unwrap();
+            let centre = centre.unwrap();
+            assert!((centre - Point2::new(3.0, 8.0)).length() < 1e-12, "{n}");
+            assert!(ball(n, used, &stop).is_ok(), "{n}");
+            assert!(
+                matches!(ball(n, used - 1, &stop), Err(BetweenError::Exhausted(_))),
+                "{n}"
+            );
+            used
+        });
+        // `n` places, each held against `n + 1` links
+        assert!(few >= 16 * 17 && many >= 64 * 65, "{few} {many}");
+        stop.set();
+        assert!(matches!(
+            ball(16, u64::MAX, &stop),
+            Err(BetweenError::Stopped)
+        ));
+    }
 }

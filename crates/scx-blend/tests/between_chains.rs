@@ -1157,6 +1157,64 @@ fn the_work_grows_with_the_side() {
     assert!(many < 8.0 * few, "{few} {many}");
 }
 
+/// The fronts of a comb's teeth and the side of one lie in two planes and run into no other: the
+/// side is refused for what it is, and the grant that takes grows with the teeth, not with their
+/// square.
+#[test]
+fn a_comb_of_many_teeth_is_refused_cheaply() {
+    let least = |n: u32| {
+        let pitch = 120.0 / f64::from(n);
+        let mut corners: Vec<(P, f64)> = vec![([-20.0, -60.0], 0.0)];
+        for i in 0..n {
+            let [low, high] = [0.0, 0.5].map(|t| -60.0 + pitch * (f64::from(i) + t));
+            corners.extend([([-2.0, low], 0.0), ([-2.0, high], 0.0)]);
+            if i + 1 < n {
+                corners.extend([([-10.0, high], 0.0), ([-10.0, low + pitch], 0.0)]);
+            } else {
+                corners.push(([-20.0, high], 0.0));
+            }
+        }
+        let two = Two::new(Outline::new(&corners), Outline::circle([10.0, 0.0], 8.0));
+        let b = two.body([8.0, 8.0]);
+        let [comb, boss] = &two.sides;
+        let fronts = comb.faces(&b, |p| p[0] > -2.001 || p[1] < -59.999);
+        assert_eq!(fronts.len(), n as usize + 1, "{n}");
+        let sides = [fronts, boss.faces(&b, |_| true)];
+        let [first, second] = &sides;
+        let mut grants = Vec::new();
+        for sides in [&sides, &[second.clone(), first.clone()]] {
+            let asks = [ask(sides, 3.0)];
+            let (doc, stop) = (Document::default(), Stop::new());
+            let short = |limit: u64| {
+                let settings = Settings::new().with_budget(limit);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                match blend_between(&b, &asks, &mut cx) {
+                    Err(BetweenError::SeveralWalls { .. }) => false,
+                    Err(e) if e.kind() == ErrorKind::Exhausted => true,
+                    other => panic!("{n} teeth on {limit}: {:?}", other.map(|_| ())),
+                }
+            };
+            let (mut lo, mut hi) = (0, 1_u64 << 26);
+            assert!(short(lo) && !short(hi), "{n}");
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if short(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            grants.push(hi as f64);
+        }
+        grants
+    };
+    let [few, many] = [32, 128].map(least);
+    for (few, many) in few.iter().zip(&many) {
+        assert!(*many < 5.0 * few, "{few} {many}");
+    }
+}
+
 /// Slots, rounded boxes and bosses at random, each against its own area, or refused by name.
 #[test]
 fn sides_at_random() {
