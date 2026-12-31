@@ -181324,6 +181324,10 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
   contact, deeper it is kept beside its foot on the side, with the two crossings.
 - **Far from the origin** a crossing settles to the rounding of its coordinates (`profiles.rs`), not to a fixed 1e-13 that
   they can't hold; the cut stayed where the chord had crossed, 4.3e-4 of area off for a dip of 1e-3.
+- **Callers.** `boolean` and `boolean_chorded` give the pinched region too, which research 79 (SK12) had left open. Who makes
+  a solid or a face of one refuses it by name as before: a sheet's Boolean (`PlanarUndecided`), a shell and a thickening
+  (`WallsTouch`, by the general route), a round's column, a joint's sheet, and the sweeps (`Pinched`). Two discs that touch
+  from outside are two faces now, and a prism of them names the two regions (`RegionsTouch`).
 - **Left:** a dip that is the resolution to within rounding can be undecided, and so can a side with a joint of its own
   up to 1e-3 from the touch, but not at it. Some of both built before; none is wrong.
 - sampled: none new. retries: none.
