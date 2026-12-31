@@ -507,7 +507,39 @@ fn one_body(e: &Instance, id: u64) -> Result<()> {
         }
         met.push(of);
     }
+    if lists_another(e, id, kind) {
+        return Err(wrong(e, id, "a body whose types list the same shells"));
+    }
     Ok(())
+}
+
+/// Whether a type of the body `e`, `#id`, of `kind`, names a shell where its plan does not look: the
+/// plan takes each type's shells from that type's own attribute ([`own`]), so another outer shell
+/// than that of the solid, or a second list, would be lost. One that lacks an attribute is left to
+/// the plan, which refuses it.
+fn lists_another(e: &Instance, id: u64, kind: BodyKind) -> bool {
+    let taken: &[(&str, usize)] = match kind {
+        BodyKind::BrepWithVoids => &[("MANIFOLD_SOLID_BREP", 1), ("BREP_WITH_VOIDS", 2)],
+        BodyKind::ShellBasedSurfaceModel => &[("SHELL_BASED_SURFACE_MODEL", 1)],
+        BodyKind::FaceBasedSurfaceModel => &[("FACE_BASED_SURFACE_MODEL", 1)],
+        _ => &[("MANIFOLD_SOLID_BREP", 1)],
+    };
+    let mut at: Vec<&Param> = Vec::with_capacity(taken.len());
+    for &(name, inherited) in taken {
+        let Some(p) = own(e, id, name, inherited).ok().and_then(|(p, i)| p.get(i)) else {
+            return false;
+        };
+        at.push(p);
+    }
+    let outer = at.first().and_then(|p| p.as_ref_id());
+    let of_bodies = e.records().iter().filter(|r| body_kind(&r.name).is_some());
+    of_bodies.flat_map(|r| r.params.iter()).any(|p| {
+        !at.iter().any(|t| core::ptr::eq(*t, p))
+            && match p {
+                Param::List(l) => l.iter().any(|x| x.as_ref_id().is_some()),
+                p => p.as_ref_id().is_some_and(|shell| Some(shell) != outer),
+            }
+    })
 }
 
 /// The shells that the body `e`, `#id`, lists, each without the `ORIENTED_*_SHELL` that turns it, and
@@ -633,7 +665,8 @@ pub(crate) fn is_apart(e: &Instance) -> bool {
 
 /// Where the own attributes of `e`'s type `name` are: its parameters, and which is the first of them.
 /// They come after the `inherited` ones, or alone in the record of that type where `e` is of several
-/// ([`is_apart`]).
+/// ([`is_apart`]). A record of that type without any does not hide those of a first one that has
+/// them all.
 pub(crate) fn own<'a>(
     e: &'a Instance,
     id: u64,
@@ -641,8 +674,10 @@ pub(crate) fn own<'a>(
     inherited: usize,
 ) -> Result<(&'a [Param], usize)> {
     match e.record(name) {
-        Some(p) if e.is_complex() => Ok((p, if p.len() > inherited { inherited } else { 0 })),
-        None if is_apart(e) => Err(wrong(e, id, name)),
+        Some(p) if e.is_complex() && !p.is_empty() => {
+            Ok((p, if p.len() > inherited { inherited } else { 0 }))
+        }
+        _ if is_apart(e) => Err(wrong(e, id, name)),
         _ => Ok((e.params(), inherited)),
     }
 }
@@ -666,26 +701,31 @@ fn body_at(
     each: Each<'_>,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     one_body(get(ex, id)?, id)?;
-    by_kind(ex, id, (kind, closed_models), costs, each)
+    by_kind(ex, id, (kind, closed_models), own, costs, each)
 }
 
-/// How many bodies 0.8.0 made of `#id` where it is refused only for types that are not one body
-/// ([`one_body`]): it read such a one by its first type, where that has all the attributes.
+/// How many bodies 0.8.0 made of `#id`, which is refused now: it read one of several types by the
+/// first, where that has all the attributes, whatever the others list.
 pub(crate) fn once_read(ex: &Exchange, id: u64, closed_models: ClosedModels) -> usize {
-    let refused = |e: &&Instance| !is_apart(e) && one_body(e, id).is_err();
-    let first = ex.get(id).filter(refused).and_then(|e| body_kind(e.name()));
+    let several = |e: &&Instance| e.is_complex() && !is_apart(e);
+    let first = ex.get(id).filter(several).and_then(|e| body_kind(e.name()));
     let read = first.and_then(|kind| {
         let of = (kind, closed_models);
-        by_kind(ex, id, of, Costs::Itself, &mut || Ok(())).ok()
+        let first: Own = |e, _, _, inherited| Ok((e.params(), inherited));
+        by_kind(ex, id, of, first, Costs::Itself, &mut || Ok(())).ok()
     });
     read.map_or(0, |plan| pieces(plan).len())
 }
 
-/// [`body_at`] by `kind`, whatever else `#id` is.
+/// Where a type's own attributes are: [`own`], or as if the first record had them all.
+type Own = for<'a> fn(&'a Instance, u64, &'static str, usize) -> Result<(&'a [Param], usize)>;
+
+/// [`body_at`] by `kind`, whatever else `#id` is, its attributes where `own` says.
 fn by_kind(
     ex: &Exchange,
     id: u64,
     (kind, closed_models): (BodyKind, ClosedModels),
+    own: Own,
     costs: Costs,
     each: Each<'_>,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {

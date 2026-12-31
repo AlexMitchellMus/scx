@@ -6102,6 +6102,18 @@ fn a_body_of_several_types_reads_each_from_its_own() {
         ("MANIFOLD_SOLID_BREP('n',O)".to_owned(), 6, 6000.0),
         ("BREP_WITH_VOIDS('n',O,(V))".to_owned(), 12, 5940.0),
         ("SHELL_BASED_SURFACE_MODEL('n',(O))".to_owned(), 6, 6000.0),
+        // the same shell in two types, and beside a type without its own attributes
+        (format!("FACETED_BREP(O) {solid}"), 6, 6000.0),
+        (
+            "FACETED_BREP('n',O) MANIFOLD_SOLID_BREP()".to_owned(),
+            6,
+            6000.0,
+        ),
+        (
+            "BREP_WITH_VOIDS('n',O,(V)) MANIFOLD_SOLID_BREP(O)".to_owned(),
+            12,
+            5940.0,
+        ),
         // and with the voids of another, which were lost
         (
             "MANIFOLD_SOLID_BREP('n',O) BREP_WITH_VOIDS((V))".to_owned(),
@@ -6148,6 +6160,7 @@ fn a_body_of_several_types_reads_each_from_its_own() {
 #[test]
 fn a_body_of_types_that_do_not_stand_together_is_skipped() {
     let (kind, once) = ("a body of one kind", "a body with each of its types once");
+    let same = "a body whose types list the same shells";
     let solid = SOLID_TYPES;
     let surface = "GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('n')";
     for (types, expected) in [
@@ -6169,6 +6182,18 @@ fn a_body_of_types_that_do_not_stand_together_is_skipped() {
         (
             format!("BREP_WITH_VOIDS((V)) BREP_WITH_VOIDS((V)) {solid}"),
             once,
+        ),
+        // types that do stand together, one with a shell that the others do not take
+        (format!("FACETED_BREP(V) {solid}"), same),
+        (format!("{solid} FACETED_BREP((V))"), same),
+        (format!("BREP_WITH_VOIDS((V),(V)) {solid}"), same),
+        (
+            "MANIFOLD_SOLID_BREP('n',O) FACETED_BREP(V)".to_owned(),
+            same,
+        ),
+        (
+            "FACETED_BREP('n',O) MANIFOLD_SOLID_BREP(V)".to_owned(),
+            same,
         ),
     ] {
         for listed in [true, false] {

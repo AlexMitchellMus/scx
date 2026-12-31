@@ -304,6 +304,13 @@ fn a_body_left_out_for_its_types_leaves_its_number_unused() {
             vec![("shell", 0), ("sheet", 2)],
             vec![(190, 0), (330, 1), (200, 2)],
         ),
+        // Refused for what a type beside the first lists, which 0.8.0 did not look at.
+        (
+            "MANIFOLD_SOLID_BREP('left out',#191)BREP_WITH_VOIDS((#14))".to_owned(),
+            "#330,#190",
+            vec![("shell", 1)],
+            vec![(330, 0), (190, 1)],
+        ),
         // Of its own records alone it was not read, and has none.
         (
             "SHELL_BASED_SURFACE_MODEL((#191))FACE_BASED_SURFACE_MODEL((#201))".to_owned(),
@@ -319,6 +326,32 @@ fn a_body_left_out_for_its_types_leaves_its_number_unused() {
         assert_eq!(numbers(&got), (bodies, places), "{left_out} {items}");
         let skipped: Vec<_> = got.read.skipped.iter().map(|s| s.entity).collect();
         assert_eq!(skipped, [330], "{left_out}");
+    }
+}
+
+/// By the file's own numbers one whose first record has all the attributes has as many as that lists,
+/// also where it is left out for the type beside it: those after it stay.
+#[test]
+fn a_body_left_out_for_its_types_keeps_as_many_numbers_as_its_first_type_lists() {
+    for (left_out, count) in [
+        (
+            "FACE_BASED_SURFACE_MODEL('',(#201,#201))SHELL_BASED_SURFACE_MODEL((#191))",
+            2,
+        ),
+        (
+            "SHELL_BASED_SURFACE_MODEL('',(#191,#191,#191))MANIFOLD_SOLID_BREP(#191)",
+            3,
+        ),
+        (
+            "SHELL_BASED_SURFACE_MODEL((#191,#191))MANIFOLD_SOLID_BREP(#191)",
+            1,
+        ),
+    ] {
+        let records = format!("{}{SHEET}{SHELL}#330=({left_out});\n", PLAIN.records());
+        let text = part(Unit::Mm, "#330,#190", &records);
+        let got = scx_step::read(&exchange(&text), &ReadOptions::default()).unwrap();
+        let bodies: Vec<_> = got.bodies.iter().map(|b| (b.entity, b.number)).collect();
+        assert_eq!(bodies, [(190, count)], "{left_out}");
     }
 }
 

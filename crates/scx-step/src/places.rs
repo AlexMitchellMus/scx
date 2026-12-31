@@ -255,12 +255,22 @@ impl BodyPlaces {
     /// Numbers `id` after the others, where it has no number yet, or fewer than it needs.
     fn add(&mut self, ex: &Exchange, id: u64) {
         let shells = ex.get(id).and_then(|e| {
-            let model = match body_of(e)? {
+            // One whose first record has all the attributes was counted by it, whatever else it is.
+            let kind = if is_apart(e) {
+                body_of(e)
+            } else {
+                body_kind(e.name())
+            };
+            let model = match kind? {
                 BodyKind::ShellBasedSurfaceModel => "SHELL_BASED_SURFACE_MODEL",
                 BodyKind::FaceBasedSurfaceModel => "FACE_BASED_SURFACE_MODEL",
                 _ => return None,
             };
-            let (own, at) = own(e, id, model, 1).ok()?;
+            let (own, at) = if is_apart(e) {
+                own(e, id, model, 1).ok()?
+            } else {
+                (e.params(), 1)
+            };
             Some(own.get(at)?.as_list()?.len())
         });
         self.place(id, shells.unwrap_or(1).max(1));
