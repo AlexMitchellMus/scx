@@ -2,6 +2,7 @@
 # pack_release.py: what it refuses in a packed manifest, and when a version counts as published already.
 import hashlib
 import io
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -88,7 +89,7 @@ class Whole(unittest.TestCase):
 
     EVERY = [("scx-base", "0.1.1"), ("scx-cadir-model", "0.1.0")]
 
-    def leaves(self, there, same, *flag):
+    def leaves(self, there, same, release):
         """(SUMS, PUBLISHED, the crates checked)"""
         def pack(todo, _):
             self.assertTrue(todo)
@@ -99,12 +100,13 @@ class Whole(unittest.TestCase):
             for f in files:
                 f.write_text("of an earlier run")
             with (mock.patch.object(pack_release, "commit", return_value="c"),
+                  mock.patch.object(pack_release, "is_release", return_value=release),
                   mock.patch.object(pack_release, "crates", return_value=(self.EVERY, None)),
                   mock.patch.object(pack_release, "published_sum", lambda n, v: "old" if n in there else None),
                   mock.patch.object(pack_release, "same_as_published", return_value=same),
                   mock.patch.object(pack_release, "pack", pack),
                   mock.patch.object(pack_release, "check") as check,
-                  mock.patch("sys.argv", ["p", str(files[0]), *flag])):
+                  mock.patch("sys.argv", ["p", str(files[0])])):
                 try:
                     pack_release.main()
                 finally:
@@ -114,19 +116,35 @@ class Whole(unittest.TestCase):
                         check.assert_not_called()
             return (*left, [n for n, _ in check.call_args[0][0]] if check.called else [])
 
-    def test_on_a_gate_and_on_main(self):
+    def test_a_release_commit_and_another_one(self):
         base, model = (n for n, _ in self.EVERY)
-        for flag in ([], ["--main"]):
-            self.assertEqual(self.leaves([], True, *flag),
+        for release in (True, False):
+            self.assertEqual(self.leaves([], True, release),
                              ("c  commit\nnew  scx-base-0.1.1.crate\nnew  scx-cadir-model-0.1.0.crate\n", "", [base, model]))
-            self.assertEqual(self.leaves([model], True, *flag),
+            self.assertEqual(self.leaves([model], True, release),
                              ("c  commit\nnew  scx-base-0.1.1.crate\n", "old  scx-cadir-model-0.1.0.crate\n", [base]))
-            self.assertEqual(self.leaves([base, model], True, *flag), (None, None, []))
+            self.assertEqual(self.leaves([base, model], True, release), (None, None, []))
 
-    def test_a_changed_crate_is_a_fault_but_on_main(self):
-        self.assertEqual(self.leaves(["scx-base"], False, "--main"), (None, None, []))
+    def test_a_changed_crate_is_a_fault_of_a_release_commit_only(self):
+        self.assertEqual(self.leaves(["scx-base"], False, False), (None, None, []))
         with self.assertRaisesRegex(pack_release.Changed, "raise the version"):
-            self.leaves(["scx-base"], False)
+            self.leaves(["scx-base"], False, True)
+
+    def test_the_last_commits_own_subject_decides(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*args):
+                who = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+                return subprocess.run(["git", "-C", d, *who, *args], check=True, text=True, stdout=subprocess.PIPE).stdout
+
+            git("init", "-q")
+            with mock.patch.object(pack_release, "run", lambda _, *args: git(*args)):
+                for subject, release in (("Release 0.10.0", True), ("Merge a branch", False), ("docs: Release 0.10.0", False)):
+                    # the body doesn't count
+                    git("commit", "-q", "--allow-empty", "-m", subject, "-m", "Release 9.9.9")
+                    self.assertEqual(pack_release.is_release(), release, subject)
+                with self.assertRaises(subprocess.CalledProcessError):  # no commit to ask: red, not lenient
+                    git("checkout", "-q", "--orphan", "empty")
+                    pack_release.is_release()
 
 
 class Fetch(unittest.TestCase):
