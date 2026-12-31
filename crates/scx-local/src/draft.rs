@@ -947,6 +947,7 @@ fn draft_standing(
         definitions: Vec::new(),
         keep_pieces: false,
         spent: 0,
+        untold: 0,
         cut: BTreeMap::new(),
     };
     let (replaced, mut met) = match replace_open(body, &with, known, cx) {

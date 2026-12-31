@@ -35,20 +35,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin, VertexId,
+    Brep, Draft, Edge, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord, Fin, LoopRecord,
+    Origin, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_surface::Surface;
 
 use super::{
     Crossing, On, Resolved, Stretch, absent, carrier_meets, curve_crossings, is_carrier,
-    merge_into, on_edge, pay, pay_uses, units, unwritten, use_tangent,
+    merge_into, on_edge, pay, units, unwritten, use_tangent,
 };
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
-use crate::loops::plane_use_pieces;
+use crate::loops::paid_loop_pieces;
 
 /// `body` with each breakout at a plane face among `faces` built (module docs), one at a time;
 /// `None` when there is none.
@@ -88,8 +90,9 @@ fn broken_out_within(
         loop {
             let now = made.as_ref().map_or(body, |d| &d.body);
             let mut next = None;
+            let mut read = Read::new();
             for (pair, shared) in pairs(now, f, budget, cx.stop)? {
-                next = build(now, f, pair, &shared, budget, cx)?;
+                next = build(now, f, (pair, &mut read), &shared, budget, cx)?;
                 if next.is_some() {
                     break;
                 }
@@ -120,24 +123,24 @@ fn pairs(body: &Brep, f: FaceId, budget: &mut Budget, stop: &Stop) -> Result<Pai
     if !matches!(face.surface(), Surface::Plane(_)) {
         return Ok(found);
     }
-    pay_uses(face, budget, stop)?;
     let mut walls: BTreeMap<FaceId, BTreeSet<usize>> = BTreeMap::new();
     for (i, lp) in face.loops().enumerate() {
         for u in lp.uses() {
-            for fin in u.edge().fins().filter(|x| x.face != f) {
+            for fin in paid_fins(u.edge(), budget, stop)?.filter(|x| x.face != f) {
                 walls.entry(fin.face).or_default().insert(i);
             }
         }
     }
     for (&w, at) in &walls {
         let wall = body.face(w).ok_or_else(|| absent(w.into()))?;
-        pay_uses(wall, budget, stop)?;
         for u in wall.loops().flat_map(scx_brep::Loop::uses) {
-            for fin in u.edge().fins().filter(|x| x.face > w) {
+            for fin in paid_fins(u.edge(), budget, stop)?.filter(|x| x.face > w) {
                 let Some(others) = walls.get(&fin.face) else {
                     continue;
                 };
                 for (&i, &j) in at.iter().flat_map(|i| others.iter().map(move |j| (i, j))) {
+                    // each pair looked at, also one that is none
+                    pay(budget, stop, 1)?;
                     if i != j {
                         let pair = [i.min(j), i.max(j)];
                         found.entry(pair).or_default().insert(u.edge().id());
@@ -149,11 +152,50 @@ fn pairs(body: &Brep, f: FaceId, budget: &mut Budget, stop: &Stop) -> Result<Pai
     Ok(found)
 }
 
+/// The fins of `edge`, paid for before they are looked at: a unit for each two, as an edge between two
+/// faces has.
+fn paid_fins<'a>(
+    edge: Edge<'a>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<impl Iterator<Item = Fin> + use<'a>, LocalError> {
+    let fins = edge.fins();
+    pay(budget, stop, units(fins.len().div_ceil(2)))?;
+    Ok(fins)
+}
+
+/// The loops of a plane face read so far, each use with its edge: read when first asked for, and kept
+/// while the face is as it is. `None` for a loop with an edge of a kind not read.
+type Read = BTreeMap<usize, Option<Vec<(EdgeId, Vec<Segment>)>>>;
+
+/// Loop `k` of plane face `face` put in `read`, paid for by its uses and its splines' points and spans.
+fn read_loop(
+    read: &mut Read,
+    face: Face<'_>,
+    k: usize,
+    fr: &Frame,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
+    if read.contains_key(&k) {
+        return Ok(());
+    }
+    // the loops before it are gone past
+    pay(budget, stop, units(k / 64 + 1))?;
+    let Some(lp) = face.loops().nth(k) else {
+        return Ok(());
+    };
+    let pieces = paid_loop_pieces(lp, fr, &mut |n| pay(budget, stop, units(n)))?;
+    let edges = lp.uses().map(|u| u.edge().id());
+    read.insert(k, pieces.map(|p| edges.zip(p).collect()));
+    Ok(())
+}
+
 /// Where the edges of loops `i` and `j` of plane face `f` cross; `None` where that is not read.
 fn crossings(
     body: &Brep,
     f: FaceId,
-    [i, j]: [usize; 2],
+    ([i, j], read): ([usize; 2], &mut Read),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Point3>>, LocalError> {
@@ -163,22 +205,16 @@ fn crossings(
         return Ok(None);
     };
     let fr = *plane.frame();
-    pay_uses(face, budget, stop)?;
-    let Some(pieces) = plane_use_pieces(face, None) else {
+    for k in [i, j] {
+        read_loop(read, face, k, &fr, budget, stop)?;
+    }
+    let (Some(Some(li)), Some(Some(lj))) = (read.get(&i), read.get(&j)) else {
         return Ok(None);
     };
-    let edges = |k: usize| -> Vec<EdgeId> {
-        face.loops()
-            .nth(k)
-            .map_or_else(Vec::new, |l| l.uses().map(|u| u.edge().id()).collect())
-    };
-    let (Some(li), Some(lj)) = (pieces.get(i), pieces.get(j)) else {
-        return Ok(None);
-    };
-    let (ei, ej) = (edges(i), edges(j));
     let mut found: Vec<Point3> = Vec::new();
-    for (a, &ea) in li.iter().zip(&ei) {
-        for (b, &eb) in lj.iter().zip(&ej) {
+    for (ea, a) in li {
+        for (eb, b) in lj {
+            let (ea, eb) = (*ea, *eb);
             pay(budget, stop, 1)?;
             let shape = |e: EdgeId| match body.edge(e)?.shape() {
                 EdgeShape::Curve { curve, .. } => Some(curve),
@@ -330,14 +366,14 @@ fn run(
 fn build(
     body: &Brep,
     f: FaceId,
-    pair: [usize; 2],
+    (pair, read): ([usize; 2], &mut Read),
     shared: &BTreeSet<EdgeId>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let stop = cx.stop;
     // 1. The two crossings.
-    let Some(at) = crossings(body, f, pair, budget, stop)? else {
+    let Some(at) = crossings(body, f, (pair, read), budget, stop)? else {
         return Ok(None);
     };
     let [p, q] = at[..] else {
@@ -503,6 +539,7 @@ fn build(
         draft.remove_edge(e);
     }
     for v in loose {
+        pay(budget, stop, 1)?;
         if draft.vertex(v).is_some_and(|x| x.edges().next().is_none()) {
             draft.remove_vertex(v);
         }
@@ -524,6 +561,11 @@ fn build(
         // perf: a look at every edge of the body, only where a breakout was built.
         draft.join_edges_among_anew(&freed, cx.doc, |n| pay(budget, stop, units(n)))?;
     }
+    pay(
+        budget,
+        stop,
+        units(body.face_slots() + body.edge_slots() + body.vertex_slots()),
+    )?;
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;
@@ -752,3 +794,6 @@ fn chains(next: &[usize]) -> Option<(Vec<Vec<usize>>, Vec<usize>)> {
     }
     Some((chains, of.into_iter().collect::<Option<_>>()?))
 }
+
+#[cfg(test)]
+mod tests;

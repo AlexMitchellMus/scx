@@ -260,3 +260,31 @@ fn a_short_budget_ends_the_breakout_as_spent() {
         }
     }
 }
+
+/// The work a breakout reports buys the same breakout, and a unit less does not: the hole alone and
+/// both walls, with the cone's seam under the hole, at its side and away from it.
+#[test]
+fn the_reported_work_buys_the_breakout() {
+    for (wall, hole) in [(0.0, -1.7), (-1.5, -1.5)] {
+        for turn in [0.0, 0.2, 0.6, 2.0] {
+            let given = part(&[[21.0, 0.0]], 6.0, [turn, 0.613]);
+            let asks = asks(&given, wall, hole);
+            let moved = |limit: u64| {
+                let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = offset_faces(&given, &asks, Join::Extend, &mut cx);
+                (made.map(|d| d.report.work), scratch.charged())
+            };
+            let what = format!("wall {wall}, hole {hole}, seam {turn}");
+            let (work, charged) = moved(1 << 32);
+            let work = work.unwrap();
+            assert_eq!(work, charged, "{what}");
+            let (again, _) = moved(work);
+            assert_eq!(again.unwrap(), work, "{what}");
+            let (short, told) = moved(work - 1);
+            assert_eq!(short.unwrap_err().kind(), ErrorKind::Exhausted, "{what}");
+            assert!(told >= work, "{what}: {told} told of {work}");
+        }
+    }
+}

@@ -604,7 +604,8 @@ fn replaced(
 /// ends passed each other there ([`Work::seam_passes`]) goes with its stretch of the wall; one that is
 /// left is refused as vanished.
 // perf: the uses of each plane face of two loops or more met again and of the faces round it are
-// read once; no curve is met unless two of its loops have walls that share an edge.
+// looked at, once more after each breakout built there. Only loops whose walls share an edge have their
+// curves read and met.
 fn broken_out(
     done: Done<Replaced>,
     met: &mut Met,
@@ -613,8 +614,12 @@ fn broken_out(
     let done = match crate::crossing::broken_out(&done.body, &met.faces, cx)? {
         Some(r) => {
             met.cut.clear();
-            // the replacement's report stands with the breakout's (row `PF3482`)
-            done.then(r.kind())
+            // the replacement's report stands with the breakout's (row `PF3482`), and says all its work:
+            // the check of the cut body takes less than the replacement did, so a grant of what is told
+            // would not make it again
+            let mut done = done.then(r.kind());
+            done.report = done.report.plus_work(core::mem::take(&mut met.untold));
+            done
         }
         None => done,
     };
@@ -920,6 +925,7 @@ fn replace_judged(
         keep_pieces: false,
         moves,
         spent: 0,
+        untold: 0,
         cut: SeamsCut::new(),
     };
     if pinches != Pinches::Part {
@@ -1097,6 +1103,7 @@ pub fn replace_faces_given(
         definitions: Vec::new(),
         keep_pieces: true,
         spent: 0,
+        untold: 0,
         cut: SeamsCut::new(),
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
@@ -1144,6 +1151,9 @@ pub(crate) struct Known {
     pub(crate) moves: Moves,
     /// The work the replacement's tries did so far, whatever came of them.
     pub(crate) spent: u64,
+    /// The work of the last try that made a body, less what its report says: a replacement reports the
+    /// meetings it asked for and not what each took.
+    pub(crate) untold: u64,
     /// The faces the last try cut the seam of.
     pub(crate) cut: SeamsCut,
 }
@@ -1167,6 +1177,8 @@ pub(crate) struct Met {
     pub(crate) cut: SeamsCut,
     /// The seams written the other way round, their ends past each other ([`Work::seam_passes`]).
     passed: BTreeSet<EdgeId>,
+    /// The work the replacement's report leaves out ([`Known::untold`]).
+    untold: u64,
 }
 
 /// Whether a replacement parts a replaced face's touches before it moves anything
@@ -1251,6 +1263,7 @@ pub(crate) fn replace_carrying(
         definitions: Vec::new(),
         keep_pieces: false,
         spent: 0,
+        untold: 0,
         cut: SeamsCut::new(),
     };
     known.moves.passed = Some(BTreeSet::new());
@@ -1283,9 +1296,13 @@ pub(crate) fn replace_open(
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, Met), LocalError> {
     let (done, faces) = replace_opening(body, with, &mut known, cx)?;
-    let cut = known.cut;
-    let passed = known.moves.passed.unwrap_or_default();
-    Ok((done, Met { faces, cut, passed }))
+    let met = Met {
+        faces,
+        cut: known.cut,
+        passed: known.moves.passed.unwrap_or_default(),
+        untold: known.untold,
+    };
+    Ok((done, met))
 }
 
 /// [`replace_open`], what it learns left in `known`.
@@ -1875,7 +1892,9 @@ fn replace_core(
     let mut budget = cx.budget();
     let made = replace_once(body, with, known, &mut budget, cx);
     known.spent = known.spent.saturating_add(budget.used());
-    if made.is_err() {
+    if let Ok((done, _)) = &made {
+        known.untold = budget.used().saturating_sub(done.report.work);
+    } else {
         let spent = budget.used().min(budget.limit());
         cx.scratch.note_unreported(spent);
     }
