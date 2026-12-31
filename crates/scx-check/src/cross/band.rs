@@ -592,6 +592,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Bound;
+use super::corner::{Walk, reach_toward};
 use crate::gaps::{KeptLifts, Lifts, trim_bound_by};
 use unrolled::{Unrolled, may_step, over_cuts, unrolled};
 
@@ -2234,6 +2235,7 @@ fn band_of(
         None
     };
     let sides = [a, b];
+    let ends = [edge.start().id(), edge.end().id()];
     // How far each face's narrow end at each end of the edge reaches from the edge's end
     // (`narrow` module doc), where it holds one: a tube of the other face dropping a longer
     // end run there leaves the asks to meet the faces along the joint beyond the end, so a
@@ -2254,9 +2256,23 @@ fn band_of(
     };
     // At a floored crease, the ball each end's corner sizes (module doc, "Floored sides").
     let smooth = theta.abs() >= core::f64::consts::PI - crate::SMOOTH;
+    // The widest ball and the ball's size at an end ([`super::corner::widest`],
+    // [`super::corner::ball_size`]); an error where the budget or the stop cut the read short.
+    let widest = |v: VertexId, want: f64, budget: &mut Budget| {
+        let mut walk = Walk::new(body, budget, stop);
+        let read = super::corner::widest(&mut walk, faces, surfaces, bounds, v, allowed, want);
+        walk.ended().map(|()| read)
+    };
+    let ball_size = |v: VertexId, budget: &mut Budget| {
+        let mut walk = Walk::new(body, budget, stop);
+        let read = super::corner::ball_size(&mut walk, faces, surfaces, bounds, v, allowed);
+        walk.ended().map(|()| read)
+    };
     let balls = if floored && smooth {
-        [edge.start().id(), edge.end().id()]
-            .map(|v| super::corner::ball_size(body, faces, surfaces, bounds, v, allowed))
+        [
+            ball_size(edge.start().id(), budget).ok()?,
+            ball_size(edge.end().id(), budget).ok()?,
+        ]
     } else {
         [None; 2]
     };
@@ -2379,17 +2395,14 @@ fn band_of(
                     // drops a run at, and finer counts up to MAX_PIECES, charged to the edge's
                     // share, where a run reaches past half of it.
                     let [(_, ra, _, _), (_, rb, _, _)] = &tubes;
-                    let beyond = !smooth
-                        && [edge.start().id(), edge.end().id()]
-                            .into_iter()
-                            .zip(ra.iter().zip(rb).map(|(a, b)| a.max(*b)))
-                            .any(|(v, d)| {
-                                d > 0.0
-                                    && super::corner::widest(
-                                        body, faces, surfaces, bounds, v, allowed, d,
-                                    )
-                                    .is_some_and(|w| d > 0.5 * w.r)
-                            });
+                    let mut beyond = false;
+                    for (v, (&a, &b)) in ends.into_iter().zip(ra.iter().zip(rb)) {
+                        let d = a.max(b);
+                        if !smooth && !beyond && d > 0.0 {
+                            let ball = widest(v, d, budget).ok()?;
+                            beyond = ball.is_some_and(|w| d > 0.5 * w.r);
+                        }
+                    }
                     if !short && !past && !beyond {
                         taken = Some((n, tubes, stretches));
                         break;
@@ -2426,11 +2439,13 @@ fn band_of(
             };
             let reach = reach_of(&tubes);
             let [ka, kb] = [&tubes[0].2, &tubes[1].2];
-            let grade = |d: f64, k: usize, v: VertexId| {
+            let grade = |d: f64, k: usize, v: VertexId, budget: &mut Budget| {
                 if d <= 0.0 || k == 0 {
-                    return None;
+                    return Ok::<_, super::Halt>(None);
                 }
-                let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed, d)?;
+                let Some(widest) = widest(v, d, budget)? else {
+                    return Ok(None);
+                };
                 // Where the ball is cut short by a near edge (row `PF2931`), its hole, one box
                 // about the foot, must hold every run leaving the vertex, two of them apart in uv
                 // at a seam vertex: the runs are brought within half the ball, where any box
@@ -2455,20 +2470,23 @@ fn band_of(
                 // whose run lies between half the widest ball and the whole of it.
                 if d <= 0.5 * widest.r {
                     if smooth {
-                        return Some((k, 0, w));
+                        return Ok(Some((k, 0, w)));
                     }
                     // At a crease closing to a common tangent plane the meeting can call
                     // for a smaller ball than the widest one the faces admit. Grade toward
                     // that ball as on a floored joint, keeping the crease proof and share.
                     // perf: one ball size per dropped crease end within the widest ball.
-                    let w = super::corner::ball_size(body, faces, surfaces, bounds, v, allowed)?;
-                    return Some((k, levels(d, w, n, k, 0).filter(|&m| m > 0)?, w));
+                    let ball = ball_size(v, budget)?;
+                    return Ok(ball.and_then(|w| {
+                        let m = levels(d, w, n, k, 0).filter(|&m| m > 0)?;
+                        Some((k, m, w))
+                    }));
                 }
-                Some((k, levels(d, w, n, k, more)?, w))
+                Ok(levels(d, w, n, k, more).map(|m| (k, m, w)))
             };
             let graded = [
-                grade(reach[0], ka[0].max(kb[0]), edge.start().id()),
-                grade(reach[1], ka[1].max(kb[1]), edge.end().id()),
+                grade(reach[0], ka[0].max(kb[0]), ends[0], budget).ok()?,
+                grade(reach[1], ka[1].max(kb[1]), ends[1], budget).ok()?,
             ];
             let found = |(tubes, stretches): Bands| {
                 let [ta, tb] = tubes;
@@ -2576,7 +2594,6 @@ fn band_of(
             // perf: row PF6275: an image hull a dropped run at a smooth joint; where it reaches
             // past the widest ball, a corner's ball; and where that is not proved, one more proof
             // of the band a level, up to [`most_levels`].
-            let ends = [edge.start().id(), edge.end().id()];
             let held = |(tubes, _): &Bands, end: usize, budget: &mut Budget| {
                 let run = reach_of(tubes).get(end).copied().unwrap_or(0.0);
                 let Some((&v, at)) = ends
@@ -2586,13 +2603,18 @@ fn band_of(
                     return true;
                 };
                 let near = (v, super::corner::least_ball(allowed));
+                let mut walk = Walk::new(body, budget, stop);
                 let want = (faces.into_iter().zip(surfaces).zip(tubes))
                     .filter_map(|((f, s), (_, _, _, runs))| {
                         let run = (*runs.get(end)?)?;
-                        super::corner::reach_toward(f, s, f.uv_box()?, near, at, &[run])
+                        reach_toward(&mut walk, f, s, f.uv_box()?, near, at, &[run])
                     })
                     .fold(0.0, f64::max);
-                let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed, want);
+                // A read cut short holds nothing ([`first_held`] ends there).
+                let read = walk.ended().and_then(|()| widest(v, want, budget));
+                let Ok(widest) = read else {
+                    return false;
+                };
                 if widest.is_none_or(|w| want <= w.r) {
                     return true;
                 }
@@ -2615,10 +2637,11 @@ fn band_of(
                 );
                 matches!(ball, super::corner::Local::Ball { r, .. } if r >= run)
             };
-            let most = |end: usize, k: usize| {
-                let widest = ends.get(end).zip(reach.get(end)).and_then(|(&v, &d)| {
-                    super::corner::widest(body, faces, surfaces, bounds, v, allowed, d)
-                });
+            let most = |end: usize, k: usize, budget: &mut Budget| {
+                let widest = ends
+                    .get(end)
+                    .zip(reach.get(end))
+                    .and_then(|(&v, &d)| widest(v, d, budget).ok()?);
                 most_levels(n, k, widest.map_or(0, more_levels))
             };
             let cut = |graded: &Graded, budget: &mut Budget| {
@@ -2773,7 +2796,7 @@ fn first_held<B>(
     finer: &mut Finer,
     budget: &mut Budget,
     mut held: impl FnMut(&B, usize, &mut Budget) -> bool,
-    most: impl Fn(usize, usize) -> u32,
+    most: impl Fn(usize, usize, &mut Budget) -> u32,
     mut cut: impl FnMut(&Graded, &mut Budget) -> Option<B>,
 ) -> Option<B> {
     let mut best = None;
@@ -2790,7 +2813,11 @@ fn first_held<B>(
             if holds {
                 continue;
             }
-            if *m >= most(end, *k) {
+            let most = finer.prove(budget, |b| {
+                let most = most(end, *k, b);
+                b.charge(0).ok().map(|()| most)
+            })?;
+            if *m >= most {
                 return None;
             }
             *m += 1;
@@ -6327,7 +6354,7 @@ mod tests {
                     let _ = b.charge(10);
                     band[end] >= want[end]
                 },
-                |_, _| 4,
+                |_, _, _| 4,
                 |g, b| {
                     b.charge(20).ok()?;
                     Some(g.map(|g| g.map_or(0, |(_, m, _)| m)))
@@ -6505,7 +6532,7 @@ mod tests {
         let bar = [edge.start().id(), edge.end().id()]
             .map(|v| {
                 super::super::corner::widest(
-                    body,
+                    &mut Walk::new(body, &mut Budget::unlimited(), &Stop::new()),
                     faces,
                     surfaces,
                     [&bounds[0], &bounds[1]],

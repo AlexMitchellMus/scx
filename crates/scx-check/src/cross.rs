@@ -4523,11 +4523,13 @@ fn pair<'n, 'b: 'n>(
             // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
             // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
             let near = corner::least_ball(allowed).max(least);
+            let mut walk = corner::Walk::new(body, budget, stop);
             let reach = [(a, ea, 0), (b, eb, 1)]
                 .iter()
                 .filter_map(|&(f, uv, j)| {
                     let at = body.vertex(k.vertex)?.point();
                     corner::reach_toward(
+                        &mut walk,
                         f,
                         charted.get(j)?,
                         uv,
@@ -4537,6 +4539,9 @@ fn pair<'n, 'b: 'n>(
                     )
                 })
                 .fold(least, f64::max);
+            if let Err(h) = walk.ended() {
+                return halt(h, open, out);
+            }
             let Local::Ball { at, r, .. } = corner::local(
                 &mut corner_reads,
                 body,
@@ -4574,9 +4579,11 @@ fn pair<'n, 'b: 'n>(
             // its hole lies in the ball, so one face's hole is taken out where the other's is
             // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
             // the ball whole, and its passage is not read).
+            let mut walk = corner::Walk::new(body, budget, stop);
             let found = [
                 corner::hole(
                     &mut corner_reads,
+                    &mut walk,
                     a,
                     charted[0],
                     ea,
@@ -4588,6 +4595,7 @@ fn pair<'n, 'b: 'n>(
                 ),
                 corner::hole(
                     &mut corner_reads,
+                    &mut walk,
                     b,
                     charted[1],
                     eb,
@@ -4598,6 +4606,9 @@ fn pair<'n, 'b: 'n>(
                     kept_speeds,
                 ),
             ];
+            if let Err(h) = walk.ended() {
+                return halt(h, open, out);
+            }
             if found.iter().all(Option::is_none) {
                 continue;
             }
@@ -4616,22 +4627,31 @@ fn pair<'n, 'b: 'n>(
                     return Vec::new();
                 };
                 let h = charted.get(j).map_or(h, |s| {
-                    let sx = corner::seam_box(f, s, (k.vertex, r), uv);
+                    let sx = corner::seam_box(&mut walk, f, s, (k.vertex, r), uv);
                     corner::grown(h, &corner::spent(f, s, sx, k.vertex, at, r, h), sx)
                 });
-                let run = towards
-                    .get(j)
-                    .and_then(|t| corner::run_hole(f, charted.get(j)?, uv, k.vertex, at, r, t));
+                let run = towards.get(j).and_then(|t| {
+                    corner::run_hole(&mut walk, f, charted.get(j)?, uv, k.vertex, at, r, t)
+                });
                 let mut hs = vec![h];
                 // perf: a seam's copies of the hole, only where a face's seam runs into the
                 // vertex (row PF2850).
                 if let Some(s) = charted.get(j) {
-                    hs.extend(corner::seam_copies(f, s, (k.vertex, r), h));
+                    hs.extend(corner::seam_copies(&mut walk, f, s, (k.vertex, r), h));
                     // Only where both faces are collapsed to the vertex (row `PF2850`): beside
                     // a face that is not (11429 call 6's revolved face on its axis against a
                     // plane), the strip changed the asks and two pairs were refused.
                     if poles() {
-                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r, kept_speeds));
+                        hs.extend(corner::pole_holes(
+                            &mut walk,
+                            f,
+                            s,
+                            uv,
+                            k.vertex,
+                            at,
+                            r,
+                            kept_speeds,
+                        ));
                     }
                 }
                 hs.extend(run);
@@ -4642,6 +4662,9 @@ fn pair<'n, 'b: 'n>(
                 }
                 hs
             });
+            if let Err(h) = walk.ended() {
+                return halt(h, open, out);
+            }
             cuts.push(CornerCut::Holes(holes));
         }
         // The places inside a shared edge its bands do not decide where the faces turn tangent
