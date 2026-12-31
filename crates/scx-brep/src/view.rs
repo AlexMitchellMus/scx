@@ -474,18 +474,21 @@ impl<'a, S: Stage> Face<'a, S> {
     }
 
     /// Where parameter `t` of edge `e` lies on the face's surface ([`Use::uv_at`]), on the
-    /// first of its uses where `e` is a seam; `None` where the face does not use `e`.
+    /// first of its uses where `e` is a seam and within the surface's domain; `None` where the
+    /// face does not use `e`.
     ///
     /// perf: walks the face's loops up to `e`. Where every edge of a face is asked, ask
     /// [`crate::FirstUses`].
     #[must_use]
     pub fn uv_on_edge(self, e: EdgeId, t: f64) -> Option<Point2> {
-        self.uses().find(|u| u.rec.edge == e).map(|u| u.uv_at(t))
+        let u = self.uses().find(|u| u.rec.edge == e)?;
+        Some(self.held(u.uv_at(t)))
     }
 
     /// Where the face's corner at `v` lies on its surface: the start of the first use that
-    /// leaves `v` ([`Use::start_uv`]). A seam's corner has one such place on each side of the
-    /// seam: with an edge in hand, ask [`Face::uv_on_edge`]. `None` where no use leaves `v`.
+    /// leaves `v` ([`Use::start_uv`]), within the surface's domain. A seam's corner has one such
+    /// place on each side of the seam: with an edge in hand, ask [`Face::uv_on_edge`]. `None`
+    /// where no use leaves `v`.
     ///
     /// perf: walks the loops, as [`Face::uv_on_edge`] does.
     #[must_use]
@@ -496,7 +499,15 @@ impl<'a, S: Stage> Face<'a, S> {
                 let edge = tables.edges.get(u.rec.edge);
                 edge.is_some_and(|g| g.start(u.rec.sense) == v)
             })
-            .map(Use::start_uv)
+            .map(|u| self.held(u.start_uv()))
+    }
+
+    /// A place `uv` read from the image of one of the face's edges, held in the bounded ends of its
+    /// surface's domain. An image that ends on a ball's pole is a rounding past it in some places, and
+    /// the arcs run back over the ball there: its normal points the other way
+    /// ([`scx_surface::Sphere::normal`]; issue 3982).
+    pub(crate) fn held(self, uv: Point2) -> Point2 {
+        self.surface().domain().held(uv)
     }
 }
 

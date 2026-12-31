@@ -4174,13 +4174,19 @@ impl Work<'_, '_> {
         Ok(())
     }
 
+    /// Whether `p` is the tip of the cone `s`, within the tolerance. The cone has no one normal there:
+    /// each ruling brings its own, and a rounding past the tip they all point the other way.
+    fn at_tip(&self, s: &Surface, p: Point3) -> bool {
+        matches!(s, Surface::Cone(c) if c.pole().point.distance(p) <= self.tol)
+    }
+
     /// Whether a new edge's run `new` at its start agrees with the run of the old edge `e` at its
     /// start (its parameter and direction there), read against the edge's two faces: each run's
     /// sign against the cross of the faces' normals there (the old surfaces at the old point, the
     /// new at the new; the new surfaces are oriented as the old, [`Self::orient`]). `None` where
-    /// the faces are not two distinct ones, a normal is not read, the normals are within
-    /// [`SQUARE`] of parallel (the faces touch there), or either run is within [`SQUARE`] of
-    /// square to the cross: the runs are then compared alone.
+    /// the faces are not two distinct ones, a normal is not read, the run starts at a cone's tip
+    /// ([`Self::at_tip`]), the normals are within [`SQUARE`] of parallel (the faces touch there), or
+    /// either run is within [`SQUARE`] of square to the cross: the runs are then compared alone.
     fn run_against_faces(
         &mut self,
         (e, faces): (EdgeId, &[FaceId]),
@@ -4199,8 +4205,11 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let old = |f: FaceId, at: Point2| {
-            let n = self.body.face(f)?.surface().normal(at, SIDES)?;
-            Some(n.as_vec())
+            let s = self.body.face(f)?.surface();
+            if self.at_tip(s, s.point(at)) {
+                return None;
+            }
+            Some(s.normal(at, SIDES)?.as_vec())
         };
         let (Some(oa), Some(ob)) = (old(a, pa), old(b, pb)) else {
             return Ok(None);
@@ -4208,6 +4217,9 @@ impl Work<'_, '_> {
         // A face that stays keeps its uv: its new point is on the part its old one is on.
         let mut new = |f: FaceId, near: Point2| -> Result<Option<Vec3>, LocalError> {
             let s = self.surface_of(f)?.clone();
+            if self.at_tip(&s, new_p) {
+                return Ok(None);
+            }
             let uv = if self.new.contains_key(&f) {
                 Some(self.foot(&s, new_p)?.0)
             } else {
@@ -8223,8 +8235,9 @@ impl Work<'_, '_> {
                 let same = self.run_against_faces((e, &faces), at, (p0, dir))?;
                 if same.is_none() && matches!(faces[..], [a, b] if a != b) {
                     // The faces touch at the start (a round's wall where a ball blend on the
-                    // round's end leaves it): the same is read at the edge's end. Comparing
-                    // the runs alone took the crossing on the far side there (row PF8456).
+                    // round's end leaves it), or it is a cone's tip (a half cone's ruling,
+                    // issue 3982): the same is read at the edge's end. Comparing the runs alone
+                    // took the crossing on the far side there (row PF8456).
                     // perf: such an edge's end is inverted twice.
                     let t = self
                         .feet

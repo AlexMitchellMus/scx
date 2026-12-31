@@ -94,6 +94,7 @@ mod gone_whole;
 mod groove_through_top;
 mod hair_beside_a_round;
 mod half_ball_poles;
+mod half_shells;
 mod high_dome;
 mod hole_through_a_corner;
 mod holed_block_reblend;
