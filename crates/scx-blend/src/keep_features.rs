@@ -182,6 +182,10 @@
 //! at what stands out of the mouth alone and is no guard for every contact line that crosses the bore: a
 //! convex blend that ends across the bore still cuts a notch in the peg (row `PF12511`).
 //!
+//! **A hole that ends inside a boss** (scx issue 4047) is told by neither: no face of the boss bounds it, and
+//! its mouth is on the part's other side. It is taken off before the blend and cut again after it, or, where it
+//! cannot be taken off whole, the air of it inside the boss is ([`pocket`]).
+//!
 //! **Differs from the pin.** The pin refuses a boss whose walls lean past the fillet's angular
 //! tolerance (30 and 45 degrees in its tests, and a cone widening 26.6); here a boss is kept
 //! at any lean, on its own sides (above). That refusal is the tolerance cap of the pin's normal test, not a limit of
@@ -226,6 +230,7 @@ use crate::{BlendAsk, Blended, Chamfer, InsertError, MadeFace, Size, TraceError}
 
 mod alone;
 mod at_end;
+mod pocket;
 mod rolled;
 
 use alone::Alone;
@@ -885,12 +890,15 @@ pub(crate) struct Kept {
     /// The concave asked edges, whose blends only add material, where a boss, or what stands out of a
     /// cut, is put back as it is.
     adding: BTreeSet<scx_brep::EdgeId>,
+    /// Whether the features are what [`Self::at_feet`] left.
+    feet: bool,
 }
 
 impl Kept {
     /// The features left where the round ends at the feet it passes else (row `PF9277`): such a boss
     /// stays on the body, as under a narrower round. `None` where that is all of them.
     pub(crate) fn at_feet(mut self) -> Option<Self> {
+        self.feet = true;
         let feet: Vec<FaceId> = self.past.drain(..).map(|(_, f)| f).collect();
         let stays = |k: &Feature| !k.faces.iter().any(|f| feet.contains(f));
         // and its bores with it, whose mouths are in its own faces
@@ -1565,6 +1573,7 @@ pub(crate) fn ahead(
                 past,
                 ending,
                 adding,
+                feet: false,
             }),
             standing,
         },
@@ -7759,7 +7768,14 @@ pub(crate) fn blend_kept(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let ran_out = cx.scratch.overruns();
-    kept_in_steps(body, asks, kept, opts, cx).map_err(|e| match (&e, e.kind()) {
+    let since = cx.scratch.charged();
+    // a hole that ends inside a boss is no face of it, and would be filled up to the boss's foot
+    let made = match pocket::without(since, body, asks, kept, cx) {
+        Ok(Some(on)) => pocket::blend(since, body, asks, (on, kept), opts, cx),
+        Ok(None) => kept_in_steps(since, body, asks, kept, opts, cx),
+        Err(e) => Err(e),
+    };
+    made.map_err(|e| match (&e, e.kind()) {
         (InsertError::Kept { .. }, ErrorKind::Cancelled) => InsertError::Stopped,
         // a limit of a step's own is no overrun
         (InsertError::Kept { .. }, ErrorKind::Exhausted) if cx.scratch.overruns() > ran_out => {
@@ -7769,15 +7785,15 @@ pub(crate) fn blend_kept(
     })
 }
 
-/// [`blend_kept`], its steps' errors as they are.
+/// [`blend_kept`] of an operation that began at `since`, its steps' errors as they are.
 fn kept_in_steps(
+    since: u64,
     body: &Brep,
     asks: &[BlendAsk],
     kept: &Kept,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let since = cx.scratch.charged();
     let first = kept
         .features
         .first()
@@ -7989,7 +8005,7 @@ fn kept_in_steps(
         }
         let solid = reading(since, cx, |budget, cx| {
             let mut walk = Walk::new(budget, cx.stop);
-            alone::solid(body, *support, alone, &mut walk, cx)
+            alone::solid(body, *support, (alone, alone::Of::Matter), &mut walk, cx)
         })?;
         let Some((boss, own)) = solid else {
             return Err(refuse(*support)(KeepError::SidesNotTold {
