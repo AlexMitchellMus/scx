@@ -216,22 +216,54 @@ impl<'b> Read<'b> {
                         hollow > PARALLEL
                     }
             };
-            // the next piece round the post: up from the flat, and leaning at least half as much as this one does
-            // there (an upright end drawn a hair off leans too); the other half of a face that was split is none
-            let next = |w: &Across| {
-                let (own, other) = (w.own.dot(p.other), w.other.dot(p.other));
-                above(w.at)
-                    && !w.ends.iter().all(|&e| above(e))
-                    && w.own.cross(w.other).length() > PARALLEL
-                    && other > PARALLEL
-                    && other > 0.5 * own
-            };
-            let goes_round = |w: &Across| p.bends || w.bends && wall(w) || next(w);
-            if sides.iter().any(wall) && sides.iter().any(goes_round) {
+            if sides.iter().any(wall) && self.goes_round(f, p, wall, (&mut *budget, stop))? {
                 out.push((p.at, p.other));
             }
         }
         Ok(out)
+    }
+
+    /// Whether the blend that `f` is a piece of, up from the flat across `p`, goes on round its post: a piece bends
+    /// along its `wall`, or the next one up from the flat faces another way. Pieces of one straight run go on into
+    /// each other and turn nowhere, however many it was split into; each is read once.
+    fn goes_round(
+        &mut self,
+        f: FaceId,
+        p: &Across,
+        wall: impl Fn(&Across) -> bool,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<bool, LocalError> {
+        if p.bends {
+            return Ok(true);
+        }
+        let zone = self.body.resolution().zone().mm();
+        let above = |q: Point3| (q - p.at).dot(p.other) > zone;
+        let (mut seen, mut todo) = (BTreeSet::from([f]), vec![f]);
+        while let Some(g) = todo.pop() {
+            for w in self.across(g, (&mut *budget, stop))? {
+                crate::room::pay(1, budget, stop)?;
+                if w.bends && wall(&w) {
+                    return Ok(true);
+                }
+                // up from the flat, and leaning at least half as much as this one does there: an upright end drawn
+                // a hair off leans too
+                let (own, other) = (w.own.dot(p.other), w.other.dot(p.other));
+                let next = above(w.at)
+                    && !w.ends.iter().all(|&e| above(e))
+                    && other > PARALLEL
+                    && other > 0.5 * own;
+                if !next {
+                    continue;
+                }
+                if w.own.cross(w.other).length() > PARALLEL {
+                    return Ok(true);
+                }
+                if seen.insert(w.face) {
+                    todo.push(w.face);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `f` ends in a face that lies in the plane it stands on and looks the other way, one of

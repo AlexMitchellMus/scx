@@ -177,6 +177,39 @@ fn a_foot_that_a_pockets_wall_comes_out_under_is_named() {
     assert!(hangs(&e, foot), "{e:?}");
 }
 
+/// A pocket narrower than the straight side of a square post with rounded corners: its wall comes out under one
+/// straight piece of the foot alone, which runs smoothly into the cones round the corners. That piece is named.
+#[test]
+fn a_foot_in_smooth_pieces_is_named_by_the_piece_the_wall_comes_under() {
+    let pocket = block([0.0, -2.0, 2.0], [10.0, 4.0, 9.0]);
+    let plate = cut(&block([-30.0, -25.0, 0.0], [60.0, 50.0, 6.0]), &pocket);
+    let mut post = block([15.0, -5.0, 5.0], [10.0, 10.0, 9.0]);
+    for [x, y] in [[15.0, -5.0], [15.0, 5.0], [25.0, -5.0], [25.0, 5.0]] {
+        post = fillet(&post, &[[x, y, 9.0]], 2.0);
+    }
+    let sides = [[15.0, 0.0], [25.0, 0.0], [20.0, -5.0], [20.0, 5.0]];
+    let c = 2.0 - 2f64.sqrt();
+    let corners = [[15.0 + c, c - 5.0], [15.0 + c, 5.0 - c]];
+    let far = [[25.0 - c, c - 5.0], [25.0 - c, 5.0 - c]];
+    let rim = sides.iter().chain(&corners).chain(&far);
+    let rim: Vec<_> = rim.map(|&[x, y]| [x, y, 6.0]).collect();
+    let part = chamfer(&union(&plate, &post), &rim, 2.0);
+    let (wall, foot) = (
+        face_at(&part, [10.0, 0.0, 4.0]),
+        face_at(&part, [14.0, 0.0, 7.0]),
+    );
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let to = |d: f64| {
+            let asks = [(wall, mm(d))];
+            under(proofs, |cx| offset_faces(&part, &asks, Join::Extend, cx))
+        };
+        let clear = to(-2.0).unwrap().body;
+        assert!(rel(vol(&clear), vol(&part) - 2.0 * 4.0 * 4.0) < 1e-9);
+        let e = to(-4.0).map(|m| vol(&m.body)).unwrap_err();
+        assert!(hangs(&e, foot), "{e:?}");
+    }
+}
+
 /// The check pays for every edge it reads: the exact grant is enough, none smaller is, and a stop is a stop. Four
 /// times the holes in the plate cost less than five times as much.
 #[test]
