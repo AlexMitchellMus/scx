@@ -512,9 +512,9 @@ impl SJoint {
     ///
     /// What rounding may take is counted by [`least_apart_along`], a coordinate by its share of `up`: how far
     /// out the body stands along its rounds adds nothing. That is the finish's rule for an edge too. Half of it
-    /// is allowed here, so that the other half is left for the rounding of the new vertices. Where it can't be
-    /// told, so far out that rounding is a sixteenth of the resolution, only what is past it by the rounding is a
-    /// wall: an edge too short is never handed on.
+    /// is allowed here, and the other half is left for the rounding of the new vertices. That this is enough for
+    /// them is tested, not proved. Where it can't be told, so far out that rounding is a sixteenth of the
+    /// resolution, only what is past the resolution by the rounding is a wall.
     fn walled(&self, body: &Brep, rails: [[f64; 2]; 2], up: Vec3) -> bool {
         let bar = least_wall(body.resolution(), up, self.at);
         self.joint.iter().all(|&e| {
