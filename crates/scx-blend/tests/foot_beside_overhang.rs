@@ -144,6 +144,32 @@ fn a_leaning_wall_and_a_leaning_end_close_alike() {
     }
 }
 
+/// An underside that sinks from the plate's end, by less than 10 degrees and by more, and one that
+/// rises by less: the fill stops at the end and nothing hangs below the plate's top.
+#[test]
+fn a_sloping_underside_leaves_the_end_alone() {
+    let part = Part {
+        past: [0.0, 3.0],
+        ..Part::default()
+    };
+    for drop in [0.3, 2.0, 6.0] {
+        let wedge = polygon(&[[30.0, 0.0], [33.0, -drop], [33.0, 0.0]]);
+        let b = union(
+            &part.body(),
+            &extrude_on(&plane_xz(), wedge, vec![], -26.0, -14.0),
+        );
+        let what = format!("{drop} down");
+        gains(&what, &b, |b| chamfer_ask(foot(b), 3.0), part.chamfer());
+        gains(&what, &b, |b| round_ask(foot(b), 3.0), part.round());
+    }
+    let wedge = polygon(&[[30.0, 0.0], [34.0, 0.0], [34.0, 0.4]]);
+    let b = cut(
+        &part.body(),
+        &extrude_on(&plane_xz(), wedge, vec![], -27.0, -13.0),
+    );
+    gains("up", &b, |b| chamfer_ask(foot(b), 3.0), part.chamfer());
+}
+
 /// The same edge of the cavity the part leaves in a block, convex there: what the fill added is cut.
 #[test]
 fn the_same_edge_of_a_cavity_stops_there_too() {
@@ -205,17 +231,22 @@ fn short_of_its_work_the_blend_is_exhausted() {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
         let ask = [chamfer_ask(foot(&b), 3.0)];
         blend_with(&b, &ask, &BlendOptions::default(), &mut cx)
-            .map(|m| m.done.report.work)
+            .map(|m| (vol(&m.done.body) - vol(&b), m.done.report.work))
             .map_err(|e| e.kind())
     };
     let go = Stop::new();
-    let work = run(None, &go).unwrap();
+    let (gain, work) = run(None, &go).unwrap();
+    assert!((gain - part.chamfer()).abs() < 1e-5, "{gain}");
     let mut built = false;
     let limits = std::iter::successors(Some(0_u64), |l| Some(l + 1 + l / 24));
     for limit in limits.take_while(|&l| l < 1 << 22) {
         match run(Some(limit), &go) {
-            Ok(w) => {
-                assert_eq!(w, work);
+            Ok((gained, w)) => {
+                // the blend's last reading, of what it made, is left out where the grant ends in it
+                assert!(
+                    w <= work && (gained - gain).abs() < 1e-9,
+                    "{limit}: {gained}"
+                );
                 built = true;
             }
             Err(e) => assert!(!built && e == ErrorKind::Exhausted, "{limit}: {e:?}"),

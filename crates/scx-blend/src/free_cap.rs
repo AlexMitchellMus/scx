@@ -4112,6 +4112,10 @@ pub(crate) fn end_plane(
 /// it by more than that tangency. Nothing is asked of the faces' kind, nor whether the edges and
 /// faces are square to one another: a net, a leaning wall and a leaning end are read alike. The pin
 /// closes such an end on the landing's end face too (`finish_nx1_end`'s `squarest_end_face`).
+///
+/// An underside that sinks from the vertex is taken at any angle. One that rises by more than the
+/// tangency leaves a gap over it that the round fills, cut by both end faces, as the pin's round does.
+///
 /// Whether the round's supports reach the plane clear of the body is the cap's own proof.
 fn flush_overhang(
     body: &Brep,
@@ -4128,10 +4132,14 @@ fn flush_overhang(
     at.into_iter()
         .find_map(|(landing, (face, n), (under, back), along)| {
             let up = outward_at(body, landing, v)?;
-            let flush = back.dot(up) < 0.0 && back.cross(up).length() <= corner::PIN_TANGENCY_SIN;
+            let faces_away = back.dot(up) < 0.0;
+            let flush = faces_away && back.cross(up).length() <= corner::PIN_TANGENCY_SIN;
+            // the wall's foot leaves the vertex below the landing: a cut by the underside as well would
+            // hang the fill under the landing's plane, however steeply it sinks
+            let sinks = faces_away && along.dot(up) < 0.0;
             let reach = n.dot(along);
             let ahead = n.dot(out);
-            (flush
+            ((flush || sinks)
             && reach.abs() > corner::PIN_TANGENCY_SIN
             && (reach > 0.0) == (ahead > 0.0)
             // perf: a net's control points read last, only where the directions agree
@@ -8700,6 +8708,7 @@ mod tests {
             plane: Surface::Plane(scx_surface::Plane::new(frame)),
             on: None,
             tilted: false,
+            beside: None,
             wall: None,
             sides: [face.shell(FaceSide::Front).id(); 2],
             retried: Vec::new(),
@@ -10105,6 +10114,85 @@ mod tests {
                     for got in read(1.0, &outer) {
                         assert!(got.is_none() || near(got, n), "{of}, {outer:?}: {got:?}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Row `PF13148`: at the foot of a step longer than its plate the plate's flat end closes the
+    /// round, on planes and on nets, in whatever order the vertex's edges come. The reading is paid
+    /// for: one unit short it is `Exhausted`, and a stop is `Stopped`.
+    #[test]
+    fn a_flush_overhang_is_read_within_its_grant() {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        let points = [
+            [0.0, 0.0, -10.0],
+            [30.0, 0.0, -10.0],
+            [30.0, 26.0, -10.0],
+            [0.0, 26.0, -10.0],
+            [0.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+            [30.0, 14.0, 0.0],
+            [0.0, 14.0, 0.0],
+            [30.0, 26.0, 0.0],
+            [33.0, 14.0, 0.0],
+            [33.0, 26.0, 0.0],
+            [0.0, 14.0, 8.0],
+            [33.0, 14.0, 8.0],
+            [33.0, 26.0, 8.0],
+            [0.0, 26.0, 8.0],
+        ]
+        .map(|[x, y, z]| Point3::new(x, y, z));
+        let rings: [&[usize]; 10] = [
+            &[0, 3, 2, 1],
+            &[0, 1, 5, 4],
+            &[1, 2, 8, 6, 5],
+            &[4, 5, 6, 7],
+            &[7, 6, 9, 12, 11],
+            &[6, 8, 10, 9],
+            &[9, 10, 13, 12],
+            &[11, 12, 13, 14],
+            &[3, 14, 13, 10, 8, 2],
+            &[0, 4, 7, 11, 14, 3],
+        ];
+        let doc = Document::default();
+        let planes = scx_make::polyhedron(&points, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for body in [&planes, &nets] {
+            let near =
+                |v: VertexId, p: Point3| (body.vertex(v).unwrap().point() - p).length() < 1e-9;
+            let v = body.vertices().find(|v| near(v.id(), points[6])).unwrap();
+            let other = |e: &scx_brep::Edge<'_>| {
+                if e.start().id() == v.id() {
+                    e.end().id()
+                } else {
+                    e.start().id()
+                }
+            };
+            let e = v.edges().find(|e| near(other(e), points[7])).unwrap().id();
+            let mut others: Vec<EdgeId> = v.edges().map(|x| x.id()).filter(|&x| x != e).collect();
+            let fins: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+            for _ in 0..others.len() {
+                others.rotate_left(1);
+                for supports in [[fins[0], fins[1]], [fins[1], fins[0]]] {
+                    let read = |budget: &mut Budget, stop: &Stop| {
+                        held_at_overhang(body, (v.id(), e), &others, supports, budget, stop)
+                    };
+                    let least = (0..64)
+                        .find(|&n| read(&mut Budget::new(n), &Stop::new()).is_ok())
+                        .unwrap();
+                    assert!(least > 0);
+                    let got = read(&mut Budget::new(least), &Stop::new()).unwrap();
+                    assert!(matches!(got, Some(None)), "{got:?}");
+                    let short = read(&mut Budget::new(least - 1), &Stop::new());
+                    assert!(matches!(short, Err(PlanError::Exhausted(_))), "{short:?}");
+                    let stop = Stop::new();
+                    stop.set();
+                    let stopped = read(&mut Budget::unlimited(), &stop);
+                    assert!(matches!(stopped, Err(PlanError::Stopped)), "{stopped:?}");
                 }
             }
         }
