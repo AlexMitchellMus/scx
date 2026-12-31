@@ -180215,6 +180215,8 @@ was refused (`SharedWhy::NoneRunsOn`). The module docs of `crates/scx-offset/src
 - **Still refused:** a ring of walls with one such bend; a wall that ends, or has a hole, nearer to the bend than the strip its solid needs; to the inside,
   a lower wall whose top falls or rises from the bend, where the bend is under a right angle and the wall isn't the same to both sides, or where a
   foot of the two walls is slanted too (`Corner`).
+- **solidcore** (pin ad0b97bd24) builds two walls of different heights to one side with the same volumes, the slanted foot included, and also the ring and the
+  slanted top with a slanted foot, which are refused here. Half to each side it loses most of the higher wall (docs/12, `uneven-bend-thickened-to-both-sides-loses-a-wall`).
 - **solidcore** sews such walls two by two in the order given, so which make a bend, and the side, go by that order.
 - **Table**, volumes from the section by hand (areas of four-sided figures, less what they share), full check, exact and sampled proofs: the issue's walls in 24 orders and
   with each of the 16 choices of faces turned; 57 drawn fans of four and six walls, walls 0.05, 0.5 and 3, sizes 1/100, 1 and 100, 1,848 tries. None wrong, none refused.
