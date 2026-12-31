@@ -180721,3 +180721,40 @@ A plate's side moves beside a boss whose foot round or foot chamfer runs out ove
 - sampled: none. retries: none. forgone: none.
 - **Left:** where a layer's two heights part by the resolution or a little more, a strip of the moved face is thinner than it across the slope of the top (up to the resolution over the cosine of that slope). Such a body is refused (`TopologyChanges`, with the face): a hair's breadth of turns at 16 degrees of slope, 7 times the resolution at 82. And from about 50 degrees on the triangle may stand less than the resolution off the top beside it, all along the edge the two share: a gap thinner than the resolution (D190), refused where the search for crossing faces finds it (`TopologyChanges`, with both faces). It does not find it in every such body. 149 bodies that 0.6.0 builds are refused here: 33 where it has a face or two too few, the two heights being the resolution apart, and 116 by that finding, where 153 others are built that it refuses by the same.
 - Tests: `thicken_turned_walls.rs`.
+
+## PF12295 as built (12-31): a round that ends on a rounded corner, trimmed far out, turned or large
+
+- **The fault.** A round of 5 along the front edge of a plate ends where the front goes on into an upright corner rounded by 8. Its
+  tool's wall and the corner's touch at that one place, the smaller inside the larger. At 1e5 out, turned, or at a thousand times the size the
+  stored numbers stand a rounding off the touch, and the crease trim's cut was refused (`SsiPair`, two cylinders). The cut alone does
+  the same: a slab with a rounded end, less what lies outside a round along its top edge.
+- **The pin** takes branches as meeting where its field is zero to rounding (`patches::trace2d`, `meets`), whatever the operation is,
+  and builds the cut.
+- **Here** a join and a common part read such a pair as touching (`stored_tee`, PF9843), and a cut did not: read so, a gap that the
+  numbers do hold would be told as a pinch. A cut now asks for the touch in two cases, once and before the pair is solved. There is no second
+  attempt, and no seam is moved.
+- **Material on unlike sides.** A round's tool has its material outside the round, and the corner's post has it within its wall. What is left is the
+  common part of post and rod, which no touch pinches, whatever faces the walls are divided into (`read_touch::joined_by_a_cut`).
+- **A corner of both walls.** The rounded wall is then trimmed along the corner's own cylinder, and both have their material within. Such a cut is
+  pinched by its walls where two branches of the section run from the touch into both. In a corner one runs there or none
+  (`analytic::touch_in_a_corner`), counted over every face of either body on the same cylinder: two bars divided through their touch have
+  one branch in each pair of faces and four in all. A net (NURBS or procedural) that reaches the touch and bends there as the wall
+  does may be a part of it, and the walls stay as stored. Flat sides that end at the touch may still pinch the cut there: half a post less half a
+  bar, both halved through the touch, is built with that vertex told, as it is where the walls are taken as stored.
+- **How far off a corner may be.** Faces that end at the corner may lie over each other between the touch's lines and where the stored walls cross,
+  in a strip no wider than `sqrt(2 r g) / sin`, `r` the smaller radius: by up to half of that. Past the tolerance the corner is not read as a touch. A post of 9 less a rod of 4 that ends at the touch came with crossing faces from 8 last places
+  of 1e5 on, and with none at 2.
+- **One answer for a wall's faces.** Parts of one wall may be stored some last places apart, one near enough its touch and the next not.
+  Every pair of the walls' parts has to be near enough, else none is read as touching, and all of them are asked at the operation's own
+  coincidence, not at each pair's accuracies. The faces of a wall are those within that distance of each other; where a face is within it of
+  one of them and not of another, there is no telling, and the walls stay as stored. So the answer of this test, which
+  is the analytic walls' alone, goes neither by which face is asked about first nor by the order of the lists. Whether a net may go on from a wall
+  is asked apart, against the radius of the face at hand. The selection is made once a call; each look at a face, at a pair and at a section
+  is charged and polls the stop. Only the first look at the two faces' axes and radii, a fixed few steps, comes before.
+- **What is kept** grows with the two walls' faces, not with their pairs: the pairs are walked twice, for their nodes and for their
+  sections, and one pair's form is made at a time.
+- Any other cut, a symmetric difference, an imprint and an arrangement kept for any selection keep the walls as stored.
+- **Left open.** Radii so near the corner's that the opening beside the touch, `sqrt(2 (R + r) g)`, is no longer a sixteenth of
+  `R - r`: 7.9999 in a corner of 8 at 1e5, 7999.999 in one of 8000 when turned (7999.9 there builds). Tried with the gap alone held against `R - r`: joins and common
+  parts of bars 1e-6 apart, clean by the ellipses, then came with edges too tightly bent. Refused as before. The trim's plane against a round held as a
+  procedural surface, at some seams under Prove, and a net's edge left undecided on a face at other scales, are other faults.
