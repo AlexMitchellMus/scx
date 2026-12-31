@@ -181203,7 +181203,7 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **Where.** `insert/lead_beside.rs`, asked once for each pick a first pass left. The flats may be planes or splines proved planes, promoted or not. What the chamfer takes of the flat is a strip as deep as its foot, longer past an end that the side beyond leans away from. The edge the first pass left on the flat is read itself, straight or curved: any of it in the strip by more than the resolution, at any lean, and the pick is carried. An end of it on the picked line to rounding, on either side, does not count against the rest.
 - **Table.** 358 rows of part and pair of sizes, each in both modes, with the picks reversed and on spline copies: 435 of 1790 results were right on 0.9.0, 1184 are now, and none of the 435 was lost. 729 were wrong bodies; none is now. The other 606 are refused, as before.
 - **Still refused:** a round and a chamfer that cross on a flat while neither is wider than one of its faces (`BandsCross`), and a chamfer over several narrow faces in a row (PF13048).
-- **Not read:** a picked edge to chamfer that is itself curved, and a face between them that is no flat.
+- **Not read:** a face between them that is no flat. A picked edge that is itself curved: PF13305.
 - sampled: none. retries: none. splits: none. slow-downs: one more blend and one Boolean for each pick carried, where the body was wrong before; a unit for each face of the first pass otherwise.
 - Tests: `scx-blend/tests/round_beside_a_chamfer.rs`, `scx-blend/src/insert/lead_beside.rs`.
 
@@ -181297,3 +181297,16 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
   scx-surface `a_fit_ended_at_its_cap_*` (the grant, one unit short, a stop, an unproven bound).
 - sampled: `Owed::OffsetFit`, as before. retries: `Owed::PinRetry`, the fit at the coarser aim after one that ended at its cap.
   slow-downs: a refusal after both fits takes about twice as long under Sample.
+
+## PF13305 as built (12-31): a chamfer on a curved edge beside a round of its call
+
+- **The case** (issue 4045). A plate 2 thick and 30 wide, 3.5 high at its sides, its top an arc that rises 4. In one call the arc's upper edge is chamfered 1.5 and the upper edge at y = 0 rounded 3. The body came out 0.114990 short of 290.960935, clean and without a word: PF13219 looked at straight picked edges between flats only.
+- **What the chamfer takes.** No point of the flat further from the picked edge than its foot, whatever the edge's curve. So the pick is carried (the part less what each blend takes alone) unless the round's edge on the flat is proved to stay a foot from it, `Curve::proved_apart_within`. Where that proof is given up the pick is carried too, which costs a blend and a Boolean.
+- **Past an end** where the flat's next side turns in by less than a right angle to the edge's run, the chamfer goes on to that side. There the edge's circle of curvature is carried on, up to where the side is a foot from it; for a curve that is no line or circle with twice the foot.
+- **The foot** is read from the size by `Size::setbacks`, for straight edges too: a chamfer by its width was not looked at before (0.253288 short on a straight edge). Where it depends on the angle between the faces, that angle's proved bounds are used.
+- **Where.** `insert/lead_beside/bent.rs`, asked after the strip of a straight edge between flats says it is none.
+- **Table.** 232 parts and sizes, planes and spline copies, both modes, both pick orders, against 0.10.0 without this and PF13219. The measure is the body's own two single blends intersected. Planes: 332 results right before, 788 now; 124 wrong before, none now; 140 refused. Copies: 226 right before, 454 now; none wrong by more than 0.0003; 344 refused. On 124 copies the round rolls past its wall's far edge, with the warning that names it, where on planes it keeps that edge. No right result was lost.
+- **Still refused:** as in PF13219 (`BandsCross`); a round wider than its wall on a bent edge of a spline copy, also alone (`Unrolled`).
+- **Not read:** a face between the two that is no flat.
+- sampled: none. retries: none. splits: none. slow-downs: one more blend and one Boolean for each pick carried.
+- Tests: `scx-blend/tests/round_beside_a_chamfer.rs`, `scx-blend/src/insert/lead_beside/bent.rs`.
