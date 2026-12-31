@@ -265,10 +265,10 @@ impl TaperError {
             Self::Unsupported(TaperUnsupported::Past {
                 why: PastError::Arrangement(RegionBooleanError::Exhausted(_)),
                 ..
-            }) => ErrorKind::Exhausted,
+            })
+            | Self::Full(_) => ErrorKind::Exhausted,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
-            Self::Full(_) => ErrorKind::Exhausted,
             Self::Stopped(e) => e.kind(),
             Self::Straight(e) => e.kind(),
         }
