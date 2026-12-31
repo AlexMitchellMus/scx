@@ -30,9 +30,10 @@
 
 use std::sync::Arc;
 
+use crate::flat::{Halt, pay};
 use crate::link_edge::LinkEdge;
-use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
-use scx_num::budget::{Stop, Stopped};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
@@ -817,20 +818,22 @@ pub(crate) fn along_reach(
     faces: [FaceId; 2],
     [d_rail, radius]: [f64; 2],
     tol: f64,
-) -> f64 {
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<f64, Halt> {
     let Ok([v0, v1]) = e.ends(body) else {
-        return 0.0;
+        return Ok(0.0);
     };
     if v0 == v1 {
-        return 0.0;
+        return Ok(0.0);
     }
     // the pin's `EFF_ZERO_RAD` (1e-4 degrees)
     let least = 1.0e-4 * core::f64::consts::PI / 180.0;
-    let most = [v0, v1]
-        .map(|v| past_oblique(body, e, faces, (v, d_rail), least, tol))
-        .into_iter()
-        .fold(0.0, f64::max);
-    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+    let mut most = 0.0_f64;
+    for v in [v0, v1] {
+        let far = past_oblique(body, e, faces, (v, d_rail), least, tol, (budget, stop))?;
+        most = most.max(far);
+    }
+    Ok(if most > 0.0 { 2.0 * most + radius } else { 0.0 })
 }
 
 /// How far past the end vertex `v` alone the trace of the blend of `e` has to run for its rails to meet
@@ -846,7 +849,8 @@ pub(crate) fn oblique_reach(
     v: scx_brep::VertexId,
     [d_rail, radius]: [f64; 2],
     tol: f64,
-) -> f64 {
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<f64, Halt> {
     let most = past_oblique(
         body,
         e,
@@ -854,13 +858,20 @@ pub(crate) fn oblique_reach(
         (v, d_rail),
         crate::corner::PIN_TANGENCY_SIN,
         tol,
-    );
-    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+        (budget, stop),
+    )?;
+    Ok(if most > 0.0 { 2.0 * most + radius } else { 0.0 })
 }
 
 /// The farthest past `v` that a rail `d_rail` beside the edge `e`'s line meets a straight side edge of
 /// `faces` which leaves `v` obliquely on past it, at an angle to that line whose sine is over `least`:
 /// `d_rail cos / sin`, the sine held at 1e-3 at least. `0` where there is none.
+///
+/// A unit for each edge at `v` and for each 256 of a side's control points, paid before it is read.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
 fn past_oblique(
     body: &Brep,
     e: &LinkEdge<'_>,
@@ -868,7 +879,10 @@ fn past_oblique(
     (v, d_rail): (scx_brep::VertexId, f64),
     least: f64,
     tol: f64,
-) -> f64 {
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<f64, Halt> {
+    /// The control points of a side read for a unit.
+    const BLOCK: usize = 256;
     // the pin's `MIN_SLOPE_SIN`
     const MIN_SLOPE_SIN: f64 = 1.0e-3;
     let leaving = |x: EdgeId| -> Option<Vec3> {
@@ -887,10 +901,11 @@ fn past_oblique(
     };
     let (Some(t_fil), Some(vertex)) = (e.at_vertex(body, v).and_then(leaving), body.vertex(v))
     else {
-        return 0.0;
+        return Ok(0.0);
     };
     let mut most = 0.0_f64;
     for side in vertex.edges() {
+        pay(1, budget, stop)?;
         let id = side.id();
         let [a, b] = side.ends();
         if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
@@ -904,6 +919,13 @@ fn past_oblique(
         if !(cos_back > 0.0 && sin > least) {
             continue;
         }
+        if let EdgeShape::Curve {
+            curve: scx_curve::Curve::Nurbs(n),
+            ..
+        } = side.shape()
+        {
+            pay(n.points().len().div_ceil(BLOCK) as u64, budget, stop)?;
+        }
         let straight = crate::chain::curve_of(body, id).is_ok_and(|(c, [t0, t1])| {
             scx_num::extent1d::Extent1d::new(t0, t1)
                 .is_some_and(|i| crate::flat::line_of(c, i, tol).is_some())
@@ -916,7 +938,7 @@ fn past_oblique(
             most = most.max(proj);
         }
     }
-    most
+    Ok(most)
 }
 
 /// Whether the side edge on `curve`, from the parameter `near` at a vertex to `far`, is proved to
@@ -1307,12 +1329,14 @@ mod tests {
         let mut fins = body.edge(e).unwrap().fins().map(|f| f.face);
         let faces = [fins.next().unwrap(), fins.next().unwrap()];
         let (d, r) = (1.0, 0.5);
-        let got = along_reach(&body, &e.into(), faces, [d, r], 1e-9);
+        let free = &mut Budget::unlimited();
+        let go = Stop::new();
+        let got = along_reach(&body, &e.into(), faces, [d, r], 1e-9, (free, &go)).unwrap();
         assert!((got - (2.0 * 0.4 * d + r)).abs() < 1e-12, "{got}");
         // of the two ends only the oblique one has a reach
         for v in body.edge(e).unwrap().ends() {
             let x = body.vertex(v).unwrap().point().x;
-            let one = oblique_reach(&body, &e.into(), faces, v, [d, r], 1e-9);
+            let one = oblique_reach(&body, &e.into(), faces, v, [d, r], 1e-9, (free, &go)).unwrap();
             let want = if x > 5.0 { got } else { 0.0 };
             assert!((one - want).abs() < 1e-12, "at {x}: {one}");
         }
@@ -1364,7 +1388,21 @@ mod tests {
                 .unwrap();
             let mut fins = body.edge(e).unwrap().fins().map(|f| f.face);
             let faces = [fins.next().unwrap(), fins.next().unwrap()];
-            let got = oblique_reach(&body, &e.into(), faces, v, [1.0, 0.5], 1e-9);
+            let read = |budget: &mut Budget, stop: &Stop| {
+                oblique_reach(&body, &e.into(), faces, v, [1.0, 0.5], 1e-9, (budget, stop))
+            };
+            let mut free = Budget::unlimited();
+            let got = read(&mut free, &Stop::new()).unwrap();
+            // the three edges at the vertex: that much is enough, and one less is not
+            assert_eq!(free.used(), 3);
+            assert!(read(&mut Budget::new(3), &Stop::new()).is_ok());
+            let short = read(&mut Budget::new(2), &Stop::new());
+            assert!(matches!(short, Err(Halt::Exhausted(_))), "{short:?}");
+            let stop = Stop::new();
+            stop.set();
+            let mut unread = Budget::unlimited();
+            assert!(matches!(read(&mut unread, &stop), Err(Halt::Stopped)));
+            assert_eq!(unread.used(), 0);
             let want = if met { 2.0 / slope + 0.5 } else { 0.0 };
             assert!((got - want).abs() < 1e-9, "{degrees}: {got}, not {want}");
         }
