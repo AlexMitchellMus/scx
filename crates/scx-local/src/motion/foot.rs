@@ -200,6 +200,34 @@ pub(super) fn foot(
     }))
 }
 
+/// Whether each of `rounds`, tangent to one of the flats `moved`, rises from it on its outer side: it stands in
+/// an inside corner, not on an outside edge.
+pub(super) fn all_inside(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    rounds: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, LocalError> {
+    let mut at = Reading::new(body, budget, cx);
+    for &m in moved {
+        pay(at.budget, cx.stop)?;
+        let (Surface::Plane(p), Some(out)) = (at.surface(m)?, out_side(body, m)?) else {
+            return Ok(false);
+        };
+        let n = p.frame().z().as_vec() * out;
+        let outline = at.outline(m)?;
+        let mut asked = BTreeSet::new();
+        for &r in outline.sides.iter().flat_map(|s| &s.fins) {
+            pay(at.budget, cx.stop)?;
+            if rounds.contains(&r) && asked.insert(r) && !at.above(r, p.frame().origin(), n)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Whether every face of `faces` is the floor of a pocket: each face beside it rises from it on its outer
 /// side. Moved out through the far side it leaves a through hole, and its rounds a ledge round that
 /// (#36367), as the pin's.

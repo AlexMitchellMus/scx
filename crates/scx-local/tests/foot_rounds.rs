@@ -262,6 +262,73 @@ fn a_slots_floor_takes_both_its_rounds_along_or_none() {
     }
 }
 
+/// `b` with every face on the net of its surface.
+fn on_nets(b: &Brep) -> Brep {
+    let faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    (faces.into_iter()).fold(b.clone(), |b, f| with_nurbs_image(&b, f))
+}
+
+/// A floor or a wall offset is moved along its normal, and takes its round along as that move does: the same
+/// volume where the profile stands, a refusal where a round is used up. The rib as drawn, and all on nets.
+#[test]
+fn an_offset_takes_the_round_along_as_the_move_along_the_normal_does() {
+    let (mut good, mut bad) = (0, Vec::new());
+    for lean in [0.0, 0.7, -0.7] {
+        for rounds in [[2.0, 0.0], [2.0, 2.0], [3.0, 1.0]] {
+            let was = rib((8.0, 12.0), lean, rounds);
+            let (plain, sides) = was.solid();
+            let nets = on_nets(&plain);
+            for side in [2, 3, 5, 6] {
+                let run = was.at(side + 1).0 - was.at(side).0;
+                let out = Vec2::new(run.y, -run.x) * (1.0 / run.length());
+                for d in [-3.0, -0.4, 0.4, 1.5] {
+                    let to = was.moved(side, out * d);
+                    for (name, b) in [("plain", &plain), ("nets", &nets)] {
+                        let by = Motion::Offset(mm(d));
+                        let made = with_cx(|cx| move_faces(b, &[sides[side]], by, cx));
+                        let name = format!("{name} lean {lean} {rounds:?} side {side} by {d}");
+                        match made {
+                            Ok(m) if to.holds(&was) && right(&m.body, to.volume()) => good += 1,
+                            Ok(m) => bad.push(format!("{name}: {}", vol(&m.body))),
+                            Err(e) => bad.push(format!("{name}: {e}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} wrong, {good} right: {bad:#?}",
+        bad.len()
+    );
+}
+
+/// Two walls offset at once go different ways, so the round of each would have to go with its own: refused by
+/// name, on nets as on planes and cylinders.
+#[test]
+fn walls_offset_apart_are_refused_with_their_rounds() {
+    let (plain, sides) = rib((8.0, 12.0), 0.0, [2.0, 2.0]).solid();
+    let nets = on_nets(&plain);
+    let mut told = Vec::new();
+    for b in [&plain, &nets] {
+        for d in [-1.0, 1.0] {
+            let picks = [sides[3], sides[5]];
+            let made = with_cx(|cx| move_faces(b, &picks, Motion::Offset(mm(d)), cx));
+            match made {
+                Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend {
+                    faces,
+                }))) => told.push(faces),
+                other => panic!("{d}: {:?}", other.map(|m| vol(&m.body))),
+            }
+        }
+    }
+    assert!(
+        told.iter().all(|f| f.len() == 2 && *f == told[0]),
+        "{told:?}"
+    );
+}
+
 /// The rib with its planes, or its round too, written as nets.
 #[test]
 fn a_rib_on_nets_takes_its_round_along() {
