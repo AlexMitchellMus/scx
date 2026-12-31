@@ -1506,14 +1506,17 @@ fn seeded_fuzz_wide() {
 }
 
 /// A list's count makes no room for its items before they are read: they are larger in memory than
-/// on the wire, here by so much that room for all of them is not to be had.
+/// on the wire, here by so much that room for all of them is more than a process can address.
 #[test]
 fn a_count_alone_makes_no_room_for_its_items() {
-    type Large = [u64; 1 << 14];
-    let n = 1u32 << 24;
-    let mut bytes = n.to_le_bytes().to_vec();
-    bytes.resize(4 + n as usize, 0);
+    type Large = [u64; 1 << 16];
+    let n = 1u32 << 28;
+    let mut bytes = vec![0; 4 + n as usize];
+    bytes[..4].copy_from_slice(&n.to_le_bytes());
     let mut r = Reader::new(&bytes);
-    let read = r.list(|r| Err::<Large, _>(ReadError::new(r.at(), ReadCause::Truncated)));
+    // Through a pointer the compiler can't see through, or it leaves out the room nothing is put in.
+    let item: fn(&mut Reader<'_>) -> Result<Large, ReadError> =
+        |r| Err(ReadError::new(r.at(), ReadCause::Truncated));
+    let read = r.list(std::hint::black_box(item));
     assert_eq!(read.unwrap_err().cause, ReadCause::Truncated);
 }

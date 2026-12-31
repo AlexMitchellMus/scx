@@ -180684,3 +180684,11 @@ between the two places, the section's and the seam's, and a face between them th
 - **Tests turned round.** Three tests held that a chain past the limit reads once its inner end was read. That is the fault itself, so they now hold that it doesn't. `a_loss_first_met_on_the_way_again_is_in_the_same_list` is gone with the lists it was about. The test of the cost had six surfaces on a curve, of which none is read (two are the most): it has two now, and holds how deep each comes out.
 - **Small stacks (#1811).** 5,000 curves, each on the one before, on 256 KB in scx-p21; a prism of 1,000 sides whose 3,000 edges are one chain of 30,000 levels and that is read as a solid on 1 MiB (scx-step `tests/nested_curves.rs`), in the test build.
 - sampled: none. retries: none. slow-downs: what is nested past the limit is read once for each depth it is asked at, at most 13 times.
+
+## PF13124 as built, part 1 (12-31), PR #3937 (bherbruck), issue #3831 nos. 3 and 4: records grow as they are read
+
+- **Room.** A count's word makes room for 1,024 items at most (`wire::ROOM`); the list grows as items are read.
+- **Budget and stop.** `Reader::within` and `TextReader::within` take both, `decode_within` and `read_text_within` pass the caller's on and give back what was spent. An offset's net, a net built again (format versions 1 and 2) and what a support stands for are proved within them. A spent budget is `Exhausted` and a stop `Cancelled`. `Source::work` is a new required method: a break for whoever implements `Source`.
+- **`decode` and `read_text`** have no limit and read what they read before (D205).
+- **Open:** path sweeps, canals, tapered walls, `BlendNet::from_parts` and `finish` take neither yet. Reading the numbers charges nothing.
+- Tests: scx-record `tests/blend.rs`, `tests/offset.rs`, `tests/corrupt.rs`; ours is `a_standing_support_ends_on_a_spent_budget_and_on_a_stop`. sampled: none. retries: none. slow-downs: a list longer than 1,024 is moved as it grows.

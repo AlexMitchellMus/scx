@@ -2988,6 +2988,38 @@ fn a_support_standing_for_a_quadric_keeps_it_and_its_exact_class() {
     }
 }
 
+/// What a support stands for is proved again as it is read, within the reader's budget: read on what
+/// it takes, out of budget on any less, stopped where the flag is set, in both encodings.
+#[test]
+fn a_standing_support_ends_on_a_spent_budget_and_on_a_stop() {
+    for (what, rim) in quadric_rims(true) {
+        let (bytes, text) = (bin(&rim), txt(&rim));
+        let read = |limit: u64, stop: &Stop| {
+            let mut b = Reader::new(&bytes).within(Budget::new(limit), stop);
+            let mut t = TextReader::new(&text).within(Budget::new(limit), stop);
+            let (from_b, from_t) = (Blend::take(&mut b), Blend::take(&mut t));
+            assert_eq!(b.work().0.used(), t.work().0.used(), "{what}");
+            assert_eq!(from_b.is_ok(), from_t.is_ok(), "{what}");
+            if let (Err(b), Err(t)) = (&from_b, &from_t) {
+                assert_eq!(b.cause, t.cause, "{what}");
+            }
+            (from_b, b.work().0.used())
+        };
+        let (whole, used) = read(u64::MAX, &Stop::new());
+        assert!(same(&whole.unwrap(), &rim), "{what}");
+        assert!(used > 1, "{what}");
+        assert!(same(&read(used, &Stop::new()).0.unwrap(), &rim), "{what}");
+        for limit in [0, 1, used / 2, used - 1] {
+            let e = read(limit, &Stop::new()).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{what}, {limit}: {e:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let e = read(u64::MAX, &stop).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{what}: {e:?}");
+    }
+}
+
 /// Row `PF6347`: a led support standing for a quadric (side tags 8 and 9) keeps both the
 /// analytic surface, with its scope, and every lead, in order, on either side.
 #[test]
