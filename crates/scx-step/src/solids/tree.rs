@@ -160,7 +160,8 @@ impl<'a> Count<'a> {
     }
 
     /// The count of the solid `#of` where only what 0.8.0 read it as is asked: a node of several types
-    /// by its first, whatever the others list.
+    /// by its first, whatever the others list. It has the limits of a file's read, and as that no
+    /// budget and no stop.
     pub(super) const fn of_first(of: u64, met: &'a mut Met) -> Self {
         Self {
             met,
@@ -561,6 +562,16 @@ impl Tree {
     pub(super) fn has_disc(&self) -> bool {
         let disc = |n: &Node| matches!(n.what, What::Solid(Plan::Swept(_)));
         self.nodes.iter().any(disc)
+    }
+
+    /// Whether a solid by its faces among the nodes is written as several types: read by them all, it
+    /// may be one that its first alone does not give.
+    pub(super) fn has_several_types(&self, ex: &Exchange) -> bool {
+        let several = |n: &Node| {
+            matches!(n.what, What::Shells(_))
+                && ex.get(n.entity).is_some_and(scx_p21::Instance::is_complex)
+        };
+        self.nodes.iter().any(several)
     }
 
     /// How many nodes are made of each.

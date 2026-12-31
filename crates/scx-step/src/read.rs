@@ -589,9 +589,18 @@ pub(crate) fn read_with(
             let planned = match &context {
                 Ok(c) if kind.is_constructed() => {
                     let read = solids::plan(ex, item.entity, c, &mut met);
-                    read.map(|(planned, has_disc)| {
-                        if has_disc {
+                    read.map(|(planned, holds)| {
+                        if holds.disc {
                             turns.insert(item.entity, WITH_DISC);
+                        }
+                        // One that reads only since all types of a solid in its tree are asked was
+                        // skipped, as that solid is.
+                        // perf: planned twice only where there is such a solid.
+                        if holds.several_types
+                            && opts.numbering == Numbering::V0_8
+                            && solids::once_planned(ex, item.entity, c, &mut met_by_first).is_none()
+                        {
+                            turns.insert(item.entity, SEVERAL_TYPES);
                         }
                         planned
                     })
@@ -981,7 +990,8 @@ pub(crate) fn read_with(
 /// and numbers of bodies left out that 0.8.0 read: they are counted in their turn, and no other
 /// gets their numbers.
 ///
-/// Gives the first number past them all but the bodies of several types ([`SEVERAL_TYPES`]). From
+/// Gives the first number past them all but the bodies of several types, and the trees that read only
+/// since one in them does ([`SEVERAL_TYPES`]). From
 /// there 0.8.0 numbered the shells of models whose shells touch ([`skeleton::touching`]), which only
 /// the import tells: those bodies come after as many numbers as that can take.
 fn number_by_turn(

@@ -725,6 +725,38 @@ fn a_touching_shell_keeps_its_number_beside_a_body_of_several_types() {
     }
 }
 
+/// Such a shell also keeps it beside a solid by construction that reads only since a solid of several
+/// types in its tree does: that comes after it too.
+#[test]
+fn a_touching_shell_keeps_its_number_beside_a_tree_of_a_body_of_several_types() {
+    let mut f = File::default();
+    f.boxed([0.0; 3], [10.0; 3], false, 0);
+    f.boxed([10.0, 0.0, 0.0], [12.0, 10.0, 10.0], false, 0);
+    f.boxed([20.0, 0.0, 0.0], [21.0, 1.0, 1.0], false, 0);
+    f.beside.extend(f.shells.pop());
+    let shell = f.beside[0];
+    let tree = format!(
+        "#9=CSG_SOLID('',#10);\n#10=BOOLEAN_RESULT('',.UNION.,#11,#12);\n\
+         #11=(GEOMETRIC_REPRESENTATION_ITEM()MANIFOLD_SOLID_BREP(#{shell})REPRESENTATION_ITEM(''));\n\
+         #12=SPHERE('',1.,#13);\n#13=CARTESIAN_POINT('',(20.,0.,0.));\nENDSEC;\nEND-ISO"
+    );
+    let text = f.text().replace("ENDSEC;\nEND-ISO", &tree);
+    let listed = format!("REPRESENTATION('',{},#5)", list(&[6, 8]));
+    assert!(text.contains(&listed));
+    let text = text.replace(
+        &listed,
+        &format!("REPRESENTATION('',{},#5)", list(&[9, 6, 8])),
+    );
+    let ex = scx_p21::parse(&text).unwrap().exchange;
+    let opts = ReadOptions::default().numbering_by(Numbering::V0_8);
+    let imp = run(|cx| import(&ex, &opts, cx)).unwrap();
+    let mut got: Vec<_> = imp.built.iter().map(|b| (b.number, b.entity)).collect();
+    got.retain(|b| b.1 != 9);
+    assert_eq!(got, [(0, 6), (1, 8), (2, 6)]);
+    let of_tree = imp.read.bodies.iter().find(|b| b.entity == 9).unwrap();
+    assert_eq!(of_tree.number, 3);
+}
+
 fn numbers_of_touching_shells(rule: Numbering) {
     let by_file = rule == Numbering::File;
     let c = [[0.0; 3], [0.0, 0.0, 10.0], [3.0, 1.0, 5.0], [1.0, 3.0, 5.0]];

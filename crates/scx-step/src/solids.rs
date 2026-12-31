@@ -215,8 +215,8 @@ fn planned(
 }
 
 /// What the solid `#id` is planned as where [`tree::read()`] reads it: a solid of no shells, as the
-/// build reads it again; and whether a swept disc stands in it. `met` has the nodes of the file's
-/// trees read before.
+/// build reads it again; and what of it 0.8.0 may have read otherwise. `met` has the nodes of the
+/// file's trees read before.
 ///
 /// # Errors
 ///
@@ -226,16 +226,34 @@ pub(crate) fn plan(
     id: u64,
     context: &Resolved,
     met: &mut Met,
-) -> Result<(Planned, bool), P21Error> {
+) -> Result<(Planned, Holds), P21Error> {
     let mut count = Count::of_file(id, met);
     let tree = tree::read(ex, id, context, &mut count)?;
-    Ok(((SolidOrSheet::Solid, Vec::new()), tree.has_disc()))
+    let holds = Holds {
+        disc: tree.has_disc(),
+        several_types: tree.has_several_types(ex),
+    };
+    Ok(((SolidOrSheet::Solid, Vec::new()), holds))
 }
 
-/// Whether 0.8.0 read `#id`, which is refused now, as a solid by its construction, and if so whether a
-/// swept disc stands in it: it took each instance of several types for its first alone, `#id` and the
-/// nodes of its tree. None for a tree that did not read then either. `met` is that of [`plan`], but of
-/// these reads.
+/// What stands in the tree of a solid, for the number it has under [`crate::Numbering::V0_8`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Holds {
+    /// A swept disc.
+    pub disc: bool,
+    /// A solid by its faces written as several types: only [`once_planned`] tells whether 0.8.0 read
+    /// the tree.
+    pub several_types: bool,
+}
+
+/// Whether 0.8.0 read `#id` as a solid by its construction, and if so whether a swept disc stands in
+/// it: it took each instance of several types for its first alone, `#id` and the nodes of its tree.
+/// None for a tree that did not read then. `met` is that of [`plan`], but of these reads.
+///
+/// It is asked under [`crate::Numbering::V0_8`] alone, for a solid that is refused now and for one
+/// with several types in its tree ([`Holds::several_types`]). This second plan is bounded as the first
+/// is, by the nodes of a tree and by what is read again in all of the file's; the caller is not
+/// charged for it, and it asks for no stop.
 pub(crate) fn once_planned(
     ex: &Exchange,
     id: u64,

@@ -67,6 +67,8 @@ pub(crate) const WITH_OPERATION: u8 = 4;
 pub(crate) const WITH_DISC: u8 = 6;
 
 /// The turn of the bodies written as several types, which were skipped before, whatever their kind.
+/// By the count of the bodies read it is also that of a solid by construction that was skipped for one
+/// of these in its tree; that had its places all the same.
 pub(crate) const SEVERAL_TYPES: u8 = 7;
 
 /// The turn in which `e` came to be listed as a body ([`turn`]); `None` for anything else. One of

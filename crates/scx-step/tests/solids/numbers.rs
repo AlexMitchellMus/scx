@@ -435,6 +435,61 @@ fn a_solid_by_construction_left_out_for_its_types_leaves_its_number_unused() {
     }
 }
 
+/// A solid by construction is numbered after all others where it reads only since a solid of several
+/// types in its tree does: 0.8.0 skipped both. With an operand that always read it keeps its turn, and
+/// with one that never reads it has no number. The two that follow it have the numbers of 0.8.0 each
+/// time.
+#[test]
+fn a_solid_by_construction_that_reads_by_an_operand_of_several_types_is_numbered_last() {
+    let shell = faceted("MANIFOLD_SOLID_BREP", 900, PLAIN, [0.0; 3], [3.0; 3]);
+    let shell = shell.split_once('\n').unwrap().1;
+    let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+    let (second, third) = ("second cut", "third cut");
+    for (operand, want) in [
+        (
+            "(GEOMETRIC_REPRESENTATION_ITEM()MANIFOLD_SOLID_BREP(#901)\
+REPRESENTATION_ITEM('inner')SOLID_MODEL())",
+            vec![("shell", 0), (second, 1), (third, 2), ("outer", 3)],
+        ),
+        (
+            "MANIFOLD_SOLID_BREP('inner',#901)",
+            vec![("shell", 0), ("outer", 1), (second, 2), (third, 3)],
+        ),
+        (
+            "(MANIFOLD_SOLID_BREP('inner',#901))",
+            vec![("shell", 0), ("outer", 1), (second, 2), (third, 3)],
+        ),
+        (
+            "(GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('inner'))",
+            vec![("shell", 0), (second, 1), (third, 2)],
+        ),
+    ] {
+        let records = format!(
+            "{}{SHELL}{SHEET}{TREE}{THREES}{shell}#330=CSG_SOLID('outer',#331);\n#332={operand};\n",
+            PLAIN.records()
+        );
+        for (items, listed) in [
+            ("#190,#330,#610,#620", [190, 330, 610, 620]),
+            ("#610,#330,#620,#190", [190, 610, 330, 620]),
+        ] {
+            let ex = exchange(&part(Unit::Mm, items, &records));
+            let got = scx_step::read(&ex, &old).unwrap();
+            let bodies: Vec<_> = got.bodies.iter().map(|b| (&b.name[..], b.number)).collect();
+            let mut want = want.clone();
+            if listed[2] == 330 && want[1].0 == "outer" {
+                want[1..3].clone_from_slice(&[(second, 1), ("outer", 2)]);
+            }
+            assert_eq!(bodies, want, "{operand} {items}");
+            // It has its place in the tree, read or not.
+            let placed = got.products.placed.iter();
+            let mut placed: Vec<_> = placed.map(|p| (p.number, p.body)).collect();
+            placed.sort_unstable();
+            let placed: Vec<_> = placed.into_iter().map(|(_, body)| body).collect();
+            assert_eq!(placed, listed, "{operand}");
+        }
+    }
+}
+
 /// By the file's own numbers one whose first record has all the attributes has as many as that lists,
 /// also where it is left out for the type beside it: those after it stay.
 #[test]
