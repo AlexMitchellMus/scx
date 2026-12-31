@@ -44,7 +44,7 @@ use crate::flat::Halt;
 /// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the check
 /// reads too). For a reader that does not carry what rounding leaves open ([`Closes`]).
 pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
-use scx_nurbs_surface::closure::closed_to_rounding;
+use scx_nurbs_surface::closure::{closed_exactly, closed_to_rounding};
 
 /// How a net closes across its domain's ends, read once for every decision made on it (row
 /// `PF12844`): the domain's length per axis, u then v, where it closes exactly

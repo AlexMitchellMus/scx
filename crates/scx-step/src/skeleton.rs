@@ -733,7 +733,8 @@ fn edges_of(ex: &Exchange, id: u64, uses: &mut BTreeMap<u64, usize>) -> Option<b
         p.get(1)?.as_list()
     }
     let at = |p: Option<&Param>| ex.get(p?.as_ref_id()?);
-    let Some(bounds) = ex.get(id).and_then(face_params).and_then(listed) else {
+    let face = ex.get(id).and_then(|e| face_params(e, |i| ex.get(i)));
+    let Some(bounds) = face.and_then(listed) else {
         return Some(false);
     };
     let mut whole = true;
