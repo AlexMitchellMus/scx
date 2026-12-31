@@ -1579,6 +1579,14 @@ fn a_choice_between_two_corners_is_refused() {
             other => panic!("{t}: {other:?}"),
         }
     }
+    // also where the mitre asked would be refused at both, their legs differing
+    let uneven = [(edges[0].0, 3.0), (edges[1].0, 2.0), (edges[2].0, 3.0)];
+    let p = (-0.5 * c, -0.5 * c);
+    let one = choices(OutsideCorner::Wrap, &[p], OutsideCorner::Mitre);
+    match try_welds_at(&part, &uneven, &whole, &one) {
+        Err(BeadsError::BetweenCorners { at: got }) => assert_eq!(got, at(p)),
+        other => panic!("{other:?}"),
+    }
     // no longer a question of the place: 0.007 past the first corner is 0.0206 from the other
     assert!(!matches!(
         ask((0.0, -c - 0.007)),
@@ -1610,5 +1618,102 @@ fn a_corner_where_no_mitre_builds_says_so() {
             Err(BeadsError::Corner { why: got, .. }) => assert_eq!(got, why),
             other => panic!("{why:?}: {other:?}"),
         }
+    }
+}
+
+/// What is refused does not depend on the order the choices are given in, nor on whether the
+/// mitre asked could be built: a corner of legs 5 and 4 named twice, by either choice first; of
+/// two corners named twice, and of two places without a corner, the least by x, then y.
+#[test]
+fn the_order_of_the_choices_changes_no_refusal() {
+    let (wrap, mitre) = (OutsideCorner::Wrap, OutsideCorner::Mitre);
+    let whole = BeadRun::whole();
+    let square = outside(90.0);
+    let e = joints(&square, 90.0, false);
+    let uneven = [(e[0], L), (e[1], 4.0)];
+    let (part, even) = plate();
+    let both = |part: &Brep, js: &[(EdgeId, f64)], list: &[((f64, f64), OutsideCorner)]| {
+        let mut at: Vec<_> = list.iter().map(|&(p, how)| (at(p), how)).collect();
+        let mut ask = || {
+            let outside = OutsideCorners {
+                all: wrap,
+                at: at.clone(),
+            };
+            at.reverse();
+            try_welds_at(part, js, &whole, &outside).unwrap_err()
+        };
+        let (one, other) = (ask(), ask());
+        assert_eq!(format!("{one:?}"), format!("{other:?}"));
+        one
+    };
+    let o = (0.0, 0.0);
+    for second in [wrap, mitre] {
+        let got = both(&square, &uneven, &[(o, mitre), (o, second)]);
+        assert!(
+            matches!(got, BeadsError::ChosenTwice { at: p } if p == at(o)),
+            "{got:?}"
+        );
+    }
+    let [low, _, _, high] = PLATE;
+    let twice = [(high, wrap), (low, wrap), (high, mitre), (low, mitre)];
+    let got = both(&part, &even, &twice);
+    assert!(
+        matches!(got, BeadsError::ChosenTwice { at: p } if p == at(low)),
+        "{got:?}"
+    );
+    let got = both(&part, &even, &[((3.0, 1.0), wrap), ((-3.0, 1.0), mitre)]);
+    assert!(
+        matches!(got, BeadsError::NoOutsideCorner { at: p } if p == at((-3.0, 1.0))),
+        "{got:?}"
+    );
+}
+
+/// Matching the places is paid for: one for each corner, each choice and each corner near a
+/// choice. The plate's four corners and `n` places far from them take `4 + n`, the same four and
+/// one at a corner 6; one less is refused as run out, and a stop as the stop.
+#[test]
+fn matching_the_places_is_paid_for_and_stops() {
+    let (part, edges) = plate();
+    let joints: Vec<BeadJoint> = edges
+        .iter()
+        .map(|&(edge, l)| BeadJoint::Edge {
+            part: 0,
+            joint: Joint {
+                edge,
+                legs: Legs::Distances([mm(l), mm(l)]),
+                along: None,
+                across: None,
+            },
+        })
+        .collect();
+    let ask = |grant: u64, stop: &Stop, picked: &[(f64, f64)]| {
+        let d = doc();
+        let settings = Settings::new().with_budget(grant);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
+        let outside = choices(OutsideCorner::Wrap, picked, OutsideCorner::Mitre);
+        let whole = BeadRun::whole();
+        beads_at(&[&part], &joints, Crown::Flat, &whole, &outside, &mut cx).unwrap_err()
+    };
+    let far = |n: u32| -> Vec<(f64, f64)> { (0..n).map(|i| (f64::from(i), 3.0)).collect() };
+    for (picked, takes) in [(far(10), 14), (far(40), 44), (vec![PLATE[3]], 6)] {
+        let short = ask(takes - 1, &Stop::new(), &picked);
+        assert!(
+            matches!(short, BeadsError::Exhausted(_)),
+            "{takes}: {short:?}"
+        );
+        // the matching is through, and the beads run out in their turn
+        let through = ask(takes, &Stop::new(), &picked);
+        assert!(
+            !matches!(through, BeadsError::Exhausted(_)),
+            "{takes}: {through:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        let stopped = ask(takes, &stop, &picked);
+        assert!(
+            matches!(stopped, BeadsError::Stopped),
+            "{takes}: {stopped:?}"
+        );
     }
 }

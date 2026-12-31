@@ -551,13 +551,14 @@ pub(crate) struct OutsideRead {
 }
 
 /// The corner at `at` of `ends` with the signed sagitta `sagitta`, an outside pair met as
-/// `outside` asks, read pair by pair (the module docs; the pin's `corner_beads`).
+/// `outside` asks, read pair by pair (the module docs; the pin's `corner_beads`); and how its
+/// outside pair is met, known also where the corner is then refused.
 pub(crate) fn plan(
     at: Point3,
     ends: &[CornerEnd],
     sagitta: f64,
     outside: OutsideCorner,
-) -> Result<CornerPlan, CornerWhy> {
+) -> (Option<OutsideRead>, Result<CornerPlan, CornerWhy>) {
     let mut out = CornerPlan {
         cuts: Vec::new(),
         wraps: Vec::new(),
@@ -570,17 +571,13 @@ pub(crate) fn plan(
             let (Some(ea), Some(eb)) = (ends.get(a), ends.get(b)) else {
                 continue;
             };
-            pair(
-                at,
-                ends.len(),
-                [(a, ea), (b, eb)],
-                sagitta,
-                outside,
-                &mut out,
-            )?;
+            let two = [(a, ea), (b, eb)];
+            if let Err(why) = pair(at, ends.len(), two, sagitta, outside, &mut out) {
+                return (out.outside, Err(why));
+            }
         }
     }
-    Ok(out)
+    (out.outside, Ok(out))
 }
 
 /// Whether bead `b` at a corner lies against the back of bead `a`'s wall (support `wa`, a
@@ -1252,7 +1249,7 @@ mod tests {
                 end(x, -y, 1, lean, plane, flat),
                 end(y, -x, 2, 0.0, true, true),
             ];
-            plan(Point3::new(0.0, 0.0, 0.0), &ends, 0.0, OutsideCorner::Wrap)
+            plan(Point3::new(0.0, 0.0, 0.0), &ends, 0.0, OutsideCorner::Wrap).1
         };
         let lean = 4.0 * FIT;
         for (plane, flat) in [(true, true), (false, true)] {
@@ -1289,7 +1286,7 @@ mod tests {
         };
         let mitred = |ends: &[CornerEnd; 2]| {
             let made = plan(Point3::new(0.0, 0.0, 0.0), ends, 0.0, OutsideCorner::Mitre);
-            made.map(|p| {
+            made.1.map(|p| {
                 assert!(p.wraps.is_empty() && p.smooth.is_empty());
                 p.cuts.len()
             })
