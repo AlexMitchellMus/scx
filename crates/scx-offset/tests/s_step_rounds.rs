@@ -544,6 +544,89 @@ fn a_flat_offset_by_transform_face_takes_its_round_along() {
     }
 }
 
+/// A flat dragged until the short wall between its round and the next is used up, and past there: the body Offset
+/// Face builds, with the same faces under the same ids, whether the round is picked with the flat or not (#3892).
+/// Just before, the wall stays.
+#[test]
+fn a_flat_dragged_past_a_short_wall_rolls_its_round_on_the_next() {
+    let mut wrong = Vec::new();
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        for (outer, hollow) in [(3.0, 3.0), (5.0, 3.0), (3.0, 5.0)] {
+            for wall in [1.0, 0.4] {
+                let s = shape.section(outer + hollow + wall, outer, hollow);
+                let b = shape.body(&s);
+                let was = shape.faces(&b, &s);
+                for lower in [true, false] {
+                    let (flat, round) = (was[usize::from(!lower)], was[2 + usize::from(!lower)]);
+                    for (by, gone) in [
+                        (wall - 0.1, 0),
+                        (wall - 1.1e-5, 0),
+                        (wall - 0.9e-5, 1),
+                        (wall, 1),
+                        (wall + 1e-3, 1),
+                        (wall + 0.5, 1),
+                        (wall + 2.0, 1),
+                    ] {
+                        let by = if lower { by } else { -by };
+                        let case =
+                            format!("{shape:?} {outer} {hollow} wall {wall} low {lower} by {by}");
+                        let want = shape.volume(&s.moved(lower, by, 0.0));
+                        let to = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, by));
+                        let ids = |m: &Brep| m.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
+                        let known = offset(&b, &[(flat, by)]).map(|m| ids(&m.0));
+                        let both = [vec![flat], vec![round, flat]];
+                        // (a round picked beside a wall that stays is refused)
+                        for picks in &both[..=gone] {
+                            let made =
+                                with_cx(|cx| scx_offset::direct::move_faces(&b, picks, to, cx));
+                            match made {
+                                Ok(m) => {
+                                    sound(&case, &m.body);
+                                    let faces = counts(&b)[0] - counts(&m.body)[0];
+                                    let off = vol(&m.body) - want;
+                                    let alike = gone == 0
+                                        || known.as_ref().is_ok_and(|k| *k == ids(&m.body));
+                                    if faces != gone || off.abs() > 1e-6 || !alike {
+                                        wrong.push(format!("{case} {}: {faces} gone, off {off:e}, as offset {alike}", picks.len()));
+                                    }
+                                }
+                                // (a wall a hair over the resolution should stay, and is refused so far)
+                                Err(e) if gone == 0 && by.abs() > wall - 1e-4 => {
+                                    assert_ne!(e.kind(), ErrorKind::Defect, "{case}: {e:?}");
+                                }
+                                Err(e) => wrong.push(format!(
+                                    "{case} {}: {e:?}, offset {}",
+                                    picks.len(),
+                                    known.is_ok()
+                                )),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// Both flats moved alike keep the wall between their rounds, however far they go.
+#[test]
+fn a_short_wall_moved_with_both_flats_stays() {
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        let s = shape.section(7.0, 3.0, 3.0);
+        let b = shape.body(&s);
+        let was = shape.faces(&b, &s);
+        for d in [-2.0, 2.0] {
+            let to = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
+            let case = format!("{shape:?} by {d}");
+            let made = with_cx(|cx| scx_offset::direct::move_faces(&b, &was[..2], to, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made.body);
+            assert_eq!(counts(&made.body), counts(&b), "{case}");
+        }
+    }
+}
+
 /// The rounds on spline copies of their cylinders and tori, one or both, proved and sampled: the same bodies.
 #[test]
 fn rounds_on_nets_move_as_the_surfaces_do() {

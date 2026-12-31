@@ -165,7 +165,7 @@ pub use replace::{
     touching_loops_hold,
 };
 pub use runs_on::{Meter, only_a_lip, say_runs_on};
-pub use s_joint::{NoRoll, Opening, Rolled, SJoint, edge_look, met as s_joint};
+pub use s_joint::{NoRoll, Opening, Rolled, SJoint, edge_look, met as s_joint, wall_used_up};
 pub use seams::ball::{ball_in_one, ball_run_on};
 pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};

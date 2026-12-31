@@ -9,6 +9,9 @@
 //! the general way, which puts it there or refuses.
 //! Each face moved along its own normal ([`Motion::Offset`]), a round picked without the one it runs into
 //! would part from that; as beside a wall, where it would part from the wall, that is refused by name.
+//!
+//! A flat moved until the wall between its round and the next is used up ends in the same S (#3892): that move is
+//! the offset too, told from the wall's height before anything is made.
 
 use std::collections::BTreeSet;
 
@@ -171,7 +174,17 @@ fn asked(
                         .spend(edge_look(v.edge()))
                         .map_err(OffsetError::of_read)?;
                     for far in v.edge().fins().map(|n| n.face) {
-                        if far == r || !round(far) || !read.insert([flat, r, far]) {
+                        if far == r || far == flat || !read.insert([flat, r, far]) {
+                            continue;
+                        }
+                        if uses_up(body, [flat, r, far], &asks, meter)? {
+                            if picked.contains(&r) && across(body, r, face, by) {
+                                return Ok(Asked::Across(r));
+                            }
+                            near.insert(r);
+                            continue;
+                        }
+                        if !round(far) {
                             continue;
                         }
                         let s = scx_local::s_joint(body, r, far, meter);
@@ -190,6 +203,54 @@ fn asked(
     }
     let ours = !near.is_empty() && picked.is_subset(&near);
     Ok(if ours { Asked::These(asks) } else { Asked::Not })
+}
+
+/// Whether the moves `asks` use up the wall `wall` between the round `r` on `flat` and another round. False
+/// where another asked flat is beside that one too, which then doesn't stay.
+///
+/// **Cost.** A step for each use of the wall, and of the two rounds for each round across it.
+fn uses_up(
+    body: &Brep,
+    [flat, r, wall]: [FaceId; 3],
+    asks: &[(FaceId, Length)],
+    meter: &mut Meter<'_>,
+) -> Result<bool, OffsetError> {
+    let surface = |f: FaceId| body.face(f).map(Face::surface);
+    let asked = |f: FaceId| asks.iter().find(|a| a.0 == f).map(|a| a.1.mm());
+    let level = matches!(
+        surface(wall),
+        Some(Surface::Plane(_) | Surface::Cylinder(_))
+    );
+    let Some(d) = asked(flat).filter(|_| level && asked(wall).is_none()) else {
+        return Ok(false);
+    };
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    for u in body.face(wall).into_iter().flat_map(Face::uses) {
+        meter
+            .spend(edge_look(u.edge()))
+            .map_err(OffsetError::of_read)?;
+        for far in u.edge().fins().map(|n| n.face) {
+            let round = matches!(surface(far), Some(Surface::Cylinder(_) | Surface::Torus(_)));
+            if !round || far == r || far == wall || !seen.insert(far) {
+                continue;
+            }
+            let used = scx_local::wall_used_up(body, [r, wall, far], (flat, d), meter);
+            if !used.map_err(OffsetError::of_read)? {
+                continue;
+            }
+            let mut stays = true;
+            for v in body.face(far).into_iter().flat_map(Face::uses) {
+                meter
+                    .spend(edge_look(v.edge()))
+                    .map_err(OffsetError::of_read)?;
+                stays &= !v.edge().fins().any(|n| asked(n.face).is_some());
+            }
+            if stays {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the translation `by` takes the round `r` elsewhere than the move of `flat` along its normal does:
