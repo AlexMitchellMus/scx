@@ -15,6 +15,7 @@ use std::cell::LazyCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, ShellId, StructureCause,
@@ -2091,8 +2092,8 @@ fn face_loops(ex: &Exchange, face: u64, mut wanted: impl FnMut(u64) -> bool) -> 
 /// ([`Reading::joins`]).
 #[derive(Default)]
 struct Joins {
-    /// Each joined `VERTEX_POINT` and the key of its vertex (the lowest of its set).
-    root: BTreeMap<u64, u64>,
+    /// The joined `VERTEX_POINT`s; the key of their vertex is the lowest of the set.
+    root: Sets<u64>,
     /// The `EDGE_CURVE`s collapsed to their one vertex, which no loop uses.
     collapsed: BTreeSet<u64>,
     /// The `EDGE_CURVE`s on a `LINE` whose two ends the file writes at one point: of no length,
@@ -2122,7 +2123,7 @@ struct Joins {
 
 impl Joins {
     fn find(&self, k: u64) -> u64 {
-        self.root.get(&k).copied().unwrap_or(k)
+        self.root.root(k)
     }
 
     /// The `EDGE_CURVE` that `e` is made one with ([`Self::merged`]), followed through each
@@ -2143,16 +2144,7 @@ impl Joins {
 
     /// Makes `a` and `z` one vertex; false where they already are.
     fn join(&mut self, a: u64, z: u64) -> bool {
-        let (ra, rz) = (self.find(a), self.find(z));
-        if ra == rz {
-            return false;
-        }
-        let (keep, drop) = (ra.min(rz), ra.max(rz));
-        for r in self.root.values_mut().filter(|r| **r == drop) {
-            *r = keep;
-        }
-        self.root.insert(drop, keep);
-        true
+        self.root.join(a, z)
     }
 }
 
