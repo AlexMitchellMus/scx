@@ -189,6 +189,38 @@ fn two_ends_that_meet_round_a_turn_are_found() {
     }
 }
 
+/// A ruled sheet folded over itself, its two parts through each other by little more than two zones,
+/// 0.6 % of its length from one end. It is proved at each size, and by both searches in the same place.
+#[test]
+fn a_crossing_beside_a_border_is_proved() {
+    let points = [
+        [0.70, -0.50, 0.04],
+        [0.68, -0.10, 1.04],
+        [-0.93, 0.31, 0.07],
+        [-0.73, 0.03, 1.07],
+        [0.35, -0.58, -0.09],
+        [0.26, -0.65, 0.91],
+        [0.27, -0.36, 0.06],
+        [0.19, -0.73, 1.06],
+    ];
+    for size in [1.0, 1.12, 1.15] {
+        let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = points.map(|p| p.map(|x| x * size)).to_vec();
+        let s = NurbsSurface::new(u, v, Net::new(4, 2, net).unwrap(), None).unwrap();
+        let found = asked(&s).unwrap();
+        assert!(found.by > 2.0 * ZONE, "{size}: {found:?}");
+        let [p, q] = found
+            .at
+            .map(|at| s.point(at, [Approach::Above; 2]).unwrap());
+        for (x, y) in p.iter().zip(&q) {
+            assert!((x - y).abs() < 1.0e-7, "{size}: {found:?}");
+        }
+        let anywhere = s.crosses_itself_anywhere(ZONE, &mut Budget::unlimited(), &Stop::new());
+        assert_eq!(anywhere, Ok(Some(found)), "{size}");
+    }
+}
+
 #[test]
 fn a_set_stop_ends_the_search_even_where_there_is_none() {
     let stop = Stop::new();

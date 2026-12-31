@@ -190,7 +190,7 @@ impl NurbsSurface<3> {
         let mut best: Option<Crossing> = None;
         let mut proved = 0;
         for pair in find::pairs(&sheet, any, work)? {
-            if let Some(found) = settled(cross::proved(&sheet, pair.cells, pair.from, work))? {
+            if let Some(found) = settled(cross::proved(&sheet, pair.cells, pair.turned, work))? {
                 proved += 1;
                 if best.is_none_or(|b| b.by < found.by) {
                     best = Some(found);

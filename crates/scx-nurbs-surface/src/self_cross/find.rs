@@ -31,9 +31,9 @@ const FOUND: usize = 256;
 /// The two cells of a pair that cross, and how squarely.
 pub(super) struct Pair {
     pub(super) cells: [Cell; 2],
-    /// A place of each, about midway along what the two have in common: off the borders of the
-    /// surface also where its two ends run into each other by far less than a cell.
-    pub(super) from: [[f64; 2]; 2],
+    /// For two that come together round a turn ([`pairs`]) a place of each about midway along what the
+    /// two have in common: the ends of a surface may run into each other by far less than a cell.
+    pub(super) turned: Option<[[f64; 2]; 2]>,
     /// The sine between the two, times the lesser size.
     pub(super) weight: f64,
 }
@@ -155,8 +155,10 @@ pub(super) fn fits(net: &NurbsSurface<3>) -> bool {
         })
 }
 
-/// The pairs of cells of a mesh of `sheet` that cross, the most squarely first. With `round` also
-/// those where the surface comes back on itself round a turn with all of it facing one way.
+/// The pairs of cells of a mesh of `sheet` that cross, the most squarely first. With `round`, after
+/// all of these, also those where the surface comes back on itself round a turn with all of it facing
+/// one way: looked for last, they take nothing of [`READ`] or [`FOUND`] from the others, nor of what
+/// the proof may spend.
 pub(super) fn pairs(sheet: &Sheet<'_>, round: bool, work: &mut Work<'_>) -> Result<Vec<Pair>> {
     let Some(mut mesh) = Mesh::new(sheet, work)? else {
         return Ok(Vec::new());
@@ -165,48 +167,16 @@ pub(super) fn pairs(sheet: &Sheet<'_>, round: bool, work: &mut Work<'_>) -> Resu
     let Some(root) = mesh.block(whole, work)? else {
         return Ok(Vec::new());
     };
-    let mut out = Vec::new();
-    let mut next = vec![(root, root)];
     let mut read = 0_u32;
-    while let Some((i, j)) = next.pop() {
-        if read >= READ {
-            break;
+    let mut turned = Vec::new();
+    let mut out = mesh.crossing(vec![(root, root)], false, &mut read, work, |a, b, pair| {
+        let simple = one_way(a, b);
+        if simple && round && !one_to_one(a, b) {
+            turned.push(pair);
         }
-        read += 1;
-        work.step(1)?;
-        let (Some(&a), Some(&b)) = (mesh.blocks.get(i), mesh.blocks.get(j)) else {
-            continue;
-        };
-        let simple = if round { one_to_one } else { one_way };
-        if a.bounds.apart(b.bounds) || mesh.touch(a, b) && simple(a, b) {
-            continue;
-        }
-        match (a.halves, b.halves) {
-            (Some([c, d]), _) if i == j => next.extend([(c, c), (d, d), (c, d)]),
-            (Some([c, d]), None) => next.extend([(c, j), (d, j)]),
-            (None, Some([c, d])) => next.extend([(i, c), (i, d)]),
-            (Some([c, d]), Some([e, f])) => {
-                let size = |b: Block| (b.bounds.1 - b.bounds.0).length_squared();
-                if size(a) >= size(b) {
-                    next.extend([(c, j), (d, j)]);
-                } else {
-                    next.extend([(i, e), (i, f)]);
-                }
-            }
-            (None, None) => {
-                if i != j
-                    && !mesh.touch(a, b)
-                    && let Some(pair) = mesh.meets(a, b)
-                {
-                    out.push(pair);
-                    if out.len() >= FOUND {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    out.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        simple
+    })?;
+    out.extend(mesh.crossing(turned, true, &mut read, work, |a, b, _| one_to_one(a, b))?);
     Ok(out)
 }
 
@@ -392,6 +362,59 @@ impl<'a> Mesh<'a> {
         Ok(Some(self.blocks.len() - 1))
     }
 
+    /// The pairs of cells that cross within the pairs of blocks `next`, the most squarely first. Two
+    /// blocks side by side are passed over where `simple` says so. `turned` is for those that come
+    /// together round a turn, sought from what they have in common ([`Pair::turned`]).
+    fn crossing(
+        &self,
+        mut next: Vec<(usize, usize)>,
+        turned: bool,
+        read: &mut u32,
+        work: &mut Work<'_>,
+        mut simple: impl FnMut(Block, Block, (usize, usize)) -> bool,
+    ) -> Result<Vec<Pair>> {
+        let mut out = Vec::new();
+        while let Some((i, j)) = next.pop() {
+            if *read >= READ {
+                break;
+            }
+            *read += 1;
+            work.step(1)?;
+            let (Some(&a), Some(&b)) = (self.blocks.get(i), self.blocks.get(j)) else {
+                continue;
+            };
+            if a.bounds.apart(b.bounds) || self.touch(a, b) && simple(a, b, (i, j)) {
+                continue;
+            }
+            match (a.halves, b.halves) {
+                (Some([c, d]), _) if i == j => next.extend([(c, c), (d, d), (c, d)]),
+                (Some([c, d]), None) => next.extend([(c, j), (d, j)]),
+                (None, Some([c, d])) => next.extend([(i, c), (i, d)]),
+                (Some([c, d]), Some([e, f])) => {
+                    let size = |b: Block| (b.bounds.1 - b.bounds.0).length_squared();
+                    if size(a) >= size(b) {
+                        next.extend([(c, j), (d, j)]);
+                    } else {
+                        next.extend([(i, e), (i, f)]);
+                    }
+                }
+                (None, None) => {
+                    if i != j
+                        && !self.touch(a, b)
+                        && let Some(pair) = self.meets(a, b, turned)
+                    {
+                        out.push(pair);
+                        if out.len() >= FOUND {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        Ok(out)
+    }
+
     /// Whether two blocks share a point of the mesh, a closed side's two ends being one.
     fn touch(&self, a: Block, b: Block) -> bool {
         (0..2).all(|k| {
@@ -414,7 +437,7 @@ impl<'a> Mesh<'a> {
     }
 
     /// The pair of two cells, where a triangle of the one is met by a side of the other's.
-    fn meets(&self, a: Block, b: Block) -> Option<Pair> {
+    fn meets(&self, a: Block, b: Block, turned: bool) -> Option<Pair> {
         let cells = [self.cell(a.range)?, self.cell(b.range)?];
         // The four corners of a cell, round it, each with its place on the surface.
         let round = |block: Block, [[u0, u1], [v0, v1]]: Cell| {
@@ -423,32 +446,28 @@ impl<'a> Mesh<'a> {
         };
         let halves = |[a, b, c, d]: [Corner; 4]| [[a, b, c], [a, c, d]];
         let [p, q] = [halves(round(a, cells[0])), halves(round(b, cells[1]))];
-        let mut met = 0.0;
-        let mut from = [[0.0; 2]; 2];
-        let mut add = |at: [[f64; 2]; 2]| {
-            met += 1.0;
-            for (sum, x) in from.as_flattened_mut().iter_mut().zip(at.as_flattened()) {
-                *sum += x;
-            }
-        };
-        for s in p {
-            for t in q {
-                for [on, within] in cuts(s, t) {
-                    add([on, within]);
-                }
-                for [on, within] in cuts(t, s) {
-                    add([within, on]);
+        let mut cuts = p.into_iter().flat_map(|s| {
+            q.into_iter().flat_map(move |t| {
+                let back = cuts(t, s).map(|[on, within]| [within, on]);
+                cuts(s, t).chain(back)
+            })
+        });
+        let first = cuts.next()?;
+        let turned = turned.then(|| {
+            let (mut met, mut sum) = (1.0, first);
+            for at in cuts {
+                met += 1.0;
+                for (sum, x) in sum.as_flattened_mut().iter_mut().zip(at.as_flattened()) {
+                    *sum += x;
                 }
             }
-        }
-        if met == 0.0 {
-            return None;
-        }
+            sum.map(|at| at.map(|x| x / met))
+        });
         let size = |b: Block| (b.bounds.1 - b.bounds.0).length();
         let sine = a.faces.way.cross(b.faces.way).length();
         Some(Pair {
             cells,
-            from: from.map(|at| at.map(|x| x / met)),
+            turned,
             weight: sine * size(a).min(size(b)),
         })
     }
