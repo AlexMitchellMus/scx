@@ -364,10 +364,12 @@ fn a_blend_ends_flat_beside_a_post_as_high_as_the_plate_or_higher() {
             let b = on_block(r, &post([27.0, 27.0], r, turn, [0.0, high]));
             let at = [p3(20.0, 43.0, H)];
             let stands = (high - H) * PI * r * r;
-            for (what, made, want) in [
-                ("chamfer", chamfer(&b, &at, 1.5), 17_278.503_2),
-                ("round", fillet(&b, &at, 1.5), 17_299.694_1),
+            for (what, made, area, said) in [
+                ("chamfer", chamfer(&b, &at, 1.5), flat(1.5), 17_278.503_2),
+                ("round", fillet(&b, &at, 1.5), round(1.5), 17_299.694_1),
             ] {
+                let want = nose_volume(r) - 33.0 * area;
+                close(want, said, 1e-8, "the issue's volume");
                 let what = format!("seam {turn}, up to {high}, {what}");
                 right(&made.unwrap(), &b, want + stands, &what);
             }
