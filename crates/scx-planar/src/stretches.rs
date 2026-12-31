@@ -17,7 +17,10 @@ use scx_num::vector2d::{Point2, Vec2};
 /// - A stretch shorter than `tol` is left out of the answer, so what is taken on both sides of it
 ///   is one piece. A `side` shorter than `tol`, of no length or not finite has no stretches.
 /// - A piece taken out of `side` that is itself shorter than `tol` takes nothing away: its two
-///   ends are one place, and the side doesn't part there.
+///   ends are one place, and the side doesn't part there. This is asked last, of the pieces that
+///   are left once those with less than `tol` between them are one. So segments shorter than
+///   `tol`, or of no length, take nothing alone and can take a piece together: with a `tol` of 1,
+///   points at 1, 1.75 and 2.5 take what lies between 1 and 2.5.
 ///
 /// A `tol` below 0, or not a number, is no tolerance: nothing is on the line, and the whole side
 /// is left.
@@ -178,6 +181,17 @@ mod tests {
     }
 
     /// One piece within another, in any order, and pieces that end where the next begins.
+    #[test]
+    fn specks_closer_than_the_tolerance_take_a_piece_together() {
+        let point = |at: f64| [at, at];
+        for tol in [1.0, 1e-5] {
+            let specks = [1.0, 1.75, 2.5].map(|at| point(at * tol));
+            let whole = left_at(5.0 * tol, &specks[..2], tol, as_given());
+            assert_eq!(whole.len(), 1, "two of them are shorter than the tolerance");
+            assert_eq!(left_at(5.0 * tol, &specks, tol, as_given()).len(), 2);
+        }
+    }
+
     #[test]
     fn pieces_that_meet_are_one() {
         let taken = [[2.0, 7.0], [3.0, 4.0], [7.0, 8.0], [9.0, 8.0]];

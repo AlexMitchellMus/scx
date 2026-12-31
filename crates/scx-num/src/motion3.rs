@@ -69,8 +69,9 @@ impl Affine {
     /// `f64::EPSILON` of the coordinates and of `reach`.
     ///
     /// Neither map is checked to be rigid. The answer holds for any two, but where one scales or
-    /// shears, the stretch may be taken up to `sqrt(3)` times too large. It is infinite, which
-    /// says nothing, where a number is not finite or `reach` is below 0.
+    /// shears, the stretch may be taken up to `sqrt(3)` times too large, before the outward rounding.
+    /// It is infinite, which says nothing, where a number is not finite or `reach` is below 0, and
+    /// can be where one is very large.
     ///
     /// ```
     /// use scx_num::math::Affine;
