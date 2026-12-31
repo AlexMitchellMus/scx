@@ -181221,6 +181221,15 @@ A plate's side moved in until its rounded corner lay under a boss's foot blend, 
 - sampled: normals read at the middle and the quarters of an edge choose what counts as a foot, a heuristic; no proof rests on them, and one read wrong leaves a foot unasked or refuses a move. retries: none. slow-downs: the look at every move, charged; a second delete and reblend where a foot is reached. Neither timed.
 - Tests: `scx-offset/tests/foot_come_under.rs`.
 
+## PF13598 as built (2026-12-31), issue #4255: a flat lip is no foot left hanging
+
+- **Was.** Since PF13159 main refused moves of flat parts without a blend that 0.10.0 built, as `Hanging` or `HangingFoot`. In a hollow between two walls that are not parallel, a ceiling that leans over one of them was read as a bevel up from it, the far wall as the wall it ends in, and the end wall as its next piece. The lip that a stopped move leaves over the first wall was then its underside.
+- **Now** a bevel must turn from its flat to its wall (`Across::turns_from`): the edges it has with the two run side by side, within a sine of 1e-3, and it faces between them. A slope across both walls does not. One that bends along either edge is not asked, since its two normals are read at places that need not lie over each other. Rounds are read as before.
+- **Not told apart by the corners.** A bevel round a pocket's floor meets its next piece in a hollow edge, as the sides of a hollow do, so an outer edge between two pieces can't be asked for.
+- A slope that does turn from one wall to another about one line, and goes on round, is a bevel by its faces, whatever made it, and is refused as one.
+- sampled: normals at the middles of edges, as in PF13159. retries: none. slow-downs: none; no edge more is read.
+- Tests: `scx-offset/tests/foot_come_under.rs`, the last three.
+
 ## PF13293 as built (12-31), issue #4028: a shell is made on the work it tells
 
 - **Was.** A shell of a box with a rounded foot, open at the top, told 4601 units and needed 9156. The crossing search behind an offset's gate gave each pair of faces an even share of what was left, so a costly first pair had to fit into a small part of the limit. A pair with few units left also read poles that one with many did not, and the crease proof had half of what was left: a leaning shell told 344166 and could not be made on it.

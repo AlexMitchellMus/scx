@@ -577,7 +577,7 @@ fn two_flat_ceilings_raised_at_once_leave_no_foot_hanging() {
     let over = extrude_in(&on, polygon(&line), Vec::new(), -300.0, 300.0);
     let inner = cut(&extrude_xy(ell, 0.0, 300.0), &over);
     let part = cut(&block([-10.0, -30.0, -10.0], [60.0, 60.0, 130.0]), &inner);
-    let cube = |x: f64| x.max(0.0).powi(3);
+    let cube = |x: f64| x.max(0.0) * x.max(0.0) * x.max(0.0);
     let mut wrong = Vec::new();
     for d in [1.0, 2.0, 3.0] {
         let k = 19.0 + 2.0 * d;
@@ -591,7 +591,7 @@ fn two_flat_ceilings_raised_at_once_leave_no_foot_hanging() {
                 match made {
                     Ok(m) if rel(vol(&m.body), want) < 1e-9 => sound(&case, &m.body),
                     other => {
-                        wrong.push(format!("{case}: {:?}, {want}", other.map(|m| vol(&m.body))))
+                        wrong.push(format!("{case}: {:?}, {want}", other.map(|m| vol(&m.body))));
                     }
                 }
             }
