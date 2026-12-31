@@ -180517,3 +180517,30 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
 - A ring slot, both rims by half the wall's width, was right already; a test holds it.
 - sampled: none. retries: none. slow-downs: a read of the flat beside each asked arc; at such a flat and size the part's edges, a turned copy of the part and its boxes. All past the picks is paid for, on one budget with the build and the other picks. splits: none.
 - Tests: `scx-blend/tests/slot_full.rs`, volumes by hand.
+
+## PF12710 as built (12-30): a seam that passes a corner of the section a hair beside it (issue #3428)
+
+A box's upright edge meets a ball at a corner of the section; the ball's seam passes `8e-6` beside that corner. The
+seam goes through the corner's merged point and crosses the section `2.5e-5` on, so the ball's face had two edges
+between the two places, the section's and the seam's, and a face between them thinner than the resolution:
+`Defect(Seeds)`. The seam stays where it is.
+
+- **The piece of the seam is the section there** (`passing_edge.rs`). Where a section and a seam of the face it cuts join
+  the same two merged points, nothing else between them on the seam, and the two are proved one line, the seam's piece is
+  given as a lying piece, and stage 5 folds the section into it as it folds every such pair (`doubled`). Same proof under
+  both kinds of proofs. A seam alone: beside an edge between two walls the sliver can be the end of a body exactly as thin
+  as the resolution (two rods' lens at a chamfer), which stays.
+- **One line** (`one_line`) is proved of both curves: every point of the section within the coincidence of the seam, and
+  every point of the seam's piece within it of the section. The first alone lets a spline seam leave the wall and come
+  back between places the section's points find near them. At a merged point the two ends can stand apart up to its
+  spread; the stretch there is excused only while it stays in one ball of the coincidence's radius that holds the point
+  and both ends. What the ends stand apart says nothing of the middle.
+- **One place read twice** (`one_place`), at a seam only: the ends of a traced section without length (a ring, `8e-6`,
+  was `Defect(Trace)`), and a short piece of an edge from the seam to a point inside the face where nothing else ends (a
+  cone, `1.2e-5`, was `Defect(Build)`). Joining drops every section and lying piece between the two, so each is proved to
+  stay within the coincidence of the middle all along; a short chord that leaves it and comes back keeps both. Joining
+  every pair of an edge's contacts with a seam and with its face was tried and is wrong: two places past the coincidence
+  that both carry sections stay two.
+- **solidcore (pin 42939542c5), run:** has no such step, and refuses part of the same places
+  ([12](../12-solidcore-bugs.md), `seam-a-hair-beside-an-edge-refused`). Nothing is ported.
+- Tests: `crates/scx-boolean/tests/seam_beside_corner.rs`, volumes by an integral that reads no seam.

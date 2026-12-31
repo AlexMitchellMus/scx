@@ -11050,3 +11050,19 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 42939542c5): `BlendFailed` for both. The same round on the solid post, half axes 20 and 16, builds: 38132.459583.
 - scx (PF12341): builds this body's like (half axes 20 and 16, ring 20 and 5, 2 thick, 40 high) from 0.01 to 9.4, the added volume within 2e-7 of the integral up to 0.5; under Prove the check leaves a pair undecided from 7 up.
 - Row: PF12341. Evidence: scx-offset `tests/ring_groove_post.rs`.
+
+### `seam-a-hair-beside-an-edge-refused`
+
+**A box and a round body can't be joined, cut or intersected where the body's seam passes about the resolution beside a box edge.**
+
+- Input: a ball of radius 10 about the origin; a box 14 x 8 centred on the z axis, z from 4.916 to 10.5; the ball's seam
+  0, 1e-6, 5e-6, 8e-6, 1e-5, 1.2e-5 and 2e-5 beside the box's upright edge, to both sides. The same box turned, and boxes
+  on a cylinder, a cone and a ring.
+- Truth: the common part is 435.4734955560 mm3 at every seam, by integration.
+- solidcore (pin 42939542c5, run): it builds 596 of 676 (13 bodies, 13 places of the seam, four operations). The ball:
+  refused at -1e-5, -8e-6 and 1e-5, right at 8e-6 and the others. Turned: -1.2e-5 to -8e-6 and 1e-6, or 1e-5. Cylinders
+  and cones at 1e-5, 1.2e-5 and 2e-5, a ring at 1.2e-5 and 2e-5. Always all four operations.
+  The errors are `LoopLeftOpen`, `NoSectorForNewEdgeuse`, `EmptyRefuted`, `ResultBoundsNoMaterial`, `SolidLeaks` and
+  `NotOneFoot`. What it builds has the right volume.
+- scx (PF12710): one answer at every seam.
+- Evidence: crates/scx-boolean/tests/seam_beside_corner.rs.

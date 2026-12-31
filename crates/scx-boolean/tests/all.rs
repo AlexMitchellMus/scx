@@ -223,6 +223,7 @@ mod sc_sheet_cuts;
 mod sc_smlib_ops_boolean;
 mod scaled_trace;
 mod seam_at_rim;
+mod seam_beside_corner;
 mod seam_beside_touch;
 mod seam_cut_lobe;
 mod seam_drill;
