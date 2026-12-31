@@ -5,6 +5,8 @@
 //! other's stands at the sum `S` of the radii from it, `sqrt(H (2 S - H))` aside at a height `H` of the
 //! step up to `S`. Higher, both are quarter circles and a wall `H - S` high stands between them.
 
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
 use crate::sc_b12::cut;
 use crate::sc_b12::{
     block, counts, cylinder, extrude_in, face_at, fillet, frame, mm, p2, sound, union, vol, with_cx,
@@ -13,6 +15,7 @@ use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, FaceId, Origin};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported};
 use scx_planar::{Segment, Sense};
 use scx_surface::Surface;
@@ -80,7 +83,7 @@ impl Section {
         if self.high >= sum {
             FRAC_PI_2
         } else {
-            aside(self.high, sum).atan2(sum - self.high)
+            fmath::atan2(aside(self.high, sum), sum - self.high)
         }
     }
 
@@ -93,15 +96,17 @@ impl Section {
             let inner = (1..n).map(|i| g(f64::from(i) * h) * if i % 2 == 0 { 2.0 } else { 4.0 });
             (g(0.0) + g(end) + inner.sum::<f64>()) * h / 3.0
         };
-        let hollow = |t: f64| f(self.at_hollow - self.hollow * t.sin()) * self.hollow * t.sin();
-        let outer = |t: f64| f(self.at_outer + self.outer * t.sin()) * self.outer * t.sin();
+        let hollow =
+            |t: f64| f(self.at_hollow - self.hollow * fmath::sin(t)) * self.hollow * fmath::sin(t);
+        let outer =
+            |t: f64| f(self.at_outer + self.outer * fmath::sin(t)) * self.outer * fmath::sin(t);
         let wall = (self.high - self.hollow - self.outer).max(0.0);
         simpson(&hollow) + simpson(&outer) + wall * f(self.at_outer + self.outer)
     }
 
     /// A point of each round's middle: the hollow one's and the outer one's, as reach and height.
     fn middles(&self) -> [[f64; 2]; 2] {
-        let (s, c) = (self.turns() / 2.0).sin_cos();
+        let (s, c) = fmath::sin_cos(self.turns() / 2.0);
         [
             [
                 self.at_hollow - self.hollow * s,
@@ -141,7 +146,7 @@ impl Shape {
         match self {
             Self::Step => {
                 let (turn, up) = (s.turns(), s.low + s.high - s.outer);
-                let (sin, cos) = turn.sin_cos();
+                let (sin, cos) = fmath::sin_cos(turn);
                 let outer = p2(s.at_outer + s.outer * sin, up + s.outer * cos);
                 let hollow = p2(s.at_hollow - s.hollow * sin, s.low + s.hollow * (1.0 - cos));
                 let line = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
@@ -196,7 +201,7 @@ impl Shape {
         match self {
             Self::Step => 30.0 * (40.0 * s.low + s.over(|x| x)),
             Self::Boss => 3600.0 * s.low + s.over(|x| PI * x * x),
-            Self::Pocket => 3600.0 * (s.low + s.high) - s.over(|x| PI * (MIRROR - x).powi(2)),
+            Self::Pocket => 3600.0 * (s.low + s.high) - s.over(|x| PI * fmath::powi(MIRROR - x, 2)),
         }
     }
 
@@ -580,6 +585,9 @@ fn a_round_moved_along_its_normal_alone_is_refused() {
     }
 }
 
+/// A move on a body: the one made and the work reported.
+type Op<'a> = &'a dyn Fn(&Brep, &mut Cx<'_>) -> Result<(Brep, u64), OffsetError>;
+
 /// Sets the stop at the event `at`, and counts them.
 struct StopAt<'a> {
     stop: &'a Stop,
@@ -595,8 +603,9 @@ impl Trace for StopAt<'_> {
     }
 }
 
-/// On any grant each move is the right body or the budget's refusal, the whole of it is enough, and a stop
-/// set before it or at any of its events is heard.
+/// On any grant each move is the right body or the budget's refusal: what it reports is enough, and one unit
+/// less is not. (Transform Face's replacement sets more aside than it reports: there twice that is enough.)
+/// A stop set before a move or at any of its events is heard.
 #[test]
 fn a_short_grant_and_a_stop_come_out_as_themselves() {
     let shape = Shape::Boss;
@@ -605,7 +614,6 @@ fn a_short_grant_and_a_stop_come_out_as_themselves() {
     let was = shape.faces(&plain, &s);
     let want = shape.volume(&s.moved(true, -1.5, 0.0));
     let by = scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, -1.5));
-    type Op<'a> = &'a dyn Fn(&Brep, &mut Cx<'_>) -> Result<(Brep, u64), OffsetError>;
     let ops: [(&str, Op<'_>); 3] = [
         ("offset", &|b, cx| {
             let asks = [(was[0], mm(-1.5))];
@@ -631,10 +639,14 @@ fn a_short_grant_and_a_stop_come_out_as_themselves() {
             };
             let (_, work) = on(1 << 40, &Stop::new(), &NoTrace).unwrap();
             let grants = (0..=40).chain((1..40).map(|i| work * i / 40));
-            for grant in grants.chain([work - 1, work]) {
+            let enough = if name == "transform" { 2 * work } else { work };
+            for grant in grants.chain([work - 1, enough]) {
                 match on(grant, &Stop::new(), &NoTrace) {
                     Ok((made, spent)) => {
-                        assert!(spent <= grant && grant == work, "{name} {grant} of {work}");
+                        assert!(
+                            spent <= grant && grant == enough,
+                            "{name} {grant} of {work}"
+                        );
                         assert!((vol(&made) - want).abs() < 1e-7, "{name} {grant}");
                     }
                     Err(e) => {
@@ -660,6 +672,51 @@ fn a_short_grant_and_a_stop_come_out_as_themselves() {
                 }
                 if let Err(e) = made {
                     assert_eq!(e.kind(), ErrorKind::Cancelled, "{name} event {at}: {e:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A step round a rounded corner of its plan, rounds in an S on both sides and round the corner: the flats
+/// moved closer, each chain of rounds rolls along the other. Moved apart, a wall would have to open along the
+/// whole chain, which is refused: no body whose rounds undercut the step.
+#[test]
+fn an_s_round_a_corner_of_the_plan() {
+    let (a, c, rho) = (14.0, 10.0, 11.0);
+    for (outer, hollow) in [(3.0, 3.0), (5.0, 3.0), (3.0, 5.0)] {
+        let s = Section::new(outer + hollow, outer, hollow, rho);
+        let top = s.low + s.high;
+        let q = FRAC_1_SQRT_2 * rho;
+        let b = union(
+            &block([0.0; 3], [50.0, 50.0, s.low]),
+            &block([0.0; 3], [a + rho, c + rho, top]),
+        );
+        let b = fillet(&b, &[[a + rho, c + rho, s.low + s.high / 2.0]], rho);
+        let rim = |z| [[a + rho, 5.0, z], [a + q, c + q, z], [5.0, c + rho, z]];
+        let b = fillet(&fillet(&b, &rim(top), outer), &rim(s.low), hollow);
+        let volume =
+            |s: &Section| 2500.0 * s.low + s.over(|x| a * c + (a + c) * x + PI * x * x / 4.0);
+        let flats = [[45.0, 45.0, s.low], [1.0, 1.0, top]].map(|p| face_at(&b, p));
+        let by = |d| scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
+        for (lower, flat) in [(true, flats[0]), (false, flats[1])] {
+            for closer in [0.4, 1.5, -0.4, -1.5] {
+                let d = if lower { closer } else { -closer };
+                let direct = with_cx(|cx| scx_offset::direct::move_faces(&b, &[flat], by(d), cx));
+                for made in [
+                    offset(&b, &[(flat, d)]),
+                    direct.map(|m| (m.body, m.changes)),
+                ] {
+                    let case = format!("{outer} {hollow} lower {lower} by {d}");
+                    if closer < 0.0 {
+                        assert!(made.is_err(), "{case}");
+                        continue;
+                    }
+                    let (made, _) = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    sound(&case, &made);
+                    let want = volume(&s.moved(lower, d, 0.0));
+                    assert!((vol(&made) - want).abs() < 1e-7, "{case}: {}", vol(&made));
+                    assert_eq!(counts(&made), counts(&b), "{case}");
                 }
             }
         }

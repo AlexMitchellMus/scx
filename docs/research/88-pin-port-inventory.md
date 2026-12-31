@@ -180669,3 +180669,28 @@ between the two places, the section's and the seam's, and a face between them th
 - **Corners nearer than the resolution** (`extrude/tips.rs`). At a small draft, or a little above a touch, the corners that come out of one touch stand nearer to each other than 1e-5 mm at the end of the height: 3.4e-6 for a hole's point in the plate's corner at 0.00001 degrees over 5 mm. `Tips::of` reads the real distance of the places as stored, with the full check's bar (`least_apart_along`). Below it they are one corner, at their mean; an isolated pair exactly 1e-5 apart or more stays two. A group is joined first, and each member is then checked against the mean. The walls then share one straight edge from the touch up, in the order the region certified, as the straight extrusion of that outline has, and nothing is `Pinched`. The same for the two ends of a piece that a corner rule put in at a corner, which gave an edge too short to write. Refused by name (`CornerParts`): a chain of corners where the mean is too far from a member, and a curved seam that goes sideways by more than the resolution.
 - sampled: none. retries: none. slow-downs: a body whose section touches itself is walked once more for the warning, and the corners out of each touch are compared pair by pair, a unit each. splits: none.
 - Tests: `scx-taper/tests/opened_holes.rs`, `scx-taper/src/extrude/tips.rs`, `scx-planar/tests/offset.rs` (`past_a_touch_the_section_is_pinched`).
+
+## PF13049 and PF13071 as built (12-31): flats beside two rounds in an S
+
+A step no higher than its two radii together has no wall: its hollow round runs into the outer one. The flat
+beside one of them (the near round) moved, there is no edge to take that round back to and roll it on again.
+
+- **The law** (`scx_local::s_joint`, read in the section of two parallel cylinders or two coaxial tori). The far
+  round stays. The near one keeps its radius, or takes the new one asked for, and stays tangent to its flat and to
+  the far round. Closer, the joint leans. Apart, it rises until it runs along the flat's normal, at a height of the
+  sum of the radii; from there a wall opens (`replace_faces_walled`), new, with the joint edge as its origin. A wall
+  exactly one resolution high is made, a thinner one is not.
+- **Both flats**: alike, the step goes along; apart from an upright joint, each round goes with its own flat.
+  Anything else would shift a round sideways and nothing says which: `BlendWhy::WhichHolds`, in either order.
+- **A round picked too** follows each call's own rule, as beside a wall. Offset Face: a new radius, `r + d` for the
+  hollow one and `r - d` for the outer, `d` out of the material (row PF3512). `direct::move_faces` with a
+  translation: the radius stays. `direct::move_faces` with `Motion::Offset`, without the round it runs into:
+  `TouchesBlend`.
+- **Transform Face** takes the hollow rounds along and leaves outer ones, as it does beside a wall.
+- **Spline copies** (`scx_boolean::with_rounds`): the nets of the two rounds are read as the cylinders and tori they
+  are proved to be over their whole domain within the approximation tolerance, then the same route is taken.
+- **Round a rounded corner of the plan** each round of the chain rolls along its partner where the flats come
+  closer. Apart, a wall along a chain is not made, and the move is refused.
+
+Before, some of these came out wrong and passed the full check: the round was made again on a sharp edge, past the
+upright, where the round that stays had the larger radius (#3790).

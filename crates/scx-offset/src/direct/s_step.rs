@@ -85,7 +85,7 @@ fn asked(
     }
     if along {
         for &r in &picked {
-            for u in body.face(r).into_iter().flat_map(|r| r.uses()) {
+            for u in body.face(r).into_iter().flat_map(scx_brep::Face::uses) {
                 meter.spend(1).map_err(OffsetError::of_read)?;
                 for far in u.edge().fins().map(|n| n.face) {
                     if far == r || !round(far) || picked.contains(&far) {
@@ -115,7 +115,7 @@ fn asked(
         for u in face.uses() {
             meter.spend(1).map_err(OffsetError::of_read)?;
             for r in u.edge().fins().map(|n| n.face).filter(|&r| round(r)) {
-                for v in body.face(r).into_iter().flat_map(|r| r.uses()) {
+                for v in body.face(r).into_iter().flat_map(scx_brep::Face::uses) {
                     meter.spend(1).map_err(OffsetError::of_read)?;
                     for far in v.edge().fins().map(|n| n.face) {
                         if far == r || !round(far) || !read.insert([flat, r, far]) {

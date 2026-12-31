@@ -124,7 +124,11 @@ pub(super) fn s_foot(
     for (m, r, d, s) in &found {
         pay(budget, cx.stop)?;
         // The round it runs into stays, so nothing that round rests on may be moved.
-        for u in body.face(s.far()).into_iter().flat_map(|f| f.uses()) {
+        for u in body
+            .face(s.far())
+            .into_iter()
+            .flat_map(scx_brep::Face::uses)
+        {
             pay(budget, cx.stop)?;
             if u.edge().fins().any(|n| moved.contains(&n.face)) {
                 return Err(torn());
