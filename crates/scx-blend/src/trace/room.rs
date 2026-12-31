@@ -818,16 +818,60 @@ pub(crate) fn along_reach(
     [d_rail, radius]: [f64; 2],
     tol: f64,
 ) -> f64 {
-    // the pin's `MIN_SLOPE_SIN` and `EFF_ZERO_RAD` (1e-4 degrees)
-    const MIN_SLOPE_SIN: f64 = 1.0e-3;
-    let eff_zero_rad = 1.0e-4 * core::f64::consts::PI / 180.0;
     let Ok([v0, v1]) = e.ends(body) else {
         return 0.0;
     };
     if v0 == v1 {
         return 0.0;
     }
-    let leaving = |x: EdgeId, v| -> Option<Vec3> {
+    // the pin's `EFF_ZERO_RAD` (1e-4 degrees)
+    let least = 1.0e-4 * core::f64::consts::PI / 180.0;
+    let most = [v0, v1]
+        .map(|v| past_oblique(body, e, faces, (v, d_rail), least, tol))
+        .into_iter()
+        .fold(0.0, f64::max);
+    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+}
+
+/// How far past the end vertex `v` alone the trace of the blend of `e` has to run for its rails to meet
+/// the straight side edges of `faces` that leave `v` obliquely past it, as [`along_reach`] counts it:
+/// twice that and `radius` more; `0` where no side does (row `PF13303`).
+///
+/// A side within the pin's tangency of the edge's line, that angle included, carries the edge on, and a
+/// rail is not followed to it: the blend ends there by the rules of a smooth end.
+pub(crate) fn oblique_reach(
+    body: &Brep,
+    e: &LinkEdge<'_>,
+    faces: [FaceId; 2],
+    v: scx_brep::VertexId,
+    [d_rail, radius]: [f64; 2],
+    tol: f64,
+) -> f64 {
+    let most = past_oblique(
+        body,
+        e,
+        faces,
+        (v, d_rail),
+        crate::corner::PIN_TANGENCY_SIN,
+        tol,
+    );
+    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+}
+
+/// The farthest past `v` that a rail `d_rail` beside the edge `e`'s line meets a straight side edge of
+/// `faces` which leaves `v` obliquely on past it, at an angle to that line whose sine is over `least`:
+/// `d_rail cos / sin`, the sine held at 1e-3 at least. `0` where there is none.
+fn past_oblique(
+    body: &Brep,
+    e: &LinkEdge<'_>,
+    faces: [FaceId; 2],
+    (v, d_rail): (scx_brep::VertexId, f64),
+    least: f64,
+    tol: f64,
+) -> f64 {
+    // the pin's `MIN_SLOPE_SIN`
+    const MIN_SLOPE_SIN: f64 = 1.0e-3;
+    let leaving = |x: EdgeId| -> Option<Vec3> {
         let (curve, [t0, t1]) = crate::chain::curve_of(body, x).ok()?;
         let ends = body.edge(x)?.ends();
         let (t, sign, side) = if ends[0] == v {
@@ -841,42 +885,38 @@ pub(crate) fn along_reach(
         let len = d.length();
         (len > 0.0).then(|| d * (1.0 / len))
     };
+    let (Some(t_fil), Some(vertex)) = (e.at_vertex(body, v).and_then(leaving), body.vertex(v))
+    else {
+        return 0.0;
+    };
     let mut most = 0.0_f64;
-    for v in [v0, v1] {
-        let Some(t_fil) = e.at_vertex(body, v).and_then(|e| leaving(e, v)) else {
+    for side in vertex.edges() {
+        let id = side.id();
+        let [a, b] = side.ends();
+        if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
+            continue;
+        }
+        let Some(t_side) = leaving(id) else {
             continue;
         };
-        let Some(vertex) = body.vertex(v) else {
+        let cos_back = -t_side.dot(t_fil);
+        let sin = t_side.cross(t_fil).length();
+        if !(cos_back > 0.0 && sin > least) {
             continue;
-        };
-        for side in vertex.edges() {
-            let id = side.id();
-            let [a, b] = side.ends();
-            if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
-                continue;
-            }
-            let Some(t_side) = leaving(id, v) else {
-                continue;
-            };
-            let cos_back = -t_side.dot(t_fil);
-            let sin = t_side.cross(t_fil).length();
-            if !(cos_back > 0.0 && sin > eff_zero_rad) {
-                continue;
-            }
-            let straight = crate::chain::curve_of(body, id).is_ok_and(|(c, [t0, t1])| {
-                scx_num::extent1d::Extent1d::new(t0, t1)
-                    .is_some_and(|i| crate::flat::line_of(c, i, tol).is_some())
-            });
-            if !straight {
-                continue;
-            }
-            let proj = d_rail * (cos_back / sin.max(MIN_SLOPE_SIN));
-            if proj.is_finite() {
-                most = most.max(proj);
-            }
+        }
+        let straight = crate::chain::curve_of(body, id).is_ok_and(|(c, [t0, t1])| {
+            scx_num::extent1d::Extent1d::new(t0, t1)
+                .is_some_and(|i| crate::flat::line_of(c, i, tol).is_some())
+        });
+        if !straight {
+            continue;
+        }
+        let proj = d_rail * (cos_back / sin.max(MIN_SLOPE_SIN));
+        if proj.is_finite() {
+            most = most.max(proj);
         }
     }
-    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+    most
 }
 
 /// Whether the side edge on `curve`, from the parameter `near` at a vertex to `far`, is proved to
