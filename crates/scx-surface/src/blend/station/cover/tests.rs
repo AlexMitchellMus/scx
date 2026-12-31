@@ -713,6 +713,13 @@ fn a_section_that_runs_along_its_chord_at_every_node_is_as_long_as_it_is() {
             }
         }
     }
+    as_long_as_they_are(walls);
+}
+
+/// Whether the level sections of the `walls` drawn up from their profiles, as they are and turned by 30
+/// degrees, are as long as the profile both ways: along `y` to the third entry of each, and from there by
+/// Simpson's integral of the speed to the fourth.
+fn as_long_as_they_are(walls: Vec<(String, scx_nurbs::NurbsCurve<3>, f64, f64)>) {
     let mut wrong = Vec::new();
     for (name, c, from, over) in walls {
         for twist in [0.0, 30.0] {
@@ -739,4 +746,35 @@ fn a_section_that_runs_along_its_chord_at_every_node_is_as_long_as_it_is() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A flat piece of 9.5 and a quartic one of 0.5 made so that the three nodes on it and the six on its
+/// halves give one sum, up to 0.021 off the length: that sum is not taken for it. The second is beside
+/// the first, where they don't.
+#[test]
+fn two_sums_that_agree_on_a_quartic_are_not_its_length() {
+    let walls = [
+        (1.0, 0.229_867_954_412_286_2, 10.047_125_637),
+        (1.0, 0.23, 10.047_127_160),
+        (2.0, 0.389_844_205_365_164_4, 10.165_855_868),
+        (4.0, 0.526_548_994_349_397_1, 10.500_012_824),
+    ]
+    .map(|(a, b, long)| {
+        let mut points = [0.0, 0.25, 0.5, 0.75, 1.0]
+            .map(|t| [12.0, 9.5 * t, 0.0])
+            .to_vec();
+        let mut at = [12.0, 9.5, 0.0];
+        for d in [1.0 - b, -1.0 + 3.0 * b, -1.0 - 3.0 * b, 1.0 + b] {
+            at = [at[0] + a * d / 8.0, at[1] + 0.125, 0.0];
+            points.push(at);
+        }
+        let knots = [[0.0; 5].as_slice(), &[9.5; 4], &[10.0; 5]].concat();
+        let c = scx_nurbs::NurbsCurve::<3>::new(KnotVector::new(4, knots).unwrap(), points, None);
+        let c = c.unwrap();
+        let ends = [0.0, 10.0].map(|v| Point2::new(17.3, v));
+        let len = read(&twisted(c.clone(), 0.0), Vec3::Z, ends).0.unwrap();
+        assert!((len - long).abs() < 2e-9, "{a}, {b}: {len} for {long}");
+        (format!("{a}, {b}"), c, 9.5, 10.0)
+    });
+    as_long_as_they_are(walls.to_vec());
 }
