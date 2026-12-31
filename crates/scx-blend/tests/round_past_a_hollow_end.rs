@@ -9,12 +9,15 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
-use scx_brep::Brep;
+use scx_blend::{BlendAsk, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_num::budget::Stop;
 use scx_num::fmath::{asin, atan2};
-
 use scx_planar::Segment;
+use scx_surface::blend::Section;
 
-use crate::sc::{arc, edge_at, extrude_xy, line, p2, round, sound, vol};
+use crate::sc::{arc, edge_at, extrude_xy, line, mm, p2, round, sound, vol};
 
 /// The rounded edge's length, along `y = 0`, and the plate's height.
 const LONG: f64 = 64.0;
@@ -184,4 +187,93 @@ fn a_round_past_a_wavy_end_stops_at_the_first_crown() {
         let (got, want) = (whole - vol(&done), taken_to(r, crown, wave_in));
         assert!((got - want).abs() <= 1e-6 * want, "{r}: {got} for {want}");
     }
+}
+
+/// The depths of a side's control points, 12 long: `7t - 18t^2 + 20t^3 - 8t^4` deep, whose slope
+/// `(1 - 2t)^2 (7 - 8t)` is nought at the middle and does not change sign there.
+const SHOULDER: [f64; 5] = [0.0, 1.75, 0.5, 1.25, 1.0];
+const SHOULDER_LONG: f64 = 12.0;
+
+/// The plate that ends in that side tilted by `tilt` over its length, or its mirror image, whose side runs the other
+/// way.
+fn shoulder_plate(tilt: f64, mirrored: bool) -> Brep {
+    let far = 90.0;
+    let way = if mirrored { -1.0 } else { 1.0 };
+    let deep = SHOULDER[4] + tilt;
+    let mut points: Vec<_> = (0_u8..)
+        .zip(SHOULDER)
+        .map(|(i, y)| {
+            let i = f64::from(i);
+            p2(way * (LONG + 3.0 * i), y + tilt * i / 4.0)
+        })
+        .collect();
+    let mut corners = vec![
+        [LONG + SHOULDER_LONG, deep],
+        [far, deep],
+        [far, 36.0],
+        [0.0, 36.0],
+        [0.0, 0.0],
+        [LONG, 0.0],
+    ];
+    if mirrored {
+        points.reverse();
+        corners.reverse();
+        for x in &mut corners {
+            x[0] = -x[0];
+        }
+    }
+    let mut outline = vec![Segment::bezier(&points).unwrap()];
+    outline.extend(
+        corners
+            .iter()
+            .zip(corners.iter().skip(1))
+            .map(|(a, b)| line(*a, *b)),
+    );
+    extrude_xy(outline, vec![], 0.0, HIGH)
+}
+
+/// A side that levels off for a moment and goes on deeper has its crown behind the shoulder; tilted by a hundredth
+/// one way it has one before it, the other way no level place at all. Either proof mode, the side run either way.
+#[test]
+fn a_round_past_a_shoulder_ends_at_the_crown_behind_it() {
+    let mut wrong = Vec::new();
+    for (tilt, crown) in [(-0.01, 5.665_779_2), (0.0, 10.5), (0.01, 10.526_356_7)] {
+        let side = |s: f64| {
+            let t = s / SHOULDER_LONG;
+            t * (7.0 + tilt + t * (-18.0 + t * (20.0 - 8.0 * t)))
+        };
+        for mirrored in [false, true] {
+            let plate = shoulder_plate(tilt, mirrored);
+            let whole = vol(&plate);
+            let x = if mirrored { -0.5 * LONG } else { 0.5 * LONG };
+            let edge = edge_at(&plate, [x, 0.0, HIGH]);
+            for r in [1.5, 2.0, 2.4, 3.5] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{tilt} {mirrored} {r} {proofs:?}");
+                    let doc = Document::default();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let ask = BlendAsk {
+                        edges: vec![edge],
+                        size: Size::Radius(mm(r)),
+                        section: Section::Circle,
+                    };
+                    let done = match blend(&plate, &[ask], &mut cx) {
+                        Ok(done) => done.done.body,
+                        Err(e) => {
+                            wrong.push(format!("{what}: {e:?}"));
+                            continue;
+                        }
+                    };
+                    sound(&what, &done);
+                    let (got, want) = (whole - vol(&done), taken_to(r, crown, side));
+                    if (got - want).abs() > 1e-6 * want {
+                        wrong.push(format!("{what}: {got} for {want}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
