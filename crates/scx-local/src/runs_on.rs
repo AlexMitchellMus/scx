@@ -116,6 +116,11 @@ impl<'a> Meter<'a> {
         self.pay(items as u64)
     }
 
+    /// The budget and the stop, for a reader that charges and asks them itself.
+    pub(crate) const fn parts(&mut self) -> (&mut Budget, &Stop) {
+        (self.budget, self.stop)
+    }
+
     /// [`Meter::spend`] of `units` counted already.
     pub(crate) fn pay(&mut self, units: u64) -> Result<(), LocalError> {
         #[cfg(test)]
