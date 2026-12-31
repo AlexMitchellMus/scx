@@ -247,3 +247,44 @@ fn a_foot_with_a_hole_or_a_slot_in_it_stays_on_as_the_side_moves_clear_of_it() {
         assert!(rel(got, want) < 1e-7, "{got}, not {want}");
     }
 }
+
+/// The side comes in under the boss: what is left of the boss's edge on the plate is several arcs. The
+/// foot went back on one of them alone and left the others sharp (4 to 42 mm3 short, clean). It is asked
+/// on every arc, and where the blend can't be made on all of them the move is refused.
+#[test]
+fn a_foot_is_not_put_back_on_one_arc_of_its_edge_alone() {
+    let foot = |b, h, f, [x, y]: [f64; 2], chamfered| Boss {
+        b,
+        h,
+        f,
+        x,
+        y,
+        chamfered,
+    };
+    let round = [foot(7.9, 6.5, 0.6, [21.5, 18.8], false)];
+    let bevel = [foot(5.6, 11.0, 1.8, [12.3, 22.8], true)];
+    let plate = |l, w, c, bosses| Plate {
+        l,
+        w,
+        t: 5.0,
+        c,
+        bosses,
+    };
+    for (plate, d) in [
+        (plate(60.0, 54.0, 9.0, &round), -1.5),
+        (plate(40.0, 58.0, 7.0, &bevel), -2.6),
+    ] {
+        let part = plate.made();
+        let side = face_at(&part, [plate.l / 2.0, 0.0, 2.5]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match offset_faces(&part, &[(side, mm(d))], Join::Extend, cx) {
+                Err(scx_offset::OffsetError::Reblend(_)) => {}
+                other => panic!("{proofs:?} {plate:?}: {:?}", other.map(|m| vol(&m.body))),
+            }
+        }
+    }
+}

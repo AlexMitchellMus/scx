@@ -4874,6 +4874,13 @@ fn at_own_end(
             _ => None,
         }
     };
+    // A blend that went all the way round (a post's foot) has no far end: every arc of its circle is its
+    // own, however many faces the edge runs out over after the move, and in whatever order (PR #3159).
+    let round = runs.iter().all(|r| matches!(r.curve, Curve::Circle(_)))
+        && runs.iter().map(|r| r.to - r.from).sum::<f64>() >= core::f64::consts::TAU - 1e-9;
+    if round && beside_own(moved, runs, e) {
+        return Some(true);
+    }
     match c.supports.map(own) {
         [Some(a), Some(b)] => (a == b).then_some(a),
         [None, None] => beside_own(moved, runs, e).then_some(true),
