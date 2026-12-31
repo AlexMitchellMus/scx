@@ -20,7 +20,7 @@ use scx_brep::{
 };
 use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::{Extent3d, Hull3d};
@@ -748,12 +748,12 @@ fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) 
 
 /// The refusal of a body whose check, its findings and open questions `found`, is not clean, by one
 /// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`],
-/// [`Assembled::kept_wide`]); `None` where it is clean or none was kept. It is the edge the check is at, else the first, with its own gap, and
-/// what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
+/// [`Assembled::kept_wide`]); `None` where it is clean or none was kept. It is the edge the check is
+/// at, else the first, with its own gap, and what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
 /// far off it lies: it is asked in one pass over the findings with at most one extra finding (the
 /// first is read again where none is a contact beside a kept edge), and not at all for `None`.
 fn blocked(
-    mut kept: Vec<BuildError>,
+    kept: &[BuildError],
     (list, undecided): (&[Finding], &[Undecided]),
     named: impl Fn(Entity) -> Option<(u64, f64)>,
 ) -> Option<BuildError> {
@@ -812,20 +812,29 @@ fn blocked(
         Some((edge.unwrap_or(0), Blocked::Unsettled { at }))
     };
     let (edge, why) = contact.or_else(fault).or_else(open)?;
-    let mut past = kept.swap_remove(edge);
+    let mut past = kept.get(edge)?.clone();
     if let BuildError::GapPastBody { blocked, .. } = &mut past {
         *blocked = Some(why);
     }
     Some(past)
 }
 
-/// [`blocked`] of the built `body` of `parts`, whose check found `findings`.
+/// [`blocked`] of the built `body` of `parts`, whose check on `work` found `findings`. Where the check
+/// found no fault and every question it left open ran short of budget, that is the refusal: the
+/// edge is not to blame.
 fn blocked_in(
-    kept: Vec<BuildError>,
+    kept: &[BuildError],
     parts: &Assembled,
     body: &Brep,
-    findings: &Findings,
+    (findings, work): (&Findings, &Budget),
 ) -> Option<BuildError> {
+    if kept.is_empty() || findings.is_clean() {
+        return None;
+    }
+    if findings.list.is_empty() && findings.undecided.iter().all(Undecided::ran_short) {
+        let limit = work.limit();
+        return Some(BuildError::Exhausted(Exhausted { limit }));
+    }
     // The file's key of each entity, made once, for a refusal alone.
     let keys = LazyCell::new(|| {
         let faces = parts.faces.iter().map(|&(k, id)| (Entity::Face(id), k));
@@ -853,12 +862,18 @@ fn blocked_in(
 
 impl Assembled {
     /// The refusal of the built `body` for an edge kept with a wide gap ([`Self::kept_wide`]), where
-    /// its check at import, `findings`, is not clean: found a fault or left a question open. `None`
-    /// where it is clean or no such edge was kept. A caller that checks the body itself asks this
+    /// its check at import, run on `work`, is not clean: its `findings` hold a fault or an open
+    /// question. `None` where it is clean or no such edge was kept, and [`BuildError::Exhausted`] where
+    /// the check only ran short of `work`. A caller that checks the body itself asks this
     /// before it gives the body out; [`import`](crate::import) does.
     #[must_use]
-    pub fn wide_refusal(&self, body: &Brep, findings: &Findings) -> Option<BuildError> {
-        blocked_in(self.kept_wide.clone(), self, body, findings)
+    pub fn wide_refusal(
+        &self,
+        body: &Brep,
+        findings: &Findings,
+        work: &Budget,
+    ) -> Option<BuildError> {
+        blocked_in(&self.kept_wide, self, body, (findings, work))
     }
 }
 
@@ -904,7 +919,7 @@ fn finished(
     // kept with a gap up to a fiftieth of the body's size (#3236).
     let mut kept = core::mem::take(&mut parts.kept_on_one);
     kept.append(&mut parts.kept_wide);
-    if let Some(refused) = blocked_in(kept, &parts, &body_out, &findings) {
+    if let Some(refused) = blocked_in(&kept, &parts, &body_out, (&findings, work)) {
         return Err(refused);
     }
     parts.raised.sort_by_key(|r| r.entity);
@@ -3145,9 +3160,7 @@ mod left_out_rounds_tests {
         assert_eq!(alone(20, |_, _| Ok(())), (None, vec![1, 2]));
         // a face's own limit is its own refusal
         let own = |f, _: &Stop| match f {
-            4 => Err(BuildError::Exhausted(scx_num::budget::Exhausted {
-                limit: 1,
-            })),
+            4 => Err(BuildError::Exhausted(Exhausted { limit: 1 })),
             _ => Ok(()),
         };
         assert_eq!(alone(100, own), (Some(vec![4]), vec![1, 2, 3, 4, 5]));
@@ -3210,7 +3223,7 @@ mod blocked_tests {
             Entity::Vertex(id) => Some((200 + id.index() as u64, 0.1)),
             _ => None,
         };
-        match blocked(kept.into(), (list, undecided), named)? {
+        match blocked(&kept, (list, undecided), named)? {
             BuildError::GapPastBody {
                 entity,
                 gap,
@@ -3306,15 +3319,15 @@ mod blocked_tests {
         };
         let Some(BuildError::GapPastBody {
             entity, blocked: b, ..
-        }) = blocked(kept(), (&list, &[]), named)
+        }) = blocked(&kept(), (&list, &[]), named)
         else {
             panic!("not refused by its gap");
         };
         assert_eq!((entity, b), (4, Some(runs)));
         assert_eq!(asked.into_inner(), 2 * list.len());
         let never = |e| panic!("{e:?} asked for");
-        assert_eq!(blocked(vec![], (&list, &[]), never), None);
-        assert_eq!(blocked(kept(), (&[], &[]), never), None);
+        assert_eq!(blocked(&[], (&list, &[]), never), None);
+        assert_eq!(blocked(&kept(), (&[], &[]), never), None);
     }
 }
 

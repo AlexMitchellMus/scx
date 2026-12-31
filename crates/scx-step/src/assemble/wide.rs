@@ -13,10 +13,13 @@
 //! - its gap is at most the body's size over [`WIDEST`];
 //! - it and every other edge of its faces are longer than the gap (each one's box is, so a small
 //!   closed circle is as short as it is wide);
-//! - its faces' surfaces come together there ([`come_together`]): by their angle and their bends at
-//!   five points along it they meet within the widest gap, as the floor of a pocket and the face
-//!   above it do not, and none lies farther off the edge than its own tightest radius. This chooses which edges to keep and proves nothing: the gap itself is
-//!   certified over the whole edge, and so is the check below;
+//! - its faces' surfaces come together there. At five points along it their angle and their bends
+//!   let them ([`come_together`]), as those of the floor of a pocket and the face above it do not,
+//!   and a point of both is found beside the edge ([`Beside::meet`]): surfaces that never meet have
+//!   none, wherever it is looked for, so they are not joined. One pair needs none: a round beside
+//!   the plane it runs into, which may stand off it all along ([`runs_into_a_plane`]). No surface
+//!   lies farther off the edge than its own tightest radius. Between the five points nothing is
+//!   read: the gap itself is certified over the whole edge, and so is the check below;
 //! - the import's check of the whole body is then clean (`blocked` in `build.rs`): the edge, that
 //!   wide, runs into nothing else.
 //!
@@ -27,9 +30,11 @@ use std::collections::BTreeMap;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::invert::Foot;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::Surface;
 
 use super::{Assembler, Result, SolidOrSheet, edge_in_box};
 use crate::import::{BuildError, GeomCause};
@@ -43,6 +48,14 @@ const MOST_FACES: usize = 4;
 /// Where along an edge its faces' angle and bends are read, as shares of its range: its ends and
 /// between them, not evenly, so that no quarter turn of a circle repeats another.
 const READ_AT: [f64; 5] = [0.0, 0.23, 0.48, 0.71, 1.0];
+
+/// The most steps towards a point of both surfaces from one start ([`Beside::meet_from`]): a joint at an
+/// angle takes two or three, one where they touch halves its distance at each.
+const MOST_STEPS: usize = 16;
+
+/// The square of the least sine between two normals whose tangent planes are met with each other;
+/// below it the step is to midway between them.
+const LEAST_SINE_SQUARED: f64 = 1e-12;
 
 impl Assembler<'_> {
     /// Whether the edge `curve` over `over` between the faces `faces` is kept though `gap`, the widest
@@ -58,6 +71,7 @@ impl Assembler<'_> {
         (budget, stop): (&mut Budget, &Stop),
     ) -> Result<bool> {
         let widest = size / WIDEST;
+        let zone = self.doc.resolution().zone().mm();
         if self.kind != SolidOrSheet::Solid
             || !(2..=MOST_FACES).contains(&faces.len())
             || gap > widest
@@ -93,19 +107,23 @@ impl Assembler<'_> {
             };
             let at = curve.point(t);
             let mut stands: Vec<Stand> = Vec::with_capacity(surfaces.len());
+            let beside = Beside {
+                at,
+                along: along.as_vec(),
+                widest,
+                zone,
+            };
             for &(face, s) in &surfaces {
-                stop.check().map_err(|_| BuildError::Cancelled)?;
-                budget.charge(1).map_err(BuildError::Exhausted)?;
-                let read = Stand::of(s, at, along.as_vec(), budget, stop);
-                let Some(b) = read.map_err(|e| BuildError::Geometry {
-                    entity: face,
-                    cause: GeomCause::Surface(e),
-                })?
-                else {
+                let Some(b) = beside.stand(face, s, (&mut *budget, stop))? else {
                     return Ok(false);
                 };
-                if !stands.iter().all(|a| come_together(a, &b, widest)) {
-                    return Ok(false);
+                for a in &stands {
+                    if !come_together(a, &b, widest)
+                        || !(runs_into_a_plane(a, &b, widest)
+                            || beside.meet(a, &b, (&mut *budget, stop))?)
+                    {
+                        return Ok(false);
+                    }
                 }
                 stands.push(b);
             }
@@ -141,67 +159,225 @@ impl Assembler<'_> {
 }
 
 /// How a surface stands beside a point of an edge: the point of it nearest that one, its normal
-/// there, and how it bends across the edge about that normal.
-struct Stand {
+/// there, how it bends across the edge about that normal, and whether it is flat: a plane, or, however
+/// written, no farther from its tangent plane there than the zone within the widest gap.
+struct Stand<'s> {
+    face: u64,
+    surface: &'s Surface,
     foot: Point3,
     normal: Vec3,
     bend: f64,
+    flat: bool,
 }
 
-impl Stand {
-    /// `None` where the surface has no normal or bend there, the edge runs along its normal, or it
-    /// lies farther off the surface than the radius of the surface's tightest bend: a wall of 0.2 round
-    /// a rod whose rims are 1 is not that rod's.
+/// A point `at` of an edge that runs `along`, the widest gap an edge of the body is kept with, and the
+/// document's zone.
+#[derive(Clone, Copy)]
+struct Beside {
+    at: Point3,
+    along: Vec3,
+    widest: f64,
+    zone: f64,
+}
+
+impl Beside {
+    /// How `surface` of `face` stands here. `None` where it has no normal or bend there, the edge runs
+    /// along its normal, or it lies farther off the surface than the radius of the surface's tightest
+    /// bend: a wall of 0.2 round a rod whose rims are 1 is not that rod's.
     ///
     /// # Errors
     ///
-    /// [`Surface::invert`]'s: the budget, the stop, or a search that fails inside.
-    fn of(
-        s: &Surface,
-        at: Point3,
-        along: Vec3,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> core::result::Result<Option<Self>, SurfaceError> {
-        let foot = s.invert(at, None, None, budget, stop)?.into_foot();
+    /// The budget, the stop, or a search that fails inside.
+    fn stand<'s>(
+        &self,
+        face: u64,
+        surface: &'s Surface,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<Option<Stand<'s>>> {
+        let foot = nearest((face, surface), self.at, (budget, stop))?;
         let side = [Approach::Above; 2];
-        let Some(normal) = s.normal(foot.at, side).map(UnitVec3::as_vec) else {
+        let Some(normal) = surface.normal(foot.at, side).map(UnitVec3::as_vec) else {
             return Ok(None);
         };
-        let bend = s
-            .normal_curvature(foot.at, side, along.cross(normal))
+        let bend = surface
+            .normal_curvature(foot.at, side, self.along.cross(normal))
             .filter(|b| b.largest * foot.distance <= 1.0);
-        Ok(bend.map(|b| Self {
-            foot: s.point(foot.at),
+        Ok(bend.map(|b| Stand {
+            face,
+            surface,
+            foot: surface.point(foot.at),
             normal,
             bend: b.along,
+            flat: 0.5 * b.largest * self.widest * self.widest <= self.zone,
         }))
+    }
+
+    /// Whether a point of both `a` and `b` is found across the edge from here, within the document's
+    /// zone of each. It may lie as far off as the line where two square walls meet that are each off by
+    /// the widest gap, `sqrt(2)` times that, and no farther than the radius of the tighter bend.
+    ///
+    /// The search starts here, and where the two run beside each other (a plane that cuts a round just
+    /// under its top) also where their bends would have them meet, on either side. It can miss a joint,
+    /// and the edge is then not kept; it can't find one for surfaces that stay more than twice the zone
+    /// apart. Past the end of a spline patch, or of another surface that has one, it is taken to go on in
+    /// its tangent plane.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::stand`].
+    fn meet(
+        &self,
+        a: &Stand<'_>,
+        b: &Stand<'_>,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<bool> {
+        let (apart, _, bends) = between(a, b);
+        let reach = no_farther_than_the_bend(a, b, core::f64::consts::SQRT_2 * self.widest);
+        if self.meet_from(self.at, (a, b), reach, (&mut *budget, stop))? {
+            return Ok(true);
+        }
+        let aside = (2.0 * apart / bends).sqrt().min(reach);
+        if !aside.is_finite() {
+            return Ok(false);
+        }
+        let across = self.along.cross(a.normal) * aside;
+        for start in [self.at + across, self.at - across] {
+            if self.meet_from(start, (a, b), reach, (&mut *budget, stop))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// [`Self::meet`] from `x`: again and again to the nearest point, in the plane across the edge, of both
+    /// surfaces' tangent planes, never farther than `reach` from the edge.
+    fn meet_from(
+        &self,
+        mut x: Point3,
+        (a, b): (&Stand<'_>, &Stand<'_>),
+        reach: f64,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<bool> {
+        for _ in 0..MOST_STEPS {
+            // Each surface's normal there and how far along it the surface is; and the farther of the two.
+            let mut off = [(Vec3::ZERO, 0.0); 2];
+            let mut farther = 0.0_f64;
+            for (off, s) in off.iter_mut().zip([a, b]) {
+                let foot = nearest((s.face, s.surface), x, (&mut *budget, stop))?;
+                let normal = s.surface.normal(foot.at, [Approach::Above; 2]);
+                let Some(normal) = normal.map(UnitVec3::as_vec) else {
+                    return Ok(false);
+                };
+                let along = (s.surface.point(foot.at) - x).dot(normal);
+                // Without an end, the nearest point is the distance itself, at a cone's tip too.
+                let endless = matches!(
+                    s.surface,
+                    Surface::Plane(_)
+                        | Surface::Cylinder(_)
+                        | Surface::Cone(_)
+                        | Surface::Sphere(_)
+                        | Surface::Torus(_)
+                );
+                farther = farther.max(if endless { foot.distance } else { along.abs() });
+                *off = (normal, along);
+            }
+            let [(m, p), (n, q)] = off;
+            if farther <= self.zone {
+                return Ok(true);
+            }
+            let flat = |n: Vec3| n - self.along * n.dot(self.along);
+            let (m, n) = (flat(m), flat(n));
+            let (mm, mn, nn) = (m.dot(m), m.dot(n), n.dot(n));
+            let det = mm * nn - mn * mn;
+            let step = if det > LEAST_SINE_SQUARED {
+                m * ((p * nn - q * mn) / det) + n * ((q * mm - p * mn) / det)
+            } else {
+                (m * (p / mm) + n * (q / nn)) * 0.5
+            };
+            let out = x + step - self.at;
+            let far = out.length();
+            if !far.is_finite() {
+                return Ok(false);
+            }
+            x = self.at
+                + if far > reach {
+                    out * (reach / far)
+                } else {
+                    out
+                };
+        }
+        Ok(false)
     }
 }
 
-/// Whether `a` and `b` meet within `widest` of the edge they are read beside. A step `t` across the
-/// edge brings two surfaces nearer by their angle's sine times `t` and by half the difference of
-/// their bends times `t` squared, so that must make up for how far apart they stand. `t` is `widest`,
-/// or the radius of the tighter bend where that is less: a surface has no more of its bend to give
-/// than that. Two parallel planes never do, nor two surfaces a distance `d` apart all along, such as
-/// two pipes or balls about one centre: of radii `r` and `r + d` they gain `r * d / (2 * (r + d))`, less than
-/// `d`. A round that runs into a plane smoothly is off it by its gap whether it cuts it or not: its
-/// bend is what tells it from a floor below a lid, up to half its radius.
-fn come_together(a: &Stand, b: &Stand, widest: f64) -> bool {
-    let between = a.foot - b.foot;
-    let apart = between.dot(a.normal).abs().max(between.dot(b.normal).abs());
-    let sine = a.normal.cross(b.normal).length();
+/// The point of `surface`, of `face`, nearest `at`, paid for and the stop asked before it is read.
+fn nearest(
+    (face, surface): (u64, &Surface),
+    at: Point3,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Foot<Point2>> {
+    stop.check().map_err(|_| BuildError::Cancelled)?;
+    budget.charge(1).map_err(BuildError::Exhausted)?;
+    let found = surface.invert(at, None, None, budget, stop);
+    let found = found.map_err(|e| BuildError::Geometry {
+        entity: face,
+        cause: GeomCause::Surface(e),
+    })?;
+    Ok(found.into_foot())
+}
+
+/// How far apart `a` and `b` stand along their normals, the sine of the angle between those, and
+/// the difference of their bends.
+fn between(a: &Stand<'_>, b: &Stand<'_>) -> (f64, f64, f64) {
+    let feet = a.foot - b.foot;
+    let apart = feet.dot(a.normal).abs().max(feet.dot(b.normal).abs());
     let turned = if a.normal.dot(b.normal) < 0.0 {
         -1.0
     } else {
         1.0
     };
     let bends = (a.bend - turned * b.bend).abs();
+    (apart, a.normal.cross(b.normal).length(), bends)
+}
+
+/// `step`, or the radius of the tighter bend of `a` and `b` across the edge where that is less.
+fn no_farther_than_the_bend(a: &Stand<'_>, b: &Stand<'_>, step: f64) -> f64 {
     let tightest = a.bend.abs().max(b.bend.abs());
-    let step = if tightest * widest > 1.0 {
+    if tightest * step > 1.0 {
         1.0 / tightest
     } else {
-        widest
-    };
+        step
+    }
+}
+
+/// Whether `a` and `b` may meet within `widest` of the edge they are read beside. A step `t` across the
+/// edge brings two surfaces nearer by their angle's sine times `t` and by half the difference of
+/// their bends times `t` squared, so that must make up for how far apart they stand. `t` is `widest`,
+/// or the radius of the tighter bend where that is less: a surface has no more of its bend to give
+/// than that. It's an estimate, read before the joint is looked for: it lets through pairs that never
+/// meet, such as two pipes one inside the other about axes apart.
+fn come_together(a: &Stand<'_>, b: &Stand<'_>, widest: f64) -> bool {
+    let (apart, sine, bends) = between(a, b);
+    let step = no_farther_than_the_bend(a, b, widest);
     apart <= step * sine + 0.5 * bends * step * step
+}
+
+/// Whether one of `a` and `b` is flat and the other a round that runs into it smoothly at the
+/// edge: such a round is off the plane by its gap whether it cuts it or not. The line of the round
+/// nearest the plane lies no farther from the edge than the two are apart, and they're no farther apart
+/// than the round falls away from the plane within `widest`, or half its radius where that is less. A
+/// ball has no such line, only a point.
+fn runs_into_a_plane(a: &Stand<'_>, b: &Stand<'_>, widest: f64) -> bool {
+    let round = match (a.flat, b.flat) {
+        (true, false) => b,
+        (false, true) => a,
+        _ => return false,
+    };
+    if matches!(round.surface, Surface::Sphere(_)) {
+        return false;
+    }
+    let (apart, sine, _) = between(a, b);
+    let bend = round.bend.abs();
+    let step = no_farther_than_the_bend(a, b, widest);
+    sine <= apart * bend && apart <= 0.5 * bend * step * step
 }
