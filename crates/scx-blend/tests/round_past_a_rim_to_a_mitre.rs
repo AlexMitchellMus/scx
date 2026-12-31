@@ -347,7 +347,7 @@ fn twisted(h: f64, smooth: bool, top: bool) -> Brep {
         scx_make::loft::Section::new(at, (0..5).map(side).collect())
     };
     let sections = [section(0.0, 1.0), section(12.0, h)];
-    let how = scx_make::loft::Loft::new();
+    let how = scx_make::loft::Loft::new(scx_make::loft::LoftRules::as_saved());
     let made = scx_make::loft::loft(&sections, &how, &mut own.cx(&doc));
     let mut b = made.unwrap().body;
     let (z, way) = if top { (12.0, 1.0) } else { (0.0, -1.0) };

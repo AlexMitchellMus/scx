@@ -487,7 +487,7 @@ mod tests {
             scx_make::loft::Section::new(at, sides)
         };
         let sections = [section(0.0, 1.0), section(12.0, h)];
-        let how = scx_make::loft::Loft::new();
+        let how = scx_make::loft::Loft::new(scx_make::loft::LoftRules::as_saved());
         scx_make::loft::loft(&sections, &how, &mut own.cx(&doc))
             .unwrap()
             .body
