@@ -10,8 +10,9 @@
 //!   there, though the distance never changes its sign. One that cannot be held within the
 //!   tolerance [`super::screw::helices`] sends the general way. Farther off than
 //!   [`Asked::told`] there is none, also nearer than [`Asked::clear`]: the profile is the
-//!   definition's own, and only its net may come nearer. Where the roundings show a crossing close
-//!   by too that runs the same way, the two are one.
+//!   definition's own and exact, and only its net may come nearer. (Such an end with nothing else
+//!   near the radius goes the general way in the callers: caution, not another answer.) Where the
+//!   roundings show a crossing close by too that runs the same way, the two are one.
 //! - **It comes from the radius, or runs level:** followed inward it crosses close by, and that
 //!   crossing is the helix. Without one it turns back within the tolerance: a touch, for the
 //!   general way.

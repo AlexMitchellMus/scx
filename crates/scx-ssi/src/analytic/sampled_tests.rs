@@ -21,6 +21,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Procedural, Screw, Surface, Sweep, offset_screwed};
 
+use super::screw::{Asked, quadratic_crossings};
 use super::{Closed, Intersection, intersect, screw_cylinder_under};
 
 const RADIUS: f64 = 5.5;
@@ -608,6 +609,58 @@ fn an_end_just_short_of_the_radius_is_a_helix_for_each_kind_of_profile() {
         let far = crossing(&conic, [0.5, 1.0]);
         let got = starts_of(Proofs::Prove, &conic, [0.0, 1.0]);
         assert_starts(got, &[0.0, far], "weighted");
+    }
+}
+
+/// Past the distance to which the profile is told, an end is no helix, also where the wall's net may stand farther
+/// off than that and come nearer; short of it, the end is one. Alone near the radius such an end isn't told.
+/// A crease between two spans touches the radius by the same measure.
+#[test]
+fn an_end_past_the_tolerance_is_no_helix_however_far_the_net_stands_off() {
+    let (told, net) = (5e-6, 4e-7);
+    let crossings = |x: &[f64]| {
+        let Curve::Nurbs(n) = profile(2, &evenly(x), None) else {
+            panic!("a spline");
+        };
+        let at = Asked {
+            o: Point3::ORIGIN,
+            k: Vec3::Z,
+            radius: RADIUS,
+            range: Extent1d::new(0.0, 1.0).unwrap(),
+            window: [0.0, 1.0],
+            clear: told + net,
+            surfaces: net,
+            told,
+            quadratic: Some(NurbsCurve::clone(&n)),
+        };
+        quadratic_crossings(&at).map(|roots| roots.len())
+    };
+    for off in [1e-9, 2e-7, 3.99e-7] {
+        assert_eq!(
+            crossings(&[5.0, 7.5, RADIUS + told + off]),
+            Some(1),
+            "{off:e}"
+        );
+        assert_eq!(
+            crossings(&[RADIUS + told + off, 7.5, 5.0]),
+            Some(1),
+            "{off:e}"
+        );
+        assert_eq!(crossings(&[5.0, 5.2, RADIUS - told - off]), None, "{off:e}");
+        assert_eq!(
+            crossings(&[5.0, 7.5, RADIUS + told - off]),
+            Some(2),
+            "{off:e}"
+        );
+        assert_eq!(
+            crossings(&[RADIUS + told - off, 7.5, 5.0]),
+            Some(2),
+            "{off:e}"
+        );
+        // a crease between two spans that cross elsewhere: a touch short of it only
+        let crease = |at: f64| crossings(&[5.0, 7.0, RADIUS + at, 7.0, 5.0]);
+        assert_eq!(crease(told + off), Some(2), "{off:e}");
+        assert_eq!(crease(told - off), None, "{off:e}");
     }
 }
 
