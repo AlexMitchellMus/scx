@@ -181332,6 +181332,31 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 **Pin.** Builds them, but for 0.1 degrees, where it fails on the round and on the chamfer. It ends both on the plane square to the edge: 0.00005 mm³ from ours at radius 0.3 and lean 5, 0.015 at radius 2. It has no run-on there.
 
 **Not covered.**
-- The ridge below the disc of the issue's pyramid: its faces go on past curved lines, not straight ones. Refused (`trace_roll_on`); the pin refuses it as well. PF13441 (#4156).
+- The ridge below the disc of the issue's pyramid: its faces go on past curved lines, not straight ones. See PF13441 below.
 - Chamfers between spline copies by `AsBefore`, as before.
 - A post whose foot has unlike radii edge by edge: the third foot edge is refused (`blend_face_closes_to_point`), before any upright is asked.
+
+## PF13441 as built (2027-01-01): a pyramid's ridge below a disc round it (#4156)
+
+**Seen.** A five-sided pyramid with a disc joined round it, every edge between the two rounded by 0.5, then one ridge below the disc by 0.3: refused (`trace_roll_on`). The ridge above the disc builds since PF12587.
+
+**Cause.** With discs of 16 to 17.2 the ridge comes out through the disc's side. The rounds there touch the walls along curves, so both side edges at the ridge's end are curved, and `free_cap::FallsAway` took lines only. No plane holds both: the one on their tangents leaves a sliver of each wall, the one through the rails' ends cuts the rounds.
+
+**Cure.** `free_cap::swept`. Each rail ends on its wall's side edge, as at straight ones. The end is the surface that one side edge sweeps along the chord between the two rails' ends. Where the side edges are lines that is PF12587's plane, and that case still takes the plane.
+- The two side edges must be one curve, looked at along the chord, to within the approximation accuracy: compared at the corners of chords both are proved to keep to. Otherwise there is no cap, and the old refusal.
+- Tangency is asked by PF12587's rule, at the vertex and where the rail comes to the side edge. What a net does between the two is not read.
+- The faces of the body near the end are proved clear of it, or there is no cap. A face that shares an edge with a wall is read past that wall first, and without its own accuracy: beside that edge it may be farther past another side by less than its accuracy, and the cells ran out there. The number of cells goes with the chords of the side edges.
+
+**Chamfers** end on the same surface by `Square` and by `RunOn`, and `RunOn` says that it changed nothing: going on over the rounds there isn't built. `AsBefore` refuses, as 0.10.0 did.
+
+**Checked.** Joints of 0.5, Prove and Sample, the volume taken against an integral worked out by hand (to 1e-8 mm³), two faces more for each ridge, a clean full check.
+- One ridge: discs 16 to 17.2 and 18.4 to 20, sizes 0.01 to 4 at disc 16, up to 1.2 at 17.2. At disc 17 and 0.3 it takes 0.0671763 mm³.
+- All five at once, picked in either order, before and after the five above the disc; the hollow of that shape in a block; spline copies; the disc's seam at five places; the disc first in the union.
+- `tests/ridge_below_disc.rs`, and in `free_cap/swept.rs` the grants and stops of the end alone.
+
+**Pin.** Refuses the ridge after the joints (`trim_leaks`) at every disc tried from 16 to 17.2. At 20 it builds and ends the round square to the edge: 0.060755 mm³ at 0.3, ours 0.0608996.
+
+**Not covered, refused.**
+- Side edges that aren't alike: a disc 0.00001 or more off the pyramid's axis, or joints of two radii.
+- A round so wide that its rails end past the short curved joints: 2 at discs 17 and 17.2.
+- Discs from 17.3 to 18: the joints themselves are refused (#4219). So are they where the disc's seam crosses one of the short joints.

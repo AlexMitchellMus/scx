@@ -35644,9 +35644,10 @@ impl Insert<'_> {
                 return Err(bad);
             };
             let on_cap =
-                pcurve_of(curve, plane, *interval, self.res).map_err(|_| InsertError::Loop {
-                    face: cap.spokes[0].face,
-                })?;
+                self.image_on(curve, plane, *interval, budget)?
+                    .ok_or(InsertError::Loop {
+                        face: cap.spokes[0].face,
+                    })?;
             pieces.push((id, g.ends, on_cap, *interval));
         }
         let (&rib, one) = match ribs {
@@ -35762,8 +35763,9 @@ impl Insert<'_> {
                 let EdgeShape::Curve { curve, interval } = &geom.shape else {
                     return Err(bad);
                 };
-                let on_cap = pcurve_of(curve, plane, *interval, self.res)
-                    .map_err(|_| InsertError::Loop { face: s.face })?;
+                let on_cap = self
+                    .image_on(curve, plane, *interval, budget)?
+                    .ok_or(InsertError::Loop { face: s.face })?;
                 let left = self.draft.edit_face(s.face, |rec| {
                     let before: usize = rec.loops.iter().map(|l| l.uses.len()).sum();
                     for l in &mut rec.loops {
@@ -35923,8 +35925,9 @@ impl Insert<'_> {
             };
             self.close_gap(host, id, on_host, unit)?;
             self.mend_pole(host, id, v)?;
-            let on_cap = pcurve_of(&line, plane, unit, self.res)
-                .map_err(|_| InsertError::Loop { face: host })?;
+            let on_cap = self
+                .image_on(&line, plane, unit, budget)?
+                .ok_or(InsertError::Loop { face: host })?;
             pieces.push((id, [p, v], on_cap, unit));
             edges.push(id);
             faces.push(host);

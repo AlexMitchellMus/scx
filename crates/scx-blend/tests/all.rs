@@ -543,6 +543,7 @@ mod remove_nurbs;
 mod removed_carried;
 mod revolved_seam_in_round;
 mod rib_top_round;
+mod ridge_below_disc;
 mod ridge_bend;
 mod ridge_crossing;
 mod ridge_mitre_check;
