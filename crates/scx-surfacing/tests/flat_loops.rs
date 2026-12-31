@@ -1210,7 +1210,7 @@ fn a_third_curve_that_leaves_a_side_along_it_is_on_a_face_that_owes_a_proof() {
 /// A flat boundary surface costs no more than its grant, whatever it is made of: a corner that
 /// points in, a third curve, one each way, a side that comes back, a side held to a sheet, a patch
 /// that stays, and a loop whose fold the first search is cut off over. What it charges without a
-/// limit is enough and one unit less is not, and no smaller grant gives an answer.
+/// limit is enough; one unit less is not, nor is any of the smaller grants tried.
 #[test]
 fn a_flat_boundary_surface_costs_no_more_than_its_grant() {
     let place = places()[0];
