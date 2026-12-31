@@ -7783,21 +7783,44 @@ pub(crate) fn blend_asked(
     crate::law_split::ends_apart(body, asks)?;
     // where picked edges' bands overlap on nets that are planes, those are put on their planes
     // first (row PF7483); where they do not fit, the picks are read on the nets as given, but a blend
-    // not told from one as wide as its face there is refused (row PF8754)
+    // not told from one as wide as its face there is refused (row PF8754). What the reading took is the
+    // blend's, which has the rest of the budget
+    let mut own = cx.budget();
+    let found = crate::flat_corner::nets(body, asks, &mut own, cx);
+    let spent = own.used();
+    drop(own);
+    let found = found.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    after_spending(spent, cx, |cx| {
+        blend_on_nets(body, asks, opts, found, earlier, cx)
+    })
+}
+
+/// [`blend_asked`] with the nets to put on their planes first `found`.
+pub(crate) fn blend_on_nets(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    found: crate::flat_corner::OnNets,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let crate::flat_corner::OnNets {
         planes: nets,
         else_refused,
-    } = crate::flat_corner::nets(body, asks, &mut cx.budget(), cx)?;
+    } = found;
     if !nets.is_empty() {
         let tol = cx.doc.resolution().approx().mm();
-        match crate::flat::flatten(body, &nets, tol, cx) {
+        let mut left = cx.budget();
+        match cx.metered(&mut left, |cx| crate::flat::flatten(body, &nets, tol, cx)) {
             Ok((flat, first)) => {
+                let spent = left.used();
                 let Blended {
-                    done,
+                    mut done,
                     made,
                     corners,
                     ends: _,
-                } = blend_asked(&flat, asks, opts, earlier, cx)?;
+                } = cx.metered(&mut left, |cx| blend_asked(&flat, asks, opts, earlier, cx))?;
+                done.report.work += spent;
                 let corners = made_corner::traced(corners, &first);
                 let changes = first.then(done.changes, &done.body, |o| o);
                 return Ok(Blended::new(
