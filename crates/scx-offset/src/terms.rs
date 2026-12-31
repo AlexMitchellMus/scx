@@ -1393,7 +1393,7 @@ fn two_apart(
 
 /// Pays for the first reading of `face`'s boxes, which takes its trims whole: each use, and the
 /// numbers its pcurve holds.
-fn pay_trims(
+pub(crate) fn pay_trims(
     face: Face<'_>,
     mut pay: impl FnMut(usize) -> Result<(), OffsetError>,
 ) -> Result<(), OffsetError> {

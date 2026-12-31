@@ -75,7 +75,7 @@ use crate::error::{OffsetDefect, OffsetError};
 use crate::features::{came_of, kept};
 use crate::join::{Join, Offset, counted, offset_faces_opened};
 use crate::shell::{collapses, offset_origins, operands_as};
-use crate::terms::pay;
+use crate::terms::{pay, pay_trims};
 use crate::thin::{outward_plane, thin_pins};
 
 /// The most faces of a boss along its foot of which every choice is read (`2^6` terms at most).
@@ -920,12 +920,16 @@ fn without(
     counted(budget, cx, made, |d| Some(&d.report))?.map_err(OffsetError::Local)
 }
 
-/// The longest way across `body`'s box. Every id of a face takes a unit.
+/// The longest way across `body`'s box. Every id of a face takes a unit, and
+/// every trim what it holds.
 fn size(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<f64, OffsetError> {
     let mut all: Option<Extent3d> = None;
     for f in ids(body.face_slots()).map(FaceId::from_raw) {
         pay(budget, stop, 1)?;
-        if let Some(b) = body.face(f).and_then(Face::bounding_box) {
+        let Some(face) = body.face(f) else { continue };
+        // The first reading of a box walks the trims.
+        pay_trims(face, |n| pay(budget, stop, n))?;
+        if let Some(b) = face.bounding_box() {
             all = Some(all.map_or(b, |a| a.union(b)));
         }
     }
@@ -1078,8 +1082,8 @@ impl Sides<'_> {
         Ok(false)
     }
 
-    /// Of the planes `on` that `round` meets, the one most across its axis, the least id of equal ones,
-    /// if the boss passes through it whole. Before the boss is by itself its ends are not
+    /// Of the planes `on` that `round` meets, the one most across its axis, if there is one and the boss
+    /// passes through it whole. Where two are equally so neither is, whichever comes first. Before the boss is by itself its ends are not
     /// known, and that is not asked.
     fn most_across(
         &self,
@@ -1089,18 +1093,26 @@ impl Sides<'_> {
         stop: &Stop,
     ) -> Result<Option<FaceId>, OffsetError> {
         let mut most: Option<(f64, FaceId, (Point3, Vec3))> = None;
+        let mut next = f64::NEG_INFINITY;
         for &a in on {
             pay(budget, stop, 1)?;
             if let Some(plane) = self.rest.face(a).and_then(outward_plane) {
                 let along = plane.1.dot(round.axis).abs();
-                if most.is_none_or(|m| along > m.0) {
-                    most = Some((along, a, plane));
+                match most {
+                    Some(m) if along <= m.0 => next = next.max(along),
+                    _ => {
+                        next = most.map_or(next, |m| m.0);
+                        most = Some((along, a, plane));
+                    }
                 }
             }
         }
-        let Some((_, a, plane)) = most else {
+        let Some((along, a, plane)) = most else {
             return Ok(None);
         };
+        if along - next <= EFF_ZERO_RAD {
+            return Ok(None);
+        }
         if self.hollow_of.is_none() {
             return Ok(Some(a));
         }
