@@ -251,9 +251,11 @@ pub enum MadeBlend {
     Rolled(Blend),
     /// The ball on one support and an edge (the edge roll, [`crate::on_edge`]).
     OnEdge(EdgeRoll),
-    /// The ball that fills the part across, so that no face it rolled on is left (every edge of
-    /// a cube rounded by half its side, row `PF9473`): the face is the ball itself, or the
-    /// cylinder it sweeps along the part, and every edge whose round it is names it.
+    /// The ball that fills the part across, so that a face it rolled on is not left (every edge of
+    /// a cube rounded by half its side, row `PF9473`; a slot's end by half its width, row
+    /// `PF12071`): the face is the ball itself, or the
+    /// cylinder it sweeps along the part, and every edge whose round it is names it. A slot's end
+    /// chamfered so has the chamfer's plane or cone and its setbacks here.
     Filled {
         /// The face's surface.
         round: scx_surface::blend::ExactRound,
@@ -6405,6 +6407,17 @@ pub(crate) fn keeps_far_edge(
     }
 }
 
+/// What a blend built at a face's bound leaves out of that face, as its record.
+fn collapsed(l: &crate::taken_whole::Lost) -> (FaceId, Removed) {
+    let r = Removed {
+        how: Removal::Collapsed,
+        area: l.area,
+        bound: l.bound,
+        owed: None,
+    };
+    (l.face, r)
+}
+
 /// `made` with each of `removed` recorded on its body and warned of on the face it was of; `work`
 /// more was spent finding them. `made` as it is where there are none.
 fn removals_noted(
@@ -7703,6 +7716,55 @@ fn blend_read(
             return corner_faces(body, asks, opts, (&found, &nets), earlier, cx);
         }
     }
+    // a slot-shaped flat blended all round by half its width: used up, its two sides meeting in a line
+    // (row `PF12071`), decided from closed forms, then the other picks
+    // perf: PF12071: a read of the flat beside each asked arc; the part's edges, a turned copy of it and its boxes
+    // only where the flat is a slot's and the size half its width or more
+    if mitres_free(opts) {
+        // one budget for this read and what is blended after it, whatever it answers
+        let mut left = cx.budget();
+        let found = crate::slot_end::find(body, asks, &mut left, cx);
+        let read = left.used();
+        cx.scratch.note_charged(read);
+        let found = found?;
+        if found.is_some() || read > 0 {
+            return on_the_rest(left, read, cx, |cx| match found {
+                Some(found) => slot_end(body, asks, &found, opts, earlier, cx),
+                None => blend_past_slot(body, asks, opts, earlier, cx),
+            });
+        }
+    }
+    blend_past_slot(body, asks, opts, earlier, cx)
+}
+
+/// The slot-shaped flat `found` used up by its blend, then the other picks, on one budget.
+fn slot_end(
+    body: &Brep,
+    asks: &[BlendAsk],
+    found: &crate::slot_end::SlotEnd,
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let mut left = cx.budget();
+    let made = crate::slot_end::build(body, found, &mut left, cx);
+    let built = left.used();
+    cx.scratch.note_charged(built);
+    let made = removals_noted(made?, found.lost().iter().map(collapsed).collect(), 0, cx)?;
+    crate::used_up::with_the_rest(made, asks, &found.edges(), cx, |on, rest, cx| {
+        cx.metered(&mut left, |cx| blend_asked(on, rest, opts, earlier, cx))
+            .map_err(|e| of_the_whole(e, built))
+    })
+}
+
+/// The rest of [`blend_read`], with no slot-shaped flat used up.
+fn blend_past_slot(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
     // of it (pin #2401, `refuse_polygons_taken_whole`); at that depth itself mitred blends
     // build the face's ridge or apex (row `PF7618`)
@@ -7722,20 +7784,7 @@ fn blend_read(
             }
             (made, _) => made?,
         };
-        let lost = lost.into_iter().map(|l| {
-            let how = Removal::Collapsed;
-            let (area, bound) = (l.area, l.bound);
-            (
-                l.face,
-                Removed {
-                    how,
-                    area,
-                    bound,
-                    owed: None,
-                },
-            )
-        });
-        return removals_noted(made, lost.collect(), 0, cx);
+        return removals_noted(made, lost.iter().map(collapsed).collect(), 0, cx);
     }
     // picks whose bands take a strip or a short edge between them whole: their prisms cut
     // together (row `PF7422`, the pin's `plan_past_swallowed_edges`), decided from the lines
