@@ -48,6 +48,36 @@ struct Across {
     bends: bool,
 }
 
+impl Across {
+    /// Whether the edge lies above the flat across `p`, its ends too.
+    fn is_above(&self, p: &Self, zone: f64) -> bool {
+        let above = |q: Point3| (q - p.at).dot(p.other) > zone;
+        above(self.at) && self.ends.iter().all(|&e| above(e))
+    }
+
+    /// Whether the edge lies on the flat across `p`, which goes on across it.
+    fn is_on(&self, p: &Self, zone: f64) -> bool {
+        let on = |q: Point3| (q - p.at).dot(p.other).abs() <= zone;
+        on(self.at)
+            && self.ends.iter().all(|&e| on(e))
+            && self.other.dot(p.other) > 0.0
+            && self.other.cross(p.other).length() <= PARALLEL
+    }
+
+    /// Whether the face across is the wall a blend up from the flat across `p` ends in: above the flat, and tangent
+    /// to a round, or in a hollow edge with a bevel and steeper than it.
+    fn is_wall(&self, p: &Self, zone: f64) -> bool {
+        let hollow = self.other.dot(self.into);
+        let round = p.own.cross(p.other).length() <= PARALLEL;
+        self.is_above(p, zone)
+            && if round {
+                hollow > -PARALLEL
+            } else {
+                hollow > PARALLEL && self.other.dot(p.other) < self.own.dot(p.other) - PARALLEL
+            }
+    }
+}
+
 /// Whether the face of `rail` faces another way a quarter and three quarters along its edge than at the middle.
 /// Both circles of a whole cone have their middles at one angle, so the middles alone do not show it.
 fn bends(rail: Use<'_>) -> bool {
@@ -161,8 +191,11 @@ impl<'b> Read<'b> {
             };
             let ends = [edge.start().point(), edge.end().point()];
             let bends = bends(u);
-            for n in edge.fins().filter(|n| n.face != f) {
+            for n in edge.fins() {
                 crate::room::pay(1, budget, stop)?;
+                if n.face == f {
+                    continue;
+                }
                 let other = match flat(self.body, n.face) {
                     Some((_, out)) => Some(out),
                     None => self
@@ -204,33 +237,49 @@ impl<'b> Read<'b> {
                 continue;
             }
             crate::room::pay(sides.len(), budget, stop)?;
-            let round = p.own.cross(p.other).length() <= PARALLEL;
-            let above = |q: Point3| (q - p.at).dot(p.other) > zone;
-            let wall = |w: &Across| {
-                let hollow = w.other.dot(w.into);
-                above(w.at)
-                    && w.ends.iter().all(|&e| above(e))
-                    && if round {
-                        hollow > -PARALLEL
-                    } else {
-                        hollow > PARALLEL
-                    }
-            };
-            if sides.iter().any(wall) && self.goes_round(f, p, wall, (&mut *budget, stop))? {
+            if self.rises_to_wall(f, p, (&mut *budget, stop))?
+                && self.goes_round(f, p, (&mut *budget, stop))?
+            {
                 out.push((p.at, p.other));
             }
         }
         Ok(out)
     }
 
+    /// Whether the blend that `f` is a piece of, up from the flat across `p`, ends up a wall ([`Across::is_wall`]).
+    /// A bevel divided across its height goes on up in its next piece, across an edge where the two are smooth: such
+    /// pieces are followed, each read once, and the wall is looked for beside each. A plain taper ends in no wall
+    /// however it is divided.
+    fn rises_to_wall(
+        &mut self,
+        f: FaceId,
+        p: &Across,
+        (budget, stop): (&mut Budget, &Stop),
+    ) -> Result<bool, LocalError> {
+        let zone = self.body.resolution().zone().mm();
+        let (mut seen, mut todo) = (BTreeSet::from([f]), vec![f]);
+        while let Some(g) = todo.pop() {
+            for w in self.across(g, (&mut *budget, stop))? {
+                crate::room::pay(1, budget, stop)?;
+                if w.is_wall(p, zone) {
+                    return Ok(true);
+                }
+                let smooth = w.own.dot(w.other) > 0.0 && w.own.cross(w.other).length() <= PARALLEL;
+                if smooth && w.is_above(p, zone) && seen.insert(w.face) {
+                    todo.push(w.face);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether the blend that `f` is a piece of, up from the flat across `p`, goes on round its post: a piece bends
-    /// along its `wall`, or the next one up from the flat faces another way. Pieces of one straight run go on into
-    /// each other and turn nowhere, however many it was split into; each is read once.
+    /// along the flat or its wall, or the next one up from the flat faces another way. Pieces of one straight run go
+    /// on into each other and turn nowhere, however many it was split into; each is read once.
     fn goes_round(
         &mut self,
         f: FaceId,
         p: &Across,
-        wall: impl Fn(&Across) -> bool,
         (budget, stop): (&mut Budget, &Stop),
     ) -> Result<bool, LocalError> {
         if p.bends {
@@ -242,7 +291,7 @@ impl<'b> Read<'b> {
         while let Some(g) = todo.pop() {
             for w in self.across(g, (&mut *budget, stop))? {
                 crate::room::pay(1, budget, stop)?;
-                if w.bends && wall(&w) {
+                if w.bends && (w.is_wall(p, zone) || w.is_on(p, zone)) {
                     return Ok(true);
                 }
                 // up from the flat, and leaning at least half as much as this one does there: an upright end drawn
@@ -358,7 +407,8 @@ pub fn hanging_foot(
         from.entry(*f).or_default().extend(of);
     }
     let (mut was, mut now) = (Read::new(body), Read::new(made));
-    let mut beside: BTreeSet<FaceId> = BTreeSet::new();
+    // the edges of the faces made that can be undersides, each with the one face that asks, or none for several
+    let mut asked: BTreeMap<EdgeId, Option<FaceId>> = BTreeMap::new();
     for &f in &new {
         // (an underside is flat)
         if !level_face(made, f) {
@@ -366,7 +416,25 @@ pub fn hanging_foot(
         }
         for u in made.face(f).into_iter().flat_map(scx_brep::Face::uses) {
             crate::room::pay(1, budget, stop)?;
-            beside.extend(u.edge().fins().map(|n| n.face).filter(|&g| g != f));
+            match asked.entry(u.edge().id()) {
+                Entry::Vacant(v) => {
+                    v.insert(Some(f));
+                }
+                Entry::Occupied(mut o) if *o.get() != Some(f) => {
+                    o.insert(None);
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+    }
+    // (many faces can meet in one edge: its list is read once, whoever asks)
+    let mut beside: BTreeSet<FaceId> = BTreeSet::new();
+    for (e, by) in asked {
+        for n in made.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+            crate::room::pay(1, budget, stop)?;
+            if by != Some(n.face) {
+                beside.insert(n.face);
+            }
         }
     }
     let mut found: Option<FaceId> = None;
