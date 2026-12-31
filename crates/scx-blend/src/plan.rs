@@ -9173,7 +9173,8 @@ fn past_tangent_seam(
         let [lo, hi] = l.t();
         let span = [mid, if l.end() == 0 { hi } else { lo }];
         let rail = (surface, support.rail());
-        let at = crate::seam_passed::crossings(rail, span, &seam, run.bound(), budget, stop)?;
+        let bound = run.bound_paid(budget, stop)?;
+        let at = crate::seam_passed::crossings(rail, span, &seam, bound, budget, stop)?;
         let Some([_, greatest]) = at.filter(|&[least, _]| least > tol) else {
             return Ok(Retried::clean(false));
         };

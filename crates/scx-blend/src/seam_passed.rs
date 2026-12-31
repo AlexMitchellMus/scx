@@ -13,80 +13,111 @@
 //! seam's sense. So no place is searched for: [`crossings`] bounds every place where the rail can cross, and
 //! the caller drops the leave only where all of them lie past the vertex.
 //!
-//! - The support is flat in its parameters ([`Flat`]): a plane, or a net that is an affine map of them.
+//! - The support is flat in its parameters ([`Flat`]): a plane, or a net near an affine map of them.
 //! - Each span of the rail lies in the hull of its control points (weights above 0). What the hull has in
 //!   common with the seam's line lies between the places where the segments between the control points
 //!   cross it.
 //! - The rail and the net are known within `off`: the strip that wide either side of the line is read in
 //!   the line's place, and the range grown by it.
+//! - Every step from the stored numbers to a control point's place beside the line is taken in intervals
+//!   ([`Ivl`]): the frame's own vectors, the net's knots less one of them, a rational rail's numerators over
+//!   its weights. How wide a place comes out goes into the strip and the range like `off`. So rounding, far
+//!   from the origin or in a chart a few bits wide, can only widen the answer, and the leave is kept.
 //!
-//! A straight rail has its control points on one line, whatever its weights: the range is one place.
+//! The rail meant is the exact curve of its stored numbers. A straight rail has its control points on one
+//! line, whatever its weights: the range is one place, but for rounding.
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::vector2d::Point2;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::PlanError;
 
-/// A surface that is an affine map of its parameters: `at + u by[0] + v by[1]`, within `off`.
+/// Polls the stop and pays `units`, before the work they stand for.
+fn pay(units: usize, budget: &mut Budget, stop: &Stop) -> Result<(), PlanError> {
+    stop.check()?;
+    budget.charge(units as u64)?;
+    Ok(())
+}
+
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
+}
+
+/// `a - b`, enclosed.
+fn between(a: Point3, b: Point3) -> Vec3<Ivl> {
+    Vec3::new(
+        Ivl::difference(a.x, b.x),
+        Ivl::difference(a.y, b.y),
+        Ivl::difference(a.z, b.z),
+    )
+}
+
+/// A surface near an affine map of its parameters, `at + (u - less[0]) by[0] + (v - less[1]) by[1]`: the
+/// map is exact in these numbers, and the surface lies within `off` of it at the same parameters.
 #[derive(Clone, Copy, Debug)]
 struct Flat {
     at: Point3,
+    less: [f64; 2],
     by: [Vec3; 2],
     off: f64,
 }
 
 impl Flat {
     /// `surface` as such a map over all of it; `None` where it is no plane and no net of one weight.
-    /// How far a net is off the map is the largest distance of a control point from the map at the point's
-    /// own abscissae, as the basis averages them.
-    // perf: scx #3699: a unit a control point of a net, once a leave asked of
     fn of(surface: &Surface, budget: &mut Budget, stop: &Stop) -> Result<Option<Self>, PlanError> {
-        let net = match surface {
+        match surface {
             Surface::Plane(p) => {
-                let z = p.point(Point2::ORIGIN);
-                let by = [Point2::new(1.0, 0.0), Point2::new(0.0, 1.0)].map(|q| p.point(q) - z);
-                return Ok(Some(Self {
-                    at: z,
-                    by,
+                let frame = p.frame();
+                Ok(Some(Self {
+                    at: frame.origin(),
+                    less: [0.0; 2],
+                    by: [frame.x().into(), frame.y().into()],
                     off: 0.0,
-                }));
+                }))
             }
-            Surface::Nurbs(n) => n,
-            _ => return Ok(None),
-        };
-        stop.check()?;
-        budget.charge(net.points().points().len() as u64)?;
-        let Some((net, gap)) = net.as_polynomial() else {
+            Surface::Nurbs(n) => Self::of_net(n, budget, stop),
+            _ => Ok(None),
+        }
+    }
+
+    /// A net against the map through three of its corners. A spline of the averaged knots is the parameter
+    /// itself, so the net is off the map by no more than one of its control points is at its own averages.
+    // perf: scx #3699: a unit a control point of the net and a knot averaged, once a leave asked of
+    fn of_net(
+        net: &NurbsSurface<3>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, PlanError> {
+        let (Some(us), Some(vs)) = (
+            averages(
+                net.degree(ParamAxis::U),
+                net.knots(ParamAxis::U),
+                budget,
+                stop,
+            )?,
+            averages(
+                net.degree(ParamAxis::V),
+                net.knots(ParamAxis::V),
+                budget,
+                stop,
+            )?,
+        ) else {
             return Ok(None);
         };
-        let [us, vs] = [ParamAxis::U, ParamAxis::V].map(|a| {
-            let (p, knots) = (net.degree(a), net.knots(a));
-            let inner = knots.get(1..knots.len().saturating_sub(1));
-            inner.map_or_else(Vec::new, |k| {
-                k.windows(p.max(1))
-                    .map(|w| w.iter().sum::<f64>() / w.len() as f64)
-                    .collect()
-            })
-        });
-        let at = |i: usize, j: usize| {
-            net.points()
-                .get(i, j)
-                .map(|&[x, y, z]| Point3::new(x, y, z))
-        };
-        let (Some(&u0), Some(&u1), Some(&v0), Some(&v1)) =
-            (us.first(), us.last(), vs.first(), vs.last())
-        else {
-            return Ok(None);
-        };
-        let (Some(first), Some(along), Some(up)) = (
-            at(0, 0),
-            at(us.len().saturating_sub(1), 0),
-            at(0, vs.len().saturating_sub(1)),
+        let points = net.points();
+        let corner = |i: usize, j: usize| points.get(i, j).map(|&p| Point3::from(p));
+        let ends = |a: &[Ivl]| Some([a.first()?.mid(), a.last()?.mid()]);
+        let (Some([u0, u1]), Some([v0, v1]), Some(first), Some(along), Some(up)) = (
+            ends(&us.at),
+            ends(&vs.at),
+            corner(0, 0),
+            corner(us.at.len().saturating_sub(1), 0),
+            corner(0, vs.at.len().saturating_sub(1)),
         ) else {
             return Ok(None);
         };
@@ -94,40 +125,86 @@ impl Flat {
             return Ok(None);
         }
         let by = [(along - first) / (u1 - u0), (up - first) / (v1 - v0)];
-        let map = Self {
-            at: first - by[0] * u0 - by[1] * v0,
-            by,
-            off: 0.0,
-        };
+        // any map would do: what this one misses, its own rounding too, is measured below
+        let at = first - by[0] * u0 - by[1] * v0;
+        let [x, y] = by.map(exact);
+        let weights = net.weights().zip(net.weighted_points());
+        let one = weights.and_then(|(w, _)| w.get(0, 0).copied());
         let mut off = 0.0_f64;
-        for (i, &u) in us.iter().enumerate() {
-            for (j, &v) in vs.iter().enumerate() {
-                let Some(p) = at(i, j) else {
+        for (i, &u) in us.at.iter().enumerate() {
+            for (j, &v) in vs.at.iter().enumerate() {
+                pay(1, budget, stop)?;
+                let from = match weights {
+                    None => points.get(i, j).map(|&p| between(p.into(), at)),
+                    Some((w, stored)) => {
+                        if w.get(i, j).copied() != one {
+                            return Ok(None);
+                        }
+                        (stored.get(i, j).zip(one))
+                            .map(|(&p, w)| divided(p, w) - exact(at.to_vec()))
+                    }
+                };
+                let Some(from) = from else {
                     return Ok(None);
                 };
-                off = off.max((p - map.point(Point2::new(u, v))).length());
+                let miss = from - x * u - y * v;
+                off = off.max(norm3_upper([miss.x.mag(), miss.y.mag(), miss.z.mag()]));
             }
         }
-        Ok(Some(Self {
-            off: off + gap,
-            ..map
+        Ok(off.is_finite().then_some(Self {
+            at,
+            less: [us.less, vs.less],
+            by,
+            off,
         }))
     }
+}
 
-    fn point(&self, p: Point2) -> Point3 {
-        self.at + self.by[0] * p.x + self.by[1] * p.y
+/// The numerators `p` over the weight `w`.
+fn divided(p: [f64; 3], w: f64) -> Vec3<Ivl> {
+    Vec3::from(p.map(|x| Ivl::from(x) / Ivl::from(w)))
+}
+
+/// The averages of a direction's knots that its control points stand at, each less one knot.
+struct Averages {
+    less: f64,
+    at: Vec<Ivl>,
+}
+
+/// The averages for `knots`, less the first knot of the domain: taken off knot by knot before anything is
+/// summed, so that a domain a few bits long keeps its own shape. `None` where there is none.
+fn averages(
+    degree: usize,
+    knots: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Averages>, PlanError> {
+    let Some(&less) = knots.get(degree) else {
+        return Ok(None);
+    };
+    let Some(inner) = knots.get(1..knots.len().saturating_sub(1)) else {
+        return Ok(None);
+    };
+    let mut at = Vec::new();
+    for w in inner.windows(degree.max(1)) {
+        pay(w.len(), budget, stop)?;
+        let sum = (w.iter()).fold(Ivl::from(0.0), |s, &k| s + Ivl::difference(k, less));
+        at.push(sum / Ivl::from(w.len() as f64));
     }
+    Ok(Some(Averages { less, at }))
 }
 
 /// A straight seam at one of its ends.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seam {
-    /// The end.
-    from: Point3,
-    /// The unit direction in which its line runs on past the end.
+    /// The line's own origin.
+    origin: Point3,
+    /// The line's direction as it is stored, turned to run on past the end; of any length.
     on: Vec3,
     /// The line's parameter at the end, and by how much it changes for a millimetre past it.
     param: [f64; 2],
+    /// Whether the parameter falls past the end.
+    falls: bool,
 }
 
 impl Seam {
@@ -142,12 +219,17 @@ impl Seam {
         } else {
             interval.min()
         };
-        let from = line.point(near);
-        let (length, on) = (from - line.point(far)).length_and_unit()?;
+        if near == far {
+            return None;
+        }
+        let falls = near < far;
+        let sense = if falls { -1.0 } else { 1.0 };
+        let (length, _) = line.direction().length_and_unit()?;
         Some(Self {
-            from,
-            on: on.into(),
-            param: [near, (near - far) / length],
+            origin: line.origin(),
+            on: line.direction() * sense,
+            param: [near, sense / length],
+            falls,
         })
     }
 
@@ -158,10 +240,42 @@ impl Seam {
     }
 }
 
+/// How far past a seam's end, and how far to its side, the map of a [`Flat`] puts a pair of parameters:
+/// `at + (u - less[0]) by[0] + (v - less[1]) by[1]`, each number enclosed.
+struct Seen {
+    less: [f64; 2],
+    at: [Ivl; 2],
+    by: [[Ivl; 2]; 2],
+}
+
+impl Seen {
+    /// `None` where the seam runs square to the flat, or rounding leaves its side open.
+    fn of(flat: &Flat, seam: &Seam) -> Option<Self> {
+        let by = flat.by.map(exact);
+        let on = exact(seam.on).unit()?;
+        let side = by[0].cross(by[1]).unit()?.cross(on).unit()?;
+        let [near, _] = seam.param;
+        let along = Ivl::from(if seam.falls { -near } else { near });
+        let from = between(flat.at, seam.origin) - exact(seam.on) * along;
+        let seen = |v: Vec3<Ivl>| [v.dot(on), v.dot(side)];
+        Some(Self {
+            less: flat.less,
+            at: seen(from),
+            by: by.map(seen),
+        })
+    }
+
+    fn point(&self, [u, v]: [Ivl; 2]) -> [Ivl; 2] {
+        let (u, v) = (u - Ivl::from(self.less[0]), v - Ivl::from(self.less[1]));
+        let ([a, b], [[xa, xb], [ya, yb]]) = (self.at, self.by);
+        [a + u * xa + v * ya, b + u * xb + v * yb]
+    }
+}
+
 /// The least and the greatest distance past the end of `seam` at which `rail` on `support` can cross the
 /// seam's line between the parameters `span`, the rail known within `bound`. Below 0 is on the seam's side of
-/// its end. `None` where the rail can't cross it there, or where that isn't read: the support is not flat, or
-/// the rail is no line and no spline with weights above 0.
+/// its end. `None` where the rail can't cross it there, or where that isn't read: the support is not flat, the
+/// rail is no line and no spline, or a number is out of range.
 ///
 /// # Errors
 ///
@@ -175,36 +289,29 @@ pub(crate) fn crossings(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, PlanError> {
+    stop.check()?;
     let Some(flat) = Flat::of(support, budget, stop)? else {
         return Ok(None);
     };
-    let normal = flat.by[0].cross(flat.by[1]);
-    let Some((_, side)) = normal.cross(seam.on).length_and_unit() else {
+    let Some(seen) = Seen::of(&flat, seam) else {
         return Ok(None);
     };
-    let side = Vec3::from(side);
-    // how far past the seam's end and how far to its side
-    let seen = |p: Point2| {
-        let d = flat.point(p) - seam.from;
-        [d.dot(seam.on), d.dot(side)]
-    };
+    let off = (Ivl::from(flat.off) + Ivl::from(bound)).hi;
     let mut found = None;
     match rail {
-        Curve2::Line(_) => {
-            stop.check()?;
-            budget.charge(1)?;
-            over(
-                &span.map(|t| seen(rail.point(t))),
-                flat.off + bound,
-                &mut found,
-            );
+        Curve2::Line(l) => {
+            pay(1, budget, stop)?;
+            let at = span.map(|t| {
+                let p = l.point_over(Ivl::from(t));
+                seen.point([p.x, p.y])
+            });
+            if !over(&at, off, &mut found) {
+                return Ok(None);
+            }
         }
         Curve2::Nurbs(n) => {
             let (lo, hi) = (span[0].min(span[1]), span[0].max(span[1]));
             let (p, knots) = (n.degree(), n.knots());
-            if n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
-                return Ok(None);
-            }
             // the spans that hold some of it, found without a walk along the others
             let first = knots.partition_point(|&k| k <= lo).saturating_sub(1).max(p);
             for s in first..n.points().len() {
@@ -214,45 +321,71 @@ pub(crate) fn crossings(
                 if a >= hi {
                     break;
                 }
-                stop.check()?;
-                budget.charge(((p + 1) * (p + 1)) as u64)?;
-                if a < b
-                    && let Some(points) = n.points().get(s - p..=s)
-                {
-                    let points: Vec<[f64; 2]> = points
-                        .iter()
-                        .map(|&[x, y]| seen(Point2::new(x, y)))
-                        .collect();
-                    over(&points, flat.off + bound, &mut found);
+                pay((p + 1) * (p + 1), budget, stop)?;
+                if a >= b {
+                    continue;
+                }
+                // a curve is made with weights above 0 only
+                let own = s - p..=s;
+                let points: Option<Vec<[Ivl; 2]>> = match (n.weighted_points(), n.weights()) {
+                    (Some(stored), Some(w)) => {
+                        stored.get(own.clone()).zip(w.get(own)).map(|(q, w)| {
+                            (q.iter().zip(w))
+                                .map(|(q, &w)| seen.point(q.map(|x| Ivl::from(x) / Ivl::from(w))))
+                                .collect()
+                        })
+                    }
+                    _ => (n.points().get(own))
+                        .map(|q| q.iter().map(|q| seen.point(q.map(Ivl::from))).collect()),
+                };
+                if !points.is_some_and(|points| over(&points, off, &mut found)) {
+                    return Ok(None);
                 }
             }
         }
         _ => return Ok(None),
     }
-    Ok(found.map(|[lo, hi]| [lo - flat.off - bound, hi + flat.off + bound]))
+    Ok(found)
 }
 
-/// Grows `found` by the range along the line that the hull of `points` (along it, to its side) has in the
-/// strip `off` to either side of it.
-fn over(points: &[[f64; 2]], off: f64, found: &mut Option<[f64; 2]>) {
-    let far = points.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
-    // the rounding of the points and of the crossings
-    let off = off + 16.0 * f64::EPSILON * far;
-    let mut take = |x: f64| {
-        *found = Some(found.map_or([x, x], |[lo, hi]| [lo.min(x), hi.max(x)]));
-    };
-    for (i, &[x, y]) in points.iter().enumerate() {
-        if y.abs() <= off {
-            take(x);
+/// Grows `found` by the range along the line, `off` more at either end, that the hull of `points` (along it,
+/// to its side) has in the strip `off` to either side of it. What the points are open by counts as `off`
+/// does. `false` where a number is out of range.
+fn over(points: &[[Ivl; 2]], off: f64, found: &mut Option<[f64; 2]>) -> bool {
+    // each point is its middle, within `open` of it along the line and to its side
+    let mut open = [0.0_f64; 2];
+    for p in points {
+        for (open, x) in open.iter_mut().zip(p) {
+            let m = Ivl::from(x.mid());
+            *open = open.max((*x - m).mag());
         }
-        for &[x1, y1] in points.iter().skip(i + 1) {
-            for level in [-off, off] {
+    }
+    let [along, aside] = open.map(|x| (Ivl::from(x) + Ivl::from(off)).hi);
+    if !(along.is_finite() && aside.is_finite()) {
+        return false;
+    }
+    let mut take = |x: Ivl| {
+        let x = Ivl::new((x - Ivl::from(along)).lo, (x + Ivl::from(along)).hi);
+        *found = Some(found.map_or([x.lo, x.hi], |[lo, hi]| [lo.min(x.lo), hi.max(x.hi)]));
+    };
+    for (i, p) in points.iter().enumerate() {
+        let [x, y] = p.map(Ivl::mid);
+        if y.abs() <= aside {
+            take(Ivl::from(x));
+        }
+        for q in points.iter().skip(i + 1) {
+            let [x1, y1] = q.map(Ivl::mid);
+            for level in [-aside, aside] {
                 if (y < level) != (y1 < level) {
-                    take(x + (x1 - x) * ((level - y) / (y1 - y)));
+                    let part = Ivl::difference(level, y) / Ivl::difference(y1, y);
+                    let at = Ivl::from(x) + Ivl::difference(x1, x) * part;
+                    // no place between two points lies outside them
+                    take(at.narrowed(Ivl::new(x.min(x1), x.max(x1))));
                 }
             }
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -478,10 +611,10 @@ mod tests {
             assert!(at.unwrap().is_some());
             used
         };
-        // 6 for the net, 16 for each span
-        assert_eq!(work(103, [0.0, 1.0]), 6 + 100 * 16);
-        assert_eq!(work(403, [0.0, 1.0]), 6 + 400 * 16);
-        assert!(work(403, [0.499, 0.501]) <= 6 + 4 * 16);
+        // 6 for the net's points and 8 for the knots averaged, 16 for each span
+        assert_eq!(work(103, [0.0, 1.0]), 14 + 100 * 16);
+        assert_eq!(work(403, [0.0, 1.0]), 14 + 400 * 16);
+        assert!(work(403, [0.499, 0.501]) <= 14 + 4 * 16);
         let rail = long(103);
         let all = work(103, [0.0, 1.0]);
         assert!(ask(&rail, [0.0, 1.0], Budget::new(all), &go).0.is_ok());
@@ -496,5 +629,182 @@ mod tests {
         stopped.set();
         let (at, used) = ask(&rail, [0.0, 1.0], Budget::unlimited(), &stopped);
         assert!(matches!(at, Err(PlanError::Stopped)) && used == 0);
+    }
+
+    /// The range `rail` has on `on` for the seam from `start` to `end`, asked at `end`, its line written
+    /// either way.
+    fn at_end(
+        (on, rail): (&Surface, &Curve2),
+        [start, end]: [Point3; 2],
+        bound: f64,
+    ) -> [Option<[f64; 2]>; 2] {
+        let len = (end - start).length();
+        [1.0, -1.0].map(|sense| {
+            let line = Line::new(end, (end - start) * (sense / len)).unwrap();
+            let over = Extent1d::new((-len * sense).min(0.0), (-len * sense).max(0.0)).unwrap();
+            let seam = Seam::of(&Curve::Line(line), over, 0.0).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            crossings((on, rail), [0.0, 1.0], &seam, bound, &mut budget, &stop).unwrap()
+        })
+    }
+
+    /// A net three bits long in v: its middle row stands at 1 + 1.5 d, which is no number of the chart. The
+    /// surface is 0.5 off the even map there, so the range is that much wider.
+    #[test]
+    fn a_net_a_few_bits_long_is_measured_at_its_own_averages() {
+        let d = f64::EPSILON;
+        let points = [-2.0, 2.0].map(|x| [0.0, 2.0, 3.0].map(|y| [x, y, 0.0]));
+        let u = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+        let v = KnotVector::new(2, [[1.0; 3], [1.0 + 3.0 * d; 3]].concat()).unwrap();
+        let net = Net::new(2, 3, points.concat()).unwrap();
+        let net = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+        let rail = spline(1, &[[-1.125, 1.0], [1.875, 1.0 + 3.0 * d]], None);
+        let y = 11.0 / 9.0;
+        let seam = [Point3::new(-0.5, y, 0.0), Point3::new(0.0, y, 0.0)];
+        // at t = 1/3 the surface has the rail at x = -0.125, on the seam
+        for at in at_end((&net, &rail), seam, 1e-6) {
+            let [lo, hi] = at.unwrap();
+            assert!(lo < -0.125 && hi > 0.1, "{lo} {hi}");
+        }
+    }
+
+    /// A rail nearly along the seam, 100 m from the plane's origin and with the plane's axes turned: the
+    /// crossing 0.01 before the end stays in the range, whatever the rail's weights.
+    #[test]
+    fn a_rail_nearly_along_the_seam_far_from_the_origin_keeps_its_crossing() {
+        let hint = Vec3::new(0.6, 0.8, 0.0);
+        let origin = Point3::new(1e6, 1e6, 0.0);
+        let far = -1e5;
+        let end = origin + Vec3::X * far;
+        let ends = [-1.0, 1.0].map(|x| {
+            let (u, v) = (far + x, 1e-4 * x + 1e-6);
+            [0.6 * u + 0.8 * v, -0.8 * u + 0.6 * v]
+        });
+        let frame = Frame::new(origin, Vec3::Z, hint).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        for weights in [None, Some(&[1e150, 3e150][..]), Some(&[3.0, 1.0][..])] {
+            let rail = spline(1, &ends, weights);
+            for at in at_end((&plane, &rail), [end - Vec3::X * 2.0, end], 1e-6) {
+                let [lo, hi] = at.unwrap();
+                assert!(lo < -0.0101 && hi > -0.0099, "{weights:?}: {lo} {hi}");
+                // and it is no wider than the bound over the slope and a little rounding
+                assert!(hi - lo < 0.03, "{weights:?}: {lo} {hi}");
+            }
+        }
+    }
+
+    /// A rational rail is the curve of its stored numerators. With weights of 3 they are rounded, both ends
+    /// stand 2^-25 / 3 higher than the poles, and the crossing changes sides.
+    #[test]
+    fn a_rational_rail_is_read_from_its_numerators() {
+        let y = scx_num::fmath::powi(2.0, 27) + scx_num::fmath::powi(2.0, -25);
+        let (a, h) = (
+            scx_num::fmath::powi(2.0, -13),
+            scx_num::fmath::powi(2.0, -15),
+        );
+        let ends = [[-1.0 + h, y - a], [1.0 + h, y + a]];
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let end = Point3::new(0.0, y, 0.0);
+        let big = scx_num::fmath::powi(2.0, 490);
+        for (w, crossing) in [
+            (1.0, h),
+            (3.0, -5.08626e-5),
+            (big, h),
+            (3.0 * big, -5.08626e-5),
+        ] {
+            let rail = spline(1, &ends, Some(&[w, w / 2.0]));
+            for at in at_end(
+                (&plane, &rail),
+                [end - Vec3::X * 2.0, end],
+                scx_num::fmath::powi(2.0, -30),
+            ) {
+                let [lo, hi] = at.unwrap();
+                assert!(lo <= crossing && crossing <= hi, "{w}: {lo} {hi}");
+            }
+        }
+    }
+
+    /// The weights of a long rail outside the stretch asked for are neither read nor paid for: the work is
+    /// the same for 1,024 and 65,536 spans, a stop set before costs nothing, and a grant of 0 buys nothing.
+    #[test]
+    fn a_long_weighted_rail_costs_its_own_stretch() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let ask = |spans: usize, mut budget: Budget, stop: &Stop| {
+            let n = spans + 3;
+            let points: Vec<[f64; 2]> = (0..n)
+                .map(|k| k as f64 / (n - 1) as f64)
+                .map(|t| [t, 0.5 - t])
+                .collect();
+            let weights: Vec<f64> = (0..n).map(|k| 1.0 + (k % 3) as f64).collect();
+            let rail = spline(3, &points, Some(&weights));
+            // inside one span
+            let span = [0.5 + 0.25 / spans as f64, 0.5 + 0.75 / spans as f64];
+            let to = &seam(-2.0, 1.0);
+            let at = crossings((&plane, &rail), span, to, 0.0, &mut budget, stop);
+            (at, budget.used())
+        };
+        let (go, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        for spans in [1_024, 65_536] {
+            let (at, used) = ask(spans, Budget::unlimited(), &go);
+            assert!(at.is_ok() && used == 16, "{spans}: {used}");
+            assert!(ask(spans, Budget::new(16), &go).0.is_ok());
+            for short in [0, 15] {
+                let (at, _) = ask(spans, Budget::new(short), &go);
+                assert!(matches!(at, Err(PlanError::Exhausted(_))), "{spans} {at:?}");
+            }
+            let (at, used) = ask(spans, Budget::unlimited(), &stopped);
+            assert!(matches!(at, Err(PlanError::Stopped)) && used == 0);
+        }
+    }
+
+    /// A net is paid for point by point: four times the points, four times the work; a short grant ends
+    /// the walk where it runs out, and a stop set before the call costs nothing.
+    #[test]
+    fn a_long_net_is_paid_for_as_it_is_read() {
+        let long = |n: usize| {
+            let ends = |p: usize, m: usize| {
+                let inner = (1..m - p).map(|k| k as f64 / (m - p) as f64);
+                let knots = core::iter::repeat_n(0.0, p + 1).chain(inner);
+                KnotVector::new(p, knots.chain(core::iter::repeat_n(1.0, p + 1)).collect()).unwrap()
+            };
+            let points = (0..n).flat_map(|i| {
+                let x = i as f64 / (n - 1) as f64 - 0.5;
+                [-0.5, 0.5].map(|y| [x, y, 0.0])
+            });
+            let net = Net::new(n, 2, points.collect()).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(ends(1, n), ends(1, 2), net, None).unwrap(),
+            ))
+        };
+        let rail = spline(1, &[[0.4, 0.7], [0.9, 0.2]], None);
+        let ask = |net: &Surface, mut budget: Budget, stop: &Stop| {
+            let to = &seam(-2.0, 1.0);
+            let at = crossings((net, &rail), [0.0, 1.0], to, 0.0, &mut budget, stop);
+            (at, budget.used())
+        };
+        let go = Stop::new();
+        for n in [1_024, 4_096, 65_536] {
+            let net = long(n);
+            // a knot an average (n and 2), a unit a point (2 n), 4 for the rail's one span
+            let all = 3 * n as u64 + 6;
+            let (at, used) = ask(&net, Budget::unlimited(), &go);
+            let [lo, hi] = at.unwrap().unwrap();
+            assert!(
+                (lo - 0.1).abs() < 1e-9 && (hi - 0.1).abs() < 1e-9,
+                "{lo} {hi}"
+            );
+            assert_eq!(used, all, "{n}");
+            assert!(ask(&net, Budget::new(all), &go).0.is_ok());
+            for short in [all - 1, all / 2, n as u64, 0] {
+                let (at, used) = ask(&net, Budget::new(short), &go);
+                assert!(matches!(at, Err(PlanError::Exhausted(_))), "{n}: {at:?}");
+                assert!(used <= short + 1, "{n}: {used} of {short}");
+            }
+            let stopped = Stop::new();
+            stopped.set();
+            let (at, used) = ask(&net, Budget::unlimited(), &stopped);
+            assert!(matches!(at, Err(PlanError::Stopped)) && used == 0);
+        }
     }
 }
