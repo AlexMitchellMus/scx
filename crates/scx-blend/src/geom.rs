@@ -10060,11 +10060,15 @@ impl Ctx<'_> {
                 let turn = Extent1d::new(from, to).ok_or(general)?;
                 grown = grown.with_y_interval(turn);
             }
-            let ext = scx_surface::extend(surface, grown);
+            let ext = scx_surface::extend_paid(surface, grown, budget, self.stop);
             continued = ext
-                .map_err(|_| GeomError::Crossing {
-                    edge: e,
-                    other: chain.head.1,
+                .map_err(|cause| match cause {
+                    SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+                    SurfaceError::Stopped => GeomError::Stopped,
+                    _ => GeomError::Crossing {
+                        edge: e,
+                        other: chain.head.1,
+                    },
                 })?
                 .surface;
             surface = &continued;

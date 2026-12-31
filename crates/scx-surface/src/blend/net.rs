@@ -1780,6 +1780,36 @@ fn section_controls(
 
 // ------------------------------------------------------------------- the series solve
 
+/// The direction of a cylinder's normal at the foot. The u partial
+/// is a positive multiple of c Y - s X, and the v partial is Z, with
+/// the cylinder sense included. Cancel the positive speed before
+/// normalising, retaining the actual rounded frame in the cross.
+struct CylinderSeries {
+    c: Ser,
+    s: Ser,
+    a: Vec3<Ivl>,
+    b: Vec3<Ivl>,
+    nn: Ser,
+}
+
+fn cylinder_series(k: &crate::Cylinder, home: Home, u: Ser) -> CylinderSeries {
+    let arc = k.arcs();
+    let piece = arc.piece(home.at.x, Approach::Above);
+    let (c, s) = arc.cos_sin(u, piece);
+    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let f = k.axes();
+    let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
+    let (a, b) = (y.cross(z), z.cross(x));
+    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
+    // The arc rotates a fixed pair by a unit pair. Its squared
+    // length is constant. Only the frame errors vary with angle.
+    let nn = Ser::constant(cm.sqr() + sm.sqr())
+        + Ser::constant(a.dot(a) - one) * c * c
+        + Ser::constant(b.dot(b) - one) * s * s
+        + Ser::constant(two * a.dot(b)) * c * s;
+    CylinderSeries { c, s, a, b, nn }
+}
+
 /// Point and signed unit normal on a support, as series at the foot's `u`, `v`.
 /// The box must stay in the home piece, also on a corrected wall.
 fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<Ser>, Vec3<Ser>)> {
@@ -1810,7 +1840,13 @@ fn foot_series(s: &super::Support, home: Home, u: Ser, v: Ser) -> Option<(Vec3<S
                 normal.map(|d| Ser::constant(d).to_order(order)),
             ));
         }
-        Surface::Cylinder(k) => k.eval(du, dv, near).to_array(),
+        Surface::Cylinder(k) => {
+            let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
+            let p = k.axes().at_in((c, s), Ser::lift(k.radius().mm()), v);
+            let n = a.map(Ser::constant) * c + b.map(Ser::constant) * s;
+            let normal = n * (Ser::lift(sign) / nn.sqrt());
+            return Some((p.to_vec(), normal.map(|d| d.to_order(v.order()))));
+        }
         Surface::Cone(k) => k.eval(du, dv, near).to_array(),
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
@@ -1952,18 +1988,9 @@ fn offset_series(s: &super::Support, home: Home, u: Ser, v: Ser, r: Ser) -> Opti
     if sign * k.sense().sign() >= 0.0 {
         return None;
     }
-    let arc = k.arcs();
-    let piece = arc.piece(home.at.x, Approach::Above);
-    let (c, s) = arc.cos_sin(u, piece);
-    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let CylinderSeries { c, s, a, b, nn } = cylinder_series(k, home, u);
     let f = k.axes();
     let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
-    let (a, b) = (y.cross(z), z.cross(x));
-    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
-    let nn = Ser::constant(cm.sqr() + sm.sqr())
-        + Ser::constant(a.dot(a) - one) * c * c
-        + Ser::constant(b.dot(b) - one) * s * s
-        + Ser::constant(two * a.dot(b)) * c * s;
     let along = Ser::lift(sign) * r / nn.sqrt();
     let radius = Ser::lift(k.radius().mm());
     let axis = |of: Vec3<Ivl>, n: Vec3<Ivl>| {
@@ -4501,7 +4528,16 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        self.nurbs(along, &[], tolerance, fit, budget, stop, self.certified())
+        self.nurbs(
+            along,
+            &[],
+            tolerance,
+            fit,
+            budget,
+            stop,
+            self.certified(),
+            false,
+        )
     }
 
     /// How a certified net of this blend is built: [`How::Certified`], but the sampled fit
@@ -4549,6 +4585,7 @@ impl Blend {
             budget,
             stop,
             How::Sampled,
+            false,
         )
     }
 
@@ -4588,6 +4625,7 @@ impl Blend {
             budget,
             stop,
             How::Deferred,
+            false,
         )
     }
 
@@ -4601,6 +4639,7 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
         how: How,
+        paid: bool,
     ) -> Result<BlendNet, NetError> {
         check(along, tolerance, fit)?;
         // a round of the revolution class has its exact net (ruled 12-06, "exact rational
@@ -4622,15 +4661,15 @@ impl Blend {
                 Ok(Some(net)) => return Ok(net),
                 Ok(None) => {}
                 Err(e) if how == How::Sampled && walled_falls_back(&e) => {
-                    let mut net =
-                        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how)?;
+                    let mut net = self
+                        .nurbs_hermite(along, stations, tolerance, fit, budget, stop, how, paid)?;
                     net.owed = Some(Owed::PinRetry);
                     return Ok(net);
                 }
                 Err(e) => return Err(e),
             }
         }
-        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how)
+        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how, paid)
     }
 
     /// [`Blend::nurbs`]'s Hermite net: every round but a revolved or walled one.
@@ -4644,6 +4683,7 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
         how: How,
+        paid: bool,
     ) -> Result<BlendNet, NetError> {
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
@@ -4684,6 +4724,7 @@ impl Blend {
             stop,
             &mut memo,
             how,
+            paid,
         )
     }
 }
@@ -4756,6 +4797,7 @@ impl Blend {
             budget,
             stop,
             self.certified(),
+            false,
         )
     }
 
@@ -4770,9 +4812,10 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
         how: How,
+        paid: bool,
     ) -> Result<BlendNet, NetError> {
         let Some(at) = JointsAt::of(along, joints)? else {
-            return self.nurbs(along, stations, tolerance, fit, budget, stop, how);
+            return self.nurbs(along, stations, tolerance, fit, budget, stop, how, paid);
         };
         check(along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = self.section()
@@ -4862,6 +4905,7 @@ impl Blend {
                 stop,
                 &mut memo,
                 how,
+                paid,
             )?;
             done.push((k, spans));
         }
@@ -5373,9 +5417,10 @@ fn finish(
     stop: &Stop,
     memo: &mut SectionMemo,
     how: How,
+    paid: bool,
 ) -> Result<BlendNet, NetError> {
     let done = decide(
-        blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
+        blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how, paid,
     )?;
     let tight = Tight {
         blend,
@@ -5402,7 +5447,9 @@ fn finish(
 }
 
 /// Every piece decided, bisected where over the tolerance: the spans in order, their inner
-/// pole spans merged ([`collapse_pole_spans`]) but at the requested stations' rows `held`.
+/// pole spans merged ([`collapse_pole_spans`]) but at the requested stations' rows `held`. Where the
+/// budget runs out the spans left stay unproven, or, `paid`, the march ends there: a sampled one
+/// is halved on for nothing otherwise.
 #[allow(clippy::too_many_arguments)]
 fn decide(
     blend: &Blend,
@@ -5415,6 +5462,7 @@ fn decide(
     stop: &Stop,
     memo: &mut SectionMemo,
     how: How,
+    paid: bool,
 ) -> Result<Vec<Laid>, NetError> {
     let mut stack: Vec<Piece> = pieces.into_iter().rev().collect();
     let mut done: Vec<Laid> = Vec::new();
@@ -5432,7 +5480,10 @@ fn decide(
             Piece::Open(p) => p,
         };
         let allow = fit.allowance(tolerance, along, p.lo.t, p.hi.t);
-        if !out_of_budget && budget.charge(1).is_err() {
+        if !out_of_budget && let Err(e) = budget.charge(1) {
+            if paid {
+                return Err(NetError::Exhausted(e));
+            }
             out_of_budget = true;
         }
         if how.samples() {
@@ -7565,7 +7616,90 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-        let net = self.edited_fine(along, budget, stop)?;
+        self.edited_as(along, budget, stop, false)
+    }
+
+    /// [`Self::edited`] for a caller that has no use for a net the budget ran out on: it is refused
+    /// where the budget runs out, and one unit is asked for the edit itself, so an edit that adds
+    /// no span is paid for too.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::edited`]; [`NetError::Exhausted`] wherever the budget runs out.
+    pub(crate) fn edited_paid(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NetError> {
+        Spend::new(budget, stop).pay()?;
+        let made = self.edited_as(along, budget, stop, true);
+        // the plane foot's fit of a walled round tells of both within a cause of its own
+        if let Err(NetError::Stopped | NetError::Offset(scx_curve::CurveError::Stopped)) = made {
+            return Err(NetError::Stopped);
+        }
+        // a proof that may be left out where the grant ends (a merge of spans) is left out silently,
+        // and a build can fail for want of one: the count tells, of this call's own work
+        if budget.used() > budget.limit() {
+            return Err(NetError::Exhausted(Exhausted {
+                limit: budget.limit(),
+            }));
+        }
+        made
+    }
+
+    /// How fast the section moves along the spine at `t`, past the net's run: at least the fastest of
+    /// its points, from the station solved there and no span. For how far an edit can run, before it
+    /// is made. One unit. `None` where there is no station, and for a net an edit builds afresh.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Exhausted`] and [`NetError::Stopped`].
+    pub(crate) fn speed_past(
+        &self,
+        t: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, NetError> {
+        if self.leader != Leader::Spine
+            || self.degree() != HERMITE_DEGREE
+            || !self.joints.is_empty()
+        {
+            return Ok(None);
+        }
+        Spend::new(budget, stop).pay()?;
+        let memo = &mut SectionMemo::new();
+        let Ok(k) = knot(&self.blend, self.layout, t, memo, self.how) else {
+            return Ok(None);
+        };
+        let up = t > self.along.max();
+        let dq = if up { &k.below().dq } else { &k.after.dq }.clone();
+        let q = if up { k.ending().q } else { k.q };
+        let at = |&[x, y, z, w]: &Hom<f64>| Vec3::new(x / w, y / w, z / w);
+        let from = q.first().map_or(Vec3::splat(0.0), at);
+        // a point's speed is a mean of the control points' and of how the weights' change pulls it
+        // between them
+        let (mut fast, mut pull, mut wide) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (q, &[dx, dy, dz, dw]) in q.iter().zip(&dq) {
+            let p = at(q);
+            let turn = dw / q[3];
+            let v = Vec3::new(dx / q[3], dy / q[3], dz / q[3]) - p * turn;
+            fast = fast.max(v.length());
+            pull = pull.max(turn.abs());
+            wide = wide.max((p - from).length());
+        }
+        let speed = fast + 2.0 * pull * wide;
+        Ok(speed.is_finite().then_some(speed))
+    }
+
+    fn edited_as(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+        paid: bool,
+    ) -> Result<Self, NetError> {
+        let net = self.edited_fine(along, budget, stop, paid)?;
         match self.reserve {
             Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
             None => Ok(net),
@@ -7623,16 +7757,18 @@ impl BlendNet {
                 budget,
                 stop,
                 self.how,
+                false,
             )
             .map(|n| self.coarsened_as(self.in_place_of_self(n)))
     }
 
-    /// [`Self::edited`] before it is coarsened.
+    /// [`Self::edited`] before it is coarsened; `paid` refuses it where the budget runs out.
     fn edited_fine(
         &self,
         along: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
+        paid: bool,
     ) -> Result<Self, NetError> {
         if self.leader != Leader::Spine {
             // exact, from the definition: built afresh over the new run
@@ -7647,7 +7783,16 @@ impl BlendNet {
             // there, or the Hermite net where the run leaves the spine's domain)
             return self
                 .blend
-                .nurbs(along, &[], self.tolerance, self.fit, budget, stop, self.how)
+                .nurbs(
+                    along,
+                    &[],
+                    self.tolerance,
+                    self.fit,
+                    budget,
+                    stop,
+                    self.how,
+                    paid,
+                )
                 .map(|made| self.in_place_of_self(made));
         }
         if !self.joints.is_empty() {
@@ -7661,6 +7806,7 @@ impl BlendNet {
                 budget,
                 stop,
                 self.how,
+                paid,
             );
             return made.map(|made| self.in_place_of_self(made));
         }
@@ -7757,6 +7903,7 @@ impl BlendNet {
             stop,
             &mut memo,
             self.how,
+            paid,
         )?;
         let tight = Tight {
             blend,

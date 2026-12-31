@@ -12123,8 +12123,11 @@ fn continues(
     if !(once(d.u, to.x_interval()) && once(d.v, to.y_interval())) {
         return Ok(false);
     }
-    let Ok(wide) = scx_surface::extend(own, to) else {
-        return Ok(false);
+    let wide = match scx_surface::extend_paid(own, to, budget, stop) {
+        Ok(wide) => wide,
+        Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(false),
     };
     let within = |d: ParamDomain, e: Extent1d| match d {
         ParamDomain::Bounded(b) => b.min() <= e.min() && e.max() <= b.max(),
