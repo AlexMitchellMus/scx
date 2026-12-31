@@ -181297,3 +181297,22 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
   scx-surface `a_fit_ended_at_its_cap_*` (the grant, one unit short, a stop, an unproven bound).
 - sampled: `Owed::OffsetFit`, as before. retries: `Owed::PinRetry`, the fit at the coarser aim after one that ended at its cap.
   slow-downs: a refusal after both fits takes about twice as long under Sample.
+**Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## PF13303 as built (2026-12-31): a blend down a rib's sloping end, over 10 degrees (#4040)
+
+**Seen.** A block 20 x 20 x 5 with a rib 2 wide and 6 high, whose end slopes out over the block's front from a foot exactly on the front edge. A chamfer of .9 down one edge of a slope of 6 over 20 gave 2291.9848 on planes and on nets lying along x, and 2291.5434 on nets turned about z.
+
+**Which is right.** 2291.5434: the blend goes on down to the block's top. Its section, .405, then runs the slope's whole length, 20.8806, and what the top end takes off it the foot gives back. A front that stands .001 farther out gives the same.
+
+**Cause.** The trace ran three sizes (twice the setback and the radius) past the edge's end. The rail on the rib's side meets the block's top at size x cot(slope), farther than that under 18.4 degrees. The rail was then said to run out, and the blend was ended on the block's front carried up. Nets whose points carry rounding took another way and gave the top.
+
+**Cure.** `room::oblique_reach`: at an end that a straight side edge leaves obliquely past it, the trace runs twice setback x cot plus the radius, the pin's `oblique_end_reach`. Within the pin's tangency of 10 degrees there is no such reach: the slope carries the block's top on, and the blend ends on the front, as before (`flush_overhang`). The end style asked changes neither.
+
+**Pin.** The top from 10.001 degrees on, the front at 9 and 10, on planes.
+
+**Changes on replay.** Yes: a saved part of this kind, over 10 and under about 18.4 degrees, loses the section times size/3 x (cot + tan) (chamfer): .44 mm3 on the part above.
+
+**Tests.** `foot_beside_overhang.rs` (five ways to lie, planes and nets, chamfers and rounds, one and both edges, a hollow, the three end styles, 9.99 and 10.01 degrees), and two on `oblique_reach` in `room.rs`, its budget and stop among them.
+
+**Not covered.** A front that stands back under the rib: from over 10 to between 13.5 and 14 degrees a chamfer of .9 with the front .5 back cuts a groove through the block (#4137), before this change and after it. A front .001 back is refused on nets.
