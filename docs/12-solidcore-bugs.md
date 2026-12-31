@@ -24,6 +24,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
 - [`cap-with-a-corner-between-walls-held-smooth`](#cap-with-a-corner-between-walls-held-smooth): a prism's end whose outline has a corner, capped smoothly to its walls, is refused, or bulges.
 - [`tilted-lens-opening-bulges`](#tilted-lens-opening-bulges): an opening between two arcs tilted out of one plane is filled by a sheet that bulges above both.
+- [`flat-network-folds-with-a-curve-inside-or-held`](#flat-network-folds-with-a-curve-inside-or-held): a boundary surface through curves in one plane lies over itself beside a corner that points in, if a curve runs inside it or a side is held smooth to a sheet.
 
 - [`bars-from-one-point-shelled-under-their-v`](#bars-from-one-point-shelled-under-their-v): two bars from one point, about 16 to 18.4 degrees apart, are not shelled with their ends open, though they are at less and at more.
 
@@ -11111,3 +11112,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run): 117.123 with one edge rounded, 84.146 with both; 386.447 where 971.793 is right (sides leaning the other way by 0.2, the top 4.88 under the edge, one edge rounded by 1.83, the block's by 6.74).
 - scx (issue 3436): right in all of these.
 - Row: PF12722. Evidence: scx-blend `tests/round_over_rounded_rib.rs`.
+
+### `flat-network-folds-with-a-curve-inside-or-held`
+
+**A boundary surface through curves in one plane lies over itself beside a corner that points in, if a curve runs inside it or a side is held smooth to a sheet.**
+
+- Input: the lines (0, 0), (20, 0), (6, 6), (0, 20), the corner (6, 6) pointing in; with a third curve inside, from (0, 8) to (14.4, 2.4) or from (0, 4) to (13, 3); or with the first line held G1 or G2 to a flat sheet on its other side.
+- Truth: the area inside the loop, by the shoelace formula: 120.
+- solidcore (pin ad0b97bd24, `boundary_surface` run): 137.415 and 126.877 with the third curves, 131.283 held G1 and 127.996 held G2, with no word. The four lines alone give the flat face of 120: only a loop of sketch curves with nothing inside is made flat.
+- scx: a flat face of 120 in each case; a curve that leaves the loop is refused by name. The curve from (0, 4) was run between lines in solidcore and between cubics on the same points in scx, which refuses it between lines (`PastTolerance`).
+- Row: PF12690. Evidence: scx-surfacing `tests/flat_loops.rs`.
