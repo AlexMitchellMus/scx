@@ -157,6 +157,14 @@
 //!   mitre with the arc of the next round there: the ball keeps the vertex, and the two rounds'
 //!   edges with the flat between them go to the new one ([`Work::ball_corner`]).
 //!
+//! - Or the edge is one where a wall of any kind, moved in, runs smoothly into a shell's flat opening (a
+//!   foot rounded all round, whose round turns the corners of rounded uprights: a torus, a stored
+//!   blend or a net there; row `PF13061`). The opening keeps the edge, the wall's own is the edge slid
+//!   along the opening's normal by the wall's thickness, and the wall between the two is ruled
+//!   along that normal: a plane, a cylinder, or the slid conic or ruled net. Each end is a mitre
+//!   with the next such edge of the opening, on the normal line through the old vertex, where the two
+//!   walls meet square or run on into each other ([`Work::opening_rail`]).
+//!
 //! Anything else (another curve or surface, an end of another shape) leaves the edge
 //! refused as before.
 
@@ -525,9 +533,10 @@ enum ArcEnd {
 
 /// An open arc between two pieces of one cylinder or cone ([`Work::rev_arc`]): its faces,
 /// its interval, and its rails on each face's new surface (in the faces' order), circles
-/// about the axis run as the arc ran, or a NURBS edge's rails on coaxial cylinders.
+/// about the axis run as the arc ran, or a NURBS edge's rails on coaxial cylinders. Or a rail of
+/// a shell's flat opening ([`Work::opening_rail`]): the edge itself and the edge slid.
 #[derive(Clone)]
-struct RevArc {
+pub(super) struct RevArc {
     faces: [FaceId; 2],
     interval: Extent1d,
     rails: [Lift; 2],
@@ -542,7 +551,8 @@ enum Lift {
     /// A NURBS edge between two pieces of one cylinder carried radially onto a coaxial
     /// cylinder (PF3028): the map scaling distances from the axis by the radii's ratio, and
     /// the rail, the edge's piece over its interval mapped by it (exact: an affine image of a
-    /// NURBS curve is its control points' image).
+    /// NURBS curve is its control points' image). Or any edge slid along a direction, the map a
+    /// translation.
     Radial(scx_num::math::Affine, Curve),
 }
 
@@ -847,6 +857,7 @@ impl Work<'_, '_> {
     pub(super) fn steps(&mut self, changed: &BTreeSet<EdgeId>) -> Result<Vec<Step>, LocalError> {
         let body = self.body;
         let mut out: Vec<Step> = Vec::new();
+        self.opening_rails(changed)?;
         for &e in changed {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let ends = edge.geometry().ends;
@@ -2030,6 +2041,9 @@ impl Work<'_, '_> {
     /// cylinders steps the same way (PF3028, [`Self::radial_nurbs`]).
     /// `None` for any other edge.
     fn rev_arc(&self, e: EdgeId) -> Result<Option<RevArc>, LocalError> {
+        if let Some(rail) = self.moves.slid.get(&e) {
+            return Ok(Some(rail.clone()));
+        }
         let body = self.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let ends = edge.geometry().ends;
@@ -2134,6 +2148,129 @@ impl Work<'_, '_> {
             interval: *interval,
             rails: [Lift::Circle(r0), Lift::Circle(r1)],
         }))
+    }
+
+    /// The rails ([`Self::opening_rail`]) of the edges among `changed` that have them, into
+    /// [`Moves::slid`](super::moved_corner::Moves), each opening read for its plane once.
+    fn opening_rails(&mut self, changed: &BTreeSet<EdgeId>) -> Result<(), LocalError> {
+        // A shell alone has open faces, and its asks say how far each wall moves.
+        if self.open.is_empty() || self.moves.along.is_empty() {
+            return Ok(());
+        }
+        let body = self.body;
+        let mut flats: BTreeMap<FaceId, Option<(Point3, Vec3)>> = BTreeMap::new();
+        for &e in changed {
+            self.pay(1)?;
+            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            let ends = edge.geometry().ends;
+            let opens = |f: FaceId| self.open.contains(&f) && !self.new.contains_key(&f);
+            let mut fins = edge.fins().map(|f| f.face);
+            let faces = match (fins.next(), fins.next(), fins.next()) {
+                (Some(a), Some(b), None) if opens(a) != opens(b) => [a, b],
+                _ => continue,
+            };
+            if ends[0] == ends[1] || self.straight(e)?.is_some() {
+                continue;
+            }
+            let [a, b] = faces;
+            let (open, wall) = if opens(a) { (a, b) } else { (b, a) };
+            let flat = if let Some(&read) = flats.get(&open) {
+                read
+            } else {
+                let face = body.face(open).ok_or_else(|| absent(open.into()))?;
+                let tol = self.tol;
+                let paid = |n: u64| self.pay(usize::try_from(n).unwrap_or(usize::MAX));
+                let read = crate::loops::flat_face_by(face, tol, paid)?;
+                flats.insert(open, read);
+                read
+            };
+            if let Some(flat) = flat
+                && let Some(rail) = self.opening_rail(e, wall, flat)?
+            {
+                let [kept, moved] = rail;
+                let rails = if open == a {
+                    [kept, moved]
+                } else {
+                    [moved, kept]
+                };
+                let interval = match &edge.geometry().shape {
+                    EdgeShape::Curve { interval, .. } => *interval,
+                    EdgeShape::Collapsed => continue,
+                };
+                let rail = RevArc {
+                    faces,
+                    interval,
+                    rails,
+                };
+                self.moves.slid.insert(e, rail);
+            }
+        }
+        Ok(())
+    }
+
+    /// The rails of the open edge `e` between an opening of a shell, which lies on the plane `flat`
+    /// (its normal away from the material) and stays, and the face `wall` beside it, which runs
+    /// smoothly into it all along and moves in (module docs): the edge itself on the opening, and
+    /// the edge slid along the plane's normal by the face's move. Every point of the edge moves
+    /// along that one normal, so the slid edge lies on the moved face whatever surface that is; the
+    /// write proves it there. `None` where it is no such edge.
+    fn opening_rail(
+        &mut self,
+        e: EdgeId,
+        wall: FaceId,
+        flat: (Point3, Vec3),
+    ) -> Result<Option<[Lift; 2]>, LocalError> {
+        let body = self.body;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Ok(None);
+        };
+        let (Some(&by), Some(on)) = (
+            self.moves.along.get(&wall),
+            edge.uses().find(|u| u.face().id() == wall),
+        ) else {
+            return Ok(None);
+        };
+        let (
+            Some(z),
+            UseGeom::Pcurve {
+                curve: pc,
+                interval: over,
+            },
+        ) = (flat.1.normalized(), on.geom())
+        else {
+            return Ok(None);
+        };
+        let uv = pc.point(over.min());
+        let Some(out) = on.face().surface().normal(uv, [Approach::Above; 2]) else {
+            return Ok(None);
+        };
+        let near = |q: Point3| (q - flat.0).dot(*z).abs() <= self.tol;
+        let in_plane = match curve {
+            Curve::Line(_) => {
+                near(curve.point(interval.min())) && near(curve.point(interval.max()))
+            }
+            Curve::Nurbs(n) => {
+                self.pay(n.points().len())?;
+                hull_on(curve, flat, flat.1, self.tol)
+            }
+            _ => conic_frame(curve).is_some_and(|(frame, r)| {
+                frame.z().cross(*z).length() * r <= self.tol && near(frame.origin())
+            }),
+        };
+        // `z` points away from the material: a wall that grows past the opening leaves no gap to it,
+        // and ends on the opening's own plane (D195).
+        let along = by * out.dot(*z).signum();
+        if along >= -self.tol || !in_plane || !self.smooth_across(e)? {
+            return Ok(None);
+        }
+        let slide = scx_num::math::Affine::translation(*z * along);
+        let Ok((slid, _)) = curve.transformed(&slide) else {
+            return Ok(None);
+        };
+        let kept = Lift::Radial(scx_num::math::Affine::IDENTITY, curve.clone());
+        let moved = Lift::Radial(slide, slid);
+        Ok(Some([kept, moved]))
     }
 
     /// Whether `circle` is where a shell's open ball `a` (the face `ball`, which stays) runs
@@ -2373,17 +2510,17 @@ impl Work<'_, '_> {
         let Ok(ends) = <[End; 2]>::try_from(out) else {
             return Ok(None);
         };
+        let curves = [arc.rails[0].curve(), arc.rails[1].curve()];
+        // A straight edge's wall is the plane through its corners.
+        let rails = (!matches!(curves[0], Curve::Line(_))).then_some(Rails {
+            curves,
+            high: arc.interval,
+            low: arc.interval,
+        });
         Ok(Some(Step {
             edge: e,
             faces,
-            kind: Kind::Open(
-                ends,
-                Some(Rails {
-                    curves: [arc.rails[0].curve(), arc.rails[1].curve()],
-                    high: arc.interval,
-                    low: arc.interval,
-                }),
-            ),
+            kind: Kind::Open(ends, rails),
         }))
     }
 

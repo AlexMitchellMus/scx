@@ -366,7 +366,7 @@ fn found_each(
             continue;
         }
         match (moves == Moves::Offset && !comes_off)
-            .then(|| in_place(body, own, f, &asked, cx))
+            .then(|| in_place(body, own, f, (&asked, open), cx))
             .transpose()?
             .flatten()
         {
@@ -1232,11 +1232,16 @@ enum InPlace {
 /// A collapsing round is not offset in place: it is taken off and the edge made again (the
 /// routes above). Decided from the asks and the round's own offset radius, before any face
 /// is built.
+///
+/// A stored constant circle that rolls on a shell's flat opening ([`flat_opening`]) and on a wall
+/// asked at `d`, inward, is moved in place too: the opening stays, so there are no two moved walls to
+/// remake it on, and the replacement steps from the opening's edge to the moved round's
+/// (`scx_local`'s `replace::step`, row `PF13061`).
 fn in_place(
     body: &Brep,
     own: &OwnSurfaces,
     f: FaceId,
-    asked: &BTreeMap<FaceId, Length>,
+    (asked, open): (&BTreeMap<FaceId, Length>, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) -> Result<Option<InPlace>, OffsetError> {
     let (Some(face), Some(&d)) = (body.face(f), asked.get(&f)) else {
@@ -1262,13 +1267,24 @@ fn in_place(
                 if blend.section() == Section::Circle && matches!(blend.size(), Size::Constant(_)) {
                     // Alone on smooth walls, the exact route remakes it at `r'`; one that
                     // meets another round (a corner of a chain), runs over a crease of a
-                    // wall's offset, or rolls on more than its wall, is moved in place.
-                    matched(body, own, f, b)?
-                        .filter(|walls| walls.iter().all(|&(g, _)| at_d(g)))
-                        .filter(|walls| {
-                            meets_round(body, f, walls.map(|(g, _)| g), at_d)
-                                || (walls.iter())
-                                    .any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g))
+                    // wall's offset, or rolls on more than its wall, is moved in place. So is
+                    // one that rolls on a shell's flat opening: that stays, and there are no two
+                    // moved walls to remake it on (row `PF13061`).
+                    let walls = matched(body, own, f, b)?;
+                    let mut rests = false;
+                    for (g, _) in walls.into_iter().flatten() {
+                        rests |=
+                            d.mm() < 0.0 && !at_d(g) && flat_opening(body, g, (asked, open), cx)?;
+                    }
+                    walls
+                        .filter(|walls| match walls.each_ref().map(|&(g, _)| at_d(g)) {
+                            [true, true] => {
+                                meets_round(body, f, walls.map(|(g, _)| g), at_d)
+                                    || (walls.iter())
+                                        .any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g))
+                            }
+                            [false, false] => false,
+                            _ => rests,
                         })
                         .map(|walls| stored_on(f, b, walls.map(|(g, _)| g)))
                         .transpose()?
@@ -1284,6 +1300,27 @@ fn in_place(
     };
     let Some(how) = how else { return Ok(None) };
     Ok(exact_radius(body, f, d, cx)?.map(|_| how))
+}
+
+/// Whether `g` is an opening of a shell, not asked, that lies on a plane, a net's own included: a
+/// round that rolls on it leaves it as it moves in.
+fn flat_opening(
+    body: &Brep,
+    g: FaceId,
+    (asked, open): (&BTreeMap<FaceId, Length>, &BTreeSet<FaceId>),
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let Some(face) = body
+        .face(g)
+        .filter(|_| open.contains(&g) && !asked.contains_key(&g))
+    else {
+        return Ok(false);
+    };
+    let (mut budget, stop) = (cx.budget(), cx.stop);
+    let zone = body.resolution().zone().mm();
+    let flat = crate::between::flat_face(face, zone, &mut budget, stop);
+    cx.scratch.note_charged(budget.used());
+    Ok(flat?.is_some())
 }
 
 /// Whether the round `f` rolls over a knot line of its support `g` where the net of `g`'s
