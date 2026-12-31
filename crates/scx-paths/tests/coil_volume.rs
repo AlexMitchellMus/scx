@@ -17,7 +17,7 @@ use std::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, ShellId};
+use scx_brep::{Brep, Document, EdgeShape, ShellId};
 use scx_mass::{MassError, Settle, VolumeEnclosure, enclose_shell, enclose_volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -281,6 +281,42 @@ fn a_wire_with_its_ends_as_splines_holds_the_same_volume() {
     let twin = scx_bodyq::nurbs_twin(&coil(round(), 7.0), &[]).unwrap();
     let (e, _) = volume(&twin.body, WIDTH);
     assert_reached(&e, wire(7.0), "the twin");
+}
+
+/// The body with its tallest edge, the coil's seam, cut in `parts`.
+fn seam_cut(body: &Brep, parts: u32) -> Brep {
+    let tall = |e: &scx_brep::Edge<'_>| e.bounding_box().map_or(0.0, |b| b.max().z - b.min().z);
+    let seam = body
+        .edges()
+        .max_by(|a, b| tall(a).total_cmp(&tall(b)))
+        .unwrap();
+    let EdgeShape::Curve { interval, .. } = seam.shape() else {
+        panic!("the seam is a curve")
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let at: Vec<f64> = (1..parts)
+        .map(|k| lo + (hi - lo) * f64::from(k) / f64::from(parts))
+        .collect();
+    let doc = Document::default();
+    let mut draft = body.clone().into_draft();
+    draft.split_edge_at(seam.id(), &at).unwrap();
+    let cut = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    assert_eq!(cut.edges().count(), body.edges().count() + at.len());
+    cut
+}
+
+#[test]
+fn a_seam_in_many_pieces_costs_no_more_by_the_piece_than_its_pieces() {
+    let body = coil(round(), 7.0);
+    let work = [1, 8, 32].map(|parts| {
+        let (e, work) = volume(&seam_cut(&body, parts), WIDTH);
+        assert_reached(&e, wire(7.0), &format!("{parts} pieces"));
+        work
+    });
+    println!("work with the seam in 1, 8 and 32 pieces: {work:?}");
+    // The same more for each piece, a little over for rounding up.
+    let (first, then) = (work[1] - work[0], work[2] - work[1]);
+    assert!(7 * then <= 24 * first + 7 * 24 * 8, "{work:?}");
 }
 
 #[test]

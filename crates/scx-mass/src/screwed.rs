@@ -29,12 +29,15 @@
 //!   beside it, and a round wire's seam by the one wall on its two sides. Their strips to that
 //!   edge are then run opposite ways between the same two curves, to the rounding of the
 //!   corner: they cancel, and [`cancelled`] bounds what is left without a look along the edge.
+//!   Only for trims that keep to their knots and to the screw's stations; others are integrated.
 //!
 //! Left to the net and its pad: a screw with a radial law, a generator that is a fit of its
 //! section, a loop that winds round `v` or runs through a pole, a trim whose ends do not meet
-//! in `uv`, and a face whose cells do not settle.
+//! in `uv` or whose formula may change at a place it does not list (a chart's or an arc
+//! parameter's), and a face whose cells do not settle.
 
 use core::f64::consts::{FRAC_PI_4, TAU};
+use core::ops::Range;
 use std::collections::BTreeMap;
 
 use scx_brep::{EdgeId, EdgeShape, Entity, Face, UseGeom};
@@ -49,7 +52,7 @@ use crate::error::MassError;
 use crate::face::fail;
 use crate::flux::Flux;
 use crate::kronrod::Meter;
-use crate::patch::{coeffs2, coeffs3};
+use crate::patch::{coeffs2, coeffs3, short_of};
 
 /// The degree of a wall cell's remainder: even, so that `(t - m)^n` keeps one sign.
 const ORDER: usize = 8;
@@ -75,6 +78,11 @@ const STUCK: f64 = 0.35;
 const JOIN: f64 = 1e-6;
 /// The steps a crossing of a line is halved by.
 const HALVINGS: u32 = 60;
+/// The entries of a long list looked at for one payment, the stop heard before each.
+const BLOCK: usize = 1 << 10;
+/// How far past a screw's first or last station a trim's `u` may be read, for its rounding. The
+/// angle goes on there by the end span's formula, at most `4 tan(w / 4) / w < 1.02` a unit.
+const PAST: f64 = 1e-9;
 
 fn i(x: f64) -> Ivl {
     Ivl::from(x)
@@ -469,6 +477,29 @@ impl Reader<'_, '_> {
         self.meter.charge(work).map_err(|f| fail(self.at, f))
     }
 
+    /// Whether `holds` for each of `0..n`, up to the first it does not: `per` of them a unit,
+    /// paid and the stop heard before each [`BLOCK`].
+    fn all(
+        &mut self,
+        n: usize,
+        per: usize,
+        mut holds: impl FnMut(usize) -> bool,
+    ) -> Result<bool, MassError> {
+        for from in (0..n).step_by(BLOCK) {
+            let to = n.min(from + BLOCK);
+            self.pay(1 + ((to - from) / per) as u64)?;
+            if !(from..to).all(&mut holds) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether two lists are the same.
+    fn equal(&mut self, a: &[f64], b: &[f64]) -> Result<bool, MassError> {
+        Ok(a.len() == b.len() && self.all(a.len(), 16, |k| a.get(k) == b.get(k))?)
+    }
+
     /// `cell`'s sum over the columns between `ends`, each split until it has its share of
     /// `width` by its length, or no split narrows it. `None` where that takes too many cells or
     /// a cell stays without bounds.
@@ -525,19 +556,24 @@ struct Read {
     smooth: bool,
 }
 
-/// The integral over `[t0, t1]` of `f`, its Taylor series over a range of `t` to a degree
-/// (`None` where no one formula holds the range), with a remainder of the even degree `n`; else
-/// by `range`, a bound of its values.
-fn cell(
+/// The integral over `[t0, t1]` of `f`, its Taylor series over a range of `t` to a degree by the
+/// formulas given, or by those that hold the whole range, told with it (`None` where no one
+/// does), with a remainder of the even degree `n`; else by `range`, a bound of its values.
+///
+/// The low terms and the remainder are of one polynomial piece: the middle is read by the
+/// range's formulas, and short of `t1`, where a pcurve or an edge read from above would give the
+/// piece after a knot ([`short_of`]).
+fn cell<P>(
     n: usize,
     (t0, t1): (f64, f64),
-    f: impl Fn(Ivl, usize) -> Option<Line>,
+    f: impl Fn(Option<P>, Ivl, usize) -> Option<(P, Line)>,
     range: impl Fn(Ivl) -> Ivl,
 ) -> Read {
     let smooth = |t0: f64, t1: f64| -> Option<Ivl> {
-        let over = f(Ivl::new(t0, t1), n)?;
-        let m = t0 + (t1 - t0) / 2.0;
-        let mid = f(i(m), n - 1)?;
+        let whole = Ivl::new(t0, t1);
+        let (on, over) = f(None, whole, n)?;
+        let m = short_of(t0 + (t1 - t0) / 2.0, t0, t1);
+        let (_, mid) = f(Some(on), i(m), n - 1)?;
         let (a, b) = (i(t0) - i(m), i(t1) - i(m));
         let (mut pa, mut pb, mut sum) = (a, b, i(0.0));
         for k in 0..=n {
@@ -587,10 +623,9 @@ impl Wall<'_> {
         out.unwrap_or(Ivl::whole())
     }
 
-    /// The trim over `t` by the one formula that holds it.
-    fn smooth(&self, uv: &[Line; 2]) -> Option<Placed> {
-        let [u, v] = uv;
-        self.place(u, v, [self.formula(0, u.at(0))?, self.formula(1, v.at(0))?])
+    /// The formulas, one along `u` and one along `v`, that hold all of the trim over a range.
+    fn one_piece(&self, [u, v]: &[Line; 2]) -> Option<[(f64, f64); 2]> {
+        Some([self.formula(0, u.at(0))?, self.formula(1, v.at(0))?])
     }
 
     /// The use's columns: the breaks of its pcurve and, for a strip, of its edge, and where it
@@ -661,7 +696,11 @@ impl Wall<'_> {
             cell(
                 ORDER,
                 (t0, t1),
-                |t, n| Some(self.flux_along(&self.smooth(&u.uv(t, n + 1))?)),
+                |on, t, n| {
+                    let uv = u.uv(t, n + 1);
+                    let on = on.or_else(|| self.one_piece(&uv))?;
+                    Some((on, self.flux_along(&self.place(&uv[0], &uv[1], on)?)))
+                },
                 |t| self.hulled(&u.uv(t, 1), |p| self.flux_along(p).at(0)),
             )
         })
@@ -690,9 +729,11 @@ impl Wall<'_> {
             cell(
                 STRIP,
                 (t0, t1),
-                |t, n| {
-                    let p = self.smooth(&u.uv(t, n + 1))?;
-                    Some(along(&p, &u.target(self.flux, t, n + 1)))
+                |on, t, n| {
+                    let uv = u.uv(t, n + 1);
+                    let on = on.or_else(|| self.one_piece(&uv))?;
+                    let p = self.place(&uv[0], &uv[1], on)?;
+                    Some((on, along(&p, &u.target(self.flux, t, n + 1))))
                 },
                 |t| {
                     let c = u.target(self.flux, t, 1);
@@ -787,9 +828,16 @@ fn wall_of<'a>(
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return Ok(None);
             };
+            // The kinds whose formula changes nowhere, or at the knots `columns` cuts at: a
+            // series over a cell of any other may reach over a break.
             let points = match curve {
                 Curve2::Nurbs(n) => n.points().len(),
-                _ => 0,
+                Curve2::Line(_)
+                | Curve2::Circle(_)
+                | Curve2::Ellipse(_)
+                | Curve2::Parabola(_)
+                | Curve2::Hyperbola(_) => 0,
+                _ => return Ok(None),
             };
             r.pay(1 + points as u64 / 16)?;
             let edge = u.edge();
@@ -836,33 +884,93 @@ struct Side {
     sign: f64,
 }
 
+/// The control points a spline over `k` is made of over the use's window: over the spans the window
+/// meets it is the spline of these alone. `None` where the knots' domain does not hold the
+/// window: past it a spline goes on by its end piece, which its control points do not bound.
+fn shaping(k: &KnotVector, u: &Use<'_>) -> Option<Range<usize>> {
+    let (d, knots, degree) = (k.domain(), k.knots(), k.degree());
+    if !(d.min() <= u.lo && u.lo < u.hi && u.hi <= d.max()) {
+        return None;
+    }
+    let (from, to) = (
+        knots.partition_point(|&x| x <= u.lo),
+        knots.partition_point(|&x| x < u.hi),
+    );
+    Some(from.checked_sub(degree + 1)?..to)
+}
+
 /// Whether two pcurves run the same `u` along the same `t`, never back.
-fn same_u(a: &Use<'_>, b: &Use<'_>) -> bool {
+fn same_u(a: &Use<'_>, b: &Use<'_>, r: &mut Reader<'_, '_>) -> Result<bool, MassError> {
     if (a.lo, a.hi) != (b.lo, b.hi) {
-        return false;
+        return Ok(false);
     }
     match (a.pcurve, b.pcurve) {
         (Curve2::Line(a), Curve2::Line(b)) => {
-            a.origin().x == b.origin().x && a.direction().x == b.direction().x
+            Ok(a.origin().x == b.origin().x && a.direction().x == b.direction().x)
         }
-        (Curve2::Nurbs(a), Curve2::Nurbs(b)) => {
-            let us = |n: &scx_nurbs::NurbsCurve<2>| -> Vec<f64> {
-                n.points().iter().map(|p| p[0]).collect()
+        (Curve2::Nurbs(x), Curve2::Nurbs(y)) => {
+            let (Some(on), None, None) = (shaping(x.knot_vector(), a), x.weights(), y.weights())
+            else {
+                return Ok(false);
             };
-            let (x, y) = (us(a), us(b));
-            let pairs = || x.iter().zip(x.iter().skip(1));
-            a.weights().is_none()
-                && b.weights().is_none()
-                && a.knots() == b.knots()
-                && x == y
-                && (pairs().all(|(p, q)| p <= q) || pairs().all(|(p, q)| p >= q))
+            let (p, q) = (x.points(), y.points());
+            let knots = on.start..on.end + x.degree() + 1;
+            let (Some(kx), Some(ky)) = (x.knots().get(knots.clone()), y.knots().get(knots)) else {
+                return Ok(false);
+            };
+            if x.degree() != y.degree() || p.len() != q.len() || !r.equal(kx, ky)? {
+                return Ok(false);
+            }
+            // Control points in order: so is the curve they make.
+            let at = |k: usize| p.get(on.start + k).map(|p| p[0]);
+            let (mut up, mut down) = (true, true);
+            r.all(on.len(), 16, |k| {
+                if let (Some(x), Some(y), true) = (at(k), at(k + 1), k + 1 < on.len()) {
+                    up &= x <= y;
+                    down &= x >= y;
+                }
+                at(k) == q.get(on.start + k).map(|q| q[0]) && (up || down)
+            })
         }
-        _ => false,
+        _ => Ok(false),
+    }
+}
+
+/// Which pairs of walls are carried by one screw, each pair's stations compared once however many
+/// edges the two share.
+#[derive(Default)]
+struct Screws(BTreeMap<(usize, usize), bool>);
+
+impl Screws {
+    /// Whether walls number `a` and `b` are carried by the same screw.
+    fn same(
+        &mut self,
+        (a, wa): (usize, &Wall<'_>),
+        (b, wb): (usize, &Wall<'_>),
+        r: &mut Reader<'_, '_>,
+    ) -> Result<bool, MassError> {
+        if a == b {
+            return Ok(true);
+        }
+        let (Motion::Screw(x), Motion::Screw(y)) = (wa.sweep.motion(), wb.sweep.motion()) else {
+            return Ok(false);
+        };
+        let pair = (a.min(b), a.max(b));
+        if let Some(&known) = self.0.get(&pair) {
+            return Ok(known);
+        }
+        let same = x.origin() == y.origin()
+            && x.axis() == y.axis()
+            && x.pitch() == y.pitch()
+            && r.equal(x.stations(), y.stations())?;
+        self.0.insert(pair, same);
+        Ok(same)
     }
 }
 
 /// The largest flux left of two strips to one edge that run opposite ways, each trim held at a
-/// `v` whose point is carried by the same screw; `None` where that is not told.
+/// `v` whose point is carried by the same screw; `None` where that is not told, or where the
+/// trims' `u` is not shown to run one way between two values inside the screw's stations.
 ///
 /// With `D_A` and `D_B` the two rulings from the edge's `C`, `e` the distance of the two
 /// carried points and `M` a bound of every ruling's length, the two strips' tangents along `t`
@@ -872,28 +980,51 @@ fn same_u(a: &Use<'_>, b: &Use<'_>) -> bool {
 /// carried round as the points are. Integrated along the edge,
 /// `|C'|` is its length, no more than its control polygon's (its weights positive: no plane
 /// meets it more often than the polygon), `|S'|` the helix's.
-fn cancelled(a: (&Wall<'_>, &Use<'_>), b: (&Wall<'_>, &Use<'_>)) -> Option<f64> {
+///
+/// Each wall comes with its number in the set, for `screws`.
+fn cancelled(
+    a: (usize, &Wall<'_>, &Use<'_>),
+    b: (usize, &Wall<'_>, &Use<'_>),
+    screws: &mut Screws,
+    r: &mut Reader<'_, '_>,
+) -> Result<Option<f64>, MassError> {
+    let ((na, wa, ua), (nb, wb, ub)) = (a, b);
+    let (Some(_), Some(_), Some(Curve::Nurbs(edge))) = (ua.held[1], ub.held[1], ua.curve) else {
+        return Ok(None);
+    };
+    let Some(on) = shaping(edge.knot_vector(), ua) else {
+        return Ok(None);
+    };
+    if !screws.same((na, wa), (nb, wb), r)? || !same_u(ua, ub, r)? {
+        return Ok(None);
+    }
+    let points = edge.points().get(on.clone()).unwrap_or_default();
+    let weight = |k: usize| {
+        edge.weights()
+            .is_none_or(|w| w.get(on.start + k).is_some_and(|&w| w > 0.0))
+    };
+    let mut polygon = i(0.0);
+    let positive = r.all(points.len(), 4, |k| {
+        if let (Some(p), Some(q)) = (points.get(k), points.get(k + 1)) {
+            polygon = polygon + norm([i(q[0]) - i(p[0]), i(q[1]) - i(p[1]), i(q[2]) - i(p[2])]);
+        }
+        weight(k)
+    })?;
+    Ok(if positive {
+        left_of((wa, ua), (wb, ub), polygon)
+    } else {
+        None
+    })
+}
+
+/// [`cancelled`]'s bound, for two trims of one screw that run the same `u` one way, `polygon` the
+/// length of the control polygon of their edge's part.
+fn left_of(a: (&Wall<'_>, &Use<'_>), b: (&Wall<'_>, &Use<'_>), polygon: Ivl) -> Option<f64> {
     let ((wa, ua), (wb, ub)) = (a, b);
-    let (Motion::Screw(sa), Motion::Screw(sb)) = (wa.sweep.motion(), wb.sweep.motion()) else {
+    let (va, vb) = (ua.held[1]?, ub.held[1]?);
+    let Motion::Screw(screw) = wa.sweep.motion() else {
         return None;
     };
-    let (Some(va), Some(vb)) = (ua.held[1], ub.held[1]) else {
-        return None;
-    };
-    let same = core::ptr::eq(sa, sb)
-        || sa.origin() == sb.origin()
-            && sa.axis() == sb.axis()
-            && sa.pitch() == sb.pitch()
-            && sa.stations() == sb.stations();
-    if !same || !same_u(ua, ub) {
-        return None;
-    }
-    let Some(Curve::Nurbs(edge)) = ua.curve else {
-        return None;
-    };
-    if edge.weights().is_some_and(|w| w.iter().any(|&w| w <= 0.0)) {
-        return None;
-    }
     let point = |w: &Wall<'_>, v: f64| -> Option<[Ivl; 3]> {
         let c = w
             .sweep
@@ -901,15 +1032,20 @@ fn cancelled(a: (&Wall<'_>, &Use<'_>), b: (&Wall<'_>, &Use<'_>)) -> Option<f64> 
         c.first().map(|p| [p.x, p.y, p.z])
     };
     let (pa, pb) = (point(wa, va)?, point(wb, vb)?);
-    let o = sa.origin();
+    let o = screw.origin();
     let o = [i(o.x), i(o.y), i(o.z)];
     // The stored axis is a unit to a few roundings: 1.001 holds what it stretches.
     let slack = i(1.001);
     let e = norm(less(pa, pb)) * slack;
-    let (u0, u1) = (ua.pcurve.point(ua.lo).x, ua.pcurve.point(ua.hi).x);
+    let [u0, u1] = [ua.lo, ua.hi].map(|t| ua.uv(i(t), 0)[0].at(0));
+    let us = u0.hull(u1);
+    let (first, last) = (screw.turn().min(), screw.turn().max());
+    if !(first - PAST <= us.lo && us.hi <= last + PAST) {
+        return None;
+    }
     // The angle at a parameter is on the same span as the parameter, at most `pi / 4` long.
-    let angles = Ivl::new(u0.min(u1) - 2.0 * FRAC_PI_4, u0.max(u1) + 2.0 * FRAC_PI_4);
-    let turn = (i(u1) - i(u0)).mag() + 2.0 * FRAC_PI_4 + 1e-6;
+    let angles = Ivl::new(us.lo - 2.0 * FRAC_PI_4, us.hi + 2.0 * FRAC_PI_4);
+    let turn = (u1 - u0).mag() + 2.0 * FRAC_PI_4 + 1e-6;
     let far = |p: [Ivl; 3]| i(norm(less(p, o)).mag());
     let out = far(pa).hull(far(pb)) * slack;
     let out = i(out.mag());
@@ -927,11 +1063,6 @@ fn cancelled(a: (&Wall<'_>, &Use<'_>), b: (&Wall<'_>, &Use<'_>)) -> Option<f64> 
     let way_up = Ivl::new(-out.hi, out.hi) + rise_over(wa, angles);
     let height = i(edge_up.hull(wa.o[2] - at + way_up).mag());
     let helix = (out + rise) * i(turn);
-    let mut polygon = i(0.0);
-    let points = edge.points();
-    for (p, q) in points.iter().zip(points.iter().skip(1)) {
-        polygon = polygon + norm([i(q[0]) - i(p[0]), i(q[1]) - i(p[1]), i(q[2]) - i(p[2])]);
-    }
     let long = polygon + helix;
     let half = ruling * i(0.5);
     let left = e * (long * half + height * (i(turn) * half + long));
@@ -964,14 +1095,23 @@ pub(crate) fn whole(
     for (k, &(f, w)) in faces.iter().enumerate() {
         walls.extend(wall_of(k, f, w, flux, meter)?);
     }
-    let uses: usize = walls.iter().flat_map(|w| &w.loops).map(Vec::len).sum();
+    // The trims that are integrated: one along the helix takes no part of the width, or a seam in
+    // many pieces would leave the sections' trims too little.
+    let (mut uses, mut read) = (0_usize, 0_usize);
+    for u in walls.iter().flat_map(|w| &w.loops).flatten() {
+        uses += 1;
+        read += usize::from(u.held[1].is_none());
+    }
     if uses == 0 {
         return Ok(None);
     }
     // Half of the width is left to the other faces. Of the rest a quarter is for the trims, half
-    // for what the pairs of strips leave, and what that does not take for the strips.
+    // for what the pairs of strips leave, and what that does not take for the strips. A pair is
+    // counted here by the most `x` it leaves either way, so its interval is `2x` wide and the
+    // pairs may take twice their part: the answer holds all of it, and a width missed for it is
+    // told as missed.
     let width = width / 2.0;
-    let share = width / (4 * uses) as f64;
+    let share = width / (4 * read.max(1)) as f64;
     let mut left = width / 2.0;
     // Every wall's trims and corners first: a wall that does not settle keeps its strips too.
     let mut flat = Vec::with_capacity(walls.len());
@@ -1003,21 +1143,19 @@ pub(crate) fn whole(
     let mut lost = vec![false; flat.len()];
     let mut strips = vec![i(0.0); flat.len()];
     let mut alone = Vec::new();
+    let mut screws = Screws::default();
     for on in sides.values() {
         if let [a, b] = on.as_slice()
             && a.sign == -b.sign
             && let (Some((ta, ua)), Some((tb, ub))) = (find(a), find(b))
         {
-            let points = match ua.curve {
-                Some(Curve::Nurbs(n)) => n.points().len(),
-                _ => 0,
-            };
             let mut r = Reader {
                 meter: &mut *meter,
                 at: ta.at,
             };
-            r.pay(1 + points as u64 / 4)?;
-            if let Some(x) = cancelled((&ta.wall, ua), (&tb.wall, ub))
+            r.pay(1)?;
+            let (a_side, b_side) = ((a.taken, &ta.wall, ua), (b.taken, &tb.wall, ub));
+            if let Some(x) = cancelled(a_side, b_side, &mut screws, &mut r)?
                 && x * a.sign.abs() <= left
             {
                 // Which wall it is counted with is no matter: both are taken or neither is.
@@ -1082,12 +1220,20 @@ fn trims(t: &Taken<'_>, share: f64, meter: &mut Meter<'_>) -> Result<Option<Ivl>
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    use core::f64::consts::PI;
     use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::Arc;
 
     use scx_brep::RegionId;
+    use scx_curve::Line as ScxLine;
     use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::vector3d::{Axis, Vec3};
+    use scx_nurbs::NurbsCurve;
+    use scx_surface::Screw;
 
     use super::*;
 
@@ -1124,5 +1270,247 @@ mod tests {
         let (x, cells) = read(40, 3);
         assert!(matches!(x, Err(MassError::Cancelled)), "{x:?}");
         assert_eq!(cells, 3);
+    }
+
+    /// A wall of the line `from` to `to` carried about Z from 0 to `turn`, a station at each of
+    /// `at`; its net within `goal`.
+    fn swept(from: Point3, to: Point3, turn: f64, goal: f64, at: &[f64]) -> Procedural {
+        let turn = Extent1d::new(0.0, turn).unwrap();
+        let screw = Screw::breaking(Point3::ORIGIN, Vec3::Z, 2.0, turn, goal, at).unwrap();
+        let line = Curve::Line(ScxLine::new(from, to - from).unwrap());
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        Procedural::new(Sweep::new(&line, unit, screw).unwrap()).unwrap()
+    }
+
+    fn spline<const D: usize>(
+        degree: usize,
+        knots: &[f64],
+        points: Vec<[f64; D]>,
+    ) -> Arc<NurbsCurve<D>> {
+        let knots = KnotVector::new(degree, knots.to_vec()).unwrap();
+        Arc::new(NurbsCurve::new(knots, points, None).unwrap())
+    }
+
+    fn some_edge() -> EdgeId {
+        let body = scx_testkit::bodies::generate(scx_testkit::bodies::Kind::Cone, 1, 1);
+        let body = body.unwrap().draft.finish(&scx_brep::Document::default());
+        let body = body.map_err(|u| u.cause).unwrap().0;
+        body.edges().next().unwrap().id()
+    }
+
+    fn a_use<'a>(
+        pcurve: &'a Curve2,
+        curve: Option<&'a Curve>,
+        (lo, hi): (f64, f64),
+        apex: Point3,
+    ) -> Use<'a> {
+        let far = Point3::new(50.0, 50.0, 50.0);
+        Use {
+            pcurve,
+            curve,
+            edge: some_edge(),
+            edge_box: [Point3::new(-50.0, -50.0, -50.0), far],
+            lo,
+            hi,
+            sign: 1.0,
+            ends: [apex; 2],
+            held: held(pcurve),
+        }
+    }
+
+    fn free<T>(work: impl FnOnce(&mut Reader<'_, '_>) -> T) -> (T, u64) {
+        let (mut budget, stop) = (Budget::new(1 << 40), Stop::new());
+        let mut meter = Meter::new(&mut budget, &stop);
+        let x = work(&mut Reader {
+            meter: &mut meter,
+            at: Entity::from(RegionId::OUTSIDE),
+        });
+        (x, budget.used())
+    }
+
+    /// The upright line at radius 1, a quarter round: along X the field over a trim up it is
+    /// `cos^2` integrated over the angle, a quarter of pi for each unit of height, however fast
+    /// the trim runs. A span one float long has its middle on the knot that ends it, where the
+    /// curve read from above is the next span's.
+    #[test]
+    fn a_span_one_float_long_is_read_by_its_own_piece() {
+        let quarter = PI / 2.0;
+        let p = swept(
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 1.0),
+            PI,
+            1e-3,
+            &[quarter],
+        );
+        // From -1 the strip's height over the plane `x = 0` it lies in is 1.
+        for (strip, zero, truth) in [(false, 0.0, PI / 4.0), (true, -1.0, 1.0)] {
+            let wall = Wall::of(
+                &p,
+                Flux {
+                    axis: Axis::X,
+                    at: zero,
+                },
+            )
+            .unwrap();
+            for (a, b) in [
+                (1.0_f64.next_down(), 1.0),
+                (1.0, 1.0_f64.next_up()),
+                (0.5, 1.0),
+            ] {
+                let up = vec![[quarter, 0.0], [quarter, 1.0], [quarter, 2.0]];
+                let pcurve = Curve2::Nurbs(spline(1, &[a, a, b, 2.0, 2.0], up));
+                let u = a_use(&pcurve, None, (a, b), Point3::new(0.0, 3.0, 0.0));
+                let (x, _) = free(|r| {
+                    if strip {
+                        wall.strip(&u, 1e-9, r)
+                    } else {
+                        wall.trim(&u, 1e-9, r)
+                    }
+                });
+                let x = x.unwrap().unwrap();
+                assert!(
+                    x.lo <= truth + 1e-15 && truth - 1e-15 <= x.hi && x.hi - x.lo < 1e-9,
+                    "strip {strip}, [{a}, {b}]: {x:?} against {truth}"
+                );
+            }
+        }
+    }
+
+    const CORNER: Point3 = Point3::new(40.0, 0.0, 0.0);
+
+    /// Two walls from one corner, up and out, the second begun `gap` higher.
+    fn beside(gap: f64, turn: f64, goal: f64) -> [Procedural; 2] {
+        let low = CORNER + Vec3::Z * gap;
+        [
+            swept(CORNER, Point3::new(40.0, 0.0, 1.0), turn, goal, &[]),
+            swept(low, low + Vec3::X, turn, goal, &[]),
+        ]
+    }
+
+    const Z: Flux = Flux {
+        axis: Axis::Z,
+        at: 0.0,
+    };
+
+    /// A trim at `v = 0` whose `u` has these controls, and an edge over the same knots.
+    fn along(degree: usize, us: &[f64]) -> (Curve2, Curve) {
+        let ends = |x: f64| std::iter::repeat_n(x, degree + 1);
+        let knots: Vec<f64> = ends(0.0).chain(ends(1.0)).collect();
+        let edge = us
+            .iter()
+            .map(|&u| [40.0 * fmath::cos(u), 40.0 * fmath::sin(u), 0.3 * u]);
+        (
+            Curve2::Nurbs(spline(
+                degree,
+                &knots,
+                us.iter().map(|&u| [u, 0.0]).collect(),
+            )),
+            Curve::Nurbs(spline(degree, &knots, edge.collect())),
+        )
+    }
+
+    #[test]
+    fn strips_cancel_only_where_the_trim_is_shown_to_run_one_way_on_the_screw() {
+        let walls = beside(0.0, 64.0, 0.1);
+        let [a, b] = [0, 1].map(|k| Wall::of(&walls[k], Z).unwrap());
+        let told = |degree, us: &[f64], window| {
+            let (pcurve, edge) = along(degree, us);
+            let u = a_use(&pcurve, Some(&edge), window, CORNER);
+            let (x, _) = free(|r| cancelled((0, &a, &u), (1, &b, &u), &mut Screws::default(), r));
+            x.unwrap()
+        };
+        for us in [[0.0, 32.0, 64.0], [64.0, 32.0, 0.0], [0.0, 0.0, 64.0]] {
+            let x = told(2, &us, (0.0, 1.0));
+            assert!(x.is_some_and(|x| x < 1e-6), "{us:?}: {x:?}");
+        }
+        // `64 t^2` over [-1, 1]: out, back to its start, its control points in order.
+        assert_eq!(told(2, &[0.0, 0.0, 64.0], (-1.0, 1.0)), None);
+        assert_eq!(told(2, &[0.0, 32.0, 64.0], (0.0, 1.5)), None);
+        // A control point that turns back.
+        assert_eq!(told(3, &[0.0, 48.0, 16.0, 64.0], (0.0, 1.0)), None);
+        // Past the last station, and before the first.
+        assert_eq!(told(2, &[0.0, 32.0, 64.1], (0.0, 1.0)), None);
+        assert_eq!(told(2, &[-0.1, 32.0, 64.0], (0.0, 1.0)), None);
+    }
+
+    /// What two strips to one edge leave, integrated, is within what [`cancelled`] says.
+    #[test]
+    fn what_cancelling_strips_leave_is_within_its_bound() {
+        for gap in [0.0, 1e-6, 1e-3, 0.1] {
+            let walls = beside(gap, 1.0, 1e-3);
+            let [a, b] = [0, 1].map(|k| Wall::of(&walls[k], Z).unwrap());
+            for us in [[0.0, 0.5, 1.0], [0.9, 0.3, 0.1]] {
+                let (pcurve, edge) = along(2, &us);
+                let u = a_use(&pcurve, Some(&edge), (0.0, 1.0), CORNER);
+                let screws = &mut Screws::default();
+                let (most, _) = free(|r| cancelled((0, &a, &u), (1, &b, &u), screws, r));
+                let most = most.unwrap().unwrap();
+                let strip = |w: &Wall<'_>| free(|r| w.strip(&u, 1e-9, r)).0.unwrap().unwrap();
+                let rest = strip(&a) - strip(&b);
+                assert!(
+                    -most - 1e-8 <= rest.lo && rest.hi <= most + 1e-8,
+                    "{gap}: {rest:?}, {most}"
+                );
+                // The two do differ, or the test says nothing.
+                assert!(gap < 1e-3 || rest.mag() > 1e-2 * gap, "{gap}: {rest:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_screws_are_compared_once_however_many_edges_their_walls_share() {
+        let walls = beside(0.0, 64.0, 1e-9);
+        let [a, b] = [0, 1].map(|k| Wall::of(&walls[k], Z).unwrap());
+        let Motion::Screw(screw) = a.sweep.motion() else {
+            unreachable!()
+        };
+        let stations = screw.stations().len();
+        assert!(stations > 4 * BLOCK, "{stations}");
+        let (pcurve, edge) = along(2, &[0.0, 32.0, 64.0]);
+        let work = |parts: u32| {
+            let screws = &mut Screws::default();
+            let ((), work) = free(|r| {
+                for k in 0..parts {
+                    let window = [k, k + 1].map(|k| f64::from(k) / f64::from(parts));
+                    let u = a_use(&pcurve, Some(&edge), (window[0], window[1]), CORNER);
+                    let x = cancelled((0, &a, &u), (1, &b, &u), screws, r);
+                    assert!(x.unwrap().is_some());
+                }
+            });
+            work
+        };
+        let (n, more) = (work(16), work(64));
+        // `s + 16 e` and `s + 64 e`: the stations' share is the same in both, and paid.
+        let once = (4 * n - more) / 3;
+        let paid = stations as u64 / 16;
+        assert!(
+            paid <= once && once <= paid + stations as u64 / BLOCK as u64 + 1,
+            "{n}, {more}"
+        );
+        assert!(more < 2 * n, "{n}, {more}");
+
+        // A budget that ends in the comparison, and a stop before it, come out as themselves.
+        let run = |units: u64, stopped: bool| {
+            let (mut budget, stop) = (Budget::new(units), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let mut meter = Meter::new(&mut budget, &stop);
+            let mut r = Reader {
+                meter: &mut meter,
+                at: Entity::from(RegionId::OUTSIDE),
+            };
+            Screws::default().same((0, &a), (1, &b), &mut r)
+        };
+        assert!(matches!(run(once, false), Ok(true)));
+        assert!(matches!(
+            run(once - 1, false),
+            Err(MassError::Exhausted { .. })
+        ));
+        assert!(matches!(
+            run(once / 2, false),
+            Err(MassError::Exhausted { .. })
+        ));
+        assert!(matches!(run(once, true), Err(MassError::Cancelled)));
     }
 }
