@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`chamfer-beside-a-post-that-widens-upwards`](#chamfer-beside-a-post-that-widens-upwards): a plate's edge chamfered beside a post whose wall is a cone that widens upwards ends in the wrong place, and the result is called valid.
 - [`foot-left-over-a-side-moved-in`](#foot-left-over-a-side-moved-in): a plate's side moved in under the chamfered foot of a post leaves the foot whole, out over the edge.
 - [`ring-pin-chamfer-beside-where-the-seams-cross`](#ring-pin-chamfer-beside-where-the-seams-cross): the chamfer between a pin and a ring comes out too narrow, 12.8 mm3 short, where the ring's two seams cross just beside it.
 - [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
@@ -11184,6 +11185,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run in the case lab): 3.0, with a clean check. The round of 1 on the same edge is right, 0.413475.
 - scx: 2.045192, and the same from below on a block's top.
 - Row: PF11307. Evidence: scx-blend `tests/mitre_seam_alone.rs`, `the_seam_of_two_rounds_is_chamfered_alone`.
+
+### `chamfer-beside-a-post-that-widens-upwards`
+
+**A plate's top edge chamfered beside a post with a flat front and a wall that widens upwards ends in the wrong place beside the post. The result is called valid.**
+
+- Input: a plate over x -2.5 to 5.2, y 0 to 12, z 0 to 30; on it, from z = 0 to 36, a post: the cone about the upright axis through (-2.5, 6), of radius 8 at z = 30 and growing by `g` for each mm, joined with a prism in front of y = 0 whose slanted side leaves the cone's corner at (2.791503, 0). The plate's top edge at y = 0 chamfered by `s`.
+- Truth: the joined part less an integral of what a chamfer takes off up to the cone, made without a kernel; solidcore's own plate, chamfered alone and then joined with the post, agrees to 1e-6. `g` 0.02, `s` 2: 9065.993982. `g` 0.1, `s` 1: 8267.233973.
+- solidcore (pin ad0b97bd24, own probe, every fix on): 9065.935696 and 8267.250985, valid. Of 138 such inputs, rounds and chamfers of 1 to 4 with `g` from 0.02 to 0.25, 13 chamfers built, all of them off, by 0.002 to 0.375 mm3; 98 were refused, and in 27 the comparison body itself did not build. No round built.
+- scx (PF13233): 11 of the 13 are right to 1e-6, and the two with `g` 0.25 are refused by name.
+- Row: PF13233. Evidence: scx-blend `tests/round_beside_tall_post.rs`.
 
 ### `foot-left-over-a-side-moved-in`
 

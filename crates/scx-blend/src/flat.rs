@@ -1000,6 +1000,33 @@ fn named(
     }
 }
 
+/// The cone the NURBS face `face` is proved to be over the whole face, within the approximation tolerance; `None` where
+/// it is not, or that is not told. Its edges are not asked, so the face may not be one to put there ([`Flats::wall`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn cone_named(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<scx_surface::Cone>, InsertError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    let (Some(over), Some(acc)) = (cover(f), Accuracy::new(cx.doc.resolution().approx())) else {
+        return Ok(None);
+    };
+    let kinds = RecognizeKinds::UpToCone;
+    let found = named(f.surface(), &over, acc, kinds, budget, cx.stop)?;
+    Ok(found.and_then(|r| match r.surface {
+        Surface::Cone(c) if r.owed.is_empty() => Some(c),
+        _ => None,
+    }))
+}
+
 /// The kinds a wall is put on beside a rim that stays on its faces ([`Flats::wall`]).
 const UP_TO_CYLINDER: RecognizeKinds = RecognizeKinds::UpToCylinder;
 
