@@ -363,6 +363,7 @@ mod shell_touching_bosses;
 mod shell_touching_holes;
 mod shell_turned_cup_open_top;
 mod shell_turning_crease;
+mod shell_under_bevel;
 mod shell_under_g2_corner;
 mod shell_walls_cross;
 mod sides_of_a_section;
