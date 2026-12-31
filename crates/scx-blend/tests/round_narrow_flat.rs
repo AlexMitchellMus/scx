@@ -7,7 +7,7 @@
 //! The truth is the outline's: what a round takes is a polygon less the segment of its circle.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use crate::sc::{edge_at, extrude_xy, mm, polygon, vol};
+use crate::sc::{edge_at, extrude_in, extrude_xy, frame, mm, polygon, vol};
 use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
@@ -482,6 +482,125 @@ fn the_switch_is_at_one_size_on_planes_and_on_nets() {
                 }
             }
         }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The flat 3.125 long whose bands of 5 and 2.625 take it exactly
+/// (`the_switch_is_at_one_size_on_planes_and_on_nets`), extruded from `from` to `from + high` in a frame turned
+/// by `turn` about y, `turned` of its uprights run the other way: what is wrong with 5 at `C` and 2.625 and
+/// each of `more` at `B`, in both orders. Every size above 0 overlaps, so it gives the one round of 5 and
+/// names the other pick; 0 and below give two and no warning.
+fn wrong_at(
+    nets: bool,
+    (turn, from, high): (f64, f64, f64),
+    turned: &[P],
+    more: &[f64],
+) -> Vec<String> {
+    let at: At = [[0.0, 3.5], [1.875, 1.0], [3.125, 1.0]];
+    let outline = [[25.0, 2.0], [25.0, 25.0], [0.0, 25.0], at[0], at[1], at[2]];
+    let (s, c) = (fmath::sin(turn), fmath::cos(turn));
+    let f = frame([0.0; 3], [s, 0.0, c], [c, 0.0, -s]);
+    let mut solid = extrude_in(&f, polygon(&outline), Vec::new(), from, from + high);
+    if nets {
+        let all: Vec<_> = solid.faces().map(scx_brep::Face::id).collect();
+        solid = scx_bodyq::nurbs_twin_of(&solid, &all).unwrap().body;
+    }
+    let mid = from + 0.5 * high;
+    let find = |b: &Brep, p: P| edge_at(b, [p[0] * c + mid * s, p[1], mid * c - p[0] * s]);
+    let mut draft = solid.edit();
+    for &p in turned {
+        draft.turn_edge(find(&solid, p));
+    }
+    let solid = draft.finish(&Document::default()).unwrap().0;
+    let (at_c, at_b) = (find(&solid, at[1]), find(&solid, at[0]));
+    let mut out = Vec::new();
+    for &by in more {
+        let took = if by > 0.0 {
+            one(at, 5.0)
+        } else {
+            two(at, 5.0, 2.625 + by)
+        };
+        let picks = [(at_c, 5.0), (at_b, 2.625 + by)];
+        for picks in [picks, [picks[1], picks[0]]] {
+            let what = format!(
+                "nets {nets}, {turn} {from:e} {high:e}, {turned:?}, {by:e}, first {:?}",
+                picks[0].0
+            );
+            let made = match rounded(&solid, &picks, EdgeOverflow::KeepEdges, Proofs::Sample) {
+                Ok(made) => made,
+                Err(e) => {
+                    out.push(format!("{what}: {e:.160}"));
+                    continue;
+                }
+            };
+            // the two bodies are 1 apart per mm of height; the outline is some 100 round, its corners held to
+            // the rounding of their place where the part leans
+            let known = 1e-7 + 100.0 * f64::EPSILON * from * s;
+            let off = vol(&made.body) / high - (area(&outline) - took);
+            if off.abs() > known {
+                out.push(format!("{what}: off by {off:e} per mm"));
+            }
+            let named = made.said.iter().any(|&(on, k)| {
+                on == Entity::Edge(at_b)
+                    && matches!(k, WarningKind::PickNotHonoured {
+                        why: NotHonoured::CornerAtLarger { by, .. }
+                    } if by == at_c)
+            });
+            if named != (by > 0.0) || (by <= 0.0 && !made.said.is_empty()) {
+                out.push(format!("{what}: said {:?}", made.said));
+            }
+        }
+    }
+    out
+}
+
+/// On a tall part an edge that runs the other way has its first point at the far end: the section is read at
+/// one height all the same, so the switch stays where it is.
+#[test]
+fn the_switch_does_not_move_with_an_edge_s_direction() {
+    let (b, c, d) = ([0.0, 3.5], [1.875, 1.0], [3.125, 1.0]);
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        for high in [1e4, 1e5, 1e6] {
+            for turned in [&[][..], &[d], &[c], &[b], &[c, d]] {
+                let more = [-1e-6, 0.0, 1e-6, 1e-4, 1e-3];
+                bad.extend(wrong_at(nets, (0.0, 0.0, high), turned, &more));
+            }
+        }
+        // leaning, where the height does count in the section's coordinates
+        for turned in [&[][..], &[d]] {
+            let more = [-1e-6, 0.0, 1e-6, 1e-4];
+            bad.extend(wrong_at(nets, (0.372, 0.0, 1e4), turned, &more));
+        }
+    }
+    for turned in [&[][..], &[d], &[c], &[c, d]] {
+        let more = [-1e-6, 0.0, 1e-6, 1e-4];
+        bad.extend(wrong_at(false, (0.372, 0.0, 1e6), turned, &more));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Nor with the part's place along its edges.
+#[test]
+fn the_switch_does_not_move_with_the_place_along_the_edges() {
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        for from in [0.0, 1e3, 1e5, 1e7] {
+            let more = [-1e-6, 0.0, 1e-6, 1e-4];
+            bad.extend(wrong_at(nets, (0.0, from, 20.0), &[], &more));
+        }
+        // leaning, the place is in the section's own coordinates and rounds them
+        for from in [1e4, 1e6] {
+            bad.extend(wrong_at(
+                nets,
+                (0.372, from, 20.0),
+                &[],
+                &[-1e-6, 0.0, 1e-6],
+            ));
+        }
+        // a millionth is less than those are known to there
+        bad.extend(wrong_at(nets, (0.372, 1e8, 20.0), &[], &[-1e-6, 1e-5]));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

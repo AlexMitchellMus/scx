@@ -181350,6 +181350,10 @@ is narrower than the round. The kept round of one pick was cut first, and the ot
 - **Where the two become one:** bands that take the flat exactly are two rounds, on planes and on nets of them
   (`flat_corner::both_fit`, which allows for the rounding of what it reads and no more). Unlike radii change the volume
   there, so nets and planes must not differ in it.
+- The lines are read where one plane square to the edges cuts them (`flat_corner::beside`), so neither the way an edge runs
+  nor the part's height counts, and the allowance is of the section's own coordinates (`flat_corner::rounding_in`): the
+  place along the edges counts only by its share in them, which is none where the edges run along an axis. The way across a
+  side is square to the edges by the directions alone, not read between two points: over a long side that leaned.
 - Of two sizes the larger is built, however near they are, and the smaller pick is named.
 - The lines read for it are paid for by the pole, each spline once (`flat_corner::Lines`).
 - Under `EdgeOverflow::RollPast` nothing changes.
