@@ -474,11 +474,13 @@ fn no_offset_reports_more_work_than_its_limit() {
     // body, until one that isn't flat ends the look. The plain slot has 10 faces and 24 edges. Then come the floor's 4
     // edges, and the 3 at its first corner, where the walls grow with it and the look ends. That is 42. Past or over
     // a bore it is 12, and 13 for the pocket, as the bore's wall is among the last faces.
+    // Past a bore each reads the faces the move made, and those beside them, for a foot left hanging (row PF13159):
+    // 84 units, or 60 in a pocket. That is more than the 12 the check at the end wanted there beyond the work.
     let pinned = [
-        ("slot past a bore", "offset", 1608, 0),
-        ("slot past a bore", "move", 2011, 0),
-        ("pocket past a bore", "offset", 1304, 12),
-        ("pocket past a bore", "move", 1602, 0),
+        ("slot past a bore", "offset", 1692, 0),
+        ("slot past a bore", "move", 2095, 0),
+        ("pocket past a bore", "offset", 1364, 0),
+        ("pocket past a bore", "move", 1662, 0),
         ("slot over a bore", "offset", 1392, 0),
         ("slot over a bore", "move", 1455, 0),
         ("slot", "offset", 1030, 0),

@@ -3613,8 +3613,8 @@ fn carried_offset(
     let mut last = behind::passed(body, &carried, &asked, open, cx)?;
     let mut foot = None;
     if matches!(offsetting, Offsetting::Faces) {
-        let feet = over::feet(body, &carried, &asked, open, cx)?;
-        foot = feet.first().map(|c| c.face);
+        let (feet, reached) = over::feet(body, &carried, &asked, open, cx)?;
+        foot = reached;
         last.extend(feet);
     }
     if last.is_empty() {
@@ -3641,8 +3641,8 @@ fn carried_offset(
     if declined {
         return Ok(None);
     }
-    // A foot that does not come off, or does not go back, would hang: the refusal names it. One of the move's
-    // own stands.
+    // A foot the corner comes in under that does not come off, or does not go back, would hang: the refusal
+    // names it. One of the move's own stands.
     let done = done.map_err(|e| match foot {
         Some(foot) if !moving && !e.spent() => unsupported(foot, BlendWhy::Hanging),
         _ => e,

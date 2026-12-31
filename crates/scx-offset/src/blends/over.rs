@@ -30,7 +30,8 @@ use super::{AskSize, Carried, Links, Moves, Route, analytic, feet};
 use crate::error::OffsetError;
 use crate::thin::outward_plane;
 
-/// The feet over the rounds `carried` as the faces `asked` move, none of them in `open`.
+/// The feet over the rounds `carried` as the faces `asked` move, none of them in `open`, and the first that no
+/// round of these ends on yet: left on, it would hang.
 ///
 /// # Errors
 ///
@@ -45,7 +46,7 @@ pub(super) fn feet(
     asked: &BTreeMap<FaceId, Length>,
     open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Carried>, OffsetError> {
+) -> Result<(Vec<Carried>, Option<FaceId>), OffsetError> {
     cx.counted(|cx| {
         let mut balance = cx.budget();
         let found = feet_on(body, carried, (asked, open), &mut balance, cx);
@@ -60,8 +61,8 @@ fn feet_on(
     (asked, open): (&BTreeMap<FaceId, Length>, &BTreeSet<FaceId>),
     balance: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Carried>, OffsetError> {
-    let mut near: BTreeSet<FaceId> = BTreeSet::new();
+) -> Result<(Vec<Carried>, Option<FaceId>), OffsetError> {
+    let (mut touched, mut near) = (BTreeSet::new(), BTreeSet::new());
     // the carried rounds, and with them the faces they lie between: one corner's
     let (mut rounds, mut corner) = (BTreeSet::new(), BTreeSet::new());
     for c in carried {
@@ -74,6 +75,7 @@ fn feet_on(
         }
         let beside = feet::beside(body, c.face, (&mut *balance, cx.stop))?;
         for g in beside.into_iter().filter(|g| !c.supports.contains(g)) {
+            touched.insert(g);
             near.insert(g);
             // (the flats the round ends on: a foot on one of them may come to lie over it)
             if !asked.contains_key(&g)
@@ -145,7 +147,8 @@ fn feet_on(
             });
         }
     }
-    Ok(out)
+    let reached = out.iter().map(|c| c.face).find(|f| !touched.contains(f));
+    Ok((out, reached))
 }
 
 /// Where the round of a plate's corner comes to rest between its two sides, seen along its axis.
@@ -466,7 +469,7 @@ mod tests {
                         cx.stop.set();
                     }
                     let found = feet(&body, carried, &asked, &BTreeSet::new(), cx);
-                    found.map(|f| f.len())
+                    found.map(|f| f.0.len())
                 })
             };
             let one = [round(Route::Reblend)];

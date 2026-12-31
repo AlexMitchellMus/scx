@@ -14,8 +14,9 @@
 //! alike. Beside the flat it stands on it is tangent to it (a round) or leans up from it (a chamfer), and it
 //! ends up a wall that rises past it: tangent to it, or in a hollow edge. The wall of a post without a blend
 //! is upright or meets its top in an outer edge; a post left standing out over the edge is not refused here.
-//! A flat chamfer goes on round a corner of its post: a ramp or a gusset, upright at both ends, is a feature
-//! of its own.
+//! It goes on round its post: it bends along an edge, or its next piece leans up from the same flat. One straight
+//! round or bevel between two faces, a ramp or a gusset is a feature of its own, and where its wall ends beside it
+//! is no plate drawn from under a foot (row `PF8955`).
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
@@ -192,15 +193,6 @@ impl<'b> Read<'b> {
     ) -> Result<Vec<Flat>, LocalError> {
         let zone = self.body.resolution().zone().mm();
         let sides = self.across(f, (&mut *budget, stop))?;
-        let level = matches!(
-            self.body.face(f).map(scx_brep::Face::surface),
-            Some(Surface::Plane(_))
-        ) || sides.iter().all(|s| {
-            !s.bends
-                && sides
-                    .first()
-                    .is_some_and(|o| s.own.cross(o.own).length() <= PARALLEL)
-        });
         let mut out: Vec<Flat> = Vec::new();
         for p in &sides {
             crate::room::pay(1, budget, stop)?;
@@ -224,11 +216,18 @@ impl<'b> Read<'b> {
                         hollow > PARALLEL
                     }
             };
-            // the next piece of a chamfer round its post: up from the flat, and leaning as it does
+            // the next piece round the post: up from the flat, and leaning at least half as much as this one does
+            // there (an upright end drawn a hair off leans too); the other half of a face that was split is none
             let next = |w: &Across| {
-                above(w.at) && !w.ends.iter().all(|&e| above(e)) && w.other.dot(p.other) > PARALLEL
+                let (own, other) = (w.own.dot(p.other), w.other.dot(p.other));
+                above(w.at)
+                    && !w.ends.iter().all(|&e| above(e))
+                    && w.own.cross(w.other).length() > PARALLEL
+                    && other > PARALLEL
+                    && other > 0.5 * own
             };
-            if sides.iter().any(wall) && (round || !level || sides.iter().any(next)) {
+            let goes_round = |w: &Across| p.bends || w.bends && wall(w) || next(w);
+            if sides.iter().any(wall) && sides.iter().any(goes_round) {
                 out.push((p.at, p.other));
             }
         }
