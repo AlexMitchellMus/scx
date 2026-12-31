@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use crate::flat::{Halt, pay};
 use crate::link_edge::LinkEdge;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
@@ -808,7 +808,7 @@ fn trim_tangent(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<scx_num::vec
 
 /// How far past each end of the edge `e` a rail beside it, `d_rail` from it, meets the straight side
 /// edges of `faces` that leave that end obliquely on past it: the largest `d_rail cos / sin` of their
-/// angles with the edge, `[of all, of those past the pin's tangency]`. `0` where there is none, and at
+/// angles with the edge, `[of all, of those past the pin's tangency of an edge that is straight]`. `0` where there is none, and at
 /// both ends where `e` is closed. `tol` reads a side as straight ([`crate::flat::line_of`]).
 ///
 /// # Errors
@@ -862,7 +862,9 @@ pub(crate) fn oblique_reach(at: [f64; 2], [reach, radius]: [f64; 2], tol: f64) -
 /// `faces` which leaves `v` obliquely on past it: `d_rail cos / sin`, the sine held at 1e-3 at least.
 /// Of all of them, and of those at an angle past the pin's tangency. `0` where there is none.
 ///
-/// A unit for each edge at `v` and for each 256 of a side's control points, paid before it is read.
+/// The second is `0` too where `e` itself is not straight: the line it would be told from is not its rail's.
+///
+/// A unit for each 256 edges at `v` and for each 256 of a side's control points, paid before they are read.
 ///
 /// # Errors
 ///
@@ -881,6 +883,16 @@ fn past_oblique(
     const BLOCK: usize = 256;
     // the pin's `MIN_SLOPE_SIN`
     const MIN_SLOPE_SIN: f64 = 1.0e-3;
+    let straight = |x: EdgeId, budget: &mut Budget| -> Result<bool, Halt> {
+        let Ok((c, [t0, t1])) = crate::chain::curve_of(body, x) else {
+            return Ok(false);
+        };
+        if let scx_curve::Curve::Nurbs(n) = c {
+            pay(n.points().len().div_ceil(BLOCK) as u64, budget, stop)?;
+        }
+        Ok(scx_num::extent1d::Extent1d::new(t0, t1)
+            .is_some_and(|i| crate::flat::line_of(c, i, tol).is_some()))
+    };
     let leaving = |x: EdgeId| -> Option<Vec3> {
         let (curve, [t0, t1]) = crate::chain::curve_of(body, x).ok()?;
         let ends = body.edge(x)?.ends();
@@ -895,13 +907,17 @@ fn past_oblique(
         let len = d.length();
         (len > 0.0).then(|| d * (1.0 / len))
     };
-    let (Some(t_fil), Some(vertex)) = (e.at_vertex(body, v).and_then(leaving), body.vertex(v))
-    else {
+    let (Some(own), Some(vertex)) = (e.at_vertex(body, v), body.vertex(v)) else {
+        return Ok([0.0; 2]);
+    };
+    let Some(t_fil) = leaving(own) else {
         return Ok([0.0; 2]);
     };
     let mut most = [0.0_f64; 2];
-    for side in vertex.edges() {
-        pay(1, budget, stop)?;
+    for (i, side) in vertex.edges().enumerate() {
+        if i % BLOCK == 0 {
+            pay(1, budget, stop)?;
+        }
         let id = side.id();
         let [a, b] = side.ends();
         if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
@@ -915,18 +931,7 @@ fn past_oblique(
         if !(cos_back > 0.0 && sin > LEAST) {
             continue;
         }
-        if let EdgeShape::Curve {
-            curve: scx_curve::Curve::Nurbs(n),
-            ..
-        } = side.shape()
-        {
-            pay(n.points().len().div_ceil(BLOCK) as u64, budget, stop)?;
-        }
-        let straight = crate::chain::curve_of(body, id).is_ok_and(|(c, [t0, t1])| {
-            scx_num::extent1d::Extent1d::new(t0, t1)
-                .is_some_and(|i| crate::flat::line_of(c, i, tol).is_some())
-        });
-        if !straight {
+        if !straight(id, budget)? {
             continue;
         }
         let proj = d_rail * (cos_back / sin.max(MIN_SLOPE_SIN));
@@ -936,6 +941,10 @@ fn past_oblique(
                 most[1] = most[1].max(proj);
             }
         }
+    }
+    // beside an edge that bends the rail leaves its tangent, and the cotangent doesn't say where it meets
+    if most[1] > 0.0 && !straight(own, budget)? {
+        most[1] = 0.0;
     }
     Ok(most)
 }
@@ -1398,10 +1407,10 @@ mod tests {
             };
             let mut free = Budget::unlimited();
             let got = read(&mut free, &Stop::new()).unwrap();
-            // the three edges at each vertex: that much is enough, and one less is not
-            assert_eq!(free.used(), 6);
-            assert!(read(&mut Budget::new(6), &Stop::new()).is_ok());
-            let short = read(&mut Budget::new(5), &Stop::new());
+            // a unit for each vertex: that much is enough, and one less is not
+            assert_eq!(free.used(), 2);
+            assert!(read(&mut Budget::new(2), &Stop::new()).is_ok());
+            let short = read(&mut Budget::new(1), &Stop::new());
             assert!(matches!(short, Err(Halt::Exhausted(_))), "{short:?}");
             let stop = Stop::new();
             stop.set();

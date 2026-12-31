@@ -181313,6 +181313,8 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 
 **Changes on replay.** Yes: a saved part of this kind, over 10 and under about 18.4 degrees, loses the section times size/3 x (cot + tan) (chamfer): .44 mm3 on the part above.
 
+A conic chamfer whose two leaning ends meet in a point is still refused at exactly that size, now because the foot between them has no length (`EdgeTooShort`) and no longer as `Empty` or `RunOut`.
+
 **Tests.** `foot_beside_overhang.rs` (five ways to lie, planes and nets, chamfers and rounds, one and both edges, a hollow, the three end styles, 9.99 and 10.01 degrees), and two on `oblique_reach` in `room.rs`, its budget and stop among them.
 
-**Not covered.** A front that stands back under the rib: from over 10 to between 13.5 and 14 degrees a chamfer of .9 with the front .5 back cuts a groove through the block (#4137), before this change and after it. A front .001 back is refused on nets.
+**Not covered.** An edge that is an arc or another curve: its trace is as long as before, since the cotangent holds for a straight edge alone. A front that stands back under the rib: from over 10 to between 13.5 and 14 degrees a chamfer of .9 with the front .5 back cuts a groove through the block (#4137), before this change and after it. A front .001 back is refused on nets.
