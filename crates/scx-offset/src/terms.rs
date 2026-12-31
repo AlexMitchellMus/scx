@@ -122,9 +122,39 @@ fn choices(pairs: &[(usize, usize)]) -> BTreeSet<BTreeSet<usize>> {
 
 /// A look at the stop, and `units` of the budget.
 pub(crate) fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), OffsetError> {
+    #[cfg(test)]
+    payments::made(stop);
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let units = u64::try_from(units).unwrap_or(u64::MAX);
     budget.charge(units).map_err(|_| OffsetError::Exhausted)
+}
+
+/// The payments of [`pay`] on this thread, counted for tests, and a stop set at one of them.
+#[cfg(test)]
+pub(crate) mod payments {
+    use core::cell::Cell;
+
+    use scx_num::budget::Stop;
+
+    std::thread_local! {
+        static LEFT: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    /// `f` with its stop set at the payment after `left` more.
+    pub(crate) fn stopped_after<T>(left: u64, f: impl FnOnce() -> T) -> T {
+        LEFT.set(Some(left));
+        let got = f();
+        LEFT.set(None);
+        got
+    }
+
+    pub(super) fn made(stop: &Stop) {
+        match LEFT.get() {
+            Some(0) => stop.set(),
+            Some(n) => LEFT.set(Some(n - 1)),
+            None => {}
+        }
+    }
 }
 
 /// What a reading spends on, and what its Booleans report.

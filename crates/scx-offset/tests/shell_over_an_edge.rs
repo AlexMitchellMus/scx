@@ -250,37 +250,155 @@ fn a_block_over_an_edge_shells() {
     assert!((got - want).abs() < 1e-7 * want, "{got}, {want}");
 }
 
-/// Issue 2765: a bar of radius 5 and length 24 lies across the edge y = 0, z = 20 of a 40 x 40 x 20 block,
-/// leaning 20 degrees down and 15 to the side, its middle 2 above the edge. Wall 2, each face it crosses
-/// open in turn. The volumes are integrals over the bar's chords, summed without a kernel.
+/// The pocket's block with a pin of radius 2.5 that stands on (30, 23) at the height `z`, `h` long, its
+/// axis tipped by `tip` towards y.
+fn tipped(z: f64, h: f64, tip: f64) -> Brep {
+    let axis = Vec3::new(0.0, fmath::sin(tip), fmath::cos(tip));
+    let at = Frame::new(Point3::new(30.0, 23.0, z), axis, Vec3::X).unwrap();
+    let (r, h) = (Length::from_mm(2.5), Length::from_mm(h));
+    let pin = with_cx(Proofs::Sample, |cx| {
+        scx_make::cylinder(&at, r, h, cx).unwrap().body
+    });
+    op(&pocketed(), &pin, BooleanOp::Union)
+}
+
+/// The pin goes 5 deep down the pocket's wall and 3 wide into it, so a hollow of a wall of 1 would go through,
+/// and its moved side stays 1.5 short of the moved wall. Leaning by a hair it would come to it 100 000
+/// further along: that is not a meeting. With the pin only 1 deep there is no way through, and it shells
+/// as the upright one does.
 #[test]
-fn a_bar_across_an_edge_shells_with_either_face_it_crosses_open() {
-    let (tilt, lean) = (PI / 9.0, PI / 12.0);
+fn a_pin_that_leans_by_a_hair_is_read_as_the_upright_one() {
+    let hair = scx_num::math::EFF_ZERO_RAD;
+    for tip in [0.0, hair * 0.9, hair * 1.1, 1e-5, 1e-3, 0.02] {
+        for tip in [tip, -tip] {
+            let (deep, shallow) = (tipped(15.0, 8.0, tip), tipped(19.0, 4.0, tip));
+            for proofs in MODES {
+                let made = shelled(&deep, 1.0, proofs);
+                assert!(
+                    matches!(made, Err(OffsetError::Unsupported(_))),
+                    "{tip}, {proofs:?}: {made:?}"
+                );
+            }
+            let what = format!("1 deep, tipped by {tip}");
+            let made =
+                shelled(&shallow, 1.0, Proofs::Sample).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&made, Proofs::Sample, &what);
+            // what the lean moves is under the pin's side times how far its ends go
+            let (got, want) = (vol(&made), by_hand(0.5, 1.0));
+            assert!(
+                (got - want).abs() < 1e-7 * want + 60.0 * tip.abs(),
+                "{what}: {got}, {want}"
+            );
+        }
+    }
+}
+
+/// Issue 2765: a bar of radius 5 and length 24 lies across the edge y = 0, z = 20 of a 40 x 40 x 20 block, its
+/// middle 2 above the edge, `tilt` down and `lean` to the side.
+fn barred(tilt: f64, lean: f64) -> Brep {
     let d = Vec3::new(
         fmath::sin(lean),
         -fmath::cos(lean) * fmath::cos(tilt),
         -fmath::cos(lean) * fmath::sin(tilt),
     );
     let from = Point3::new(20.0, 0.0, 22.0) - d * 12.0;
-    let at = Frame::new(from, d, Vec3::new(d.z, 0.0, -d.x)).unwrap();
+    let x = Vec3::new(d.y, -d.x, 0.0);
+    let at = Frame::new(from, d, x).unwrap();
     let (r, h) = (Length::from_mm(5.0), Length::from_mm(24.0));
     let bar = with_cx(Proofs::Sample, |cx| {
         scx_make::cylinder(&at, r, h, cx).unwrap().body
     });
-    let b = op(&boxed([0.0; 3], [40.0, 40.0, 20.0]), &bar, BooleanOp::Union);
-    for (k, plane, want) in [(1, 0.0, 11_344.562_3), (2, 20.0, 9_905.083_9)] {
-        let open = on(&b, k, plane);
-        assert_eq!(open.len(), 1);
-        for proofs in MODES {
-            let made = with_cx(proofs, |cx| {
-                let t = Length::from_mm(-2.0);
-                shell(&b, &open, t, Join::Extend, cx).unwrap().body
+    op(&boxed([0.0; 3], [40.0, 40.0, 20.0]), &bar, BooleanOp::Union)
+}
+
+/// Wall 2. With the top open the bar's hollow runs into the block's, and the volume is an integral over the
+/// bar's chords, summed without a kernel. With another face open, or none, the bar's moved side stays short of
+/// the moved top inside the block, over a piece of the top more than two walls wide both ways: a
+/// hollow would run through there, and two hollows with a film between them are not the shell.
+#[test]
+fn a_bar_across_an_edge_is_shelled_where_its_hollow_meets_the_blocks() {
+    let b = barred(PI / 9.0, PI / 12.0);
+    for proofs in MODES {
+        let made = with_cx(proofs, |cx| {
+            let t = Length::from_mm(-2.0);
+            shell(&b, &on(&b, 2, 20.0), t, Join::Extend, cx)
+                .unwrap()
+                .body
+        });
+        sound(&made, proofs, "a bar");
+        let (got, want) = (vol(&made), 9_905.083_9);
+        assert!((got - want).abs() < 2e-4, "{proofs:?}: {got}, {want}");
+    }
+    for (tilt, lean) in [(0.0, 0.0), (PI / 9.0, PI / 12.0), (PI / 4.0, 0.0)] {
+        let b = barred(tilt, lean);
+        for open in [on(&b, 1, 0.0), on(&b, 2, 0.0), Vec::new()] {
+            // at 45 degrees the two do meet where the front is open, just
+            if tilt > 0.7 && open == on(&b, 1, 0.0) {
+                continue;
+            }
+            let made = with_cx(Proofs::Sample, |cx| {
+                shell(&b, &open, Length::from_mm(-2.0), Join::Extend, cx).map(|d| d.body)
             });
-            sound(&made, proofs, "a bar");
-            let got = vol(&made);
-            assert!((got - want).abs() < 2e-4, "{k}, {proofs:?}: {got}, {want}");
+            assert!(
+                matches!(made, Err(OffsetError::Unsupported(_))),
+                "{tilt}, {lean}, {open:?}: {made:?}"
+            );
         }
     }
+}
+
+/// The pin is 4 high, so a wall a little under 2 leaves it a hollow of `left`: under the resolution there is
+/// none, and the shell says so; over it there is one.
+#[test]
+fn a_hollow_thinner_than_the_resolution_is_left_out_and_said() {
+    let b = op(&pocketed(), &pin(23.0, 0.3), BooleanOp::Union);
+    for (left, shells) in [(0.0, 2), (5e-6, 2), (1e-3, 3)] {
+        let wall = 2.0 - left / 2.0;
+        with_cx(Proofs::Sample, |cx| {
+            let t = Length::from_mm(-wall);
+            let front = on(&b, 1, 0.0);
+            let made = shell(&b, &front, t, Join::Extend, cx).unwrap();
+            // the block's hollow opens to the front, so the pin's is the one void
+            assert_eq!(made.body.shells().count(), shells, "{left}");
+            let said = (made.report.warnings.iter())
+                .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+                .count();
+            assert_eq!(said, usize::from(left > 0.0 && shells == 2), "{left}");
+            assert_eq!(made.body.removed().len(), said, "{left}");
+            let (got, want) = (vol(&made.body), by_hand(0.5, wall));
+            assert!((got - want).abs() < 1e-7 * want, "{left}: {got}, {want}");
+        });
+    }
+}
+
+/// `n` pins in a row over the edge of one long pocket are taken off one by one and put back: the volume is
+/// by hand, and four times as many cost no more than sixteen times the work.
+#[test]
+fn many_pins_over_one_edge_are_shelled_together() {
+    let row = |n: u32| {
+        let long = 30.0 + 10.0 * f64::from(n);
+        let block = boxed([0.0; 3], [long, 40.0, 20.0]);
+        let pocket = boxed([20.0, 15.0, 8.0], [long - 10.0, 25.0, 30.0]);
+        let mut b = op(&block, &pocket, BooleanOp::Subtract);
+        for i in 0..n {
+            let x = 25.0 + 10.0 * f64::from(i);
+            b = op(&b, &round([x, 23.0, 19.0], 2.5, 4.0, 0.3), BooleanOp::Union);
+        }
+        let made = with_cx(Proofs::Sample, |cx| {
+            let t = Length::from_mm(-1.5);
+            shell(&b, &on(&b, 1, 0.0), t, Join::Extend, cx).unwrap()
+        });
+        sound(&made.body, Proofs::Sample, &format!("{n} pins"));
+        let wide = long - 30.0;
+        let own = PI * 2.5 * 2.5 * 4.0 - segment(2.5, 0.5) - PI;
+        let hollow = (long - 3.0) * 38.5 * 17.0 - (wide + 3.0) * 13.0 * 12.0;
+        let want = long * 800.0 - wide * 120.0 + f64::from(n) * own - hollow;
+        let got = vol(&made.body);
+        assert!((got - want).abs() < 1e-7 * want, "{n}: {got}, {want}");
+        made.report.work
+    };
+    let (few, many) = (row(3), row(12));
+    assert!(many <= 16 * few, "{few}, {many}");
 }
 
 /// Twice the wall is what the pin reaches past the edge: its hollow and the block's touch at the one point
