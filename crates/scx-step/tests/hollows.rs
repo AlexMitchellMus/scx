@@ -29,8 +29,8 @@ use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{
-    Became, BuildError, Built, ClosedModels, HollowDoubt, Import, ImportWarning, Note, Numbering, OldFace,
-    ReadOptions, SolidOrSheet, Unresolved, import,
+    Became, BuildError, Built, ClosedModels, HollowDoubt, Import, ImportWarning, Note, Numbering,
+    OldFace, ReadOptions, SolidOrSheet, Unresolved, import,
 };
 use scx_surface::Surface;
 
@@ -1344,7 +1344,9 @@ fn a_void_left_out_keeps_its_numbers_of_0_8() {
     for text in [two.replace(&pair, &again), three] {
         let opts = ReadOptions::default();
         let now = imported(&text, &opts).built.remove(0);
-        let old = imported(&text, &opts.numbering_by(Numbering::V0_8)).built.remove(0);
+        let old = imported(&text, &opts.numbering_by(Numbering::V0_8))
+            .built
+            .remove(0);
         assert_eq!(format!("{:?}", now.body), format!("{:?}", old.body));
         assert_eq!((&now.notes, old.body.faces().len()), (&old.notes, 18));
         for n in 0..24 {

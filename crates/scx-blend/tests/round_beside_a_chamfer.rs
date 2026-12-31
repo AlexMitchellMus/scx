@@ -16,6 +16,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_planar::Segment;
@@ -307,7 +308,10 @@ fn as_each_alone(body: &Brep, (chamfer, c): ([f64; 3], f64), (round, r): ([f64; 
                     );
                 }
                 // read as the splines they are, the faces may be refused, never built wrong
-                Err(e) => assert!(!promotes, "{c} {r} {flip}: {e:?}"),
+                Err(e) => assert!(
+                    !promotes && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                    "{c} {r} {flip}: {e:?}"
+                ),
             }
         }
     }
@@ -761,7 +765,11 @@ fn a_round_under_the_foot_past_the_arcs_end_only() {
                             let v = vol(&out);
                             assert!((v - want).abs() < 2e-4, "{why}: {v}, not {want}");
                         }
-                        Err(e) => assert!(copy, "{why}: {e:?}"),
+                        // named as a refusal or a case not built, no defect and no limit
+                        Err(e) => assert!(
+                            copy && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                            "{why}: {e:?}"
+                        ),
                     }
                 }
             }

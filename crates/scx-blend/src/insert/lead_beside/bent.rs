@@ -1281,7 +1281,7 @@ mod tests {
             }
         }
         assert!(short > 4, "{short}");
-        // a copy 8e-9 off at its middle pole, which a longer way on shows
+        // a copy 1.1e-8 off at its middle pole, which a longer way on shows
         let Curve::Nurbs(n) = &c else { unreachable!() };
         let mut at = n.points().to_vec();
         for (x, o) in at[1].iter_mut().zip([3.0, -2.0, 1.0]) {
