@@ -10,6 +10,7 @@ mod bars_at_the_resolution;
 mod bead_on_bead;
 mod bead_tip;
 mod bend_drill;
+mod bent_pipes_drawn;
 mod bent_plate_holes;
 mod blend_closed_rims;
 mod blended_revolve;
