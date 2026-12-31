@@ -1196,13 +1196,13 @@ mod tests {
             for part in [twin(&part), part] {
                 assert_eq!(held(&part, equal(1.5), &rail, over), want, "{out}");
             }
-            // beside a spline, which runs down along x = 10 at its ends
+            // beside a spline, which runs down nearly along x = 10 at its ends
             let q = |x: f64, k: usize| p(x * side[k][0], side[k][1]);
             let line = scx_planar::Segment::line;
             let cubic = scx_planar::Segment::Cubic {
                 start: p(10.0, 0.0),
-                c1: p(10.0, 12.0),
-                c2: p(-10.0, 12.0),
+                c1: p(9.9, 12.0),
+                c2: p(-9.9, 12.0),
                 end: p(-10.0, 0.0),
             };
             let outline = vec![
@@ -1228,8 +1228,8 @@ mod tests {
         Curve::Nurbs(std::sync::Arc::new(n.unwrap()))
     }
 
-    /// The spline copy of an arc is proved to run on along its circle for as far as is asked, whatever the
-    /// pace of its parameter and wherever the edge ends in it. One that bends off is not.
+    /// The spline copy of an arc is proved to run on along its circle for as far as is asked and as its
+    /// parameter gets, whatever its pace and wherever the edge ends in it. One that bends off is not.
     #[test]
     fn a_copied_arc_carried_on() {
         let f = Frame::new(
@@ -1254,15 +1254,31 @@ mod tests {
         }
         let whole = Extent1d::new(0.0, 1.5).unwrap();
         let c = copy(&circle, whole);
+        let mut short = 0;
         for k in [0.1, 0.5, 1.0, 3.0, 20.0] {
             let c = paced(&c, k);
+            // with `t` for the parameter of equal end weights, this one has `t / (k - (k - 1) t)`: at
+            // `t = k / (k - 1)` it has gone to its infinity, and the curve gets no further round than there
+            let half = scx_num::fmath::tan(0.25 * 1.5);
+            let turn_at = |t: f64| 0.75 + 2.0 * scx_num::fmath::atan((2.0 * t - 1.0) * half);
+            let last = turn_at(k / (k - 1.0));
             for (a, b) in [(0.0, 1.0), (0.2, 1.0), (0.0, 0.6), (0.3, 0.7)] {
                 let over = Extent1d::new(1.5 * a, 1.5 * b).unwrap();
+                let turn = |t: f64| {
+                    let v = c.point(t) - Point3::new(3.0, -2.0, 1.0);
+                    scx_num::fmath::atan2(v.y, v.x)
+                };
                 for past in [1e-3, 1.0, 5.0, 10.0] {
-                    assert_eq!(keeps(&c, over, past), [true; 2], "{k} {a} {b} {past}");
+                    let want = [
+                        k >= 1.0 || turn(over.min()) - 0.1 * past > last,
+                        k <= 1.0 || turn(over.max()) + 0.1 * past < last,
+                    ];
+                    short += want.iter().filter(|w| !**w).count();
+                    assert_eq!(keeps(&c, over, past), want, "{k} {a} {b} {past}");
                 }
             }
         }
+        assert!(short > 4, "{short}");
         // a copy 8e-9 off at its middle pole, which a longer way on shows
         let Curve::Nurbs(n) = &c else { unreachable!() };
         let mut at = n.points().to_vec();
