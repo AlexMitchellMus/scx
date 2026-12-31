@@ -255,6 +255,7 @@ mod side_by_side;
 mod side_strip;
 mod side_trim;
 mod size;
+mod slot_end;
 mod split_back;
 mod split_support;
 mod square_end;
