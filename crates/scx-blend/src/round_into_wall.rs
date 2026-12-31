@@ -2800,8 +2800,8 @@ fn farthest(
         .map(|far| far.hi))
 }
 
-/// The arcs of `rounds` seen in `frame`, as lines whose hull holds them ([`outline_round`]). `None` where one
-/// has none.
+/// The arcs of `rounds` seen in `frame`, as lines whose hull holds them ([`outline_round`]), with
+/// `pad` the room the box around them has. `None` where one has none.
 ///
 /// # Errors
 ///
@@ -2809,13 +2809,13 @@ fn farthest(
 fn outline_rounds(
     body: &Brep,
     rounds: &[Rounded],
-    frame: &Frame,
+    (frame, pad): (&Frame, f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Vec<Segment>>, InsertError> {
     let mut out = Vec::new();
     for &g in rounds.iter().flat_map(|r| &r.feet) {
-        let Some(arc) = outline_round(body, g, frame, budget, cx)? else {
+        let Some(arc) = outline_round(body, g, (frame, pad), budget, cx)? else {
             return Ok(None);
         };
         out.extend(arc);
@@ -2824,7 +2824,8 @@ fn outline_rounds(
 }
 
 /// The arc of the earlier round with the foot `g`, seen in `frame`, as lines whose hull holds it: its hulls'
-/// points in [`SAMPLES`] pieces, each paid. `None` where it has no hull.
+/// points in [`SAMPLES`] pieces, each paid. `None` where it has no hull, or one whose rounding is more than
+/// `pad`, by which the box made around the lines is grown.
 ///
 /// # Errors
 ///
@@ -2832,7 +2833,7 @@ fn outline_rounds(
 fn outline_round(
     body: &Brep,
     g: EdgeId,
-    frame: &Frame,
+    (frame, pad): (&Frame, f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Vec<Segment>>, InsertError> {
@@ -2844,7 +2845,8 @@ fn outline_round(
     for i in 0..SAMPLES {
         let take = |hull: &[Point3], off: f64| {
             points.extend(hull.iter().map(|&p| seen(frame, p)));
-            off.is_finite()
+            // `off` in each of three coordinates is less than twice it in any direction; not so for a NaN
+            2.0 * off <= pad
         };
         match curve.walk_hull(at(i), at(i + 1), budget, cx.stop, take) {
             Ok(Some(true)) => {}
@@ -2885,13 +2887,15 @@ fn off_rounds(
     let mut walls = Vec::with_capacity(leaning.walls.len());
     for (i, &wall) in leaning.walls.iter().enumerate() {
         let mut held = false;
-        for round in rounds.iter_mut().filter(|_| !own.contains(&i)) {
-            opening::pay(budget, stop)?;
-            if let Some(end) = round.end_on_wall(wall, tol)
-                && let Some(out) = round.out.get_mut(end)
-            {
-                *out = wall.1 * -1.0;
-                held = true;
+        if !own.contains(&i) {
+            for round in &mut rounds {
+                opening::pay(budget, stop)?;
+                if let Some(end) = round.end_on_wall(wall, tol)
+                    && let Some(out) = round.out.get_mut(end)
+                {
+                    *out = wall.1 * -1.0;
+                    held = true;
+                }
             }
         }
         if !held {
@@ -3475,7 +3479,7 @@ fn plan(
                     }
                 }
                 let mut budget = cx.budget();
-                let arcs = outline_rounds(body, &rounds, &frame, &mut budget, cx);
+                let arcs = outline_rounds(body, &rounds, (&frame, GROW * size), &mut budget, cx);
                 cx.scratch.note_charged(budget.used());
                 let Some(arcs) = arcs? else {
                     leant.extend(&feet);
@@ -7433,7 +7437,8 @@ mod tests {
                 for &foot in &curved {
                     rounds.push(Rounded::read(&body, foot, Vec3::Z, budget, &cx)?.unwrap());
                 }
-                let arcs = outline_rounds(&body, &rounds, &Frame::WORLD, budget, &cx)?.unwrap();
+                let arcs =
+                    outline_rounds(&body, &rounds, (&Frame::WORLD, 1e-9), budget, &cx)?.unwrap();
                 let far = [2.9, 3.1].map(|off| proved_far(&body, &feet, &[edge], off, budget, &cx));
                 let [near, past] = far;
                 let until = covered_until(&body, (&open, &rounds), convex, &beside, budget, &cx)?;
