@@ -711,26 +711,19 @@ fn domed_by_sections(lean: f64, h: f64, r: f64) -> f64 {
     })
 }
 
-/// A side that comes back out of the circle carried on before the chamfer's foot; the round at the
-/// bottom stays clear of the chamfer. On the spline copy the chamfer alone is refused, and the two are
-/// built in one call.
-#[test]
-fn a_chamfer_that_goes_on_past_its_arc_beside_a_round() {
-    for (lean, h, want) in [(2.0, 8.0, 539.676_881), (3.0, 9.0, 560.413_947)] {
-        let by_hand = domed_by_sections(lean, h, 3.0);
-        assert!((by_hand - want).abs() < 5e-3, "{lean}: {by_hand}");
-        let chamfer = ([0.0, 10.0, 2.0], &equal(1.5));
-        let round = [0.0, -h, 2.0];
-        plate_makes("dome", &domed(lean, h), chamfer, round, (want, 2e-4));
-    }
-}
-
-/// The round comes under the chamfer's foot only past the arc's end, beside a side that goes into the
-/// circle carried on and out of it again. The bodies were 0.221274 and 0.194366 short, clean and without a
-/// word. The spline copies, where the chamfer alone is refused, are right or refused.
+/// Beside a side that goes into the circle carried on and out of it again, the round's edge lies under the
+/// chamfer's foot carried on, only past the arc's end: the pick is carried. With the wide rounds the bodies
+/// were 0.221274 and 0.194366 short, clean and without a word; those of 3 stay clear of where the chamfer
+/// stops, which is not proved beforehand. The spline copies, where the chamfer alone is refused, are right
+/// or refused.
 #[test]
 fn a_round_under_the_foot_past_the_arcs_end_only() {
-    for (lean, h, r, want) in [(3.8, 8.0, 8.29, 490.092_154), (3.7, 7.8, 7.76, 486.597_605)] {
+    for (lean, h, r, want) in [
+        (3.8, 8.0, 8.29, 490.092_154),
+        (3.7, 7.8, 7.76, 486.597_605),
+        (2.0, 8.0, 3.0, 539.676_881),
+        (3.0, 9.0, 3.0, 560.413_947),
+    ] {
         let by_hand = domed_by_sections(lean, h, r);
         assert!((by_hand - want).abs() < 5e-3, "{lean}: {by_hand}");
         let body = domed(lean, h);

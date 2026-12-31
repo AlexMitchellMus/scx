@@ -2,15 +2,16 @@
 //! What a chamfer takes of a flat beside an edge that bends, or whose other face does (row
 //! `PF13305`): no point of it further from the edge than the chamfer's foot there, so a piece of a
 //! ring along an arc. Past an end where the flat's next side leans outward the chamfer runs on to
-//! that side; what it takes there is held by the edge's own line or circle carried on. The spline
-//! copy of an arc is read as the arc. How another curve would run on is not read: such an edge is
-//! clear only where nothing lies past its ends.
+//! that side; what it takes there is held by the edge's own line or circle carried on, up to where the
+//! flat's boundary is a foot in. That it may stop before is not counted on. The spline copy of an arc is
+//! read as the arc, where its own continuation is proved to keep to it. How another curve would run on is
+//! not read: such an edge is clear only where nothing lies past its ends.
 
 use scx_curve::{Circle, CurveError, Line};
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, CompatibleCurves};
 
 use super::super::{
     BlendAsk, Brep, Budget, Curve, EdgeId, EdgeShape, Extent1d, FaceId, InsertError, Ivl, Stop,
@@ -21,6 +22,10 @@ use crate::{PlanError, TraceError};
 
 /// How closely the angle between an edge's faces is bounded, in its cosine.
 const WEDGE_GAP: f64 = 1e-3;
+
+/// How far a rail may come inside unseen, over the resolution and in shares of it. The continuation of an
+/// arc's spline copy may be as far off its circle, and is counted against the rail.
+const SPARE: f64 = 0.125;
 
 /// The points of a flat within a distance of the edge a chamfer is asked on.
 pub(super) struct Band<'a> {
@@ -69,7 +74,7 @@ impl<'a> Band<'a> {
         let on = usize::from(faces[1] == f);
         let foot = foot_at_most(body, (e, ask), (faces, on), budget, stop)?;
         // a rail may come inside by the resolution
-        let within = 1.125 * tol;
+        let within = (1.0 + SPARE) * tol;
         let along = Piece {
             curve,
             over: *interval,
@@ -98,7 +103,12 @@ impl<'a> Band<'a> {
                 let edge = (own, curve, *interval);
                 match guide.past(edge, (foot, tol), picked, budget, stop)? {
                     Beyond::Ends => {}
-                    Beyond::To(past) if past <= guide.furthest() => ends.push((guide, past)),
+                    Beyond::To(past)
+                        if past <= guide.furthest()
+                            && guide.keeps_on((curve, *interval), past, budget, stop)? =>
+                    {
+                        ends.push((guide, past));
+                    }
                     // what it takes there is not known
                     Beyond::To(_) | Beyond::Open => open = true,
                 }
@@ -188,7 +198,7 @@ fn foot_at_most(
 
 /// What a chamfer takes past an end of its edge.
 enum Beyond {
-    /// Nothing: the flat's boundary goes back there, or out.
+    /// Nothing: the flat's boundary goes back there, or sets out over the edge.
     Ends,
     /// No point further on than this along the edge's own line or circle.
     To(f64),
@@ -209,10 +219,12 @@ struct Guide {
     frame: Frame,
     /// The circle's radius, and whether the face lies outside it.
     round: Option<(f64, bool)>,
-    /// How far on the edge's own curve is known to keep to that line or circle.
-    known: f64,
-    /// Whether the edge's own curve runs on so. For another the coordinates are the end's tangent and
-    /// normal, and nothing is said of what lies ahead.
+    /// The circle that a spline is the copy of, and whether the end is that of its greatest parameter.
+    copy: Option<(Circle, bool)>,
+    /// How far off that circle the spline may be, counted in every depth.
+    off: f64,
+    /// Whether the edge runs on as that line or circle. For another the coordinates are the end's tangent
+    /// and normal, and nothing is said of what lies ahead.
     exact: bool,
     ahead: Vec3,
     into: Vec3,
@@ -232,8 +244,10 @@ struct Side {
 struct Walked {
     /// The furthest place ahead so far.
     past: f64,
-    /// Whether it has been inside.
+    /// Whether it has been inside, or set out to be. It has then left only where it is a foot in.
     inside: bool,
+    /// Whether it set out over the edge.
+    outward: bool,
     pieces: usize,
 }
 
@@ -247,8 +261,8 @@ enum Seen {
 impl Guide {
     /// The edge of `own` at the end that the use runs to for `on`, else at its start.
     ///
-    /// The spline copy of an arc is read as its arc, as far on as it is proved to follow it
-    /// ([`copied_arc`]).
+    /// The spline copy of an arc ([`copied_arc`]) is read as its arc; [`Self::keeps_on`] asks whether it
+    /// runs on so.
     // perf: the proof that a rational curve is an arc, paid by its pieces
     fn of(
         own: scx_brep::Use<'_>,
@@ -259,7 +273,7 @@ impl Guide {
         stop: &Stop,
     ) -> Result<Option<Self>, InsertError> {
         let copied = copied_arc(curve, over, tol, budget, stop)?;
-        Ok(Self::read(own, curve, over, (on, tol), copied.as_ref()))
+        Ok(Self::read(own, curve, over, (on, tol), copied))
     }
 
     fn read(
@@ -267,7 +281,7 @@ impl Guide {
         curve: &Curve,
         over: Extent1d,
         (on, tol): (bool, f64),
-        copied: Option<&(Circle, f64)>,
+        copied: Option<Circle>,
     ) -> Option<Self> {
         let with = own.sense() == Sense::Forward;
         let (t, side, out) = if on == with {
@@ -287,11 +301,9 @@ impl Guide {
         // the face lies to the left of its use
         let into = n.cross(if on { ahead } else { -ahead });
         let end = curve.point(t);
-        let (known, circle) = match (curve, copied) {
-            (Curve::Line(_), _) => (f64::INFINITY, None),
-            (Curve::Circle(c), _) => (f64::INFINITY, Some(c)),
-            (_, Some((c, within))) => (follows(curve, over, t, (c, *within), tol)?, Some(c)),
-            _ => (0.0, None),
+        let circle = match curve {
+            Curve::Circle(c) => Some(c),
+            _ => copied.as_ref(),
         };
         let (frame, round) = if let Some(c) = circle {
             let out = end - c.frame().origin();
@@ -304,8 +316,9 @@ impl Guide {
             local: frame.to_affine().inverse()?,
             frame,
             round,
-            known,
-            exact: known > 0.0,
+            exact: circle.is_some() || matches!(curve, Curve::Line(_)),
+            copy: copied.map(|c| (c, on == with)),
+            off: if copied.is_some() { SPARE * tol } else { 0.0 },
             ahead,
             into,
         })
@@ -425,13 +438,19 @@ impl Guide {
             from - Ivl::from(r)
         } else {
             Ivl::from(r) - from
-        };
+        } + Ivl::new(-self.off, self.off);
         Some(Placed { ahead, deep, wide })
     }
 
     /// Follows `side` in the band `foot` deep, piece by piece from where the boundary comes to it, and
-    /// says where that first leaves the band. Every place in between is held by an enclosure; one that
-    /// is not read apart from an edge of the band counts as within it, by less than the resolution.
+    /// says where that first is a foot in: no part of the flat that hangs together with the end within the
+    /// band lies further on than the boundary up to there. That it comes back to the edge carried on, or out
+    /// over it, says nothing of where the chamfer stops, once it has been in: the flat goes on beside it.
+    /// A boundary that sets out over the edge, or on smoothly, and is proved out by more than the resolution
+    /// has nothing past the end.
+    ///
+    /// Every place is held by an enclosure; one that is not read apart from an edge of the band counts as
+    /// within it.
     // perf: at most `PIECES` pieces an end, each paid before it is read
     fn follow(
         &self,
@@ -463,7 +482,16 @@ impl Guide {
             let small = least || read.as_ref().is_some_and(|p| p.wide < 0.25 * tol);
             if let Some(Placed { ahead, deep, wide }) = read {
                 let ahead = ahead.hi;
+                let near = deep.hi <= tol && (deep.lo >= -tol || small);
                 if !self.exact {
+                    if walked.outward {
+                        if deep.hi < -tol {
+                            return Ok(Seen::Done(Beyond::Ends));
+                        }
+                        if near {
+                            continue;
+                        }
+                    }
                     // behind the end is all that can be told
                     if ahead <= tol {
                         continue;
@@ -473,24 +501,30 @@ impl Guide {
                     }
                 } else if deep.lo >= foot {
                     return Ok(Seen::Done(walked.ends(tol)));
-                } else if deep.hi <= tol {
-                    if walked.inside {
-                        // back at the edge carried on, and the flat goes on beyond it: as at an end
-                        // where the side goes out, the chamfer stops there
-                        return Ok(Seen::Done(walked.ends(tol)));
-                    }
+                } else if !walked.inside && deep.hi <= tol {
                     if deep.hi < -tol {
                         return Ok(Seen::Done(Beyond::Ends));
                     }
-                    continue;
-                } else if small
-                    || deep.lo > tol
+                    if near {
+                        continue;
+                    }
+                } else {
+                    // how much further on than the piece its enclosure may reach
+                    let spare = if deep.hi > tol {
+                        0.125 * foot
+                    } else if matches!(side.curve, Curve::Line(_)) {
+                        f64::INFINITY
+                    } else {
+                        0.125 * self.round.map_or(f64::INFINITY, |(r, _)| r.max(foot))
+                    };
+                    let within = (walked.inside || deep.lo > tol)
                         && deep.hi < foot
-                        && (ahead <= walked.past.max(tol) || wide < 0.125 * foot)
-                {
-                    walked.inside |= deep.lo > tol;
-                    walked.past = walked.past.max(ahead);
-                    continue;
+                        && (ahead <= walked.past.max(tol) || wide < spare);
+                    if small || within {
+                        walked.inside |= deep.hi > tol;
+                        walked.past = walked.past.max(ahead);
+                        continue;
+                    }
                 }
             } else if small || least {
                 return open;
@@ -521,8 +555,12 @@ impl Guide {
     /// What of the band lies past the end, by the flat's boundary from there on: where that is a foot
     /// into the face the chamfer is out of it.
     ///
-    /// Behind the end, or out over the edge, nothing lies past. For an edge that is no line or circle
-    /// only that much is read, and the boundary has left once it is proved a foot from the edge itself.
+    /// Behind the end nothing lies past. Nor does it where the boundary sets out over the edge: the
+    /// chamfer ends on that side's plane carried on over the edge, which leans back along it
+    /// ([`crate::turned_wall`]). Nor where it runs on smoothly, and out: the end is square there. A side
+    /// that sets out so but bends back before it is out by the resolution is followed like any other. For an
+    /// edge that is no line or circle only that much is read, and the boundary has left once it is proved a
+    /// foot from the edge itself.
     // perf: `follow` for each side, and for an edge that is no line or circle one proof a side
     fn past(
         &self,
@@ -537,12 +575,15 @@ impl Guide {
         let Some([ahead, into]) = self.sets_out(first, on) else {
             return Ok(Beyond::Open);
         };
-        if into < -SMOOTH || (into <= SMOOTH && ahead > 0.0 && picked.contains(&first.edge().id()))
-        {
-            // out over the edge, or on to an edge of the same chamfer
+        if into.abs() <= SMOOTH && ahead > 0.0 && picked.contains(&first.edge().id()) {
+            // on to an edge of the same chamfer
             return Ok(Beyond::Ends);
         }
-        let mut walked = Walked::default();
+        let mut walked = Walked {
+            inside: into > SMOOTH,
+            outward: into < -SMOOTH,
+            ..Walked::default()
+        };
         let mut u = first;
         while u.position() != own.position() {
             pay(1, budget, stop)?;
@@ -596,13 +637,29 @@ impl Guide {
         }
     }
 
-    /// How far on a place ahead says anything: less than half round, and as far as the edge's own curve
-    /// is known to keep to the line or circle.
+    /// How far on a place ahead says anything: less than half round.
     fn furthest(&self) -> f64 {
-        let round = self.round.map_or(f64::INFINITY, |(r, _)| {
+        self.round.map_or(f64::INFINITY, |(r, _)| {
             r * core::f64::consts::PI * (1.0 - 1e-9)
-        });
-        round.min(self.known)
+        })
+    }
+
+    /// Whether the edge's own curve is proved to run on for `past` ahead of the end as the line or circle
+    /// the depths are read against, within [`Self::off`].
+    // perf: nothing for a line or a circle; else `keeps_to`
+    fn keeps_on(
+        &self,
+        (curve, over): (&Curve, Extent1d),
+        past: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        match &self.copy {
+            Some((circle, high)) => {
+                keeps_to((curve, over, *high), circle, (past, self.off), budget, stop)
+            }
+            None => Ok(self.exact),
+        }
     }
 
     /// Whether the rail may come into the band `near` deep between the end and `past` ahead of it: `true`
@@ -642,8 +699,7 @@ impl Guide {
     }
 }
 
-/// The circle a spline runs along and the distance proved between them, at most a thousandth of the
-/// resolution.
+/// The circle a spline runs along, proved within a thousandth of the resolution.
 // perf: the proof of each piece, paid before it is made
 fn copied_arc(
     curve: &Curve,
@@ -651,46 +707,107 @@ fn copied_arc(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Circle, f64)>, InsertError> {
+) -> Result<Option<Circle>, InsertError> {
     if !matches!(curve, Curve::Nurbs(_)) {
         return Ok(None);
     }
     let found = curve.as_arc_by(over, 1e-3 * tol, &mut |n| pay(n, budget, stop))?;
-    Ok(found.map(|(circle, _, within)| (circle, within)))
+    Ok(found.map(|(circle, _, _)| circle))
 }
 
-/// How far on from its end at `t` the rational quadratic `curve` keeps to `circle`, within a quarter of
-/// `tol`. Over `over` it runs along it within `d`.
+/// How many lengths [`keeps_to`] carries a curve on by at most.
+const TRIES: usize = 96;
+
+/// How much further than asked [`keeps_to`] proves at most, in radians.
+const MORE: f64 = 0.01;
+
+/// Whether the spline copy `curve` of an arc of `circle` over `over` is proved to stay within `off` of it
+/// for `past` on from its end at the greatest of `over` for `high`, else at the least.
 ///
-/// Its last piece is one conic `X / w`, and `|X|^2 - r^2 w^2` about the centre a polynomial of degree 4
-/// that is at most `2 r d w^2` over the piece. With the weights `1, c, 1` of an
-/// arc of the turn `a`, `w` is at most 1 over the piece and at least 1 past it, and the parameter runs from
-/// -1 to 1 as `tan(f / 2) / tan(a / 4)`, `f` the angle from the piece's middle. So up to where that is `u`
-/// the distance is at most `T4(u) d`, Chebyshev's bound, and `T4(u)` is at most `8 u^4`.
-fn follows(
-    curve: &Curve,
-    over: Extent1d,
-    t: f64,
-    (circle, d): (&Circle, f64),
-    tol: f64,
-) -> Option<f64> {
-    use scx_num::fmath::{atan, atan2, tan};
-    let Curve::Nurbs(n) = curve else { return None };
-    let knots = n.knots();
-    let from = if t >= over.max() {
-        let k = knots.partition_point(|&k| k < t);
-        knots.get(k.checked_sub(1)?)?.max(over.min())
-    } else {
-        let k = knots.partition_point(|&k| k <= t);
-        knots.get(k)?.min(over.max())
+/// It is carried on as itself, whatever its weights and its parameter are and wherever `over` ends in it,
+/// and the longer curve is proved to stay on the circle. The length to carry it on by is searched for,
+/// since a rational curve's parameter says nothing of its turn.
+// perf: at most `TRIES` longer curves, a unit a pole each, and one proof along what is added
+fn keeps_to(
+    (curve, over, high): (&Curve, Extent1d, bool),
+    circle: &Circle,
+    (past, off): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Curve::Nurbs(n) = curve else {
+        return Ok(false);
     };
-    let c = circle.frame().origin();
-    let [a, b] = [from, t].map(|t| curve.point(t) - c);
-    // a piece of a quadratic with positive weights turns by less than half a turn
-    let turn = atan2(a.cross(b).length(), a.dot(b));
-    let u = (0.25 * tol / (8.0 * d.max(1e-12 * tol))).sqrt().sqrt();
-    let far = 2.0 * atan(u * tan(0.25 * turn)) - 0.5 * turn;
-    (far > 0.0).then_some(circle.radius().mm() * far)
+    let need = past / circle.radius().mm();
+    let (end, way) = if high {
+        (over.max(), 1.0)
+    } else {
+        (over.min(), -1.0)
+    };
+    let axis = Vec3::from(circle.frame().z()) * way;
+    let o = circle.frame().origin();
+    let from = curve.point(end) - o;
+    let (mut short, mut long) = (0.0, None);
+    let mut by = over.length();
+    for _ in 0..TRIES {
+        #[cfg(test)]
+        crate::trace::sets_the_stop(stop, budget.used());
+        pay(1 + n.points().len() as u64, budget, stop)?;
+        let far = end + way * by;
+        let to = Extent1d::new(end.min(far), end.max(far));
+        let Some(to) = to.filter(|t| t.length() > 0.0) else {
+            return Ok(false);
+        };
+        let on = run_on(n, to).map(|(on, err)| {
+            let v = on.point(far) - o;
+            let turn = scx_num::fmath::atan2(axis.dot(from.cross(v)), from.dot(v));
+            (on, err, turn.rem_euclid(core::f64::consts::TAU))
+        });
+        match on {
+            Some((_, _, turn)) if turn < need => short = by,
+            Some((on, err, turn)) if turn <= need + MORE => {
+                if err >= off {
+                    return Ok(false);
+                }
+                let kept =
+                    on.stays_on_circle_by(to, circle, off - err, &mut |k| pay(k, budget, stop))?;
+                return Ok(kept.is_some_and(|(turned, _)| turned >= need));
+            }
+            // too far, or no weight is left there
+            _ => long = Some(by),
+        }
+        by = long.map_or(2.0 * by, |l| 0.5 * (short + l));
+    }
+    Ok(false)
+}
+
+/// The rational curve `n` with its end piece carried on over `to`, and how far that is at most from the
+/// exact continuation, by rounding. `None` where a weight is not positive there.
+// perf: a copy of the curve
+fn run_on(n: &scx_nurbs::NurbsCurve<3>, to: Extent1d) -> Option<(Curve, f64)> {
+    let (points, weights) = n.weighted_points().zip(n.weights())?;
+    let one = CompatibleCurves::from_homogeneous(
+        n.knot_vector().clone(),
+        1,
+        points.to_vec(),
+        weights.to_vec(),
+    );
+    let (long, err) = one.ok()?.extended_bounded(to, 0.0).ok()?;
+    let long = long.curve(0)?;
+    let least = long
+        .weights()?
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min)
+        - err;
+    let far = long
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    // of a point `P / w` whose three coordinates and weight are each within `err`
+    let off = 2.0 * err * (1.0 + 2.0 * far) / least;
+    (least > 0.0 && off.is_finite()).then(|| (Curve::Nurbs(std::sync::Arc::new(long)), off))
 }
 
 /// The use after `u`, the way the boundary is run for `on`.
@@ -933,8 +1050,8 @@ mod tests {
         }
     }
 
-    /// Where the side comes back to the edge carried on before it is a foot in, the chamfer goes on that
-    /// far.
+    /// Where the side comes back out over the edge carried on before it is a foot in, the pick is still
+    /// carried for a rail further on: the chamfer is not proved to stop there.
     #[test]
     fn a_side_that_never_is_a_foot_in() {
         // at most 0.967 inside, and back 50.8 degrees round
@@ -950,7 +1067,11 @@ mod tests {
             (40.0, 9.1, true),
             (40.0, 8.9, false),
             (50.0, 9.1, true),
-            (51.5, 9.1, false),
+            // the side is out again there, but the flat goes on beside it to where the bottom is a foot in,
+            // 62.8 degrees round
+            (51.5, 9.1, true),
+            (62.0, 9.1, true),
+            (63.5, 9.1, false),
         ] {
             let (rail, over) = straight(at(turn, r), at(turn, r - 0.05));
             assert_eq!(held(&part, equal(1.0), &rail, over), want, "{turn} {r}");
@@ -999,7 +1120,116 @@ mod tests {
         }
     }
 
-    /// The spline copy of an arc keeps to its circle as far on as is said, and is proved an arc there.
+    /// [`half_disc`] on the corners `side` down the right and their mirror images.
+    fn half_disc_on(side: &[[f64; 2]]) -> (Brep, EdgeId, FaceId) {
+        let mut at = vec![p(-10.0, 0.0)];
+        at.extend(side.iter().map(|q| p(-q[0], q[1])));
+        at.extend(side.iter().rev().map(|q| p(q[0], q[1])));
+        at.push(p(10.0, 0.0));
+        let mut outline = vec![scx_planar::Segment::arc(
+            p(0.0, 0.0),
+            p(10.0, 0.0),
+            p(-10.0, 0.0),
+            Sense::Forward,
+        )];
+        outline.extend(at.windows(2).map(|w| scx_planar::Segment::line(w[0], w[1])));
+        plate(outline, [0.0, 10.0])
+    }
+
+    /// The same part with splines for all its faces.
+    fn twin((body, e, f): &(Brep, EdgeId, FaceId)) -> (Brep, EdgeId, FaceId) {
+        let middle = |b: &Brep, e: EdgeId| {
+            let e = b.edge(e).unwrap();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                unreachable!()
+            };
+            curve.point(interval.mid())
+        };
+        let high = |f: &scx_brep::Face<'_>| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .all(|u| (u.start().point().z - 2.0).abs() < 1e-9)
+        };
+        assert!(high(&body.face(*f).unwrap()));
+        let all: Vec<_> = body.faces().map(|x| x.id()).collect();
+        let out = scx_bodyq::nurbs_twin_of(body, &all).unwrap().body;
+        let top = out.faces().find(high).unwrap().id();
+        let at = middle(body, *e);
+        let edge = out
+            .edges()
+            .map(|x| x.id())
+            .find(|&x| (middle(&out, x) - at).length() < 1e-6)
+            .unwrap();
+        (out, edge, top)
+    }
+
+    /// A side that comes close to the circle carried on, from within, from on it or a little over it, and
+    /// turns back in has not left the band: the rail further on is under the foot.
+    #[test]
+    fn a_near_return_is_no_way_out() {
+        for d in [5e-6, 5e-5, 0.0, -5e-6, -5e-5, -5e-3] {
+            let part = half_disc_on(&[[9.0, -1.0], [8.0, -6.0 + d], [5.0, -8.0]]);
+            for part in [twin(&part), part] {
+                for x in [1.0, -1.0] {
+                    let (rail, over) = straight([x * 7.0, -6.5], [x * 7.01, -6.5]);
+                    let back = straight([x * 7.01, -6.5], [x * 7.0, -6.5]);
+                    assert!(held(&part, equal(1.5), &rail, over), "{d} {x}");
+                    assert!(held(&part, equal(1.5), &back.0, back.1), "{d} {x}");
+                    // 0.440 to 0.448 deep
+                    assert!(!held(&part, equal(0.4), &rail, over), "{d} {x}");
+                }
+                // a foot in on the third line, 12.26 round
+                let (rail, over) = straight([2.0, -7.0], [2.01, -7.0]);
+                assert!(!held(&part, equal(1.5), &rail, over), "{d}");
+            }
+        }
+    }
+
+    /// A side that sets out over the edge and bends back in before it is out by the resolution is read
+    /// like one that sets out inward; one that gets out ends the chamfer.
+    #[test]
+    fn a_short_way_out_at_the_end() {
+        let (rail, over) = straight([9.0, -1.2], [8.0, -1.2]);
+        for (out, want) in [(4e-6, true), (9e-6, true), (5e-5, false), (0.01, false)] {
+            let side = [[10.0 + out, -20.0 * out], [4.0, -8.0]];
+            let part = half_disc_on(&side);
+            for part in [twin(&part), part] {
+                assert_eq!(held(&part, equal(1.5), &rail, over), want, "{out}");
+            }
+            // beside a spline, which runs down along x = 10 at its ends
+            let q = |x: f64, k: usize| p(x * side[k][0], side[k][1]);
+            let line = scx_planar::Segment::line;
+            let cubic = scx_planar::Segment::Cubic {
+                start: p(10.0, 0.0),
+                c1: p(10.0, 12.0),
+                c2: p(-10.0, 12.0),
+                end: p(-10.0, 0.0),
+            };
+            let outline = vec![
+                cubic,
+                line(p(-10.0, 0.0), q(-1.0, 0)),
+                line(q(-1.0, 0), q(-1.0, 1)),
+                line(q(-1.0, 1), q(1.0, 1)),
+                line(q(1.0, 1), q(1.0, 0)),
+                line(q(1.0, 0), p(10.0, 0.0)),
+            ];
+            let part = plate(outline, [0.0, 9.0]);
+            assert_eq!(held(&part, equal(1.5), &rail, over), want, "spline {out}");
+        }
+    }
+
+    /// `n`, one quadratic piece, with its weights times `1, k, k^2`: the same points at other parameters.
+    fn paced(c: &Curve, k: f64) -> Curve {
+        let Curve::Nurbs(n) = c else { unreachable!() };
+        let w = n.weights().unwrap();
+        assert_eq!(w.len(), 3);
+        let w = vec![w[0], w[1] * k, w[2] * k * k];
+        let n = scx_nurbs::NurbsCurve::new(n.knot_vector().clone(), n.points().to_vec(), Some(w));
+        Curve::Nurbs(std::sync::Arc::new(n.unwrap()))
+    }
+
+    /// The spline copy of an arc is proved to run on along its circle for as far as is asked, whatever the
+    /// pace of its parameter and wherever the edge ends in it. One that bends off is not.
     #[test]
     fn a_copied_arc_carried_on() {
         let f = Frame::new(
@@ -1008,35 +1238,72 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap();
-        let circle = Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let circle = Curve::Circle(Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap());
+        let keeps = |c: &Curve, over: Extent1d, past: f64| {
+            let (mut b, stop) = (Budget::unlimited(), Stop::new());
+            let on = copied_arc(c, over, 1e-5, &mut b, &stop).unwrap().unwrap();
+            [false, true]
+                .map(|high| keeps_to((c, over, high), &on, (past, 1.25e-6), &mut b, &stop).unwrap())
+        };
         for turn in [0.3, 1.5, 3.0, 5.0] {
             let over = Extent1d::new(0.2, 0.2 + turn).unwrap();
-            let c = copy(&Curve::Circle(circle), over);
-            let (mut b, stop) = (Budget::unlimited(), Stop::new());
-            let (on, d) = copied_arc(&c, over, 1e-5, &mut b, &stop).unwrap().unwrap();
-            let Curve::Nurbs(n) = &c else { unreachable!() };
-            let [low, high] = [over.min(), over.max()].map(|t| {
-                let far = follows(&c, over, t, (&on, d), 1e-5).unwrap();
-                assert!(far > 2.0, "{turn} {t}: {far}");
-                far
-            });
-            // the parameter is not the angle: go on until the angle is reached
-            for (end, far, way) in [(over.min(), low, -1.0), (over.max(), high, 1.0)] {
-                let from = c.point(end) - on.frame().origin();
-                for k in 1..200 {
-                    let t = end + way * 0.01 * f64::from(k) * turn.min(1.5);
-                    let more = Extent1d::new(over.min().min(t), over.max().max(t)).unwrap();
-                    // its next pole may have no weight further on
-                    let Ok(long) = n.extended(more) else { break };
-                    let long = Curve::Nurbs(std::sync::Arc::new(long));
-                    let v = long.point(t) - on.frame().origin();
-                    let on_by = scx_num::fmath::atan2(from.cross(v).length(), from.dot(v));
-                    if 10.0 * on_by > far {
-                        break;
-                    }
-                    let off = v.length() - 10.0;
-                    assert!(off.abs() < 2.5e-6, "{turn} {k}: {off:e}");
+            let c = copy(&circle, over);
+            for past in [1e-3, 1.0, 5.0, 10.0] {
+                assert_eq!(keeps(&c, over, past), [true; 2], "{turn} {past}");
+            }
+        }
+        let whole = Extent1d::new(0.0, 1.5).unwrap();
+        let c = copy(&circle, whole);
+        for k in [0.1, 0.5, 1.0, 3.0, 20.0] {
+            let c = paced(&c, k);
+            for (a, b) in [(0.0, 1.0), (0.2, 1.0), (0.0, 0.6), (0.3, 0.7)] {
+                let over = Extent1d::new(1.5 * a, 1.5 * b).unwrap();
+                for past in [1e-3, 1.0, 5.0, 10.0] {
+                    assert_eq!(keeps(&c, over, past), [true; 2], "{k} {a} {b} {past}");
                 }
+            }
+        }
+        // a copy 8e-9 off at its middle pole, which a longer way on shows
+        let Curve::Nurbs(n) = &c else { unreachable!() };
+        let mut at = n.points().to_vec();
+        for (x, o) in at[1].iter_mut().zip([3.0, -2.0, 1.0]) {
+            *x += 8e-10 * (*x - o);
+        }
+        let w = n.weights().unwrap().to_vec();
+        let off = scx_nurbs::NurbsCurve::new(n.knot_vector().clone(), at, Some(w)).unwrap();
+        let off = Curve::Nurbs(std::sync::Arc::new(off));
+        assert_eq!(keeps(&off, whole, 1.0), [true; 2]);
+        assert_eq!(keeps(&off, whole, 25.0), [false; 2]);
+        // an edge that ends inside a spline whose next piece is no arc
+        let mut knots = n.knots().to_vec();
+        let last = knots.pop().unwrap();
+        knots.extend([last + 1.0; 3]);
+        let mut at = n.points().to_vec();
+        at.extend([[-8.0, 9.0, 1.0], [-20.0, 9.0, 1.0]]);
+        let mut w = n.weights().unwrap().to_vec();
+        w.extend([1.0, 1.0]);
+        let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+        let longer = scx_nurbs::NurbsCurve::new(knots, at, Some(w)).unwrap();
+        let longer = Curve::Nurbs(std::sync::Arc::new(longer));
+        assert_eq!(keeps(&longer, whole, 1.0), [true, false]);
+    }
+
+    /// The same edge, by its spline copy at another pace, reads a rail past its end alike.
+    #[test]
+    fn a_copy_reads_past_its_end_as_the_arc() {
+        let part = half_disc(-3.8);
+        let copied = twin(&part);
+        for (y, x) in [
+            (-1.0, 9.47),
+            (-6.5, 6.9),
+            (-6.5, 5.0),
+            (-7.5, 3.0),
+            (-7.9, 1.0),
+        ] {
+            for foot in [0.35, 0.6, 1.0, 1.5] {
+                let (rail, over) = straight([x, y], [x + 0.01, y]);
+                let read = [&part, &copied].map(|p| held(p, equal(foot), &rail, over));
+                assert_eq!(read[0], read[1], "{x} {y} {foot}");
             }
         }
     }
@@ -1061,10 +1328,19 @@ mod tests {
     /// as itself.
     #[test]
     fn the_band_is_paid_for_and_stops() {
-        let part = half_disc(-6.0);
+        paid_for_and_stops(&half_disc(-6.0));
+    }
+
+    /// The same where a spline copy is carried on.
+    #[test]
+    fn carrying_a_copy_on_is_paid_for_and_stops() {
+        paid_for_and_stops(&twin(&half_disc(-3.8)));
+    }
+
+    fn paid_for_and_stops(part: &(Brep, EdgeId, FaceId)) {
         for size in [equal(1.5), Size::Radius(Length::from_mm(1.5))] {
             for (rail, over) in [round_rail(0.0, 8.4), straight([-5.0, 8.6], [5.0, 8.6])] {
-                let ask = |b: &mut Budget, s: &Stop| holds(&part, size.clone(), &rail, over, b, s);
+                let ask = |b: &mut Budget, s: &Stop| holds(part, size.clone(), &rail, over, b, s);
                 let mut all = Budget::unlimited();
                 let want = ask(&mut all, &Stop::new()).unwrap();
                 let least = all.used();
