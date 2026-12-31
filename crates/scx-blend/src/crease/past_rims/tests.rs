@@ -89,8 +89,12 @@ fn behind(lug: f64, far: f64, reversed: bool, mirrored: bool) -> bool {
     let normal = if reversed { -out } else { out };
     let frame = Frame::new(Point3::new(side * far, -far, 0.0), normal, Vec3::Z).unwrap();
     let w = &mut read.walls[k];
-    w.level = Level::over(&Plane::new(frame), out);
-    w.base = w.level.height(read.from);
+    let level = Level::over(&Plane::new(frame), out);
+    w.side = Side::Flat {
+        plane: (frame.origin(), out),
+        base: level.height(read.from),
+        level,
+    };
     read.behind(k, TOL, &mut budget, &stop).unwrap()
 }
 

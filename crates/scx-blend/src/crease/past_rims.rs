@@ -84,21 +84,135 @@ fn between(p: Point3, q: Point3) -> Vec3<Ivl> {
     )
 }
 
-/// A flat wall across a rim of a floor.
+/// A wall across a rim of a floor that can end what stands on the floor: a flat one, or a round one
+/// square to the floor or leaning about its normal, the material inside it (a disc's side, row PF13512).
 struct Wall {
     face: FaceId,
-    /// Its plane's origin and outward unit normal, as [`Continued::Plane`] has them.
-    plane: (Point3, Vec3),
-    level: Level,
+    side: Side,
     /// The rims it stands on.
     rims: Vec<EdgeId>,
-    /// The height of the floor's first corner over it.
-    base: Ivl,
     /// Whether the whole floor lies behind it, once asked.
     behind: Option<bool>,
 }
 
-/// A flat face and the flat walls across its rims, read once however many rounds stand on it.
+/// A [`Wall`]'s surface, carried on past its face.
+enum Side {
+    Flat {
+        /// Its plane's origin and outward unit normal, as [`Continued::Plane`] has them.
+        plane: (Point3, Vec3),
+        level: Level,
+        /// The height of the floor's first corner over it.
+        base: Ivl,
+    },
+    /// A cylinder or cone, as [`Continued::Cone`] has it with the material inside.
+    Round {
+        origin: Point3,
+        axis: Vec3,
+        radius: f64,
+        tan: f64,
+        /// The floor's first corner from `origin`.
+        base: Vec3<Ivl>,
+    },
+}
+
+impl Side {
+    /// The surface of `g`, across a rim of the floor of unit normal `up` whose first corner is `from`.
+    fn of(body: &Brep, g: FaceId, up: Vec3, from: Point3) -> Option<Self> {
+        match Continued::of(body, g, up)? {
+            Continued::Plane { at, normal } => {
+                let level = Level::of(body, g, (at, normal));
+                Some(Self::Flat {
+                    plane: (at, normal),
+                    base: level.height(from),
+                    level,
+                })
+            }
+            Continued::Cone {
+                origin,
+                axis,
+                radius,
+                tan,
+                inside: true,
+            } => Some(Self::Round {
+                origin,
+                axis,
+                radius,
+                tan,
+                base: between(from, origin),
+            }),
+            Continued::Cone { inside: false, .. } => None,
+        }
+    }
+
+    fn continued(&self) -> Continued {
+        match *self {
+            Self::Flat {
+                plane: (at, normal),
+                ..
+            } => Continued::Plane { at, normal },
+            Self::Round {
+                origin,
+                axis,
+                radius,
+                tan,
+                ..
+            } => Continued::Cone {
+                origin,
+                axis,
+                radius,
+                tan,
+                inside: true,
+            },
+        }
+    }
+
+    /// How far a point `off` the floor's first corner stands out of it; out of a leaning round side, along
+    /// the floor. What lies behind it is convex, so what spans points behind it is.
+    fn height(&self, off: Vec3<Ivl>) -> Ivl {
+        match self {
+            Self::Flat { level, base, .. } => level.from(*base, off),
+            Self::Round {
+                axis,
+                radius,
+                tan,
+                base,
+                ..
+            } => {
+                let (w, a) = (*base + off, axis.map(Ivl::from));
+                let along = w.dot(a);
+                let away = w - a * along;
+                away.dot(away).sqrt() - (Ivl::from(*radius) + Ivl::from(*tan) * along)
+            }
+        }
+    }
+
+    /// How far `curve` over `over` stands out of it at most ([`bulge`]); of a round side a circle's in the
+    /// floor alone is read, whole.
+    fn bulge(
+        &self,
+        from: Point3,
+        curve: &Curve,
+        (over, on): (Extent1d, Point3),
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, InsertError> {
+        match self {
+            Self::Flat { plane, level, .. } => {
+                bulge(level, plane.1, curve, (over, on), tol, budget, stop)
+            }
+            Self::Round { .. } => {
+                let Curve::Circle(c) = curve else {
+                    return Ok(None);
+                };
+                let centre = self.height(between(c.frame().origin(), from));
+                Ok(Some((centre + Ivl::from(c.radius().mm())).hi))
+            }
+        }
+    }
+}
+
+/// A flat face and the walls across its rims ([`Side`]), read once however many rounds stand on it.
 struct Floor<'a> {
     /// A corner of it, from which the others are measured.
     from: Point3,
@@ -109,7 +223,7 @@ struct Floor<'a> {
     /// Whether every rim was read.
     whole: bool,
     walls: Vec<Wall>,
-    /// The rims with a face across that is no flat wall.
+    /// The rims with a face across that is no such wall.
     other: Vec<EdgeId>,
 }
 
@@ -122,12 +236,10 @@ impl<'a> Floor<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, InsertError> {
-        let Some(face) = body
-            .face(f)
-            .filter(|x| matches!(x.surface(), Surface::Plane(_)))
-        else {
+        let Some((face, Surface::Plane(p))) = body.face(f).map(|x| (x, x.surface())) else {
             return Ok(None);
         };
+        let up: Vec3 = p.frame().z().into();
         let mut floor: Option<Self> = None;
         let mut seen: BTreeSet<VertexId> = BTreeSet::new();
         let mut walls: BTreeMap<FaceId, Option<usize>> = BTreeMap::new();
@@ -161,17 +273,10 @@ impl<'a> Floor<'a> {
                     continue;
                 }
                 let at = *walls.entry(g).or_insert_with(|| {
-                    let normal = crate::runout::outward(body, g)?;
-                    let Some(Surface::Plane(p)) = body.face(g).map(Face::surface) else {
-                        return None;
-                    };
-                    let plane = (p.frame().origin(), normal);
-                    let level = Level::of(body, g, plane);
+                    let side = Side::of(body, g, up, floor.from)?;
                     floor.walls.push(Wall {
                         face: g,
-                        plane,
-                        base: level.height(floor.from),
-                        level,
+                        side,
                         rims: Vec::new(),
                         behind: None,
                     });
@@ -208,23 +313,17 @@ impl<'a> Floor<'a> {
             }
             pay(1, budget, stop)?;
             // (one that is no number is not behind)
-            behind = wall.level.from(wall.base, *off).hi <= tol;
+            behind = wall.side.height(*off).hi <= tol;
         }
         for (curve, over, on) in &self.bent {
             if !behind {
                 break;
             }
             pay(1, budget, stop)?;
-            behind = bulge(
-                &wall.level,
-                wall.plane.1,
-                curve,
-                (*over, *on),
-                tol,
-                budget,
-                stop,
-            )?
-            .is_some_and(|most| most <= tol);
+            behind = wall
+                .side
+                .bulge(self.from, curve, (*over, *on), tol, budget, stop)?
+                .is_some_and(|most| most <= tol);
         }
         wall.behind = Some(behind);
         Ok(behind)
@@ -271,9 +370,10 @@ impl<'a> Floors<'a> {
     /// edge ([`super::line_fill_walls`]).
     ///
     /// The region lies in the hull of its section's three corners at both ends (a concave round
-    /// bends in towards the edge), so a wall none of the six is past is not reached. Only a plane
-    /// that the whole face lies behind is one of these: it takes off the region nothing that stands
-    /// over the face. The edge and its other foot lie behind it too. Any other rim leaves the region
+    /// bends in towards the edge), so a wall none of the six is past is not reached. Only a wall
+    /// that the whole face lies behind is one of these ([`Side`]): it takes off the region nothing that
+    /// stands over the face. The edge lies behind it too. The other foot need not: a boss that widens past
+    /// the face comes through the wall carried on, and stands bare there. Any other rim leaves the region
     /// as it was, and what then hangs over it is refused ([`super::sides::lips`]). A rim that ends
     /// where the round does is that end's cut.
     ///
@@ -281,7 +381,7 @@ impl<'a> Floors<'a> {
     ///
     /// A spent budget or a stop.
     // perf: PF10771: on every filled concave line round: each of its two flat faces' rims read once in
-    // a plan, and one height of its rail at both ends over each flat wall there
+    // a plan, and one height of its rail at both ends over each wall there
     pub(super) fn walls_past(
         &mut self,
         body: &'a Brep,
@@ -315,7 +415,7 @@ impl<'a> Floors<'a> {
         let edge = corners(Vec3::new(0.0, 0.0, 0.0));
         let feet = r.feet.map(corners);
         for (k, f) in r.faces.iter().enumerate() {
-            let (Some(rail), Some(other)) = (feet.get(k), feet.get(1 - k)) else {
+            let Some(rail) = feet.get(k) else {
                 continue;
             };
             if !self.0.contains_key(f) {
@@ -331,15 +431,15 @@ impl<'a> Floors<'a> {
                 let Some(w) = floor.walls.get(i) else {
                     continue;
                 };
-                let height = |q: &Vec3<Ivl>| w.level.from(w.base, start + *q);
+                let height = |q: &Vec3<Ivl>| w.side.height(start + *q);
                 if !rail.iter().any(|q| height(q).lo > tol) || held.contains(&w.face) {
                     continue;
                 }
                 // (one that is no number is not kept)
-                if !edge.iter().chain(other).all(|q| height(q).hi <= -tol) {
+                if !edge.iter().all(|q| height(q).hi <= -tol) {
                     continue;
                 }
-                let (face, (at, normal)) = (w.face, w.plane);
+                let (face, wall) = (w.face, w.side.continued());
                 let mut across = false;
                 for e in &w.rims {
                     pay(1, budget, stop)?;
@@ -348,7 +448,7 @@ impl<'a> Floors<'a> {
                 if across && floor.behind(i, tol, budget, stop)? {
                     held.insert(face);
                     walls.push(FillWall {
-                        wall: Continued::Plane { at, normal },
+                        wall,
                         face,
                         within: None,
                     });
@@ -359,9 +459,10 @@ impl<'a> Floors<'a> {
     }
 }
 
-/// Whether the flat face `floor` is a plate the whole plan stands on: every corner of it a mitre, a
+/// Whether the flat face `floor` is a plate to all that the plan blends on it: every corner of it a mitre, a
 /// smooth join or an end on a face (`routes`), every edge blended along it and concave, and the whole
-/// of it behind the flat wall across every other edge of it. What a blend has past such a rim is cut
+/// of it behind the wall across every other edge of it ([`Side`]). Chains on other faces are those faces'
+/// to ask. What a blend has past such a rim is cut
 /// off by that wall, continued up ([`Floors::walls_past`]), however far it runs.
 ///
 /// # Errors
@@ -396,6 +497,7 @@ pub(crate) fn plate(
         if c.bend() != Bend::Concave {
             return Ok(false);
         }
+        let (mut any, mut all) = (false, true);
         for e in c.chain().links().iter().flat_map(|l| l.pieces().iter()) {
             pay(1, budget, stop)?;
             let mut on = false;
@@ -403,10 +505,14 @@ pub(crate) fn plate(
                 pay(1, budget, stop)?;
                 on |= fin.face == floor;
             }
-            if !on {
-                return Ok(false);
+            all &= on;
+            if on {
+                any = true;
+                feet.insert(e);
             }
-            feet.insert(e);
+        }
+        if any && !all {
+            return Ok(false);
         }
     }
     let Some(mut floor) = Floor::read(body, floor, budget, stop)? else {
