@@ -66,7 +66,7 @@ use scx_curve::{Curve, Foot};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::bezier::{bezier_spans, split};
+use scx_nurbs::bezier::{bezier_spans, bezier_spans_paid, binomial, split};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
@@ -2554,6 +2554,7 @@ impl Along<'_> {
         let [first, last] = stretches else {
             return Ok(None);
         };
+        pay(1, budget, stop)?;
         if !first.plain() || !last.plain() || lean(a, b) <= CORNER {
             return Ok(None);
         }
@@ -2589,6 +2590,7 @@ impl Along<'_> {
             return Ok(None);
         }
         for (k, (centre, dir)) in [(x, a), (y, b)].into_iter().enumerate() {
+            pay(self.curves.points().len(), budget, stop)?;
             let curve = self
                 .curves
                 .curve(k)
@@ -2811,10 +2813,11 @@ impl Along<'_> {
     }
 }
 
-/// A rational quadratic arc: after clearing the denominator, the
-/// squared radius defect has degree at most four. The two ends on
-/// the circle with tangents there give two double roots. Check the
-/// middle as well. Read lengths to the resolution of the sections.
+/// Whether `curve` keeps to the circle of `radius` about `centre` across `dir` within about `res`, whatever
+/// its degree and its weights. With `p` its poles from the centre times their weights `w`, `|p|^2` and `w^2`
+/// are polynomials: where each Bernstein coefficient of `|p|^2 - radius^2 w^2` is within `2 radius res` of
+/// nought, times that of `w^2`, so is the whole of it. The weights are positive, so the poles hold the curve
+/// to its plane.
 fn circular(
     curve: &NurbsCurve<3>,
     centre: Point3,
@@ -2824,29 +2827,31 @@ fn circular(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LoftError> {
-    if curve.degree() != 2 || !curve.is_rational() {
-        return Ok(false);
-    }
-    let Some(spans) = scx_nurbs::bezier::bezier_spans_paid(curve, &mut |k| pay(k, budget, stop))?
-    else {
+    let Some(spans) = bezier_spans_paid(curve, &mut |k| pay(k, budget, stop))? else {
         return Ok(false);
     };
-    let on = |p: Vec3| (p.length() - radius).abs() <= res;
+    let n = curve.degree();
+    let within = 2.0 * radius * res;
     for span in spans {
-        pay(3, budget, stop)?;
-        let &[a, b, c] = span.as_slice() else {
-            return Ok(false);
-        };
-        let [p, q, r] = [a, b, c].map(|(x, w)| Vec3::from_array(x) - centre.to_vec() * w);
-        let (x, y, z) = (p / a.1, q / b.1, r / c.1);
-        let mid = (p + q * 2.0 + r) / (a.1 + 2.0 * b.1 + c.1);
-        if !([x, y, z].iter().all(|v| v.dot(dir).abs() <= res)
-            && on(x)
-            && on(z)
-            && on(mid)
-            && (y - x).dot(x).abs() <= res * radius
-            && (y - z).dot(z).abs() <= res * radius)
-        {
+        pay(span.len().saturating_mul(span.len()), budget, stop)?;
+        let mut poles = Vec::with_capacity(span.len());
+        for (k, (x, w)) in span.into_iter().enumerate() {
+            let p = Vec3::from_array(x) - centre.to_vec() * w;
+            let Some(times) = binomial(n, k).filter(|_| w > 0.0 && p.dot(dir).abs() <= res * w)
+            else {
+                return Ok(false);
+            };
+            poles.push((p * times, w * times));
+        }
+        // The coefficients times one binomial each, the same on both sides.
+        let mut sums = vec![(0.0, 0.0); 2 * n + 1];
+        for (i, &(p, v)) in poles.iter().enumerate() {
+            for (sum, &(q, w)) in sums.iter_mut().skip(i).zip(&poles) {
+                sum.0 += p.dot(q) - radius * radius * (v * w);
+                sum.1 += v * w;
+            }
+        }
+        if !sums.iter().all(|(off, by)| off.abs() <= within * by) {
             return Ok(false);
         }
     }
@@ -2913,6 +2918,41 @@ mod tests {
         ];
         let points = ring.map(|[u, z]| [x + u * c, y + u * s, z]);
         (line(&points), Vec3::new(-s, c, 0.0))
+    }
+
+    /// A quarter circle with its true weights, at degree 2 and raised to 4, and split into uneven parts, is
+    /// one. With the end weights far apart its middle alone is within `res` of the circle, and a quarter of
+    /// the way it is 0.3 inside or beside it. Nor is it one off its plane, with a weight below nought, or
+    /// with a budget for less than all of it.
+    #[test]
+    fn a_circle_is_one_all_along_whatever_its_weights() {
+        let on = |c: &NurbsCurve<3>, budget: &mut Budget, stop: &Stop| {
+            circular(c, Point3::ORIGIN, Vec3::Z, 5.0, 1e-5, budget, stop)
+        };
+        let is = |c: &NurbsCurve<3>| on(c, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let arc = |w: [f64; 3], up: f64| {
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[5.0, 0.0, 0.0], [5.0, 5.0, up], [0.0, 5.0, 0.0]],
+                Some(w.to_vec()),
+            )
+            .unwrap()
+        };
+        let half = 0.5_f64.sqrt();
+        let circle = arc([1.0, half, 1.0], 0.0);
+        assert!(is(&circle));
+        assert!(is(&circle.elevate(2).unwrap()));
+        assert!(is(&arc([10.0, half, 0.1], 0.0)), "gone along unevenly");
+        assert!(!is(&arc([1e3, 1.0, 1e-3], 0.0)), "only its middle");
+        assert!(!is(&arc([1.0, half, 1.0], 1e-3)), "off its plane");
+        assert!(!is(&line(&[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]])), "a chord");
+        let halted = |r: Result<bool, LoftError>| {
+            matches!(r, Err(LoftError::Exhausted(_) | LoftError::Stopped(_)))
+        };
+        assert!(halted(on(&circle, &mut Budget::new(3), &Stop::new())));
+        let stop = Stop::new();
+        stop.set();
+        assert!(halted(on(&circle, &mut Budget::unlimited(), &stop)));
     }
 
     /// Two circles on the same knots, of which only the first is gone round evenly at each quarter: half their
