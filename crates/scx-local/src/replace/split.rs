@@ -554,18 +554,22 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Split>, LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        // One more than the four asked for tells a corner of more.
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).take(5).collect();
         if edges.len() != 4 {
             return Ok(None);
         }
-        let smooth: Vec<CornerEdge> = (edges.into_iter())
-            .filter(|e| {
-                let picks = curves.get(e).and_then(NewCurve::picks);
-                let touch = |pc: &IntersectionCurve| pc.contact == Contact::Tangent;
-                picks.is_some_and(|ps| ps.certified().iter().any(touch))
-            })
-            .map(CornerEdge::Section)
-            .collect();
+        let mut smooth: Vec<CornerEdge> = Vec::with_capacity(4);
+        for e in edges {
+            let picks = curves.get(&e).and_then(NewCurve::picks);
+            for piece in picks.map_or(&[][..], super::kept::Picks::certified) {
+                shared_corner::pay(self.budget, self.stop)?;
+                if piece.contact == Contact::Tangent {
+                    smooth.push(CornerEdge::Section(e));
+                    break;
+                }
+            }
+        }
         let at = (p, self.tol);
         let edges = (smooth.as_slice(), curves);
         if shared_corner::on_edges(edges, at, &mut self.feet, self.budget, self.stop)? {

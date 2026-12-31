@@ -16,7 +16,8 @@
 //!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is fitted once
 //!   more certified, as the pin retries it (#2996: a chamfer's ruled part moved by 1, its box
 //!   running to where its rulings nearly meet, took 696 sampled knots and missed; certified it
-//!   takes 92), and refused only where that has no net either.
+//!   takes 92), and refused only where that has no net either. A net taken so owes
+//!   `Owed::PinRetry`.
 //! - **Room to grow.** An outward offset moves a face's edges past its old box. The base is
 //!   continued past its domain where it must be ([`scx_surface::extend`], the same surface
 //!   on the old domain), and the net is fitted over the face's box grown past each side by
@@ -283,7 +284,13 @@ impl Ask {
         // The sampled net misses: the certified one, or the miss where there is none.
         match fit(Proofs::Prove) {
             Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => Ok(met),
-            again => again,
+            Ok(mut again) => {
+                if let Meet::Net { owed, .. } = &mut again {
+                    owed.push(Owed::PinRetry);
+                }
+                Ok(again)
+            }
+            Err(e) => Err(e),
         }
     }
 }
