@@ -572,6 +572,25 @@ fn the_ends_of_a_capped_loft_are_a_rule_of_their_own() {
     is(by(3, SAVED.with_curve_spacing(true)), by(3, SAVED));
 }
 
+/// Three squares whose free end dips: a new loft has one volume through sections and curve by curve
+/// (#3775), and it is solidcore's.
+#[test]
+fn a_new_capped_loft_is_the_loft_through_the_same_squares() {
+    for (widths, z, volume) in [
+        ([20.0, 60.0, 56.0], [0.0, 10.0, 20.0], 57_753.751_960),
+        ([20.0, 48.0, 52.0], [0.0, 4.0, 12.0], 27_228.497_969),
+        ([60.0, 62.0, 20.0], [0.0, 20.0, 24.0], 93_852.072_811),
+    ] {
+        let w = widths.map(|w| w / 2.0);
+        let through = volume_of(&solid(&stack(&w, &z, 0, 0.0), NEW).unwrap());
+        assert!((through - volume).abs() < 1e-5, "{through}");
+        is(
+            volume_of(&capped(&rings(&w, &z, 0, 0.0), 3, NEW).unwrap()),
+            through,
+        );
+    }
+}
+
 /// Two ways to space the same sections are refused by name on every route, whatever the sections, and
 /// before anything is paid for.
 #[test]
