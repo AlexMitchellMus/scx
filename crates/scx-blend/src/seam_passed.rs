@@ -362,8 +362,8 @@ impl Seen {
 /// The least and the greatest distance past the end of `seam` at which `rail` on `support` can cross the
 /// seam's line between the parameters `span`, the rail known within `bound`. Below 0 is on the seam's side of
 /// its end. `None` where the rail can't cross it there, or where that isn't read: the support is not flat or has
-/// a period, the rail is no line and no spline, `span` runs past the spline's domain, or a number is out of
-/// range.
+/// a period, the rail is no line and no spline, an end of `span` is not finite or past the
+/// spline's domain, or a number is out of range.
 ///
 /// # Errors
 ///
@@ -379,6 +379,10 @@ pub(crate) fn crossings(
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, PlanError> {
     stop.check()?;
+    // the lesser and the greater of a number and a NaN are both the number
+    if !span.iter().all(|t| t.is_finite()) {
+        return Ok(None);
+    }
     let Some(flat) = Flat::of(support, budget, stop)? else {
         return Ok(None);
     };
@@ -944,6 +948,8 @@ mod tests {
             [0.0, 1.0_f64.next_up()],
             [0.0, 1.5],
             [f64::NAN, 1.0],
+            [f64::NAN, 0.2],
+            [f64::NEG_INFINITY, f64::INFINITY],
         ] {
             assert_eq!(ask(past), [None, None], "{past:?}");
         }
