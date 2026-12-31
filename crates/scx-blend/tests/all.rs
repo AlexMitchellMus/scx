@@ -493,6 +493,7 @@ mod pole_in_rim_band;
 mod pole_rim;
 mod polyline_rim_round;
 mod post_in_corner;
+mod post_in_groove;
 mod post_seam_chamfer;
 mod pot_handle_round;
 mod probe3_a2_support;

@@ -181169,3 +181169,28 @@ A plate's side moved in until its rounded corner lay under a boss's foot blend, 
 - **Counted work.** Coming to a pair is now paid for (its loops, uses and poles), so these operations tell a little more: 344166 to 352051 and 1758471 to 1798555 on two leaning shells. What is searched without a limit is the same.
 - **Untold work.** An offset that ran out in its gate did not tell what the join before it had taken: up to 86 units on a leaning pocket, at 85 of its 1514 limits. `join::gated` now notes its budget where it ends out of budget or stopped. A way that is refused for another reason still does not tell all it took.
 - Tests: `the_work_it_tells_is_the_work_it_needs` (eight bodies, two of them spline copies), `a_shell_needs_the_work_it_tells`, `a_short_budget_and_a_stop_come_out_as_themselves`. sampled: none new. retries: none. slow-downs: none known.
+
+## PF13296 and PF13413 as built (2026-12-31)
+
+A chamfer or round of both pieces of an edge that a round groove parts ran through a post standing in the
+groove, or a web across it, without a message (#4029: 185.091260 taken for 184.239676).
+`past_opening::round_over_opening` steps aside where something stands in the opening, and the ordinary blend
+that answers then can cut it, or end across its foot and leave a wall that crosses itself.
+
+`past_opening::standing::held` looks at the finished blend, where it takes material between two picked
+pieces that face each other across a cylinder it passes beside. What the part has inside that cylinder, a
+thousandth of its radius off the wall, is held against the result: a corner of it proved outside, then a
+Boolean. Where some of it is gone and other edges were asked too, all but the pair are blended, and only what
+they leave is held against the result. Where another pair was among them the pair is blended alone too, and held
+against what the picks of no pair leave, so that two pairs that take one post do not excuse each other. The blends
+made to compare with are not held themselves, and where one is not built the refusal names no face
+(`BesideOpening`). What is gone then is refused as `InsertError::CutsStanding`, with a face of it.
+Where all of it is left, the opening's wall is asked whether its loops cross, and one that does is refused as
+`InsertError::EndFaceCrossed`.
+
+A piece taken that has a face of the edge's own two is a blind opening's floor, and may go, where none of it lies
+beside a wall of the opening or reaches one farther in. So a web is a floor only to a blend that ends within it.
+
+solidcore stops both pieces square at the groove by a post (181.25). Not seen: a cut nearer the wall than that
+thousandth, and what stands beside a slanted floor between its two ends. A conical groove is not looked at.
+Tests: `post_in_groove`.

@@ -3668,6 +3668,9 @@ pub(crate) struct Earlier<'a> {
     /// The hole's rim and the straight edge beside it asked together (issue 3356): no pass of others
     /// has them.
     pub(crate) beside: Option<RimBesideEdge>,
+    /// Whether the blend is of some of the picks, made for another to be compared with
+    /// ([`crate::past_opening::standing`], row `PF13296`): it isn't compared itself.
+    pub(crate) compared: bool,
 }
 
 /// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
@@ -3716,6 +3719,7 @@ impl<'a> Earlier<'a> {
             cut: CutEdges::none(),
             rims: None,
             beside: None,
+            compared: false,
         }
     }
 
@@ -3960,6 +3964,7 @@ impl Plan {
             cut: &self.rest.cut,
             rims: self.rest.rims,
             beside: self.rest.beside,
+            compared: false,
         }
     }
 

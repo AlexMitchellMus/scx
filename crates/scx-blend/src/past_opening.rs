@@ -82,6 +82,7 @@ mod put_back;
 pub(crate) mod rim_past_edge;
 mod shares;
 pub(crate) mod slot;
+pub(crate) mod standing;
 mod unpicked;
 
 /// How far the column reaches past the floor below and the end face above, and the support
@@ -1743,6 +1744,42 @@ fn opened_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Opened> {
     })
 }
 
+/// The cylinder of radius `rw` about the axis of the opening's wall at `at`, past the part's box by the
+/// margin of a blend of `radius`: its frame, its circle and its extent along the axis.
+fn bore(
+    body: &Brep,
+    at: &Opened,
+    rw: f64,
+    radius: f64,
+    cx: &Cx<'_>,
+) -> Option<(Frame, Region, [f64; 2])> {
+    let Opened { base, axis, .. } = *at;
+    let frame = frame_square_to(base, axis)?;
+    let ext = body.bounding_box()?;
+    // the part's extent along the axis
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (a, b) = (ext.min(), ext.max());
+    for i in 0..8 {
+        let c = Point3::new(
+            if i & 1 == 0 { a.x } else { b.x },
+            if i & 2 == 0 { a.y } else { b.y },
+            if i & 4 == 0 { a.z } else { b.z },
+        );
+        let h = (c - base).dot(axis);
+        lo = lo.min(h);
+        hi = hi.max(h);
+    }
+    let margin = MARGIN * radius;
+    let circle = Segment::circle_seamed_at(
+        Point2::new(0.0, 0.0),
+        rw,
+        Point2::new(rw, 0.0),
+        Sense::Forward,
+    )?;
+    let profile = Region::new(vec![circle], Vec::new(), cx.doc.resolution()).ok()?;
+    Some((frame, profile, [lo - margin, hi + margin]))
+}
+
 /// The plan at the end `at` of the chain on the wall of an opening cut through the part (row
 /// PF6211). The column is the wall's whole cylinder along its axis, past the part's box by the
 /// margin; the supports, the round's two faces' material carried on; the lids, the material of
@@ -1780,32 +1817,8 @@ fn plan_over_at(
         return None;
     }
     let beyond = end + onward * half.min(0.25 * radius);
-    let frame = frame_square_to(base, axis)?;
-    let ext = body.bounding_box()?;
-    // the part's extent along the axis
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (a, b) = (ext.min(), ext.max());
-    for i in 0..8 {
-        let c = Point3::new(
-            if i & 1 == 0 { a.x } else { b.x },
-            if i & 2 == 0 { a.y } else { b.y },
-            if i & 4 == 0 { a.z } else { b.z },
-        );
-        let h = (c - base).dot(axis);
-        lo = lo.min(h);
-        hi = hi.max(h);
-    }
+    let (frame, profile, levels) = bore(body, at, rw, radius, cx)?;
     let margin = MARGIN * radius;
-    let levels = [lo - margin, hi + margin];
-    let circle = Segment::circle_seamed_at(
-        Point2::new(0.0, 0.0),
-        rw,
-        Point2::new(rw, 0.0),
-        Sense::Forward,
-    )?;
-    let Ok(profile) = Region::new(vec![circle], Vec::new(), cx.doc.resolution()) else {
-        return None;
-    };
     let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
     let corners: Vec<Point3> = (0..8)
         .map(|i| {
@@ -2156,7 +2169,7 @@ impl Parted {
         (size, reach): (&Size, f64),
         cx: &mut Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let (origin, axis, radius) = self.axis;
+        let axis = self.axis.1;
         // the wall's opening runs along the edge: no line of the blend crosses it
         let Some(off): Option<Vec3> = self.onward.cross(axis).normalized().map(Into::into) else {
             return Ok(false);
@@ -2175,18 +2188,35 @@ impl Parted {
             Err(e) if stops(e.kind()) => return Err(InsertError::Plan(e)),
             Ok(_) | Err(_) => return Ok(false),
         };
+        Ok(self.rails_pass(body, off, (size, reach), away))
+    }
+
+    /// [`Self::passes_beside`] of a convex edge, its bend read by the caller.
+    fn passes_beside_convex(&self, body: &Brep, size: &Size, reach: f64) -> bool {
+        let Some(off) = self.onward.cross(self.axis.1).normalized().map(Into::into) else {
+            return false;
+        };
+        let flat = |f| matches!(Quadric::of(body, f), Some(Quadric::Plane { .. }));
+        !self.faces.into_iter().all(flat) || self.rails_pass(body, off, (size, reach), -1.0)
+    }
+
+    /// Whether a rail of the blend, on one of the edge's two flat faces, runs past the wall: farther from its
+    /// axis along `off` than its radius. The rails run into the faces the way `away` says, -1 at a convex edge.
+    fn rails_pass(&self, body: &Brep, off: Vec3, (size, reach): (&Size, f64), away: f64) -> bool {
+        let (origin, _, radius) = self.axis;
+        let [f0, f1] = self.faces;
         let (Some(n0), Some(n1)) = (
             crate::cliff::outward_at(body, f0, self.at),
             crate::cliff::outward_at(body, f1, self.at),
         ) else {
-            return Ok(false);
+            return false;
         };
         // from the edge into each face, square to the edge
         let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
             Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
         };
         let (Some(d0), Some(d1)) = (into(n0, n1), into(n1, n0)) else {
-            return Ok(false);
+            return false;
         };
         let half = 0.5 * fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
         // how far from the edge the rails run
@@ -2196,7 +2226,7 @@ impl Parted {
             _ => reach,
         };
         let past = |p: Point3| (p - origin).dot(off).abs() > radius * (1.0 - FIND);
-        Ok(past(self.at + d0 * back) || past(self.at + d1 * back))
+        past(self.at + d0 * back) || past(self.at + d1 * back)
     }
 }
 

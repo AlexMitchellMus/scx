@@ -1858,8 +1858,19 @@ pub enum InsertError {
         /// Why not.
         why: crate::BesideWhy,
     },
+    /// Something of the part stands in an opening the blend passes over, a post in a groove, and the
+    /// blend would cut into it, which nobody picked (row `PF13296`, [`crate::past_opening::standing`]).
+    CutsStanding {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The opening's wall it ends on.
+        wall: FaceId,
+        /// A face of what stands there.
+        face: FaceId,
+    },
     /// The blend of a picked edge ends on a step's face that another blend's edge crosses within its
-    /// section, and the end there is not built (row `PF12383`).
+    /// section, and the end there is not built (row `PF12383`); or it ends on an opening's wall across the
+    /// foot of what stands there, a post or a web (row `PF13413`).
     EndFaceCrossed {
         /// The picked edge.
         edge: EdgeId,
@@ -2312,6 +2323,7 @@ impl InsertError {
             | Self::RunsIntoUnpicked { .. }
             | Self::PastPartedEdge { .. }
             | Self::BesideOpening { .. }
+            | Self::CutsStanding { .. }
             | Self::EndFaceCrossed { .. }
             | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
@@ -2559,6 +2571,7 @@ impl InsertError {
             Self::RunsIntoUnpicked { .. } => "blend_runs_into_unpicked",
             Self::PastPartedEdge { .. } => "blend_past_parted_edge",
             Self::BesideOpening { .. } => "blend_beside_opening",
+            Self::CutsStanding { .. } => "blend_cuts_standing",
             Self::EndFaceCrossed { .. } => "blend_end_face_crossed",
             Self::RunOutDefect { .. } => "blend_run_out_defect",
             Self::CrossingPasses { .. } => "blend_crossing_passes",
@@ -2918,6 +2931,11 @@ impl fmt::Display for InsertError {
                 f,
                 "the picked edges are pieces of one edge parted by an opening the blend passes \
                  beside; the blend of the whole edge with the opening cut through it is not built"
+            ),
+            Self::CutsStanding { .. } => write!(
+                f,
+                "something stands in the opening the blend passes over, and the blend would cut \
+                 into it"
             ),
             Self::EndFaceCrossed { .. } => write!(
                 f,
@@ -8028,13 +8046,16 @@ fn slot_end(
 }
 
 /// The rest of [`blend_read`], with no slot-shaped flat used up.
-fn blend_past_slot(
+pub(crate) fn blend_past_slot(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // the routes from here to the plain blend answer without it, so each result is held here
+    // against what stands in an opening it passes over ([`stood`])
+    let (before, picks) = (cx.scratch.charged(), (asks, opts, earlier));
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
     // of it (pin #2401, `refuse_polygons_taken_whole`); at that depth itself mitred blends
     // build the face's ridge or apex (row `PF7618`)
@@ -8054,7 +8075,8 @@ fn blend_past_slot(
             }
             (made, _) => made?,
         };
-        return removals_noted(made, lost.iter().map(collapsed).collect(), 0, cx);
+        let made = removals_noted(made, lost.iter().map(collapsed).collect(), 0, cx)?;
+        return stood(body, made, picks, before, cx);
     }
     // picks whose bands take a strip or a short edge between them whole: their prisms cut
     // together (row `PF7422`, the pin's `plan_past_swallowed_edges`), decided from the lines
@@ -8070,7 +8092,7 @@ fn blend_past_slot(
         && let Some(made) =
             crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::Swallowed, cx)?
     {
-        return Ok(made);
+        return stood(body, made, picks, before, cx);
     }
     // a slanted cut's rim whose band has swallowed its flat end face's own rim (row `PF7156`):
     // one ring in place of two corners, decided from closed forms
@@ -8081,9 +8103,10 @@ fn blend_past_slot(
     // (row `PF8550`): cut from its own piece of the part, decided from closed forms, then the
     // other picks
     if let Some(found) = crate::used_up::find(body, asks, opts, cx)? {
-        return crate::used_up::build(body, asks, &found, cx, |on, left, cx| {
+        let made = crate::used_up::build(body, asks, &found, cx, |on, left, cx| {
             blend_asked(on, left, opts, earlier, cx)
-        });
+        })?;
+        return stood(body, made, picks, before, cx);
     }
     // the splits of one surface where asked edges meet, taken out (row `PF898`); the pin
     // takes them out in ops (`without_splits_with_ends`) before its session sizes anything
@@ -8120,9 +8143,19 @@ fn blend_past_slot(
     on_the_rest(left, read, cx, |cx| {
         if let Some((turns, edge)) = turns {
             let mut budget = cx.budget();
-            let made = intersect_turns(body, asks, &turns, None, edge, opts, &mut budget, cx)?;
+            let before = cx.scratch.charged();
+            let made = intersect_turns(
+                body,
+                asks,
+                &turns,
+                None,
+                (edge, earlier.compared),
+                opts,
+                &mut budget,
+                cx,
+            )?;
             if let Some(made) = made {
-                return Ok(made);
+                return stood(body, made, picks, before, cx);
             }
         }
         blend_unstepped(body, asks, clean, opts, earlier, cx)
@@ -8142,8 +8175,9 @@ fn blend_unstepped(
     // chamfers whose bands reach past each other across an edge not asked, in two passes:
     // decided from the geometry before the band check, which refuses them as overlapping
     // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
+    let before = cx.scratch.charged();
     if let Some(made) = crossing_ends_in_turns(body, asks, opts, earlier, cx)? {
-        return Ok(made);
+        return stood(body, made, (asks, opts, earlier), before, cx);
     }
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
@@ -8173,7 +8207,10 @@ fn blend_unstepped(
         Before::Clear => {}
         Before::Rims(pair) => earlier.rims = Some(pair),
         Before::Refused(refused) => return Err(refused),
-        Before::Tied(tie) => return blend_tied(body, asks, opts, &tie, earlier, cx),
+        Before::Tied(tie) => {
+            let made = blend_tied(body, asks, opts, &tie, earlier, cx)?;
+            return stood(body, made, (asks, opts, earlier), before, cx);
+        }
     }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
@@ -8769,6 +8806,7 @@ pub(crate) fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>
             | InsertError::Swallowed { edge, .. }
             | InsertError::RunsIntoUnpicked { edge, .. }
             | InsertError::PastPartedEdge { edge, .. }
+            | InsertError::CutsStanding { edge, .. }
             | InsertError::CrossingPasses { edge, .. }
             | InsertError::RunOutDefect { edge, .. }
             | InsertError::BallEnds { edge, .. }
@@ -8851,6 +8889,35 @@ fn back_on(cut: crate::law_split::Cut, blended: Blended, cx: &mut Cx<'_>) -> Ble
 /// where chamfers turn over ([`turned_over_in_turns`]) or their Ends meet across an
 /// edge not asked ([`crossing_ends_in_turns`]), else at once ([`blend_seams`]).
 fn blend_uncut(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let before = cx.scratch.charged();
+    let made = blend_uncut_apart(body, asks, opts, earlier, cx)?;
+    stood(body, made, (asks, opts, earlier), before, cx)
+}
+
+/// `made`, the blend of `body` by any route, begun when the scratch had `before`, held against what stands in an
+/// opening it passes over, which it does not cut (row PF13296, [`crate::past_opening::standing`]). A blend made for
+/// that question to compare with ([`Earlier::compared`]) is not asked.
+fn stood(
+    body: &Brep,
+    made: Blended,
+    picks: (&[BlendAsk], &BlendOptions, Earlier<'_>),
+    before: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    if picks.2.compared {
+        return Ok(made);
+    }
+    crate::past_opening::standing::held(body, made, picks, before, cx)
+}
+
+/// [`blend_uncut`] with nothing asked of what stands in an opening it passes over.
+fn blend_uncut_apart(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -10098,7 +10165,7 @@ fn crossing_ends_in_turns(
             asks,
             &turns.turns,
             Some(&turns.meets),
-            edge,
+            (edge, earlier.compared),
             opts,
             &mut budget,
             cx,
@@ -10151,7 +10218,8 @@ fn stepped_line_turns(
 /// edge `edge`. What they leave has no such edge to blend, though its chamfer still cuts the
 /// part below them. Each chamfer keeps its half-space of `body` near the corner, so the intersection is the
 /// joint chamfer. The changes and each [`MadeFace`] are as [`in_turns`] gives them. Without `meets`
-/// each turn has every route a request of its own has, as the pieces of [`stepped_line_turns`] do.
+/// each turn has every route a request of its own has, as the pieces of [`stepped_line_turns`] do;
+/// `compared` is [`Earlier::compared`] for them.
 ///
 /// # Errors
 ///
@@ -10164,7 +10232,7 @@ fn intersect_turns(
     asks: &[BlendAsk],
     turns: &[Vec<BlendAsk>],
     meets: Option<&[(EdgeId, VertexId)]>,
-    edge: EdgeId,
+    (edge, compared): (EdgeId, bool),
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -10201,9 +10269,15 @@ fn intersect_turns(
             edge_turns: turn_rules(&edges, body, None, opts),
             ..opts.clone()
         };
-        let pass = cx.metered(budget, |cx| match meets {
-            Some(meets) => blend_meeting(body, turn, &own, (&[], meets, CutEdges::none()), cx),
-            None => blend_read(body, turn, &own, Earlier::default(), cx),
+        let pass = cx.metered(budget, |cx| {
+            if let Some(meets) = meets {
+                return blend_meeting(body, turn, &own, (&[], meets, CutEdges::none()), cx);
+            }
+            let earlier = Earlier {
+                compared,
+                ..Earlier::default()
+            };
+            blend_read(body, turn, &own, earlier, cx)
         });
         // a refusal names the ask as the caller gave it
         let mut pass = pass.map_err(|e| asks_as_given(e, &places))?;
@@ -11522,6 +11596,7 @@ fn blend_meeting(
         cut,
         rims: None,
         beside: None,
+        compared: false,
     };
     blend_turned(body, asks, opts, earlier, cx)
 }
@@ -17622,6 +17697,7 @@ pub(crate) fn after_lead(
                     cut,
                     rims: None,
                     beside: None,
+                    compared: false,
                 };
                 match onward {
                     Onward::Together => blend_after(at, &second, &opts, earlier, cx),
@@ -46738,6 +46814,9 @@ impl scx_brep::Located for InsertError {
             Self::PastPartedEdge { edge, wall }
             | Self::BesideOpening { edge, wall, .. }
             | Self::EndFaceCrossed { edge, wall } => [edge.loci(), wall.loci()].concat(),
+            Self::CutsStanding { edge, wall, face } => {
+                [edge.loci(), wall.loci(), face.loci()].concat()
+            }
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
@@ -46863,6 +46942,9 @@ impl InsertError {
             Self::PastPartedEdge { edge, wall }
             | Self::BesideOpening { edge, wall, .. }
             | Self::EndFaceCrossed { edge, wall } => [edge.loci(), wall.loci()].concat(),
+            Self::CutsStanding { edge, wall, face } => {
+                [edge.loci(), wall.loci(), face.loci()].concat()
+            }
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }
