@@ -5106,6 +5106,114 @@ mod equal_cubic_tests {
         assert!(matched > 5000);
     }
 
+    /// The bounds a span is taken by at once ([`quick_span`], [`equal_weight_bound`]) and the
+    /// segments joined over a knot the tangent runs through ([`over_knot`]), against points of
+    /// the curve alone: its secants, its second differences and its distance from each chord.
+    #[test]
+    fn quick_bounds_and_joined_knots_hold_the_curve_itself() {
+        let need = |chord| Need {
+            edges: Proofs::Prove,
+            chord,
+            angle: None,
+            floor: 0.0,
+            edge_length: None,
+            slope: 0.0,
+            face_len: f64::INFINITY,
+            bend_len: f64::INFINITY,
+            pin_len: f64::INFINITY,
+            param_steps: Vec::new(),
+            breaks: Vec::new(),
+            least: 1,
+            zone: 0.0,
+        };
+        let on = |c: &NurbsCurve<3>, t: f64| {
+            let [x, y, z] = c.point(t, Approach::Below).unwrap();
+            scx_num::vector3d::Vec3::new(x, y, z)
+        };
+        let far = |c: &NurbsCurve<3>, lo: f64, hi: f64| {
+            let (p, q) = (on(c, lo), on(c, hi));
+            (1..32)
+                .map(|i| {
+                    let x = f64::from(i) / 32.0;
+                    (on(c, lo + (hi - lo) * x) - (p + (q - p) * x)).length()
+                })
+                .fold(0.0, f64::max)
+        };
+        let (mut quick, mut equal, mut joined) = (0, 0, 0);
+        for p in 3..=5_usize {
+            // Even spans, uneven ones, and knots of multiplicity two: `C'` is continuous.
+            // The gentle ones take one segment over their knots.
+            for (inner, bend) in [
+                (vec![0.25, 0.5, 0.75], 1.0),
+                (vec![0.02, 0.4, 0.41, 0.9], 1.0),
+                (vec![0.3, 0.3, 0.6, 0.6], 1.0),
+                (vec![0.25, 0.5, 0.75], 0.01),
+                (vec![0.02, 0.4, 0.41, 0.9], 0.01),
+                (vec![0.3, 0.3, 0.6, 0.6], 0.01),
+            ] {
+                let ends = |x| std::iter::repeat_n(x, p + 1);
+                let knots: Vec<f64> = ends(0.0).chain(inner).chain(ends(1.0)).collect();
+                let n = knots.len() - p - 1;
+                let points: Vec<_> = (0..n)
+                    .map(|i| {
+                        let x = i as f64;
+                        let along = knots[i + 1..=i + p].iter().sum::<f64>() / p as f64;
+                        let [y, z] = [(x * x * 0.7) % 2.0, (x * 1.3) % 1.0];
+                        [10.0 * along, bend * y, bend * z]
+                    })
+                    .collect();
+                let uneven = (0..n).map(|i| 1.0 + 0.4 * (i % 3) as f64).collect();
+                for weights in [None, Some(vec![2.5; n]), Some(uneven)] {
+                    let c = NurbsCurve::new(
+                        KnotVector::new(p, knots.clone()).unwrap(),
+                        points.clone(),
+                        weights,
+                    )
+                    .unwrap();
+                    for w in knots.windows(2).filter(|w| w[0] < w[1]) {
+                        for (x, y) in [(0.0, 1.0), (0.0, 0.5), (0.3, 0.45), (0.9, 1.0)] {
+                            let at = |x: f64| w[0] + (w[1] - w[0]) * x;
+                            let (lo, hi) = (at(x), if y < 1.0 { at(y) } else { w[1] });
+                            let q = quick_span(&c, lo, hi, f64::INFINITY);
+                            let e = equal_weight_bound(&c, lo, hi, f64::INFINITY);
+                            quick += usize::from(q.is_some());
+                            equal += usize::from(e.is_some());
+                            for b in q.into_iter().chain(e) {
+                                assert!(far(&c, lo, hi) <= sag(b.m2, 0.0, hi - lo) + 1e-12);
+                                let h = (hi - lo) / 16.0;
+                                for i in 0..15 {
+                                    let [r, s, t] =
+                                        [0, 1, 2].map(|k| on(&c, lo + h * f64::from(i + k)));
+                                    let secant = (s - r).length();
+                                    assert!(secant <= b.m1 * h + 1e-12);
+                                    assert!(secant >= b.least_speed * h - 1e-12);
+                                    assert!(((t - s) - (s - r)).length() <= b.m2 * h * h + 1e-12);
+                                }
+                            }
+                        }
+                    }
+                    for chord in [0.5, 0.05, 1e-3] {
+                        let mut budget = Budget::unlimited();
+                        let plan = spans(&c, 0.0, 1.0, &need(chord), &mut budget).unwrap();
+                        for piece in &plan.pieces {
+                            joined += usize::from(piece.kink > 0.0);
+                            let h = (piece.hi - piece.lo) / piece.count as f64;
+                            for i in 0..piece.count {
+                                let lo = piece.lo + h * i as f64;
+                                let off = far(&c, lo, lo + h);
+                                assert!(off <= chord + 1e-12, "{off} over {chord}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            quick > 50 && equal > 50 && joined > 5,
+            "{quick} {equal} {joined}"
+        );
+    }
+
     #[test]
     fn clipped_cubic_rejects_only_the_full_control_hull_under_tight_limits() {
         let mut need = Need {
