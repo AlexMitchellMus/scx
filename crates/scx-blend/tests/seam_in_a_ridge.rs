@@ -255,6 +255,16 @@ fn ring(x: f64, rim: f64, r: f64, inside: bool, seam: f64) -> Brep {
 /// The two rings the rounds take, as Booleans of their own, whichever is cut first: the second is taken
 /// away, met and united.
 fn check_rings(d: f64, r: [f64; 2], seams: [f64; 2]) {
+    check_rings_by(
+        d,
+        r,
+        seams,
+        &[BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Union],
+    );
+}
+
+/// [`check_rings`] for the operations `ops` alone.
+fn check_rings_by(d: f64, r: [f64; 2], seams: [f64; 2], ops: &[BooleanOp]) {
     let want = volume(d, r);
     // what stands under the corner of a rim's round, its middle 0.2234 r from either side
     let taken = |rim: f64, r: f64, to: f64| {
@@ -275,11 +285,12 @@ fn check_rings(d: f64, r: [f64; 2], seams: [f64; 2]) {
                     .body
             };
             let one = of(&body, &first.0, BooleanOp::Subtract);
-            for (op, want) in [
-                (BooleanOp::Subtract, want),
-                (BooleanOp::Intersect, volume(d, first.2) - want),
-                (BooleanOp::Union, want + second.1),
-            ] {
+            for &op in ops {
+                let want = match op {
+                    BooleanOp::Subtract => want,
+                    BooleanOp::Intersect => volume(d, first.2) - want,
+                    BooleanOp::Union => want + second.1,
+                };
                 holds(&format!("{case}, {op:?}"), &of(&one, &second.0, op), want);
             }
         }
@@ -379,4 +390,33 @@ fn spline_copies_of_the_rings_are_cut_met_and_united() {
             }
         }
     }
+}
+
+/// Both seams start 1.3e-4 mm from the crossing or nearer, each inside the other round. The bore's seam then
+/// starts within the resolution of the disc's own, less than 2e-5 short of where it goes through the disc's round. That
+/// corner was taken for one of the section, as if the disc's seam ended its round there, and the seam's
+/// crossing for a touch of it: the two rounds' section went by the corner and met the disc's seam twice.
+#[test]
+fn both_seams_start_just_past_the_crossing() {
+    let (d, r) = (9.4, [0.5; 2]);
+    let ([u, v], want) = (crossing(d, r), volume(d, r));
+    let far = Frame::new(
+        Point3::new(120.0, -45.0, 33.0),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1.0, 0.2, 0.1),
+    )
+    .unwrap();
+    for place in [place(), far] {
+        check_rounds(&place, d, r, [u - 0.0005, v - 0.0012], want);
+    }
+}
+
+/// The rings' own Booleans with both seams 5e-4 mm from the crossing: the second ring is taken away whichever it
+/// is. Its common part and union are not asked for: some are built with a finding of the full check there
+/// (#1151), their volume right.
+#[test]
+fn both_rings_seams_start_just_past_the_crossing() {
+    let (d, r) = (9.4, [0.5; 2]);
+    let [u, v] = crossing(d, r);
+    check_rings_by(d, r, [u - 0.002, v - 0.005], &[BooleanOp::Subtract]);
 }
