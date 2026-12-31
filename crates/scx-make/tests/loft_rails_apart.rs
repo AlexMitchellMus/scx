@@ -564,7 +564,8 @@ fn a_rail_that_runs_ahead_beside_a_crossing_does_not_size_the_loft() {
     let out = |f: f64| -8.0 - 8.0 * f * (1.0 - f);
     let ahead = |by: f64, at: f64, short: f64| {
         along(160, move |f| {
-            let bump = (1.0 - (short * (f - at)).powi(2)).max(0.0);
+            let way = short * (f - at);
+            let bump = (1.0 - way * way).max(0.0);
             [-8.0 + 16.0 * f + by * bump, out(f)]
         })
     };
