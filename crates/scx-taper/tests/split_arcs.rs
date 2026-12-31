@@ -397,7 +397,7 @@ fn a_short_grant_or_a_stop_ends_the_taper() {
         let span = Span::new(Length::ZERO, Length::from_mm(4.0));
         let taper = Taper::new(PI / 6.0, Corner::Extend);
         let made = extrude(&region, &frame, span, taper, &mut cx);
-        (made.map(|_| ()).map_err(|e| e.kind()), cx.charged())
+        (made.map(|_| ()).map_err(|e| e.kind()), scratch.charged())
     };
     let go = Stop::new();
     let (made, used) = run(u64::MAX, &go);
