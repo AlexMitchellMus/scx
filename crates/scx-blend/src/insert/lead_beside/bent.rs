@@ -391,6 +391,8 @@ impl Guide {
             if walked.pieces > PIECES {
                 return open;
             }
+            #[cfg(test)]
+            crate::trace::sets_the_stop(stop, budget.used());
             let spans = side.curve.spans_over(a, b) as u64;
             pay(side.units.saturating_mul(spans), budget, stop)?;
             let mid = a + 0.5 * (b - a);
@@ -758,6 +760,32 @@ mod tests {
         }
     }
 
+    /// The same where the sides are arcs that bow into the flat, their far ends outside.
+    #[test]
+    fn a_bowed_side_that_goes_in_and_out_again() {
+        let arc = scx_planar::Segment::arc;
+        let part = plate(
+            vec![
+                arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
+                arc(
+                    p(-13.0, -4.0),
+                    p(-10.0, 0.0),
+                    p(-10.0, -8.0),
+                    Sense::Reversed,
+                ),
+                scx_planar::Segment::line(p(-10.0, -8.0), p(10.0, -8.0)),
+                arc(p(13.0, -4.0), p(10.0, -8.0), p(10.0, 0.0), Sense::Reversed),
+            ],
+            [0.0, 10.0],
+        );
+        for x in [1.0, -1.0] {
+            // the side is at 9.637 there
+            let (rail, over) = straight([x * 9.55, -0.3], [x * 9.56, -0.3]);
+            let read = [0.35, 0.5, 0.6].map(|foot| held(&part, equal(foot), &rail, over));
+            assert_eq!(read, [false, true, true], "{x}");
+        }
+    }
+
     /// Where the side comes back to the edge carried on before it is a foot in, what the chamfer takes is
     /// not known, and any round beside it is carried.
     #[test]
@@ -769,10 +797,9 @@ mod tests {
         assert!(held(&part, equal(1.0), &rail, over));
     }
 
-    /// [`half_disc`] with a spline of the same ends for its arc, 6.75 high.
-    fn half_spline(out: f64, lean: f64) -> (Brep, EdgeId, FaceId) {
+    /// [`half_disc`] with a spline of the same ends for its arc, its inner poles at `(10 - lean, high)`.
+    fn half_spline(out: f64, [lean, high]: [f64; 2]) -> (Brep, EdgeId, FaceId) {
         let line = scx_planar::Segment::line;
-        let high = 9.0;
         plate(
             vec![
                 scx_planar::Segment::Cubic {
@@ -785,7 +812,7 @@ mod tests {
                 line(p(-10.0 - out, -8.0), p(10.0 + out, -8.0)),
                 line(p(10.0 + out, -8.0), p(10.0, 0.0)),
             ],
-            [0.0, 6.75],
+            [0.0, 0.75 * high],
         )
     }
 
@@ -796,17 +823,17 @@ mod tests {
         let (rail, over) = straight([-1.0, -5.0], [1.0, -5.0]);
         for (out, lean, want) in [
             // the sides turn in by less than a right angle to the edge's run
-            (-2.0, 0.9, true),
-            (0.0, 0.9, true),
+            (-2.0, [0.9, 9.0], true),
+            (0.0, [0.9, 9.0], true),
             // on smoothly
-            (0.8, 0.9, true),
+            (0.8, [0.9, 9.0], true),
             // out
-            (3.0, 0.9, false),
+            (3.0, [0.9, 9.0], false),
             // back: more than a right angle
-            (-8.0, 12.0, false),
+            (-8.0, [6.0, 3.0], false),
         ] {
             let part = half_spline(out, lean);
-            assert_eq!(held(&part, equal(1.0), &rail, over), want, "{out} {lean}");
+            assert_eq!(held(&part, equal(1.0), &rail, over), want, "{out} {lean:?}");
         }
     }
 
@@ -849,6 +876,15 @@ mod tests {
                 stop.set();
                 let stopped = ask(&mut Budget::unlimited(), &stop);
                 assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+                // and one set while a side is followed
+                let mut late = 0;
+                for at in 1..=least {
+                    match crate::trace::stops_after(at, |s| ask(&mut Budget::unlimited(), s)) {
+                        Err(InsertError::Stopped) => late += 1,
+                        other => assert_eq!(other.unwrap(), want, "{at}"),
+                    }
+                }
+                assert!(late > 20, "{late} of {least}");
             }
         }
     }
