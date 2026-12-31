@@ -768,7 +768,7 @@ fn pieces_at_axis(
     // band ([`PIN_CUT`])
     let fine =
         Resolution::new(Length::from_mm(PIN_CUT)).ok_or(MakeError::Defect(Defect::Interval))?;
-    scx_planar::boolean_with_sources_points(
+    let pieces = scx_planar::boolean_with_sources_points(
         &[mapped],
         &[&half],
         RegionOp::Intersect,
@@ -779,7 +779,15 @@ fn pieces_at_axis(
     .map_err(|e| match e {
         RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
         e => MakeError::Unsupported(Unsupported::BendCut(e)),
-    })
+    })?;
+    // A piece the cut itself pinches would turn into walls that touch along a curve.
+    let pinches: usize = pieces.iter().map(|p| p.region.pinches().len()).sum();
+    if pinches > mapped.pinches().len() {
+        return Err(MakeError::Unsupported(Unsupported::BendCut(
+            RegionBooleanError::Pinched,
+        )));
+    }
+    Ok(pieces)
 }
 
 /// The walls of a sweep of the piece `region` of `profile`, by the profile's loops and segments,
