@@ -29,6 +29,7 @@ use scx_cadir::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
 use scx_step::{BuildError, Note, SolidOrSheet};
 
@@ -1018,6 +1019,59 @@ fn a_solid_with_wide_gaps_comes_in_only_where_its_check_is_clean() {
                 );
             }
         }
+    }
+}
+
+/// Reading a region is one budget, booked once: the faces, every build, the sewing and the check. A
+/// grant too small ends the region as out of budget, whichever step it ends in, and never as the open
+/// surface that `Gaps::Closing` makes of a region refused for its shape; the stop ends it as stopped.
+#[test]
+fn a_region_out_of_budget_or_stopped_is_no_open_surface() {
+    let points: Vec<[f64; 3]> = (0..8)
+        .map(|i| [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(f64::from))
+        .collect();
+    let mut m = polyhedron(LengthUnit::Millimetre, &points, &CUBE_FACES);
+    for (k, off) in [(0, -0.027), (1, 0.027)] {
+        let SurfaceCarrier::Plane { frame } = &mut m.surfaces[k].carrier else {
+            panic!("a plane");
+        };
+        frame.origin[2] += off;
+    }
+    // The outcome of the one region on `limit` units, and what was booked.
+    let on = |gaps, limit: u64, stop: &Stop| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let r = read(&m, gaps, &mut cx).unwrap();
+        let made = match &only(&r).0 {
+            Ok(l) => Ok((l.kind, l.findings.is_clean())),
+            Err(why) => Err(why.kind()),
+        };
+        (made, scratch.charged())
+    };
+    let solid = Ok((SolidOrSheet::Solid, true));
+    for gaps in [Gaps::AsWritten, Gaps::Closing] {
+        let (made, all) = on(gaps, 1 << 24, &Stop::new());
+        assert_eq!(made, solid);
+        let (mut limit, mut short) = (1, 0);
+        while limit <= 1 << 14 {
+            let (made, booked) = on(gaps, limit, &Stop::new());
+            if made == solid {
+                assert!(booked <= limit, "{gaps:?} {limit}: {booked}");
+            } else {
+                assert_eq!(made, Err(ErrorKind::Exhausted), "{gaps:?} {limit}");
+                assert!(booked > 0, "{gaps:?} {limit}");
+                short += 1;
+            }
+            // Less than the whole work never makes the body.
+            assert!(limit >= all || made != solid, "{gaps:?} {limit} of {all}");
+            limit += 1 + limit / 8;
+        }
+        assert!(short > 10, "{gaps:?}: {short}");
+        let stop = Stop::new();
+        stop.set();
+        let (made, _) = on(gaps, 1 << 24, &stop);
+        assert_eq!(made, Err(ErrorKind::Cancelled), "{gaps:?}");
     }
 }
 

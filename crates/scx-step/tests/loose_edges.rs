@@ -517,9 +517,15 @@ fn a_box_with_two_sides_off_is_a_solid() {
 
 /// A block 30 x 20 x 10 with one long edge rounded by 5 and its top 0.05 off its edges, more than a
 /// thousandth of the size: the round runs into the top smoothly, so no angle tells where they meet,
-/// but it bends away from it, and the block is a solid.
+/// but it bends away from it, and the block is a solid, whether the top is a plane or a flat spline.
 #[test]
 fn a_round_that_runs_smoothly_into_a_plane_off_it_is_kept() {
+    for spline in [false, true] {
+        a_rounded_block_is_kept(spline);
+    }
+}
+
+fn a_rounded_block_is_kept(spline: bool) {
     let mut f = File::default();
     let end = |x: f64| [[x, 0.0, 5.0], [x, 5.0, 5.0], [x, 5.0, 10.0]];
     let away = [-1.0, 0.0, 0.0];
@@ -564,7 +570,11 @@ fn a_round_that_runs_smoothly_into_a_plane_off_it_is_kept() {
         ([0.0; 3], [0.0, -1.0, 0.0], [l[0], h[0], h[4], l[4]]),
     ];
     for (o, z, p) in flats {
-        let plane = f.plane(o, z);
+        let plane = if spline && o[2] > 0.0 {
+            f.patch(30.0, o[2])
+        } else {
+            f.plane(o, z)
+        };
         let uses = (0..4).map(|k| f.line(p[k], p[(k + 1) % 4])).collect();
         faces.push(f.face(plane, true, vec![uses]));
     }
@@ -761,30 +771,32 @@ fn two_halves_of_shifted_balls_are_not_joined() {
     assert_eq!(blocked, None);
 }
 
-/// A rod of radius 2 and 200 long whose lower half is written on a cylinder of 1 about the same
-/// axis, the two flat steps between the halves left out. The step of 1 is well within a fiftieth of
-/// the size (4.0), but the two round walls are 1 apart all the way round and are not joined.
-#[test]
-fn a_rod_of_two_radii_without_its_steps_is_not_joined() {
+/// A rod of radius 2 and 200 long about z, its upper half on the cylinder of 2 and its lower half on
+/// `lower` of the file, the two flat steps between the halves left out; its faces in the file's
+/// order or the other way round.
+fn half_rods(lower: impl Fn(&mut File) -> usize, backwards: bool) -> Import {
     let mut f = File::default();
     let up = [0.0, 0.0, 1.0];
     let ends = [0.0, 200.0].map(|z| ([2.0, 0.0, z], [0.0, 0.0, z], [-2.0, 0.0, z]));
-    let upper = ends.map(|(a, c, b)| f.arc([a, c, b], 2.0, up));
-    let lower = ends.map(|(a, c, b)| f.arc([b, c, a], 2.0, up));
+    let above = ends.map(|(a, c, b)| f.arc([a, c, b], 2.0, up));
+    let below = ends.map(|(a, c, b)| f.arc([b, c, a], 2.0, up));
     let mut faces = Vec::new();
     for (k, z) in [(0, -1.0), (1, 1.0)] {
         let plane = f.plane(ends[k].1, [0.0, 0.0, z]);
         let arcs = if k == 0 {
-            [lower[k], upper[k]]
+            [below[k], above[k]]
         } else {
-            [upper[k], lower[k]]
+            [above[k], below[k]]
         };
         let uses = arcs.map(|a| f.used(a, k == 1)).to_vec();
         faces.push(f.face(plane, true, vec![uses]));
     }
     let (right, left) = ((ends[0].0, ends[1].0), (ends[0].2, ends[1].2));
-    for (arcs, radius, from, to) in [(upper, 2.0, right, left), (lower, 1.0, left, right)] {
-        let wall = f.cylinder([0.0; 3], radius);
+    let walls = [f.cylinder([0.0; 3], 2.0), lower(&mut f)];
+    for (arcs, wall, from, to) in [
+        (above, walls[0], right, left),
+        (below, walls[1], left, right),
+    ] {
         let uses = vec![
             f.used(arcs[0], true),
             f.line(to.0, to.1),
@@ -793,9 +805,132 @@ fn a_rod_of_two_radii_without_its_steps_is_not_joined() {
         ];
         faces.push(f.face(wall, true, vec![uses]));
     }
-    let (gap, blocked) = refused(&f.read(&faces, true));
-    assert!((1.0 - 1e-9..1.0 + 1e-5).contains(&gap), "{gap}");
-    assert_eq!(blocked, None);
+    if backwards {
+        faces.reverse();
+    }
+    f.read(&faces, true)
+}
+
+/// Two round walls one inside the other never meet, and the step between them is not a gap: about one
+/// axis, 1 apart all the way round, or about axes apart, where they come within 0.05 of each other at one
+/// side and are 0.26 apart at the edges, or run into one another's direction at one edge and are 0.05
+/// apart there. Each step is well within a fiftieth of the size (4.0).
+#[test]
+fn a_rod_of_two_radii_without_its_steps_is_not_joined() {
+    let cases = [
+        ([0.0, 0.0], 1.0),
+        ([0.0, 0.0], 1.75),
+        ([0.0, 0.125], 1.75),
+        ([0.0, 0.2], 1.75),
+        ([0.0, -0.2], 1.75),
+        ([0.0, 0.235], 1.75),
+        ([0.2, 0.0], 1.75),
+        ([-0.2, 0.0], 1.75),
+        // The outer one below: its wall lies outside the edges.
+        ([0.0, 0.2], 2.25),
+        ([0.2, 0.0], 2.25),
+    ];
+    for ([x, y], r) in cases {
+        for backwards in [false, true] {
+            let imp = half_rods(|f| f.cylinder([x, y, 0.0], r), backwards);
+            let (gap, blocked) = refused(&imp);
+            // The farther of the two straight edges, at (2, 0) and (-2, 0).
+            let far = [2.0, -2.0].map(|e: f64| (((e - x) * (e - x) + y * y).sqrt() - r).abs());
+            let far = far[0].max(far[1]);
+            assert!(gap < far + 1e-5 && gap > 0.04, "{x} {y} {r}: {gap} {far}");
+            assert_eq!(blocked, None, "{x} {y} {r}");
+        }
+    }
+}
+
+/// A half rod of 2 whose flat side is written past the whole round of 1.9 that carries its wall: the
+/// plane is square to the wall at the edges, and still they never meet.
+#[test]
+fn a_flat_side_past_the_whole_round_is_not_joined_to_it() {
+    for (y, built) in [(-0.3, true), (1.95, false), (-1.95, false)] {
+        for backwards in [false, true] {
+            let mut f = File::default();
+            let ends = [0.0, 200.0].map(|z| ([2.0, 0.0, z], [0.0, 0.0, z], [-2.0, 0.0, z]));
+            let arcs = ends.map(|(a, c, b)| f.arc([a, c, b], 2.0, [0.0, 0.0, 1.0]));
+            let mut faces = Vec::new();
+            for (k, z) in [(0, -1.0), (1, 1.0)] {
+                let plane = f.plane(ends[k].1, [0.0, 0.0, z]);
+                let (a, _, b) = ends[k];
+                let uses = if k == 0 {
+                    vec![f.line(a, b), f.used(arcs[k], false)]
+                } else {
+                    vec![f.used(arcs[k], true), f.line(b, a)]
+                };
+                faces.push(f.face(plane, true, vec![uses]));
+            }
+            let (right, left) = ((ends[0].0, ends[1].0), (ends[0].2, ends[1].2));
+            let wall = f.cylinder([0.0; 3], 1.9);
+            let flat = f.plane([0.0, y, 0.0], [0.0, -1.0, 0.0]);
+            let round = vec![
+                f.used(arcs[0], true),
+                f.line(left.0, left.1),
+                f.used(arcs[1], false),
+                f.line(right.1, right.0),
+            ];
+            let side = vec![
+                f.line(left.0, right.0),
+                f.line(right.0, right.1),
+                f.line(right.1, left.1),
+                f.line(left.1, left.0),
+            ];
+            faces.push(f.face(wall, true, vec![round]));
+            faces.push(f.face(flat, true, vec![side]));
+            if backwards {
+                faces.reverse();
+            }
+            let imp = f.read(&faces, true);
+            if built {
+                // The flat side's four edges; the wall's 0.1 off its arcs is within a thousandth.
+                assert_eq!(wide(solid(&imp)).len(), 4, "{y}");
+            } else {
+                let (gap, blocked) = refused(&imp);
+                assert!((1.95 - 1e-9..1.95 + 1e-5).contains(&gap), "{y}: {gap}");
+                assert_eq!(blocked, None, "{y}");
+            }
+        }
+    }
+}
+
+/// A rod with a ball end, the wall 0.15 outside the ball's widest circle: a tube round a ball it never
+/// touches. The wall runs into the ball smoothly, but only a plane may stand off a round so.
+#[test]
+fn a_tube_round_a_ball_it_never_touches_is_not_joined_to_it() {
+    for (r, built) in [(4.85, true), (5.15, false)] {
+        let mut f = File::default();
+        let [low, high] = [0.0, 100.0].map(|z| f.circle([0.0, 0.0, z], 5.0));
+        let ground = f.plane([0.0; 3], [0.0, 0.0, -1.0]);
+        let wall = f.cylinder([0.0; 3], r);
+        let ball = f.round("SPHERICAL_SURFACE", [0.0, 0.0, 100.0], &[5.0]);
+        let ends = [[5.0, 0.0, 0.0], [5.0, 0.0, 100.0]];
+        let faces = [
+            f.level(ground, false, low, None),
+            f.barrel(wall, [low, high], ends, true),
+            f.level(ball, true, high, None),
+        ];
+        let imp = f.read(&faces, true);
+        if built {
+            assert_eq!(wide(solid(&imp)).len(), 2);
+        } else {
+            let (gap, blocked) = refused(&imp);
+            assert!((0.15 - 1e-9..0.15 + 1e-5).contains(&gap), "{gap}");
+            assert_eq!(blocked, None);
+        }
+    }
+}
+
+/// Two sides of a box each 0.5 off the edge between them, less than a fiftieth of its size (0.6): their
+/// planes meet 0.71 from it, within what two square walls at the limit need, and the box is a solid.
+#[test]
+fn two_walls_that_meet_farther_off_than_each_lies_are_kept() {
+    let mut f = File::default();
+    let faces = f.boxed([20.0, 20.0, 10.0], [0.5, 0.5], [vec![], vec![]]);
+    let imp = f.read(&faces, true);
+    assert!(!wide(solid(&imp)).is_empty());
 }
 
 /// A rod read with a gap and written comes back with the same gap, edge by edge, and the same
