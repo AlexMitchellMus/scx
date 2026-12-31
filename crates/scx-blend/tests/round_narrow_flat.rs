@@ -590,8 +590,9 @@ fn wrong_at(stand: Stand<'_>, more: &[f64]) -> Vec<String> {
                 }
             };
             // the two bodies are 1 apart per mm of height; the outline is some 100 round, its corners held to
-            // the rounding of their place where the part leans, and a round on nets is traced to 5e-6
-            let traced = if nets { 1e-6 } else { 1e-7 };
+            // the rounding of their place where the part leans, and a round on nets is traced to 5e-6, over
+            // arcs 6 long
+            let traced = if nets { 3e-5 } else { 1e-7 };
             let known = traced + 100.0 * f64::EPSILON * (from * s + x.abs());
             let off = vol(&made.body) / high - (area(&outline) - took);
             if off.abs() > known {
@@ -881,7 +882,7 @@ fn an_ordinary_corner_on_a_long_leaning_net_keeps_two_rounds_that_fit() {
                         Ok(made) => {
                             let off = vol(&made.body) / high - (area(&outline) - off);
                             let one = made.said.iter().any(|&(on, _)| on == Entity::Edge(at_b));
-                            if off.abs() > 1e-6 || one != (by > 0.0) {
+                            if off.abs() > if nets { 3e-5 } else { 1e-7 } || one != (by > 0.0) {
                                 bad.push(format!("{what}: off by {off:e}, {:?}", made.said));
                             }
                         }

@@ -181364,10 +181364,15 @@ is narrower than the round. The kept round of one pick was cut first, and the ot
 - A far edge in pieces is read by the line from the first end of them all to the last.
 - The flat's normal is taken square to the way between its own edges in the section (`flat_corner::in_section`). The plane
   read from a net leans off that, on a leaning flat 10 m long by enough to move the comparison by 1e-10.
-- Nets are read as planes set on their faces' own corners (`flat_corner::set_on_vertices`), where the corners lie on one
-  plane to the rounding of the coordinates. The plane recognized from a net need not pass through them: on a part 100 m
-  high leaning by 0.6131 the flat's leaned by 5.2e-8 rad, the edges put on it moved, and the flat read 3.6e-8 too wide.
-  Two rounds that take the flat exactly then became one. Set on the corners the comparison is off by 4e-13 there.
+- Nets are read as planes, and that plane has to be the net's own to more than the tolerance. On a part 100 m high
+  leaning by 0.6131 the flat's plane was turned by 5.2e-8 rad about its length, the edges put on it moved, and the flat
+  read 3.6e-8 too wide: two rounds that take it exactly became one. At 1 km no plane was found at all. The fit
+  (`scx_surface::recognize`, `plane_normal`) read the normal beside the square of the length, where the square of the width
+  is a few roundings. It now reads the way across from what is left off the length.
+- The planes are then set on their faces' own corners (`flat_corner::set_on_vertices`), where those lie on one plane to the
+  rounding of the coordinates, so that a net that bulges within the tolerance does not move its edges either. The
+  comparison is off by 4e-13 on that part. Where the corners are looser than that the fitted plane stays, and the edges
+  move by what it stands off them.
 - Of two sizes the larger is built, however near they are, and the smaller pick is named.
 - The lines read for it are paid for by the pole, each spline once (`flat_corner::Lines`).
 - Under `EdgeOverflow::RollPast` nothing changes.
