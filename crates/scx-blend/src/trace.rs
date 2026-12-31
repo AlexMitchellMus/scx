@@ -16091,6 +16091,32 @@ impl<'a> Tracer<'a> {
         a <= t && t <= b
     }
 
+    /// `on`, a march along `dir`, or `ran_out`, the leg that stood where its first step past the
+    /// edge's end was refused, where the shorter steps tried from there came to no end of the
+    /// edge: what they found is no band to its vertex, and its spans may crowd toward a place
+    /// with no section. A spent budget or a stop says nothing of that and stays.
+    fn or_ran_out(
+        &self,
+        on: Result<Leg, TraceError>,
+        ran_out: Option<Leg>,
+        dir: f64,
+    ) -> Result<Leg, TraceError> {
+        let Some(kept) = ran_out else {
+            return on;
+        };
+        match on {
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+            Ok(leg) if !(leg.out && self.short_of_end(leg.reached, dir)) => Ok(leg),
+            Ok(_) | Err(_) => Ok(kept),
+        }
+    }
+
+    /// Whether `t` is on the edge with some of it still ahead along `dir`.
+    fn short_of_end(&self, t: f64, dir: f64) -> bool {
+        let [a, b] = self.edge_t;
+        self.inside_edge(t) && if dir > 0.0 { t < b } else { a < t }
+    }
+
     /// Where the march toward a vanishing end ([`TraceEnd::Vanishes`]) stops short of it with
     /// `err`, the leg closed: a piece from `cur` to the vertex's feet, certified
     /// backward ([`Blend::tangent_close`]). Where that one is not certified, one from
@@ -16957,6 +16983,9 @@ impl<'a> Tracer<'a> {
 
     /// [`Tracer::march_on`], refused at the first section whose chord is not clear
     /// ([`Tracer::chords_clear`]) where the march past it fails, stalls or closes.
+    ///
+    /// Where a step past the edge's end was refused and the shorter ones tried for it come to no
+    /// end of the edge either, the leg is the one that stood at that refusal (issue 3695).
     #[allow(clippy::too_many_arguments)]
     fn march(
         &self,
@@ -16969,9 +16998,11 @@ impl<'a> Tracer<'a> {
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
         let mut crossed = None;
-        let mut short = None;
+        let mut short: Option<Short<'_>> = None;
+        let mut ran_out = None;
         let on = self.march_on(
             &mut short,
+            &mut ran_out,
             k0,
             dir,
             limit,
@@ -16981,6 +17012,11 @@ impl<'a> Tracer<'a> {
             budget,
             stop,
         );
+        // a leg kept before the shorter reach was come to is behind that one's
+        let ran_out = ran_out.filter(|k: &Leg| {
+            (short.as_ref()).is_none_or(|s| (k.reached - s.leg.reached) * dir >= 0.0)
+        });
+        let on = self.or_ran_out(on, ran_out, dir);
         let on = match (on, crossed) {
             (Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)), _) => Err(e),
             (Err(_), Some(crossed)) => Err(crossed),
@@ -17008,6 +17044,7 @@ impl<'a> Tracer<'a> {
     fn march_on(
         &self,
         short: &mut Option<Short<'a>>,
+        ran_out: &mut Option<Leg>,
         k0: &RailKnot,
         dir: f64,
         limit: f64,
@@ -17058,8 +17095,6 @@ impl<'a> Tracer<'a> {
         let mut strayed = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
-        // whether this step was asked to past the edge's end and cut back (issue 3695)
-        let mut cut_back = false;
         // where a try of this step ended, the step to be taken again (row PF6129)
         let mut seen: Option<[f64; 4]> = None;
         // row PF22-e: toward a vanishing end, how far off it the closing piece was last tried
@@ -17431,24 +17466,31 @@ impl<'a> Tracer<'a> {
                 }
                 // a spent budget or a stop says nothing of the trace
                 Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
-                // a step from inside the edge to past its end, refused: that says nothing of the
-                // edge still ahead, so the step is halved until it stands. The trace ran out
-                // here before, short of the vertex (issue 3695: a chamfer's rails on a gently
-                // bent foot ask for one step from there to the leg's limit), and the corner had
-                // no band to its tip. Where the way so cut is refused too, inside the edge or
-                // past its end, the trace runs out where it stands, below
+                // a step from short of the edge's end to past it, refused: that says nothing of the
+                // edge still ahead, so the step is halved until it stands, and so is every later
+                // one of the leg refused short of the end (issue 3695: a chamfer's rails on a
+                // gently bent foot ask for one step from there to the leg's limit, and the corner
+                // had no band to its tip). The leg as it stands here, where it ran out before, is
+                // kept for a march that does not come to the end ([`Tracer::march`])
                 Err(_)
-                    if here.inside_edge(cur.t())
-                        && !here.inside_edge(t1)
+                    if (ran_out.is_some() || !here.inside_edge(t1))
+                        && here.short_of_end(cur.t(), dir)
                         && here.vanishes(dir).is_none()
                         && here.farther_than_tol(&cur, t1 - cur.t()) =>
                 {
-                    let half = 0.5 * (t1 - cur.t()).abs();
-                    shorter = Some((half, shorter.map_or(0, |(_, n)| n)));
-                    cut_back = true;
+                    if ran_out.is_none() {
+                        budget.charge(leg.spans.len() as u64)?;
+                        *ran_out = Some(Leg {
+                            out: true,
+                            ..leg.clone()
+                        });
+                    }
+                    shorter = Some((0.5 * (t1 - cur.t()).abs(), shorter.map_or(0, |(_, n)| n)));
+                    // what was read of the longer step's end
+                    seen = None;
                     continue;
                 }
-                Err(_) if cut_back || !here.inside_edge(t1) => {
+                Err(_) if ran_out.is_some() || !here.inside_edge(t1) => {
                     // past the edge's end the trace runs out where it cannot continue
                     leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
                     break;
@@ -17544,7 +17586,6 @@ impl<'a> Tracer<'a> {
             // more, checks included, for the same bodies; the corpora's slowest, 0.1% at most.
             let left_a_line = here.blend.leaves_line_behind(cur.near().uv, knot.near().uv);
             shorter = None;
-            cut_back = false;
             // row `PF1087` (a): past the edge's end, a rail already off its face, the edge's
             // planes can turn tangent to the centre's path short of the leg's limit (a limit
             // point of the sections: the centre's rate along the spine, `g / (T . C')` with
@@ -17592,8 +17633,10 @@ impl<'a> Tracer<'a> {
             let toward = usize::from(dir > 0.0);
             let settled = (here.settles || here.runs_out.get(toward) == Some(&true))
                 && leg.exits.iter().any(Option::is_some);
-            if (!here.inside_edge(knot.t()) || settled)
-                && off_face
+            // so does a leg whose step was cut back short of the edge's end (issue 3695): it goes on
+            // for the band to the vertex alone, and one that creeps does not come to it
+            let cut_back = ran_out.is_some() && here.short_of_end(knot.t(), dir);
+            if (cut_back || (!here.inside_edge(knot.t()) || settled) && off_face)
                 && !left_a_line
                 && cur
                     .near()
@@ -25185,6 +25228,51 @@ mod tests {
         for limit in 0..all.used() {
             let got = march(&mut Budget::new(limit));
             assert_eq!(got, Err(TraceError::Exhausted(Exhausted { limit })));
+        }
+    }
+
+    /// Issue 3695: after a step past the edge's end was refused, a march by shorter steps counts
+    /// where it came to the end, and where both rails left their faces before it. Else the leg
+    /// that stood at that refusal does, but for a spent budget and a stop.
+    #[test]
+    fn a_leg_cut_back_counts_where_it_comes_to_the_edges_end() {
+        let body = a_cylinder();
+        let mut t = straight(&body);
+        t.edge_t = [0.2, 0.7];
+        let edge = t.edge.named();
+        let leg = |reached: f64, out: bool| {
+            let k0 = straight_knot(&t, 0.45);
+            let dir = if reached > 0.45 { 1.0 } else { -1.0 };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = t.march(&k0, dir, reached, None, false, &mut budget, &stop);
+            Leg {
+                reached,
+                out,
+                ..got.unwrap()
+            }
+        };
+        for (dir, kept, short, end, past) in
+            [(1.0, 0.5, 0.65, 0.7, 0.8), (-1.0, 0.4, 0.25, 0.2, 0.1)]
+        {
+            let read = |on: Result<Leg, TraceError>| {
+                t.or_ran_out(on, Some(leg(kept, true)), dir)
+                    .map(|l| l.reached)
+            };
+            assert_eq!(read(Ok(leg(short, true))), Ok(kept));
+            assert_eq!(read(Ok(leg(short, false))), Ok(short));
+            assert_eq!(read(Ok(leg(end, true))), Ok(end));
+            assert_eq!(read(Ok(leg(past, true))), Ok(past));
+            let stalled = TraceError::Stalled {
+                edge,
+                t: short,
+                step: 0.0,
+            };
+            assert_eq!(read(Err(stalled)), Ok(kept));
+            assert_eq!(read(Err(TraceError::Stopped)), Err(TraceError::Stopped));
+            let spent = TraceError::Exhausted(Exhausted { limit: 1 });
+            assert_eq!(read(Err(spent)), Err(spent));
+            let on = t.or_ran_out(Err(stalled), None, dir);
+            assert_eq!(on.map(|l| l.reached), Err(stalled));
         }
     }
 
