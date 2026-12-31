@@ -1371,7 +1371,8 @@ fn read(
     if let Surface::Sphere(ball) = found.surface {
         return Ok(Read::Ball(ball, gap));
     }
-    Ok(placed(face.surface(), view.domain(), &found.surface)
+    let uv = to_last_knot(face, view.domain());
+    Ok(placed(face.surface(), uv, &found.surface)
         .map(|(surface, over, open)| Reading {
             surface,
             over,
@@ -1444,6 +1445,24 @@ fn covered(face: Face<'_>) -> Option<(Extent2d, Extent2d)> {
     ];
     let on = |u: Extent1d, v: Extent1d| Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max());
     Some((on(u.0, v.0)?, on(u.1, v.1)?))
+}
+
+/// `cut`, the uv box of `face`, with what its cut at the end of a net's period took off before the
+/// net's last knot. The box is cut at the first knot plus the period, which is rounded and can stand
+/// whole knot spans before the last knot. [`Face::uv_cover`] tells a box cut there from a face that
+/// is proved to end there, which keeps its box; so does every face where nothing was rounded away.
+fn to_last_knot(face: Face<'_>, cut: Extent2d) -> Extent2d {
+    let (Surface::Nurbs(net), Some(cover)) = (face.surface(), face.uv_cover()) else {
+        return cut;
+    };
+    let (d, knots) = (face.surface().domain(), net.domain());
+    let end = |d: ParamDomain, cut: f64, cover: f64, last: f64| match d {
+        ParamDomain::Periodic { .. } => cut.max(cover.min(last)),
+        _ => cut,
+    };
+    let u = end(d.u, cut.x_max(), cover.x_max(), knots.x_max());
+    let v = end(d.v, cut.y_max(), cover.y_max(), knots.y_max());
+    Extent2d::from_bounds(cut.x_min(), cut.y_min(), u, v).unwrap_or(cut)
 }
 
 /// The plane or cylinder `on`, a box in its uv holding the image of the net `s` over `uv`,
@@ -1766,6 +1785,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A whole wall's net whose knots go from `-2^40` to `2^-14`: its period rounds to one that ends
+    /// at 0, three quarters of the turn short. It is given the whole turn all the same, as with
+    /// knots from 0 to 1, also over the whole wall's box, which is cut to that rounded end.
+    #[test]
+    fn a_net_whose_period_rounds_a_span_away_is_given_its_whole_turn() {
+        let (first, last) = (-fmath::powi(2.0, 40), fmath::powi(2.0, -14));
+        assert_eq!(first + (last - first), 0.0);
+        let wall = bore(0.0, 1.0);
+        let placed_on = |corners: [f64; 5], to: f64| {
+            let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].map(|i: usize| corners[i]);
+            let net = NurbsSurface::new(
+                scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap(),
+                wall.knot_vector(ParamAxis::V).clone(),
+                wall.points().clone(),
+                wall.weights().cloned(),
+            )
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap();
+            let net = Surface::Nurbs(std::sync::Arc::new(net));
+            let uv = Extent2d::from_bounds(corners[0], 0.0, to, 1.0).unwrap();
+            let (_, over, open) = placed(&net, uv, &Surface::Cylinder(upright())).unwrap();
+            (over, open)
+        };
+        let near = placed_on(QUARTERS, 1.0);
+        assert!(!near.1);
+        let far = [first, 0.0, last / 4.0, last / 2.0, last];
+        assert_eq!(placed_on(far, last), near);
+        assert_eq!(placed_on(far, 0.0), near);
     }
 
     /// A net over a quarter of a cylinder is given that quarter, wherever it starts.
@@ -2252,6 +2302,53 @@ mod tests {
                         "{axis:?}: {r}, {off}"
                     );
                 }
+            }
+        }
+    }
+
+    /// A wall over the second half of the turn, its net's knots from `-2^40` to `2^-14`: the period
+    /// rounds to one that ends at 0, a quarter short, and the face's uv box is cut there. The wall is
+    /// given as much of the cylinder as with knots from 0 to 1. One that does end at 0 is given its
+    /// quarter.
+    #[test]
+    fn a_wall_whose_box_is_cut_at_a_rounded_period_is_given_all_of_its_part() {
+        let (b, last) = (fmath::powi(2.0, 40), fmath::powi(2.0, -14));
+        assert_eq!(-b + (last + b), 0.0);
+        let far = [-b, -0.75 * b, -0.5 * b, 0.0, last];
+        let given = |corners: [f64; 5], to: usize| {
+            let wall = bore(0.0, 1.0);
+            let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].map(|i: usize| corners[i]);
+            let net = NurbsSurface::new(
+                scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap(),
+                wall.knot_vector(ParamAxis::V).clone(),
+                wall.points().clone(),
+                wall.weights().cloned(),
+            )
+            .unwrap();
+            let up = net.domain().y_interval();
+            let over = Extent2d::from_bounds(corners[2], up.min(), corners[to], up.max());
+            let closed = net.clone().with_period(ParamAxis::U).unwrap();
+            let body = sheet_of(&net, over.unwrap(), closed);
+            let face = body
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .unwrap();
+            let ops = Operands { a: &body, b: &body };
+            let mut budget = Budget::new(1_000_000);
+            let read = read(ops, Side::A, face, &mut budget, &Stop::new()).unwrap();
+            let r = read.reading().unwrap();
+            let turn = upright().from_step(Point2::new(TAU, 0.0)).x;
+            let round = r.over.x_interval().length() / turn;
+            (face.uv_box().unwrap().x_max(), round, r.open)
+        };
+        // half a turn is not open, and is given the whole of it
+        for (to, share, open) in [(4, 1.0, false), (3, 0.25, true)] {
+            let (_, near, near_open) = given(QUARTERS, to);
+            let (end, round, far_open) = given(far, to);
+            assert_eq!(end, 0.0, "the box ends at the rounded period");
+            assert_eq!([near_open, far_open], [open; 2], "to corner {to}");
+            for x in [near, round] {
+                assert!((x - share).abs() < 1e-9, "to corner {to}: {near}, {round}");
             }
         }
     }
