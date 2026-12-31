@@ -1107,3 +1107,45 @@ fn a_ceiling_that_comes_down_flush_as_the_wall_is_used_up_leaves_no_lump() {
         }
     }
 }
+
+/// The wall out by 1.5 as the ceiling comes down flush by 5: right. By a thousandth more a lump of 1.9e-8 mm3 stood on
+/// the untouched top of the block, up to z = 30.0167, which the volume does not show: right, or refused by name.
+#[test]
+fn a_ceiling_that_comes_down_flush_leaves_the_top_of_the_block_flat() {
+    const STEP: Folds = &[(-2.0, -2.5), (0.0, 0.0)];
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        let given = body((true, -15.0, 0.15, STEP, 0.0), way);
+        let (wall, down) = (
+            faces_out(&given, -Vec3::Y, -8.0),
+            ceiling(&given, -15.0, 10.0, 0.0),
+        );
+        for (out, order) in [(1.5, false), (1.5, true), (1.501, false), (1.501, true)] {
+            let mut asks = [(wall, Length::from_mm(-out)), (down, Length::from_mm(5.0))];
+            if order {
+                asks.reverse();
+            }
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
+                let refused = matches!(
+                    &made,
+                    Err(OffsetError::Unsupported(
+                        OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                );
+                if out > 1.5 && refused {
+                    continue;
+                }
+                let made = made.unwrap().body;
+                let top = made.vertices().map(|v| v.point().z);
+                let top = top.fold(f64::NEG_INFINITY, f64::max);
+                assert!((top - 30.0).abs() < 1e-9, "{way:?} {out}: {top}");
+                if out == 1.5 {
+                    assert_eq!(made.faces().count(), 12, "{way:?}");
+                }
+                let is = clean_offset(&given, &asks, proofs);
+                let want = left_over(&[[-15., 5.], [10., 5.]], 0.15, out);
+                assert!((is - want).abs() < 1e-6, "{way:?} {out}: {is} for {want}");
+            }
+        }
+    }
+}

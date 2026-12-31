@@ -178697,7 +178697,7 @@ Offset Face on the wall of a pocket or bar whose roof folds, the next wall leani
 - **Still wrong in silence:** 13 of the 5,456, in which the ceiling passes the whole of the run beside it; and with the next wall leaning the other way 70, some of them plain (a wall in and a ceiling up beside a steep ramp).
 - **Spline copies** of flat faces do not come to this route (planes only, as before): moves that change the faces are refused by name there; none was built wrong in the 528 tried.
 - **Cost** (work units; shortest of 12 calls), before and after: wall and lower ceiling by 2: 37,568 and 4.6 ms, 27,557; by 1: 60,532 and 30,496, 5.5 and 3.8 ms; a wall and ceiling by 0.5 where no edge gives way as told: 36,044 and 35,410.
-- Tests: `a_wall_goes_out_as_a_ceiling_comes_down`, `a_slab_elsewhere_goes_up_as_the_wall_goes_out` and `a_ceiling_that_comes_down_flush_as_the_wall_is_used_up_leaves_no_lump` in `wall_shows_past_a_fold.rs` (right is an integral worked out without the kernel). sampled: none. retries: none new; these moves are no longer read twice.
+- Tests: `a_wall_goes_out_as_a_ceiling_comes_down`, `a_slab_elsewhere_goes_up_as_the_wall_goes_out` and `a_ceiling_that_comes_down_flush_as_the_wall_is_used_up_leaves_no_lump` in `wall_shows_past_a_fold.rs` (right is an integral worked out without the kernel); `a_ceiling_that_comes_down_flush_leaves_the_top_of_the_block_flat` there (with the wall out by 1.501, 0.8.0 left a lump of 1.9e-8 mm3 on the block's top, up to z = 30.0167: refused); `a_raw_offset_is_paid_for_before_it_is_copied` in `planar.rs`. sampled: none. retries: none new; these moves are no longer read twice.
 
 ## PF11801 as built (12-29): wedges of one ball, each its own turn, close into the ball
 
