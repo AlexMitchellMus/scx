@@ -466,8 +466,11 @@ pub enum Unsupported {
     },
     /// A sweep's corner next to an arc piece, met by the walls in closed form: the mitre
     /// plane cuts the arc's walls (a cone, sphere or torus) in curves that are not conics.
-    /// [`sweep`](crate::sweep()) no longer returns it: it decides such a path up front and
-    /// sweeps it run by run, cut back to the mitres and united (module `sweep::cornered`).
+    /// [`sweep`](crate::sweep()) decides such a path up front and sweeps it run by run, cut back
+    /// to the mitres and united (module `sweep::cornered`). It returns this only round a closed
+    /// path cut at that corner alone, which is one run unless it can be opened at a smooth joint
+    /// too: not where the cuts at the corner reach every such joint, nor where the path brings the
+    /// profile back turned.
     /// [`sweep_open`](crate::sweep_open) fills the gap where the two runs' cuts part (module
     /// `sweep::gap`, PF1536) and returns it only where that fill is not made: a segment whose
     /// crossings of the mitre plane the certified arithmetic leaves undecided, or a run's cut

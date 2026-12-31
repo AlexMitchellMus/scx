@@ -15,6 +15,9 @@
 //!   smooth runs, and each run reaching past a bend is swept apart there (module `bent`,
 //!   SolidCraft's `swept_run`, PF3072): round the path the by-sides route alone would leave the
 //!   corners at its start unmitred ([`bent_runs`]).
+//!   A closed path cut at a single corner, next to an arc, would be one run whose two leads run
+//!   through each other there: it is opened at a smooth joint too ([`Cuts::opened`]), and its two
+//!   runs are joined there again, end to end.
 //! - **Leads.** Each run is swept on straight past each of its cut corners, along its tangent
 //!   there, far enough that every point of the section reaches the corner's mitre plane (the
 //!   plane through the joint halving the corner): a section point standing `a` on the far
@@ -221,6 +224,10 @@ struct Cuts {
     before: Vec<Option<Mitre>>,
     closing: Option<Mitre>,
     closed: bool,
+    /// The piece at whose start a closed path cut at one corner alone is opened as well, so that
+    /// each of its two runs has that corner at one end only ([`Cornered::opened`]). It is a smooth
+    /// joint: nothing is cut there, and the two runs end square on one section.
+    opened: Option<usize>,
 }
 
 /// Whether pieces `a` and `b`, one after the other, are one piece split (a path started
@@ -698,6 +705,7 @@ fn cuts(path: &Path, res: Resolution, meet: &[bool], every: bool) -> Option<Cuts
         before,
         closing,
         closed,
+        opened: None,
     })
 }
 
@@ -715,8 +723,8 @@ pub(super) fn takes(path: &Path, res: Resolution) -> bool {
 /// counted ([`bent::closing_smooth`]). Such a run is cut by the mitre where its cut is
 /// defined (PF4369), else by its leads' parts past the mitres alone
 /// ([`Section::lead_cutter`]). Round a closed path without a corner the bends are
-/// module `bent`'s alone. A path with one corner only would be one run meeting itself at that
-/// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]). Only a section
+/// module `bent`'s alone. A path with one corner only is not taken here: it is left to the other
+/// routes, which refuse the bend ([`Refusal::TightArc`]). Only a section
 /// mirrored about the path with no hole ([`bent::mirror_symmetric`], sweep-review-4 FIX 1-2),
 /// or, round a path turning one way, one reaching the path at each of its heights on the
 /// bends' inner side ([`bent::reaches_in`], PF4274); any other is refused as before.
@@ -2427,12 +2435,14 @@ fn common(p: &LeadCut, q: &LeadCut, outline: &[Point2], zone: f64) -> Option<(Fr
     Some((p.frame, cut))
 }
 
+/// The runs of a path cut at `c`, in its order. Where a closed path is opened ([`Cuts::opened`]) one
+/// ends and the next starts at no corner.
 fn runs(c: &Cuts) -> Vec<Run> {
     let n = c.before.len();
-    let starts: Vec<usize> = (0..n)
-        .filter(|&i| c.before.get(i).is_some_and(Option::is_some))
-        .collect();
     let at = |i: usize| c.before.get(i).copied().flatten();
+    let starts: Vec<usize> = (0..n)
+        .filter(|&i| at(i).is_some() || c.opened == Some(i))
+        .collect();
     let mut out = Vec::new();
     if c.closed && c.closing.is_none() {
         // runs from cut to cut, the last one on through the start
@@ -2697,6 +2707,10 @@ pub(super) struct AtCorner {
     /// own number, but for a plane halving the turn past a lost piece ([`outrun::End::planes`]), which
     /// two corners share.
     cut: Option<usize>,
+    /// Whether it is the end of a run where a closed path is opened ([`Cuts::opened`]), `corner` the
+    /// path's one cut corner. The run after it ends on the same section, and joining the two takes
+    /// both ends away: no finished body has one.
+    opened: bool,
     face: FaceId,
 }
 
@@ -2707,6 +2721,7 @@ impl AtCorner {
             corner,
             lead: None,
             cut: None,
+            opened: false,
             face,
         }
     }
@@ -3962,6 +3977,18 @@ impl<'a> Cornered<'a> {
         }
     }
 
+    /// Whether the section carried once round a closed path ([`Self::way_round`]) comes back turned
+    /// by more than the zone.
+    fn turned_round(&self, way_round: Option<Rotation>) -> bool {
+        way_round.is_some_and(|w| {
+            let s = self.section((self.plane.origin(), self.x, self.y));
+            let far = [self.x, -self.x, self.y, -self.y].map(|d| s.reach(s.origin, d).abs());
+            ((w.apply(self.x) - self.x).length() + (w.apply(self.y) - self.y).length())
+                * far.into_iter().fold(0.0, f64::max)
+                > self.zone
+        })
+    }
+
     /// The corners whose runs meet on a locus (PF10913), decided from the path and the section.
     fn locate(
         &self,
@@ -3970,15 +3997,8 @@ impl<'a> Cornered<'a> {
         asks: &mut Asks<'_>,
         stop: &Halt,
     ) -> Result<(BTreeMap<usize, Located>, Vec<OnLocus>), MakeError> {
-        let turned_round = way_round.is_some_and(|w| {
-            let s = self.section((self.plane.origin(), self.x, self.y));
-            let far = [self.x, -self.x, self.y, -self.y].map(|d| s.reach(s.origin, d).abs());
-            ((w.apply(self.x) - self.x).length() + (w.apply(self.y) - self.y).length())
-                * far.into_iter().fold(0.0, f64::max)
-                > self.zone
-        });
         match (self.profile, cuts(self.path, self.res, meet, true)) {
-            (Profile::Region(_), Some(all)) if !turned_round => {
+            (Profile::Region(_), Some(all)) if !self.turned_round(way_round) => {
                 crossing::charge(asks, self.stations.len() as u64, stop)?;
                 let sections: Vec<Section<'_>> = self
                     .stations
@@ -4192,6 +4212,16 @@ impl<'a> Cornered<'a> {
         for (alone, faces) in [(alone_in, &made.faces.start), (alone_out, &made.faces.end)] {
             if let Some((m, _)) = alone {
                 at_corners.extend(faces.iter().map(|&f| AtCorner::on_plane(m.corner, f)));
+            }
+        }
+        // a run of a closed path that ends at no corner ends where the path is opened, and has the
+        // one corner cut at its other end
+        for (end, faces) in [(&p.start, &made.faces.start), (&p.end, &made.faces.end)] {
+            if let (None, false, Some((m, _))) = (end.cut, end.is_free(), p.cuts().next()) {
+                at_corners.extend(faces.iter().map(|&f| AtCorner {
+                    opened: true,
+                    ..AtCorner::on_plane(m.corner, f)
+                }));
             }
         }
         let walls = made
@@ -4882,9 +4912,10 @@ fn swept(
     // how each run is swept and what cuts it, all decided before any is swept
     let way_round = job.way_round()?;
     let (located, on_plane) = job.locate(&meet, way_round, asks, cx.stop)?;
-    let Some(cuts) = cuts(path, res, &meet, every) else {
+    let Some(mut cuts) = cuts(path, res, &meet, every) else {
         return whole_path(profile, joins, plane, path, asks, cx);
     };
+    cuts.opened = job.opened(&cuts, &located, way_round, asks, cx.stop)?;
     let settled = Router::new(&job, way_round, &located).settled(cuts, meet)?;
     // a route taken only on that condition (PF4361, [`Taken::IfMitred`]): where a run keeps
     // a corner unmitred (its leads' parts, the boxes, or the union where the mitre's cut is
@@ -5002,7 +5033,7 @@ fn on_mitre(
 /// [`SweepFaces::corners`] from the faces at the corners of the united or sewn `body`: each
 /// face of it no piece's wall and no cap, by the piece leaving its corner; a face at a corner
 /// no run leaves is [`Defect::CornerUnrun`] (every cut corner is some run's entry, so that is
-/// our bug).
+/// our bug), and so is a run's end left where the path was opened ([`AtCorner::opened`]).
 fn corner_faces(
     body: &Brep,
     at: &[AtCorner],
@@ -5026,6 +5057,7 @@ fn corner_faces(
         seen.push(a.face);
         let piece = *leaving_piece
             .get(&a.corner)
+            .filter(|_| !a.opened)
             .ok_or(MakeError::Defect(Defect::CornerUnrun { corner: a.corner }))?;
         let c = by.entry(piece).or_insert_with(|| CornerFaces {
             piece,
@@ -5670,7 +5702,8 @@ fn on_one_surface(
 
 /// The cut runs of a sweep joined into one solid where one wall cut both ([`Located`]): each run
 /// without that wall, stitched to the next along the rims it left, and the faces that go on
-/// across them (the caps, a lead's wall and the line's it runs on along) made one again.
+/// across them (the caps, a lead's wall and the line's it runs on along) made one again. So too
+/// where a closed path is opened ([`Cuts::opened`]), each run without its end there.
 fn joined_on_locus(
     parts: Vec<Part>,
     on: &dyn Fn(usize) -> bool,
@@ -5678,6 +5711,7 @@ fn joined_on_locus(
     asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Part, MakeError> {
+    let left_out = |c: &AtCorner| c.opened || (c.cut.is_some() && on(c.corner));
     for p in &parts {
         let size = p.body.faces().len() + p.at_corners.len();
         crossing::charge(asks, size as u64, cx.stop)?;
@@ -5688,7 +5722,7 @@ fn joined_on_locus(
             let gone: Vec<FaceId> = p
                 .at_corners
                 .iter()
-                .filter(|c| c.cut.is_some() && on(c.corner))
+                .filter(|c| left_out(c))
                 .map(|c| c.face)
                 .collect();
             p.body
@@ -5736,11 +5770,7 @@ fn joined_on_locus(
         crossing::charge(asks, rest.iter().sum::<usize>() as u64, cx.stop)?;
         out.start.extend(p.start.into_iter().filter_map(map));
         out.end.extend(p.end.into_iter().filter_map(map));
-        let left = p
-            .at_corners
-            .into_iter()
-            .filter(|c| !(c.cut.is_some() && on(c.corner)))
-            .collect();
+        let left = p.at_corners.into_iter().filter(|c| !left_out(c)).collect();
         out.at_corners.extend(descended(left, &all));
         out.warnings.extend(warned(
             p.warnings,
@@ -5878,15 +5908,16 @@ pub(super) fn unite(
     asks: &mut Asks<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Part, MakeError> {
-    // the faces the two hold of one mitre's cut: one plane made both, whatever their coordinates say
+    // the faces the two hold of one mitre's cut: one plane made both, whatever their coordinates
+    // say; and so did one section the two ends where a closed path is opened
     let cut = |p: &Part| {
-        let mut by_plane: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+        let mut by_plane: BTreeMap<(bool, usize), Vec<FaceId>> = BTreeMap::new();
         for c in &p.at_corners {
             let face = p.body.face(c.face);
-            if let Some(plane) = c.cut
+            if let Some(plane) = c.cut.or_else(|| c.opened.then_some(c.corner))
                 && face.is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
             {
-                by_plane.entry(plane).or_default().push(c.face);
+                by_plane.entry((c.opened, plane)).or_default().push(c.face);
             }
         }
         by_plane
@@ -6005,6 +6036,7 @@ mod tests {
                     before: before.collect(),
                     closing,
                     closed,
+                    opened: None,
                 });
                 let starts = |l: usize| Some(runs.get(l)?.entry?.corner);
                 let (mut asked, mut exits) = (0, 0);
@@ -6056,6 +6088,43 @@ mod tests {
         }
         assert_eq!(both(boxed([1.0, 3.0], [0.0, 1.0])).unwrap(), whole);
         assert!(both(boxed([1.0, 6.0], [3.0, 5.0])).is_none());
+    }
+
+    /// A closed path of four pieces with one corner cut, opened at one of its joints: from every
+    /// start its two runs hold each piece once, in order, and the corner at one end each.
+    #[test]
+    fn a_closed_path_cut_at_one_corner_is_two_runs_where_it_is_opened() {
+        let n = 4;
+        let m = Mitre {
+            at: Point3::ORIGIN,
+            from: UnitVec3::X,
+            to: UnitVec3::Y,
+            corner: 0,
+        };
+        for corner in 0..n {
+            for on in 1..n {
+                let opened = (corner + on) % n;
+                let runs = runs(&Cuts {
+                    before: (0..n)
+                        .map(|i| (i > 0 && i == corner).then_some(m))
+                        .collect(),
+                    closing: (corner == 0).then_some(m),
+                    closed: true,
+                    opened: Some(opened),
+                });
+                let what = format!("corner {corner}, opened {opened}");
+                assert_eq!(runs.len(), 2, "{what}");
+                for run in &runs {
+                    let from = run.pieces[0];
+                    let leaves = run.entry.is_some();
+                    assert_eq!(run.exit.is_some(), !leaves, "{what}");
+                    assert_eq!(from, if leaves { corner } else { opened }, "{what}");
+                    let len = if leaves { on } else { n - on };
+                    let want: Vec<usize> = (0..len).map(|k| (from + k) % n).collect();
+                    assert_eq!(run.pieces, want, "{what}");
+                }
+            }
+        }
     }
 
     /// A stop as a section of many pieces is read is the answer of what was to be read.
@@ -6536,6 +6605,7 @@ mod tests {
                     corner: 0,
                     lead: None,
                     cut: Some(0),
+                    opened: false,
                     face,
                 }],
                 warnings: Vec::new(),
