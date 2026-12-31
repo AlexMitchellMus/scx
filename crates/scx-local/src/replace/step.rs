@@ -164,6 +164,11 @@
 //!   along that normal: a plane, a cylinder, or the slid conic or ruled net. Each end is a mitre
 //!   with the next such edge of the opening, on the normal line through the old vertex, where the two
 //!   walls meet square or run on into each other ([`Work::opening_rail`]).
+//!   Where the foot's round is wider than an upright's, the corner between two rounds is a patch
+//!   that meets the opening in one point (row `PF13178`): that vertex joins the opening's two edges and
+//!   the patch's two edges with the rounds. The opening keeps the vertex, the patch's edges and its
+//!   pole go to the new one a wall above it, and the two walls meet along the line between them
+//!   ([`Work::point_corner`], for a straight edge or an arc).
 //!
 //! Anything else (another curve or surface, an end of another shape) leaves the edge
 //! refused as before.
@@ -900,6 +905,18 @@ impl Work<'_, '_> {
                         st = st.swapped();
                     }
                     break;
+                }
+            }
+            // Beside a shell's flat opening the opening keeps the edge.
+            for &v in &ends {
+                if shared {
+                    break;
+                }
+                if let Some((_, [g, _])) = self.point_corner(e, v, st.faces)? {
+                    shared = true;
+                    if g == st.faces[1] {
+                        st = st.swapped();
+                    }
                 }
             }
             if !shared
@@ -1821,6 +1838,12 @@ impl Work<'_, '_> {
         if own.is_none()
             && let [x, y, z] = others[..]
         {
+            if let Some((corner, [g, _])) = self.point_corner(e, v, faces)? {
+                if g != faces[0] {
+                    return Ok(None);
+                }
+                return self.point_end(v, corner, planes, wall, at);
+            }
             return self.four_edge_end(v, [x, y, z], faces, planes, wall, at);
         }
         if let [x] = others[..] {
@@ -2576,10 +2599,11 @@ impl Work<'_, '_> {
         }))
     }
 
-    /// The mitre end of the step between a shell's open ball and a round beside it (`faces`) at
-    /// a vertex whose other edges are `rest`: the arc between the ball and another round, and
-    /// two edges from the two rounds to one face between them (row `PF7517`). With it, the
-    /// step's faces, the ball first; `None` where the vertex is no such corner.
+    /// The mitre end of the step between a shell's open ball, or an opening of any other kind that
+    /// stays, and a round beside it (`faces`) at a vertex whose other edges are `rest`: the edge
+    /// between the opening and another round, a step too, and two edges from the two rounds to one
+    /// face between them (rows `PF7517`, `PF13178`). With it, the step's faces, the opening first;
+    /// `None` where the vertex is no such corner.
     fn ball_corner(
         &self,
         rest: &[EdgeId],
@@ -2588,9 +2612,12 @@ impl Work<'_, '_> {
         let [Some(a), Some(b)] = faces.map(|f| self.body.face(f)) else {
             return Ok(None);
         };
+        let opens = |f: FaceId| self.open.contains(&f) && !self.new.contains_key(&f);
         let (g, k) = match (a.surface(), b.surface()) {
             (Surface::Sphere(_), Surface::Cylinder(_)) => (faces[0], faces[1]),
             (Surface::Cylinder(_), Surface::Sphere(_)) => (faces[1], faces[0]),
+            _ if opens(faces[0]) && !opens(faces[1]) => (faces[0], faces[1]),
+            _ if opens(faces[1]) && !opens(faces[0]) => (faces[1], faces[0]),
             _ => return Ok(None),
         };
         let mut arc = None;
@@ -2632,6 +2659,64 @@ impl Work<'_, '_> {
         }
         let own = Some(other);
         Ok(Some((ArcEnd::Mitre { x, y, g, h, own }, [g, k])))
+    }
+
+    /// The corner of a shell's flat opening that a patch between two rounds meets in the one
+    /// point `v` (module docs, row `PF13178`): the opening's next edge there, a step too, and the
+    /// patch's two edges with the rounds. With it, the faces of the step across `e`, the opening
+    /// first. `None` where the end is no such corner.
+    fn point_corner(
+        &self,
+        e: EdgeId,
+        v: VertexId,
+        faces: [FaceId; 2],
+    ) -> Result<Option<(ArcEnd, [FaceId; 2])>, LocalError> {
+        if !faces.iter().any(|f| self.open.contains(f)) {
+            return Ok(None);
+        }
+        let (rest, own) = self.at_vertex(e, v)?;
+        if rest.len() != 3 || !own.is_empty() {
+            return Ok(None);
+        }
+        self.ball_corner(&rest, faces)
+    }
+
+    /// The end `v` of a straight step at such a corner: both walls stand on the opening and meet
+    /// along the line of their planes, or on the next edge's normal line where that edge is an arc.
+    fn point_end(
+        &self,
+        v: VertexId,
+        corner: ArcEnd,
+        [p0, p1]: [(Point3, Vec3); 2],
+        wall: Wall,
+        at: [Point3; 2],
+    ) -> Result<Option<End>, LocalError> {
+        let ArcEnd::Mitre { x, y, h, own, .. } = corner else {
+            return Ok(None);
+        };
+        let old = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+        let line = match self.across(x)? {
+            Some(across) => self.up_line(&across, wall, at, old),
+            None => None,
+        };
+        let Some(line) = line else {
+            return Ok(None);
+        };
+        let (Some(high), Some(low)) = (meet(line, p0, self.tol), meet(line, p1, self.tol)) else {
+            return Ok(None);
+        };
+        Ok(Some(End {
+            v,
+            side: h,
+            second: y,
+            between: [x, y],
+            lowered: own,
+            pole: self.pole_at(v)?,
+            mitre: Some(x),
+            high,
+            low,
+            up: None,
+        }))
     }
 
     /// The corner end `v` (module docs) of the straight step across `e` (faces `faces`, new
@@ -3197,7 +3282,7 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
                 rewire(draft, x.v, w, Some(m))?;
             }
             if let Some(p) = x.pole {
-                split_pole(draft, p, w, s.faces[0], s.edge)?;
+                split_pole(draft, p, [x.v, w], s.faces[0], s.edge)?;
             }
             let up = draft.add_edge(EdgeGeom::new(segment(x.high, x.low, s.edge)?, [x.v, w]))?;
             draft.derive(up, Origin::Vertex(x.v)).map_err(lineage)?;
@@ -3214,23 +3299,26 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
 /// At a mitre's vertex that is a pole (a sphere's meridians meeting there, PF2018 for
 /// spheres), its collapsed edge `old`: it stays at the vertex (moved with the first face,
 /// `keep`) for that face, and the other faces' uses and fins go to a new collapsed edge at the
-/// new vertex `w`, their pole staying put.
+/// new vertex `w`, their pole staying put. Where `keep` has no use of it (a patch's own pole on a
+/// flat opening) the edge itself goes to `w`.
 fn split_pole(
     draft: &mut Draft,
     old: EdgeId,
-    w: VertexId,
+    [v, w]: [VertexId; 2],
     keep: FaceId,
     edge: EdgeId,
 ) -> Result<(), LocalError> {
-    let others: Vec<FaceId> = draft
+    let (kept, others): (Vec<FaceId>, Vec<FaceId>) = draft
         .edge(old)
         .ok_or_else(|| absent(old.into()))?
         .fins()
         .map(|f| f.face)
-        .filter(|&f| f != keep)
-        .collect();
+        .partition(|&f| f == keep);
     if others.is_empty() {
         return Ok(());
+    }
+    if kept.is_empty() {
+        return rewire(draft, v, w, Some(old));
     }
     let pole = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [w, w]))?;
     draft
