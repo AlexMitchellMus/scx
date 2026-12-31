@@ -23,14 +23,16 @@ const WEDGE_GAP: f64 = 1e-3;
 
 /// The points of a flat within a distance of the edge a chamfer is asked on.
 pub(super) struct Band<'a> {
-    along: Vec<Piece<'a>>,
+    along: Piece<'a>,
+    /// Past an end: the edge there carried on, and how far.
+    past: Vec<(Guide, f64)>,
     /// Whether it may take more, past an end, than those hold.
     open: bool,
 }
 
 /// A curve, and how near it the chamfer's foot may come.
 struct Piece<'a> {
-    curve: std::borrow::Cow<'a, Curve>,
+    curve: &'a Curve,
     over: Extent1d,
     /// Less the reach by which a rail may come inside unseen.
     near: f64,
@@ -67,11 +69,12 @@ impl<'a> Band<'a> {
         let foot = foot_at_most(body, (e, ask), (faces, on), budget, stop)?;
         // a rail may come inside by the resolution
         let within = 1.125 * tol;
-        let mut along = vec![Piece {
-            curve: std::borrow::Cow::Borrowed(curve),
+        let along = Piece {
+            curve,
             over: *interval,
             near: foot - within,
-        }];
+        };
+        let mut ends = Vec::new();
         if let Some(face) = body.face(f) {
             for l in face.loops() {
                 pay(1 + l.len() as u64, budget, stop)?;
@@ -86,36 +89,32 @@ impl<'a> Band<'a> {
         {
             for on in [false, true] {
                 pay(scx_curve::enclosure_units(curve), budget, stop)?;
-                let past = match Guide::of(own, curve, *interval, (on, tol), budget, stop)? {
-                    Some(guide) => {
-                        let picked = (on, ask.edges.as_slice());
-                        let edge = (own, curve, *interval);
-                        match guide.past(edge, (foot, tol), picked, budget, stop)? {
-                            Beyond::Ends => continue,
-                            Beyond::To(past) => guide.carried_on(past),
-                            Beyond::Open => None,
-                        }
-                    }
-                    None => None,
+                let Some(guide) = Guide::of(own, curve, *interval, (on, tol), budget, stop)? else {
+                    open = true;
+                    continue;
                 };
-                match past {
-                    Some((curve, over)) => along.push(Piece {
-                        curve: std::borrow::Cow::Owned(curve),
-                        over,
-                        near: foot - within,
-                    }),
+                let picked = (on, ask.edges.as_slice());
+                let edge = (own, curve, *interval);
+                match guide.past(edge, (foot, tol), picked, budget, stop)? {
+                    Beyond::Ends => {}
+                    Beyond::To(past) if past <= guide.furthest() => ends.push((guide, past)),
                     // what it takes there is not known
-                    None => open = true,
+                    Beyond::To(_) | Beyond::Open => open = true,
                 }
             }
         }
-        Ok(Some(Self { along, open }))
+        Ok(Some(Self {
+            along,
+            past: ends,
+            open,
+        }))
     }
 
     /// Whether `rail` over `over` may come inside by more than the resolution: `true` wherever it is
     /// not proved to stay out, so also for one at the foot over a long way, whose proof is given up. The
     /// pick is then carried, which gives the body the two blends alone do.
-    // perf: at most 4096 pairs of pieces, each paid by its enclosures
+    // perf: at most 4096 pairs of pieces beside the edge and `PIECES` pieces past each end, paid by their
+    // enclosures
     pub(super) fn may_hold(
         &self,
         rail: &Curve,
@@ -126,20 +125,24 @@ impl<'a> Band<'a> {
         if self.open {
             return Ok(true);
         }
-        for p in &self.along {
-            if p.near <= 0.0 {
-                continue;
-            }
-            let near = Length::from_mm(p.near);
-            let apart = p
-                .curve
-                .proved_apart_within(p.over, rail, over, near, budget, stop);
-            match apart {
-                Ok(true) => {}
-                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-                Err(CurveError::Exhausted(x)) => return Err(x.into()),
-                // not proved, or not to be read
-                Ok(false) | Err(_) => return Ok(true),
+        let p = &self.along;
+        if p.near <= 0.0 {
+            return Ok(false);
+        }
+        let near = Length::from_mm(p.near);
+        match p
+            .curve
+            .proved_apart_within(p.over, rail, over, near, budget, stop)
+        {
+            Ok(true) => {}
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(CurveError::Exhausted(x)) => return Err(x.into()),
+            // not proved, or not to be read
+            Ok(false) | Err(_) => return Ok(true),
+        }
+        for (guide, past) in &self.past {
+            if guide.may_hold((rail, over), (*past, p.near), budget, stop)? {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -308,7 +311,7 @@ impl Guide {
     }
 
     /// The side `u`, run as the boundary is for `on`. `None` where it can't be read.
-    // perf: a unit a pole and the enclosure of it whole
+    // perf: `read_side`
     fn side(
         &self,
         u: scx_brep::Use<'_>,
@@ -319,6 +322,19 @@ impl Guide {
         let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
             return Ok(None);
         };
+        let back = (u.sense() == Sense::Forward) != on;
+        self.read_side((curve, *interval), back, budget, stop)
+    }
+
+    /// [`Self::side`] of a curve, run from the greater end of `interval` for `back`.
+    // perf: a unit a pole
+    fn read_side(
+        &self,
+        (curve, interval): (&Curve, Extent1d),
+        back: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Side>, InsertError> {
         let poles = match curve {
             Curve::Nurbs(n) => n.points().len() as u64,
             _ => 1,
@@ -331,14 +347,15 @@ impl Guide {
                 units: scx_curve::enclosure_units(&curve),
                 curve,
                 over,
-                back: (u.sense() == Sense::Forward) != on,
+                back,
             })
         })())
     }
 
-    /// The furthest that a piece of a side comes ahead, and between what depths in the face it lies.
-    /// `None` where it may go round behind the circle's centre.
-    fn place(&self, side: &Side, [a, b]: [f64; 2], walked: &Walked, tol: f64) -> Option<Placed> {
+    /// Between what places ahead a piece of a side lies, and between what depths in the face. A
+    /// piece that may cross the half turn from the end is at every place ahead and behind. `None` where
+    /// it has no enclosure.
+    fn place(&self, side: &Side, [a, b]: [f64; 2]) -> Option<Placed> {
         let held = side.curve.enclose_over(a, b);
         let (x, y) = (held.x, held.y);
         if !(x.is_finite() && y.is_finite()) {
@@ -347,21 +364,31 @@ impl Guide {
         let wide = (x.hi - x.lo).max(y.hi - y.lo);
         let Some((r, outside)) = self.round else {
             return Some(Placed {
-                ahead: x.hi,
+                ahead: x,
                 deep: y,
                 wide,
             });
         };
         let turn = |x: f64, y: f64| r * scx_num::fmath::atan2(y, x);
-        let mut ahead = if x.lo > 0.0 {
-            turn(if y.hi > 0.0 { x.lo } else { x.hi }, y.hi)
-        } else if y.lo > 0.0 {
-            turn(x.lo, y.lo)
-        } else if y.hi < 0.0 && walked.past <= tol {
-            // behind the end from the first
-            -r
+        // the half turn from the end, where the places ahead and behind meet, or the centre
+        let half = x.lo <= 0.0 && y.lo <= 0.0 && y.hi >= 0.0;
+        // a box clear of the centre and of the half turn is seen between its corners
+        let around = |at: [f64; 4]| {
+            let hull = at
+                .into_iter()
+                .fold(Ivl::from(at[0]), |h, t| h.hull(Ivl::from(t)));
+            hull + Ivl::new(-1e-12 * r, 1e-12 * r)
+        };
+        let mut ahead = if half {
+            let most = r * core::f64::consts::PI * (1.0 + 1e-12);
+            Ivl::new(-most, most)
         } else {
-            return None;
+            around([
+                turn(x.lo, y.lo),
+                turn(x.lo, y.hi),
+                turn(x.hi, y.lo),
+                turn(x.hi, y.hi),
+            ])
         };
         let mut from = (x.square() + y.square()).sqrt();
         match &side.curve {
@@ -369,7 +396,10 @@ impl Guide {
                 // the turn about a point only grows or only falls along a line, and the distance from it
                 // falls and then grows
                 let [p, q] = [a, b].map(|t| side.curve.point(t)).map(|p| [p.x, p.y]);
-                ahead = ahead.min(turn(p[0], p[1]).max(turn(q[0], q[1])));
+                if !half {
+                    let [t, u] = [turn(p[0], p[1]), turn(q[0], q[1])];
+                    ahead = ahead.narrowed(around([t, u, t, u]));
+                }
                 let d = [q[0] - p[0], q[1] - p[1]];
                 let long = d[0] * d[0] + d[1] * d[1];
                 if long > 0.0 {
@@ -423,9 +453,15 @@ impl Guide {
             pay(side.units.saturating_mul(spans), budget, stop)?;
             let mid = a + 0.5 * (b - a);
             let least = !(a < mid && mid < b);
-            let read = self.place(side, [a, b], walked, tol);
+            let read = self.place(side, [a, b]).filter(|p| {
+                // round behind the end, from ahead of it
+                self.round.is_none_or(|(r, _)| {
+                    walked.past <= tol || p.ahead.lo > -r * core::f64::consts::FRAC_PI_2
+                })
+            });
             let small = least || read.as_ref().is_some_and(|p| p.wide < 0.25 * tol);
             if let Some(Placed { ahead, deep, wide }) = read {
+                let ahead = ahead.hi;
                 if !self.exact {
                     // behind the end is all that can be told
                     if ahead <= tol {
@@ -559,22 +595,49 @@ impl Guide {
         }
     }
 
-    /// The edge's line or circle carried on by `past`. `None` for half a turn and more, and past where the
-    /// edge's own curve is known to keep to it.
-    fn carried_on(&self, past: f64) -> Option<(Curve, Extent1d)> {
-        if past > self.known {
-            return None;
-        }
-        let Some((r, _)) = self.round else {
-            let line = Line::new(self.frame.origin(), self.ahead).ok()?;
-            return Some((Curve::Line(line), Extent1d::new(0.0, past)?));
+    /// How far on a place ahead says anything: less than half round, and as far as the edge's own curve
+    /// is known to keep to the line or circle.
+    fn furthest(&self) -> f64 {
+        let round = self.round.map_or(f64::INFINITY, |(r, _)| {
+            r * core::f64::consts::PI * (1.0 - 1e-9)
+        });
+        round.min(self.known)
+    }
+
+    /// Whether the rail may come into the band `near` deep between the end and `past` ahead of it: `true`
+    /// wherever it is not proved to stay out, or behind, or further on.
+    // perf: at most `PIECES` pieces, each paid before it is read
+    fn may_hold(
+        &self,
+        rail: (&Curve, Extent1d),
+        (past, near): (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let Some(side) = self.read_side(rail, false, budget, stop)? else {
+            return Ok(true);
         };
-        let turn = past / r;
-        if turn >= core::f64::consts::PI * (1.0 - 1e-9) {
-            return None;
+        let mut left = vec![[side.over.min(), side.over.max()]];
+        let mut pieces = 0;
+        while let Some([a, b]) = left.pop() {
+            pieces += 1;
+            if pieces > PIECES {
+                return Ok(true);
+            }
+            let spans = side.curve.spans_over(a, b) as u64;
+            pay(side.units.saturating_mul(spans), budget, stop)?;
+            if self.place(&side, [a, b]).is_some_and(|p| {
+                p.deep.lo >= near || p.deep.hi < 0.0 || p.ahead.lo > past || p.ahead.hi < 0.0
+            }) {
+                continue;
+            }
+            let mid = a + 0.5 * (b - a);
+            if !(a < mid && mid < b) {
+                return Ok(true);
+            }
+            left.extend([[a, mid], [mid, b]]);
         }
-        let circle = Circle::new(self.frame, Length::from_mm(r), Sense::Forward).ok()?;
-        Some((Curve::Circle(circle), Extent1d::new(0.0, turn)?))
+        Ok(false)
     }
 }
 
@@ -634,9 +697,9 @@ fn next(u: scx_brep::Use<'_>, on: bool) -> scx_brep::Use<'_> {
     if on { u.next() } else { u.prev() }
 }
 
-/// A piece of a side: the furthest it comes ahead, its depths in the face, and its size.
+/// A piece of a side: its places ahead, its depths in the face, and its size.
 struct Placed {
-    ahead: f64,
+    ahead: Ivl,
     deep: Ivl,
     wide: f64,
 }
@@ -882,7 +945,12 @@ mod tests {
                 -r * scx_num::fmath::sin(turn),
             ]
         };
-        for (turn, r, want) in [(40.0, 9.1, true), (40.0, 8.9, false), (50.0, 9.1, true)] {
+        for (turn, r, want) in [
+            (40.0, 9.1, true),
+            (40.0, 8.9, false),
+            (50.0, 9.1, true),
+            (51.5, 9.1, false),
+        ] {
             let (rail, over) = straight(at(turn, r), at(turn, r - 0.05));
             assert_eq!(held(&part, equal(1.0), &rail, over), want, "{turn} {r}");
         }
