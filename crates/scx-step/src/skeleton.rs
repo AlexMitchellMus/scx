@@ -824,6 +824,13 @@ pub(crate) fn pieces(plan: (SolidOrSheet, Vec<ShellPlan>)) -> Vec<(SolidOrSheet,
     closed.chain(sheets).collect()
 }
 
+/// Whether `body` is several closed shells of one surface model: only such a one can be a body a
+/// shell ([`touching`]).
+pub(crate) fn closed_together(body: &ImportedBody) -> bool {
+    let of_model = |s: &ShellPlan| s.closed && s.role == ShellRole::Model;
+    body.kind == SolidOrSheet::Sheet && body.shells.len() > 1 && body.shells.iter().all(of_model)
+}
+
 /// Whether `body` is a surface model of closed shells only that are solids that touch (#3237): there
 /// are two or more, each uses every one of its `EDGE_CURVE`s twice, so it closes without the others,
 /// and the edges that two of them share tie all of them together. The plan has them as one body
@@ -841,8 +848,7 @@ pub(crate) fn pieces(plan: (SolidOrSheet, Vec<ShellPlan>)) -> Vec<(SolidOrSheet,
 /// is built, and the answer is no.
 pub(crate) fn touching(ex: &Exchange, body: &ImportedBody, stop: &Stop) -> bool {
     let shells = &body.shells;
-    let of_model = |s: &ShellPlan| s.closed && s.role == ShellRole::Model;
-    if body.kind != SolidOrSheet::Sheet || shells.len() < 2 || !shells.iter().all(of_model) {
+    if !closed_together(body) {
         return false;
     }
     if !few_enough_uses(ex, shells.iter().flat_map(|s| &s.faces)) {

@@ -680,6 +680,51 @@ fn a_body_after_touching_shells_keeps_its_number() {
     }
 }
 
+/// By the numbers of 0.8.0 a second shell that touches has the number it had, whether a body written
+/// as several types, which 0.8.0 skipped, is beside it or not: that comes after all of the shells. A
+/// body 0.8.0 read, and that is left out for its types, leaves its number unused, also as the last.
+#[test]
+fn a_touching_shell_keeps_its_number_beside_a_body_of_several_types() {
+    let file = |touching_first: bool| {
+        let mut f = File::default();
+        f.boxed([0.0; 3], [10.0; 3], false, 0);
+        f.boxed([10.0, 0.0, 0.0], [12.0, 10.0, 10.0], false, 0);
+        f.boxed([20.0, 0.0, 0.0], [21.0, 1.0, 1.0], false, 0);
+        f.beside.extend(f.shells.pop());
+        if !touching_first {
+            std::mem::swap(&mut f.shells, &mut f.beside);
+        }
+        f
+    };
+    let own = "GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')";
+    for (touching_first, several, want) in [
+        (true, None, &[(0, 6), (1, 8), (2, 6)][..]),
+        (true, Some(true), &[(0, 6), (1, 6), (2, 8)]),
+        (true, Some(false), &[(0, 6), (2, 6)]),
+        (false, Some(true), &[(0, 6), (1, 8), (2, 8)]),
+    ] {
+        let f = file(touching_first);
+        let mut text = f.text();
+        if let Some(reads) = several {
+            let shells = list(&f.beside);
+            let simple = format!("#8=SHELL_BASED_SURFACE_MODEL('',{shells});");
+            assert!(text.contains(&simple));
+            let types = if reads {
+                format!("#8=({own}SHELL_BASED_SURFACE_MODEL({shells}));")
+            } else {
+                let solid = format!("MANIFOLD_SOLID_BREP(#{})", f.beside[0]);
+                format!("#8=(SHELL_BASED_SURFACE_MODEL('',{shells}){solid});")
+            };
+            text = text.replace(&simple, &types);
+        }
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let opts = ReadOptions::default().numbering_by(Numbering::V0_8);
+        let imp = run(|cx| import(&ex, &opts, cx)).unwrap();
+        let got: Vec<_> = imp.built.iter().map(|b| (b.number, b.entity)).collect();
+        assert_eq!(got, want, "{touching_first} {several:?}");
+    }
+}
+
 fn numbers_of_touching_shells(rule: Numbering) {
     let by_file = rule == Numbering::File;
     let c = [[0.0; 3], [0.0, 0.0, 10.0], [3.0, 1.0, 5.0], [1.0, 3.0, 5.0]];

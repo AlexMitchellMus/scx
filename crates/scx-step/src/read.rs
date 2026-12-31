@@ -317,6 +317,9 @@ pub(crate) struct Whole {
     pub taken: unused::Taken,
     /// The file's product structure, the layers of composite parts among its definitions.
     pub structure: product::ProductStructure,
+    /// Under [`Numbering::V0_8`] the first number past those 0.8.0 gave to what it read
+    /// ([`number_by_turn`]).
+    pub past: Option<usize>,
 }
 
 /// [`read`], and what it is made from. Of the tessellated solids, shells, wires and sets that
@@ -676,17 +679,21 @@ pub(crate) fn read_with(
             }
         }
     }
-    match opts.numbering {
-        Numbering::File => places.number(ex, [&mut bodies, &mut layers, &mut construction]),
+    let past = match opts.numbering {
+        Numbering::File => {
+            places.number(ex, [&mut bodies, &mut layers, &mut construction]);
+            None
+        }
         Numbering::V0_8 => {
-            number_by_turn(
+            let past = number_by_turn(
                 [&mut bodies, &mut layers, &mut construction],
                 &turns,
                 unused,
             );
             BodyPlaces::as_counted([&mut bodies, &mut layers, &mut construction]);
+            Some(past)
         }
-    }
+    };
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
     warnings.extend(apart);
@@ -944,6 +951,7 @@ pub(crate) fn read_with(
         holding,
         taken,
         structure: whole,
+        past,
     })
 }
 
@@ -952,13 +960,27 @@ pub(crate) fn read_with(
 /// turns keep theirs. `turns` has the entities whose turn is not the first, `unused` the entities
 /// and numbers of bodies left out that 0.8.0 read: they are counted in their turn, and no other
 /// gets their numbers.
+///
+/// Gives the first number past them all but the bodies of several types ([`SEVERAL_TYPES`]). From
+/// there 0.8.0 numbered the shells of models whose shells touch ([`skeleton::touching`]), which only
+/// the import tells: those bodies come after as many numbers as that can take.
 fn number_by_turn(
     mut lists: [&mut Vec<ImportedBody>; 3],
     turns: &BTreeMap<u64, u8>,
     mut unused: Vec<(u64, usize)>,
-) {
+) -> usize {
     if turns.is_empty() {
-        return;
+        return lists.iter().map(|l| l.len()).sum::<usize>() + unused.len();
+    }
+    let several = |id: &u64| turns.get(id) == Some(&SEVERAL_TYPES);
+    let (mut past, mut shells) = (unused.len(), 0);
+    for b in lists.iter().flat_map(|l| l.iter()) {
+        if !several(&b.entity) {
+            past += 1;
+            if skeleton::closed_together(b) {
+                shells += b.shells.len() - 1;
+            }
+        }
     }
     let read = lists.iter_mut().flat_map(|l| l.iter_mut());
     let read = read.map(|b| (b.entity, &mut b.number));
@@ -966,11 +988,12 @@ fn number_by_turn(
     let mut all: Vec<(u64, &mut usize)> = read.chain(left_out).collect();
     all.sort_by_key(|(id, number)| (turns.get(id).copied().unwrap_or_default(), **number));
     for (at, (_, number)) in all.into_iter().enumerate() {
-        *number = at;
+        *number = if at < past { at } else { at + shells };
     }
     for list in lists {
         list.sort_by_key(|b| b.number);
     }
+    past
 }
 
 /// Why the file is refused for the units of `context`, that of the representation
