@@ -14,6 +14,7 @@
 //! or the build is stopped, nothing comes apart: the model is one body, refused for that reason.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use scx_algo::box_tree::BoxTree;
 use scx_base::union_find::Sets;
@@ -37,8 +38,9 @@ const UNTOLD: &str = "nested.untold";
 
 /// The bodies of `body`, whose closed shells touch ([`crate::skeleton::touching`]): one of each
 /// shell, but one of all those that hollows tie together ([`opposed`]). `number` gives the number of
-/// the shell at a place in the list, and a body has that of its first. One body of all of them where
-/// a build ends for want of budget ([`short`]) or is stopped.
+/// the shell at a place in the list under [`Numbering::V0_8`](crate::Numbering::V0_8), and a body has
+/// that of its first; under the file's own lists a body has the numbers of its shells. One body of all
+/// of them where a build ends for want of budget ([`short`]) or is stopped.
 pub(super) fn split<'a>(
     ex: &Exchange,
     body: &ImportedBody,
@@ -46,15 +48,23 @@ pub(super) fn split<'a>(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> BuiltBodies<'a> {
-    let of = |k: usize, shells: Vec<ShellPlan>| ImportedBody {
-        entity: body.entity,
-        number: number(k),
-        name: body.name.clone(),
-        kind: body.kind,
-        representation: body.representation,
-        context: body.context,
-        shells,
-        proved_to: body.proved_to,
+    let of = |k: usize, shells: Vec<ShellPlan>| {
+        let source = body.source.of_shells(&body.shells, &shells, number(k));
+        ImportedBody {
+            entity: body.entity,
+            number: source
+                .numbers()
+                .first()
+                .copied()
+                .unwrap_or_else(|| number(k)),
+            name: body.name.clone(),
+            kind: body.kind,
+            representation: body.representation,
+            context: body.context,
+            shells,
+            proved_to: body.proved_to,
+            source: Arc::new(source),
+        }
     };
     let build = |plan: ImportedBody, cx: &mut Cx<'_>| {
         let made = if cx.stop.is_set() {

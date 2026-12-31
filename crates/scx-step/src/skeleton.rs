@@ -69,6 +69,10 @@ pub struct FacePlan {
     /// Whether an `ORIENTED_FACE` listing it reverses it (ISO 10303-42: its normal and
     /// each of its bounds turned).
     pub reversed: bool,
+    /// Its place among the faces its solid or surface model lists, from 0: the shells in their
+    /// order, a face listed again counted again, one that does not read too
+    /// ([`Numbering::File`](crate::Numbering::File)).
+    pub place: usize,
 }
 
 /// One shell of a body.
@@ -88,6 +92,9 @@ pub struct ShellPlan {
     pub reversed: bool,
     /// Its faces, in the file's order.
     pub faces: Vec<FacePlan>,
+    /// Its place among the shells its surface model lists, from 0. Those of a solid are all of its
+    /// one body, and those of a `FACE_BASED_SURFACE_MODEL` one shell: 0.
+    pub place: usize,
 }
 
 pub(crate) type Result<T> = core::result::Result<T, P21Error>;
@@ -307,6 +314,7 @@ fn listed_face(
             same_sense: false,
             bounds: 0,
             reversed: false,
+            place: 0,
         }),
         read => read.map_err(|x| x.within(id)),
     }
@@ -408,6 +416,7 @@ fn plain_face(ex: &Exchange, id: u64, each: Each<'_>) -> Result<FacePlan> {
             same_sense: true,
             bounds,
             reversed: false,
+            place: 0,
         });
     }
     let surface = reference(id, p, 2)?;
@@ -433,6 +442,7 @@ fn plain_face(ex: &Exchange, id: u64, each: Each<'_>) -> Result<FacePlan> {
         same_sense,
         bounds,
         reversed: false,
+        place: 0,
     })
 }
 
@@ -543,6 +553,7 @@ fn plain(
         closed,
         reversed: false,
         faces,
+        place: 0,
     })
 }
 
@@ -593,7 +604,7 @@ fn body_at(
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     let e = get(ex, id)?;
     let p = e.params();
-    match kind {
+    let (kind, mut shells) = match kind {
         BodyKind::ManifoldSolidBrep | BodyKind::FacetedBrep | BodyKind::BrepWithVoids => {
             let outer = shell(ex, reference(id, p, 1)?, ShellRole::Outer, costs, each);
             let mut shells = vec![outer.map_err(|x| x.within(id))?];
@@ -604,7 +615,7 @@ fn body_at(
                     );
                 }
             }
-            Ok((SolidOrSheet::Solid, shells))
+            (SolidOrSheet::Solid, shells)
         }
         BodyKind::ShellBasedSurfaceModel => {
             let mut shells = refs_while(id, p, 1, &mut *each)?
@@ -616,7 +627,10 @@ fn body_at(
                     s.role = ShellRole::Surface;
                 }
             }
-            Ok((SolidOrSheet::Sheet, shells))
+            for (place, s) in shells.iter_mut().enumerate() {
+                s.place = place;
+            }
+            (SolidOrSheet::Sheet, shells)
         }
         BodyKind::FaceBasedSurfaceModel => {
             // Its sets may meet along edges, as the faces of one do, so all are one shell, a set
@@ -627,6 +641,7 @@ fn body_at(
                 closed: false,
                 reversed: false,
                 faces: Vec::new(),
+                place: 0,
             };
             for set in refs_while(id, p, 1, &mut *each)? {
                 let set =
@@ -636,9 +651,19 @@ fn body_at(
                     f
                 }));
             }
-            Ok((SolidOrSheet::Sheet, vec![all]))
+            (SolidOrSheet::Sheet, vec![all])
         }
-        _ => Err(wrong(e, id, "a body this crate reads")),
+        _ => return Err(wrong(e, id, "a body this crate reads")),
+    };
+    number_faces(&mut shells);
+    Ok((kind, shells))
+}
+
+/// Gives each face of `shells`, all that a solid or surface model lists, its place in them.
+fn number_faces(shells: &mut [ShellPlan]) {
+    let faces = shells.iter_mut().flat_map(|s| &mut s.faces);
+    for (place, f) in faces.enumerate() {
+        f.place = place;
     }
 }
 
@@ -867,10 +892,9 @@ pub(crate) fn unlisted_body(
             } else {
                 ShellRole::Model
             };
-            Ok((
-                SolidOrSheet::Sheet,
-                vec![shell(ex, id, role, Costs::Itself, &mut || Ok(()))?],
-            ))
+            let mut shells = vec![shell(ex, id, role, Costs::Itself, &mut || Ok(()))?];
+            number_faces(&mut shells);
+            Ok((SolidOrSheet::Sheet, shells))
         }
         Unlisted::Face => Ok((
             SolidOrSheet::Sheet,
@@ -880,6 +904,7 @@ pub(crate) fn unlisted_body(
                 closed: false,
                 reversed: false,
                 faces: vec![face(ex, id, &mut Faults::default(), &mut || Ok(()))?],
+                place: 0,
             }],
         )),
     }

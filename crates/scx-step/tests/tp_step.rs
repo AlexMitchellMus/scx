@@ -27,8 +27,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
 use scx_step::{
-    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, import, read,
+    BuildError, Built, GapKind, Note, Numbering, ReadOptions, SolidOrSheet, Waits, build, import,
+    read,
 };
+
+#[path = "tp_step/places.rs"]
+mod places;
 
 type V = [f64; 3];
 
@@ -440,7 +444,20 @@ fn try_built_at(ex: &Exchange, res: f64) -> Result<Built, BuildError> {
 /// The file's one body, built, with no findings and nothing raised.
 #[track_caller]
 fn built(ex: &Exchange) -> Built {
-    let b = try_built(ex).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    clean(try_built(ex))
+}
+
+/// [`built`], numbered as 0.8.0 did.
+#[track_caller]
+fn built_as_0_8(ex: &Exchange) -> Built {
+    let opts = ReadOptions::default().numbering_by(Numbering::V0_8);
+    clean(try_built_with(ex, &opts))
+}
+
+/// `b`, with no findings and nothing raised.
+#[track_caller]
+fn clean(b: Result<Built, BuildError>) -> Built {
+    let b = b.unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
     assert!(
         b.findings.undecided.is_empty(),
@@ -2530,8 +2547,9 @@ fn faces_without_a_surface_lie_on_the_plane_of_their_polygons() {
 }
 
 /// A shell of `FACE_SURFACE`s with `FACE`s of polygons among them is the whole block. 0.8.0 read
-/// the first alone, and gave them as a sheet where the caller asked for that: they keep the
-/// numbers they had in it, and the others come after them. Of `FACE`s alone each has its place.
+/// the first alone, and gave them as a sheet where the caller asked for that: by its rule they keep
+/// the numbers they had in it, and the others come after them. By the file's lists each has its
+/// place.
 #[test]
 fn faces_of_polygons_are_numbered_after_the_faces_read_before() {
     for (without, want) in [
@@ -2551,7 +2569,8 @@ fn faces_of_polygons_are_numbered_after_the_faces_read_before() {
         let s = built(&ex);
         assert_eq!(s.kind, SolidOrSheet::Solid, "{without:?}");
         near(vol(&s), 6000.0);
-        assert_eq!(s.face_numbers(), want, "{without:?}");
+        assert_eq!(s.face_numbers(), [0, 1, 2, 3, 4, 5], "{without:?}");
+        assert_eq!(built_as_0_8(&ex).face_numbers(), want, "{without:?}");
     }
 }
 
@@ -2626,7 +2645,8 @@ fn a_face_that_names_itself_as_its_surface_is_refused() {
             );
             let sheet = open(&ex, &app);
             assert_eq!(sheet.kind, SolidOrSheet::Sheet, "{place}");
-            assert_eq!(sheet.face_numbers(), [0, 1, 2, 3, 4], "{place}");
+            let left: Vec<usize> = (0..6).filter(|k| *k != place).collect();
+            assert_eq!(sheet.face_numbers(), left, "{place}");
         }
         let (ex, _) = box_of_kinds(|k| {
             if k == place {
@@ -2653,7 +2673,17 @@ fn open(ex: &Exchange, opts: &ReadOptions) -> Built {
 /// The file's one body built on a budget of `limit`, with what was charged; `stopped` sets the stop
 /// before.
 fn built_on(ex: &Exchange, limit: u64, stopped: bool) -> (Result<Built, BuildError>, u64) {
-    let r = read(ex, &ReadOptions::default()).unwrap();
+    built_on_by(ex, &ReadOptions::default(), limit, stopped)
+}
+
+/// [`built_on`], read under `opts`.
+fn built_on_by(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    limit: u64,
+    stopped: bool,
+) -> (Result<Built, BuildError>, u64) {
+    let r = read(ex, opts).unwrap();
     let doc = Document::default();
     let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
     if stopped {
@@ -2717,22 +2747,28 @@ fn numbers_of_faces_do_not_hang_on_the_budget() {
             Names::Plane
         }
     });
-    let (made, took) = built_on(&ex, u64::MAX, false);
-    assert_eq!(made.unwrap().face_numbers(), [3, 0, 4, 1, 5, 2]);
-    let mut stands = false;
-    for limit in 0..=took {
-        match built_on(&ex, limit, false).0 {
-            Ok(s) => {
-                assert_eq!(s.face_numbers(), [3, 0, 4, 1, 5, 2], "{limit}");
-                stands = true;
-            }
-            Err(e) => {
-                assert!(!stands, "{limit}: {e:?}");
-                assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{limit}");
+    for (rule, want) in [
+        (Numbering::V0_8, [3, 0, 4, 1, 5, 2]),
+        (Numbering::File, [0, 1, 2, 3, 4, 5]),
+    ] {
+        let opts = ReadOptions::default().numbering_by(rule);
+        let (made, took) = built_on_by(&ex, &opts, u64::MAX, false);
+        assert_eq!(made.unwrap().face_numbers(), want);
+        let mut stands = false;
+        for limit in 0..=took {
+            match built_on_by(&ex, &opts, limit, false).0 {
+                Ok(s) => {
+                    assert_eq!(s.face_numbers(), want, "{rule:?} {limit}");
+                    stands = true;
+                }
+                Err(e) => {
+                    assert!(!stands, "{rule:?} {limit}: {e:?}");
+                    assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{limit}");
+                }
             }
         }
+        assert!(stands);
     }
-    assert!(stands);
 }
 
 /// A polygon that is no convex one: its corners' turns disagree, its area does not. An L of
@@ -9091,6 +9127,39 @@ fn box_with_an_l_sliver_at(d: f64, unc: f64) -> Exchange {
         (vec![0, 1, 3, 9, 1, 8], y, x),
     ];
     planar_solid(&points, &faces, unc)
+}
+
+/// Each face entity of `b` and its number.
+fn numbers(b: &Built) -> Vec<(u64, usize)> {
+    let of: Vec<_> = (b.body.faces().map(|f| f.id()))
+        .zip(b.face_numbers())
+        .collect();
+    assert_eq!(of.len(), b.body.faces().len());
+    (b.faces.iter())
+        .map(|(entity, id)| (*entity, of.iter().find(|n| n.0 == *id).unwrap().1))
+        .collect()
+}
+
+/// Each face entity of `b` and its place in the file's shell.
+fn listed(ex: &Exchange, b: &Built) -> Vec<(u64, usize)> {
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    let plans = r.bodies[0].shells[0].faces.iter().enumerate();
+    plans
+        .map(|(place, plan)| (plan.entity, place))
+        .filter(|(entity, _)| b.faces.iter().any(|f| f.0 == *entity))
+        .collect()
+}
+
+/// The faces the older rules leave out were never counted by 0.8.0: there its numbers have no hole.
+/// The file's lists have the face.
+#[test]
+fn a_sliver_left_out_as_a_pair_was_never_counted() {
+    let ex = box_with_an_l_sliver();
+    let s = built(&ex);
+    assert!(!slivers_dropped(&s).is_empty());
+    assert_eq!(numbers(&s), listed(&ex, &s));
+    assert!(!s.face_numbers().contains(&6));
+    assert_eq!(built_as_0_8(&ex).face_numbers(), [0, 1, 2, 3, 4, 5]);
 }
 
 fn slivers_dropped(b: &Built) -> Vec<usize> {

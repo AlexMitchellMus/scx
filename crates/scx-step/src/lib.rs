@@ -133,6 +133,7 @@ pub mod ids;
 mod import;
 pub mod material;
 pub mod nets;
+mod places;
 pub mod pmi;
 pub mod presentation;
 mod products;
@@ -163,6 +164,10 @@ pub use import::{
     Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, BuiltBodies, Curveless,
     DirectrixFault, GeomCause, HollowDoubt, Import, LocalSplineFault, Note, Recognition,
     SourceSolid, TreeFault, Unbuilt, Waits,
+};
+pub use places::{
+    Became, BodyPlacement, BodySource, FaceOrigin, FoundFace, Made, Numbering, Occurrence,
+    SavedFace, SourceFace,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,

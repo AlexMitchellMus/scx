@@ -6,6 +6,7 @@ use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use scx_boolean::BooleanError;
 use scx_brep::{
@@ -26,7 +27,10 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
-use crate::{CurveSet, GapKind, ImportWarning, Imported, ImportedBody, Raise, SolidOrSheet};
+use crate::{
+    BodySource, CurveSet, FaceOrigin, GapKind, ImportWarning, Imported, ImportedBody, Numbering,
+    Raise, SolidOrSheet,
+};
 
 /// What the analytic build leaves to a later task, by name (research 74 analytic first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1672,20 +1676,46 @@ pub struct Built {
     pub surfaces: Option<AsSurfaces>,
     /// The faces 0.8.0 could not read ([`Self::face_numbers`]).
     pub(crate) read_since: BTreeSet<FaceId>,
+    /// Where the body stands in the file's lists: its numbers, and the rule they are given by.
+    pub source: Arc<BodySource>,
+    /// The face the file lists that each face came of ([`Self::source_faces`]): one for each it has
+    /// a share of.
+    pub(crate) origins: Vec<FaceOrigin>,
+    /// The places of the listed faces the import-time heal changed.
+    pub(crate) healed: BTreeSet<usize>,
 }
 
 impl Built {
-    /// The number of each face of [`body`](Self::body), in the order of [`Brep::faces`]: its place
-    /// in that order, but for a `FACE` of polygons, which names no surface and was not read by
-    /// 0.8.0. Beside faces 0.8.0 did read, which it could give as a sheet
-    /// ([`surfaces`](Self::surfaces)), the number of such a face comes after all of theirs, so
-    /// they have the numbers they had in 0.8.0. Without such a face these are 0, 1, 2 and so on.
-    /// Nothing is said of the numbers of other versions.
+    /// The number of each face of [`body`](Self::body), in the order of [`Brep::faces`], by the
+    /// rule of [`source`](Self::source): for a caller that keeps a face by its number.
+    /// [`faces`](Self::faces) says which entity of the file each face is.
     ///
-    /// For a caller that keeps a face by its number. [`faces`](Self::faces) says which entity of
-    /// the file each face is.
+    /// Under [`Numbering::File`] it is the face's place in the lists of the file's solid or surface
+    /// model, the shells in their order and the faces of each in its order. A face left out, or one
+    /// that does not read, leaves its number unused, and a face listed again is counted again.
+    /// Faces made one have the lowest of their numbers. The pieces of a split face, and walls added
+    /// beside one, are numbered past all of these, so that no other face's number depends on them,
+    /// nor that of a piece on how another face is split; the split face's own number is then
+    /// unused. [`source_faces`](Self::source_faces) says what became of each face the file lists,
+    /// and [`find_face`](Self::find_face) of a number saved. A solid the file gives by its
+    /// construction has no lists: its faces are numbered as they come, and another version may
+    /// number them otherwise.
+    ///
+    /// Under [`Numbering::V0_8`] it is its place in that order, but for a `FACE` of polygons, which
+    /// names no surface and was not read by 0.8.0. Beside faces 0.8.0 did read, which it could give
+    /// as a sheet ([`surfaces`](Self::surfaces)), the number of such a face comes after all of
+    /// theirs, so they have the numbers they had in 0.8.0. Without such a face these are 0, 1, 2 and
+    /// so on. Nothing is said of the numbers of other versions.
     #[must_use]
     pub fn face_numbers(&self) -> Vec<usize> {
+        match self.source.numbering() {
+            Numbering::File => self.numbers_by_file(),
+            Numbering::V0_8 => self.numbers_of_0_8(),
+        }
+    }
+
+    /// [`face_numbers`](Self::face_numbers) under [`Numbering::V0_8`].
+    fn numbers_of_0_8(&self) -> Vec<usize> {
         let mut next = 0;
         let mut numbers: Vec<Option<usize>> = Vec::with_capacity(self.body.faces().len());
         for face in self.body.faces() {

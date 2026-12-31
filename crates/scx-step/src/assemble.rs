@@ -80,6 +80,7 @@ use scx_surface::{
 };
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
+use crate::places::{FaceOrigin, Made};
 use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
 mod hollows;
@@ -486,6 +487,9 @@ pub struct Assembled {
     /// ([`Owed::StepEdgeGap`], [`Assembler::under`]): a build so made that is refused, or
     /// whose check finds a fault, is made again with every gap proved.
     pub left_to_fit: bool,
+    /// Which of the faces given each face of the body came of: one for each it has a share of. A
+    /// piece or wall is told from the face itself, which [`faces`](Self::faces) does not say.
+    pub origins: Vec<FaceOrigin>,
 }
 
 /// An edge as the build holds it.
@@ -505,6 +509,8 @@ struct EdgeIn {
 /// A face as the build holds it.
 struct FaceIn {
     entity: u64,
+    /// The face given that it came of, by its place among them, and how.
+    of: (usize, Made),
     /// Its shell, by index in the body's shells.
     shell: usize,
     surface: Surface,
@@ -604,6 +610,8 @@ pub struct Assembler<'a> {
     neighbours: seam::Neighbours,
     /// The faces whose one rim the seam pass turned, by index: each is turned once.
     turned_rims: BTreeSet<usize>,
+    /// How many faces were given.
+    given: usize,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -697,6 +705,7 @@ impl<'a> Assembler<'a> {
             meridians: Vec::new(),
             neighbours: seam::Neighbours::default(),
             turned_rims: BTreeSet::new(),
+            given: 0,
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
@@ -1282,6 +1291,7 @@ impl<'a> Assembler<'a> {
         }
         self.faces.push(FaceIn {
             entity,
+            of: (self.given, Made::Itself),
             shell,
             surface,
             natural,
@@ -1291,6 +1301,7 @@ impl<'a> Assembler<'a> {
             given,
             id: None,
         });
+        self.given += 1;
         if self.join.is_some() {
             // A face of its own: nothing of the others' edges and vertices is shared.
             self.vertex_at.clear();
@@ -1412,6 +1423,9 @@ impl<'a> Assembler<'a> {
         if let Some(e) = self.held.take() {
             return Err(e);
         }
+        // The list of where each face came of.
+        cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+        (budget.charge(self.faces.len() as u64)).map_err(BuildError::Exhausted)?;
         let parts = Assembled {
             recognized: self.recognized,
             raised: self.raised,
@@ -1449,6 +1463,12 @@ impl<'a> Assembler<'a> {
                 })
                 .collect(),
             left_to_fit: self.left_to_fit,
+            origins: (self.faces.iter())
+                .filter_map(|f| {
+                    let (place, made) = f.of;
+                    f.id.map(|face| FaceOrigin { place, made, face })
+                })
+                .collect(),
         };
         Ok((body, parts))
     }
@@ -3662,6 +3682,9 @@ pub fn sew_on(
             sheet_face.get(&from).map(|&e| (e, id))
         })
         .collect();
+    crate::places::pay_followed(&sewn.done.changes.faces, &parts.origins, cx.stop, work)?;
+    parts.origins = crate::places::followed(&sewn.done.changes.faces, &parts.origins);
+    (parts.origins).retain(|o| sewn.done.body.face(o.face).is_some());
     // Each face made its own edges and vertices (a source entity once per face that uses it),
     // which the stitch joined, cut and kept: each is followed to the result's.
     parts.edges = through(

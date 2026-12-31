@@ -21,7 +21,8 @@ use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_step::{
     BuildError, Built, ClosedModels, Executor, Import, ImportWarning, ImportedBody, Note,
-    ReadOptions, SolidOrSheet, Waits, build_bodies, build_body, import, import_with_executor,
+    Numbering, ReadOptions, SolidOrSheet, Waits, build_bodies, build_body, import,
+    import_with_executor,
 };
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -642,6 +643,11 @@ fn building_body_by_body_gives_the_bodies_of_the_import() {
             2 * usize::from(hollow)
         );
         let numbers: Vec<usize> = made.bodies.iter().map(|(b, _)| b.number).collect();
+        assert_eq!(numbers, [0, 1]);
+        let before = opts.clone().numbering_by(Numbering::V0_8);
+        let plan = scx_step::read(&ex, &before).unwrap();
+        let made = run(|cx| build_bodies(&ex, &plan.bodies[0], &before, cx));
+        let numbers: Vec<usize> = made.bodies.iter().map(|(b, _)| b.number).collect();
         assert_eq!(numbers, [0, ImportedBody::UNNUMBERED]);
 
         assert_eq!(whole.read.bodies.len(), 2);
@@ -663,10 +669,19 @@ impl Executor for Backwards {
     }
 }
 
-/// Another model after one whose shells touch keeps its number, 1; the second and third shell of the
-/// first have those past it, by their places in the list and not by what is made of them.
+/// Each of the shells that touch has the number of its place in the file, and a shell with its hollow
+/// both of theirs; the model after them has the next. As 0.8.0 counted, that model keeps its number,
+/// 1, and the second and third shell of the first have those past it. Neither goes by what is made
+/// of the shells.
 #[test]
 fn a_body_after_touching_shells_keeps_its_number() {
+    for rule in [Numbering::File, Numbering::V0_8] {
+        numbers_of_touching_shells(rule);
+    }
+}
+
+fn numbers_of_touching_shells(rule: Numbering) {
+    let by_file = rule == Numbering::File;
     let c = [[0.0; 3], [0.0, 0.0, 10.0], [3.0, 1.0, 5.0], [1.0, 3.0, 5.0]];
     for hollow in [false, true] {
         let mut f = File::default();
@@ -678,25 +693,34 @@ fn a_body_after_touching_shells_keeps_its_number() {
         f.boxed([10.0, 0.0, 0.0], [12.0, 10.0, 10.0], false, 0);
         f.boxed([20.0, 0.0, 0.0], [21.0, 1.0, 1.0], false, 0);
         f.beside.extend(f.shells.pop());
-        let imp = read(&f, &ReadOptions::default());
+        let opts = ReadOptions::default().numbering_by(rule);
+        let imp = read(&f, &opts);
         let got: Vec<_> = imp.built.iter().map(|b| (b.number, b.entity)).collect();
-        let want: &[_] = if hollow {
-            &[(1, 8), (3, 6)]
-        } else {
-            &[(0, 6), (1, 8), (2, 6), (3, 6)]
+        let want: &[_] = match (hollow, by_file) {
+            (true, true) => &[(2, 6), (3, 8)],
+            (false, true) => &[(0, 6), (1, 6), (2, 6), (3, 8)],
+            (true, false) => &[(1, 8), (3, 6)],
+            (false, false) => &[(0, 6), (1, 8), (2, 6), (3, 6)],
         };
         assert_eq!(got, want);
         let size = |n: usize| {
             let b = imp.built.iter().find(|b| b.number == n).unwrap();
             sound(&b.body).0
         };
-        assert!((size(1) - 1.0).abs() < 1e-9 && (size(3) - 200.0).abs() < 1e-6);
+        let (small, last) = if by_file { (3, 2) } else { (1, 3) };
+        assert!((size(small) - 1.0).abs() < 1e-9 && (size(last) - 200.0).abs() < 1e-6);
         for b in &imp.built {
-            assert_eq!(imp.read.numbered(b.number).unwrap().entity, b.entity);
+            let listed = imp.read.numbered(b.number).unwrap();
+            assert_eq!((listed.entity, &listed.source), (b.entity, &b.source));
+            assert_eq!(imp.read.holding(b.source.numbers()), [listed]);
+            // the faces of this body, and none of another shell's
+            assert_eq!(
+                b.source_faces().len(),
+                if by_file { b.body.faces().len() } else { 0 }
+            );
         }
         // built by an executor, the last first: the same
         let ex = scx_p21::parse(&f.text()).unwrap().exchange;
-        let opts = ReadOptions::default();
         let other = run(|cx| import_with_executor(&ex, &opts, cx, &Backwards)).unwrap();
         let numbers = |i: &Import| i.built.iter().map(|b| b.number).collect::<Vec<_>>();
         assert_eq!(numbers(&other), numbers(&imp));
@@ -704,8 +728,17 @@ fn a_body_after_touching_shells_keeps_its_number() {
         assert_eq!(other.read.bodies, imp.read.bodies);
         assert_eq!(other.read.report.warnings, imp.read.report.warnings);
         let listed: Vec<usize> = imp.read.bodies.iter().map(|b| b.number).collect();
-        let want: &[usize] = if hollow { &[0, 1, 3] } else { &[0, 1, 2, 3] };
+        let want: &[usize] = match (hollow, by_file) {
+            (true, true) => &[0, 2, 3],
+            (true, false) => &[0, 1, 3],
+            (false, _) => &[0, 1, 2, 3],
+        };
         assert_eq!(listed, want);
+        if hollow && by_file {
+            // refused as one body, which holds both numbers
+            assert_eq!(imp.read.bodies[0].source.numbers(), [0, 1]);
+            assert_eq!(imp.unbuilt_numbers(), [0]);
+        }
     }
 }
 

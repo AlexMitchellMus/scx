@@ -46,6 +46,7 @@ use crate::import::{
     AsSurfaces, Blocked, BuildError, Built, BuiltBodies, GeomCause, Import, Note, Recognition,
     Unbuilt, Waits,
 };
+use crate::places::Numbering;
 use crate::read::{Whole, read_with};
 use crate::skeleton::{
     self, Faults, Loop, boolean, each_ref, flat, get, is_own_plane, reference, refs, wrong,
@@ -408,6 +409,7 @@ fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
         representation: body.representation,
         context: body.context,
         proved_to: body.proved_to,
+        source: std::sync::Arc::clone(&body.source),
         shells,
     }
 }
@@ -431,6 +433,7 @@ fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
         closed: s.closed,
         reversed: s.reversed,
         faces: vec![f.clone()],
+        place: s.place,
     }
 }
 
@@ -958,12 +961,16 @@ fn finished(
         stitch,
         surfaces: None,
         read_since,
+        source: std::sync::Arc::clone(&body.source),
+        origins: parts.origins,
+        healed: BTreeSet::new(),
     })
 }
 
 /// Those of the built `faces` of `body` that 0.8.0 did not read: its `FACE`s of polygons
-/// ([`Built::face_numbers`]). Each planned face is charged before it is looked at, and in a body
-/// with such a `FACE` also each built one.
+/// ([`Built::face_numbers`]). Only [`Numbering::V0_8`] asks, and only then is there work: each
+/// planned face is charged before it is looked at, and in a body with such a `FACE` also each built
+/// one.
 ///
 /// # Errors
 ///
@@ -977,6 +984,9 @@ fn read_since(
 ) -> Result<BTreeSet<FaceId>> {
     stop.check().map_err(|_| BuildError::Cancelled)?;
     let mut own = BTreeSet::new();
+    if body.source.numbering() != Numbering::V0_8 {
+        return Ok(BTreeSet::new());
+    }
     for (k, plan) in faces_of(body).enumerate() {
         geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
         work.charge(1).map_err(BuildError::Exhausted)?;
@@ -1250,6 +1260,8 @@ fn run_under(
             waits: Waits::OtherSurface,
         })?;
         let mut hull = b.hull(body, work, cx.stop)?;
+        // The place in the file of each face given to the assembler, in the order given.
+        let mut places = Vec::new();
         for (k, shell) in body.shells.iter().enumerate() {
             let kept: Vec<_> = shell
                 .faces
@@ -1272,6 +1284,7 @@ fn run_under(
                     Read::Made(f) => {
                         seen.push(Seen::of(f.entity, &f.bounds, Some(&f.surface), f.natural));
                         b.asm.add_face(f);
+                        places.push(plan.place);
                     }
                     Read::Either(either) => {
                         let (part, _) = &*either;
@@ -1279,12 +1292,12 @@ fn run_under(
                             lies: Lies::Halves(part.surface),
                             ..Seen::of(part.id, &part.loops, None, part.natural)
                         });
-                        waiting.push(either);
+                        waiting.push((either, plan.place));
                     }
                 }
             }
             let mut mids = Vec::with_capacity(waiting.len());
-            for w in &waiting {
+            for (w, _) in &waiting {
                 let mut rec = geom::Recognize {
                     accuracy,
                     hull: hull.as_mut(),
@@ -1293,7 +1306,7 @@ fn run_under(
                 };
                 mids.push(b.half(&seen, &w.0, &w.1, shell, &mut rec)?);
             }
-            for (either, mid) in waiting.into_iter().zip(mids) {
+            for ((either, place), mid) in waiting.into_iter().zip(mids) {
                 let mut rec = geom::Recognize {
                     accuracy,
                     hull: hull.as_mut(),
@@ -1302,6 +1315,7 @@ fn run_under(
                 };
                 let f = b.surfaced(either.0, mid, &mut rec)?;
                 b.asm.add_face(f);
+                places.push(place);
             }
         }
         for owed in b.owed.drain(..) {
@@ -1321,7 +1335,14 @@ fn run_under(
         if cx.stop.is_set() {
             return Err(BuildError::Cancelled);
         }
-        finished
+        let (made, mut parts) = finished?;
+        for (k, o) in parts.origins.iter_mut().enumerate() {
+            geom::poll(k, cx.stop).map_err(|_| BuildError::Cancelled)?;
+            work.charge(1).map_err(BuildError::Exhausted)?;
+            // Every one is of a face given.
+            o.place = places.get(o.place).copied().unwrap_or(usize::MAX);
+        }
+        Ok((made, parts))
     })();
     (made, spline)
 }
@@ -1401,7 +1422,8 @@ fn healed(b: Built, opts: &ReadOptions, cx: &mut Cx<'_>) -> Built {
 /// surfaces. So it is, as [`BuildError::Cancelled`], where `cx.stop` is set meanwhile. A shell
 /// refused for what the file says of it is left out, and the others are built.
 ///
-/// Of several bodies the first has `body`'s number and the others are
+/// Each of several bodies has the numbers of its shells ([`crate::BodySource::numbers`]). Under
+/// [`Numbering::V0_8`] the first has `body`'s number and the others are
 /// [`ImportedBody::UNNUMBERED`]; `import` numbers them past all others. The model's placements are
 /// those of each.
 pub fn build_bodies<'a>(
@@ -1488,7 +1510,8 @@ fn import_on(
     let numbers = lists.into_iter().flatten().map(|b| b.number + 1);
     let mut past = numbers.max().unwrap_or_default();
     let mut all = |bodies: &[ImportedBody]| {
-        // The number of the second shell of each model whose shells touch, past all others: no
+        // The number of the second shell of each model whose shells touch, past all others, for
+        // `Numbering::V0_8` (under the file's lists each shell has its own): no
         // other body's number changes, and a shell's does not depend on what is made of it.
         let work: Vec<(&ImportedBody, Option<usize>)> = bodies
             .iter()
@@ -3303,6 +3326,7 @@ mod listed_tests {
             same_sense: true,
             bounds: 1,
             reversed,
+            place: 0,
         }
     }
 
@@ -3313,6 +3337,7 @@ mod listed_tests {
             closed: false,
             reversed,
             faces,
+            place: 0,
         }
     }
 
