@@ -9,7 +9,8 @@ impl Brep {
     /// The region a closed sheet in one piece encloses: every face lies between one shell of the
     /// outside and one shell of another empty region, as the faces of a solid with its material taken
     /// out do. `None` for any other body, most at their first face. `charge` is asked for each face
-    /// before it is read, and for the shells before the last test.
+    /// before it is read, and for the shells before the last test. [`Draft::turn_over`](crate::Draft::turn_over)
+    /// asks the same before it says that thickening `Out` stays outside: the two change together.
     ///
     /// # Errors
     ///

@@ -180259,3 +180259,13 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12623 as built (12-31): faces of a closed sheet that records its inside are drafted and moved
+
+- **What was wrong.** A solid's faces with the material taken out, as a STEP surface model can come in, parts an empty space from the outside. A draft, and a move that asks for the outward side, refused it with `NoMaterialSide`: "a face has solid on both sides or neither" (#3308).
+- **The rule** (D196's reading of such a sheet). The space the sheet encloses counts as material for the step and is empty again in the result (`scx_local::with_sheet_filled`), so a face's outward side is the one away from it, whichever way the stored face looks. `draft_faces`, `draft_faces_with` and `move_faces` of scx-offset and scx-local, and `move_faces_with`, go through it. The reading is `Brep::enclosed_region`, which thickening uses too.
+- **What stays refused:** an open sheet, one that records no inside, one with a hollow and one of several pieces.
+- **Table.** 13 closed sheets (a box, a ring, an L, a plate with a boss, with a blind and with a through hole, a box rounded and one chamfered, a domed bar, a torus, three of them mirrored), one face or two moved or drafted in 12 ways, by both crates, exact and sampled: 7,248 runs. In each the sheet gives what the solid gives: the same body byte for byte once emptied, the same changes and warnings, or the same refusal. On 0.5.0 2,110 of them were built, all with the same volume as now; 3,444 are built that were refused.
+- **Not done:** a prepared drag (`direct::prepare`) reads the sheet as it did, so its `apply` refuses an offset there. The other steps that ask for a side of material aren't changed.
+- sampled: none. retries: none. slow-downs: none for a body with material. A sheet's faces are read once, a unit each and one a shell. splits: none.
+- Tests: scx-offset `draft_closed_sheet.rs`.
