@@ -43,11 +43,13 @@ use common::{
     procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::Brep;
-use scx_brep::op::{Done, PlainCx};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
 use scx_local::{
     ExtendRefusal, Extended, LocalError, LocalRefusal, mate_sheet_edge, mate_sheet_edges,
 };
 use scx_make::sheet;
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -474,6 +476,29 @@ fn edges_that_share_corners_move_together() {
     let made = with_cx(|cx| mate_sheet_edges(&disc, &both, cx)).unwrap_or_else(|e| panic!("{e}"));
     assert!(rel(total_area(&made.body), 49.0 * core::f64::consts::PI) < 1e-12);
     assert_eq!(class(&made.body), scx_check::Class::Sheet);
+
+    // A stop set before the call ends it before an edge is read, and each edge is paid for first.
+    let document = doc();
+    let on = |grant: u64, stopped: bool| {
+        let (settings, stop) = (Settings::new().with_budget(grant), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&document, &settings, &mut scratch, &stop, &NoTrace);
+        let made = mate_sheet_edges(&b, &onto, &mut cx);
+        let kind = made.as_ref().err().map(LocalError::kind);
+        let work = made.map_or(0, |m| m.report.work);
+        (kind, work, scratch.unreported())
+    };
+    assert_eq!(on(u64::MAX, true), (Some(ErrorKind::Cancelled), 0, 0));
+    let (_, work, _) = on(u64::MAX, false);
+    assert_eq!(on(work, false), (None, work, 0));
+    for grant in [2, work - 1] {
+        let (kind, _, lost) = on(grant, false);
+        assert_eq!(kind, Some(ErrorKind::Exhausted), "{grant}");
+        assert!(lost > grant, "{lost} of {grant}");
+    }
 
     let none = with_cx(|cx| mate_sheet_edges(&b, &[], cx)).err();
     let none_named = LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::NoEdges));

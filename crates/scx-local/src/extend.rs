@@ -629,19 +629,32 @@ pub fn mate_sheet_edge(
 /// As [`mate_sheet_edge`]; [`ExtendRefusal::NoEdges`] for no edge,
 /// [`ExtendRefusal::Repeated`] for one given twice, and
 /// [`ExtendUnsupported::NotSide`] for more than one edge of a face on a NURBS surface or of a sheet
-/// of one procedural face.
+/// of one procedural face. What a failed call spent is noted in the scratch
+/// ([`Scratch::unreported`](scx_brep::op::Scratch::unreported)); a finished one's report has all of it.
 pub fn mate_sheet_edges(
     sheet: &Brep,
     onto: &[(EdgeId, &Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
-    let res = cx.doc.resolution();
-    if sheet.resolution() != res {
+    if sheet.resolution() != cx.doc.resolution() {
         return Err(LocalRefusal::OtherDocument.into());
     }
+    cx.own_budget(|budget, cx| mated_edges(sheet, onto, budget, cx))
+}
+
+/// [`mate_sheet_edges`] on `budget`.
+fn mated_edges(
+    sheet: &Brep,
+    onto: &[(EdgeId, &Surface)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
+    let res = cx.doc.resolution();
     let mut on_net = one_procedural(sheet);
     let mut mating: BTreeMap<EdgeId, Surface> = BTreeMap::new();
     for &(edge, surface) in onto {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        budget.charge(1).map_err(CurveError::from)?;
         let e = sheet.edge(edge).ok_or(ExtendRefusal::NoEdge(edge))?;
         let (Some(fin), 1) = (e.fins().next(), e.fins().len()) else {
             return Err(ExtendRefusal::NotBoundary(edge).into());
@@ -660,11 +673,10 @@ pub fn mate_sheet_edges(
         return Err(ExtendRefusal::NoEdges.into());
     }
     let mark = cx.scratch.owed_mark();
-    let mut budget = cx.budget();
     let mut x = Grow::new(
         sheet,
         res,
-        &mut budget,
+        budget,
         cx.stop,
         0.0,
         Some(mating),
@@ -688,8 +700,8 @@ pub fn mate_sheet_edges(
         x.corners = x.corners()?;
         x.plan(picked, cx.settings.proofs)?
     };
-    let calls = x.work.calls;
     let owed = x.take_owed();
+    let work = budget.used();
     let (mut made, changes, raised) = build(sheet, &plan, cx)?;
     check_loops(&made, &plan.faces)?;
     for o in owed {
@@ -699,9 +711,9 @@ pub fn mate_sheet_edges(
     let report = match record_owed(&mut made, cx.scratch, mark) {
         Some(mut warnings) => {
             warnings.extend(sampled_warnings(&made));
-            Report::new(warnings, Vec::new(), raised, calls)
+            Report::new(warnings, Vec::new(), raised, work)
         }
-        None => Report::new(Vec::new(), Vec::new(), raised, calls),
+        None => Report::new(Vec::new(), Vec::new(), raised, work),
     };
     Ok(Done::new(made, changes, report))
 }

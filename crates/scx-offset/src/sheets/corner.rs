@@ -22,11 +22,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
-use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Located, Locus};
+use scx_brep::op::{Became, Cx, Done, Event, Raise, Report, Warning};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Located, Locus, Operand};
 use scx_check::{CheckError, Finding};
 use scx_curve::{Curve, Inversion};
-use scx_local::{LocalError, mate_sheet_edges};
+use scx_local::{Extended, LocalError, mate_sheet_edges};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -127,7 +127,14 @@ pub(super) struct Meetings {
     pub(super) met: Vec<(Met, Point3)>,
     /// The second pieces of closed edges cut in two.
     pub(super) halves: Vec<Seam>,
+    /// What the mating of each sheet said, with the sheet's place.
+    pub(super) said: Vec<(usize, Report<Extended>)>,
 }
+
+/// The phase told before each sheet's edges are moved.
+const MATE: &str = "offset sheets: mate";
+/// The phase told before each stitch of the joined sheets.
+pub(super) const STITCH: &str = "offset sheets: stitch";
 
 /// `body` as its faces are read to be joined: one on a net that is read as a plane, cylinder, cone or
 /// sphere is that surface, every id kept, so that a spline copy is joined as the face it copies. `None` where it
@@ -212,13 +219,25 @@ pub(super) fn meet(
             onto.entry(k).or_default().push((met, e, surface));
         }
     }
+    let mut said = Vec::new();
     for (k, onto) in onto {
+        pay(budget, cx.stop, onto.len())?;
         let asks: Vec<_> = onto.iter().map(|&(_, e, s)| (e, s)).collect();
         let before = sheet(sheets, k)?;
-        let mated = match mate_sheet_edges(before, &asks, cx) {
-            Ok(mated) => mated.body,
+        cx.trace.event(Event::Phase(MATE));
+        let mated = on_balance(
+            budget,
+            cx,
+            |cx| mate_sheet_edges(before, &asks, cx),
+            |made| made.as_ref().ok().map(|m| &m.report),
+        )?;
+        let mated = match mated {
+            Ok(mated) => {
+                said.push((k, mated.report));
+                mated.body
+            }
             Err(e) => {
-                if let Some(e) = unfinished(e.kind(), cx.settings.budget().limit()) {
+                if let Some(e) = unfinished(e.kind(), budget.limit()) {
                     return Err(e);
                 }
                 let met = blamed(before, &onto, &e).ok_or_else(absent)?;
@@ -324,11 +343,12 @@ pub(super) fn meet(
     Ok(Meetings {
         met: all,
         halves: more,
+        said,
     })
 }
 
 /// Pays for `n` records before they are read, and heeds the stop.
-fn pay(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), OffsetSheetsError> {
+pub(super) fn pay(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), OffsetSheetsError> {
     stop.check()
         .map_err(|_| OffsetSheetsError::Check(CheckError::Cancelled))?;
     let limit = budget.limit();
@@ -337,8 +357,67 @@ fn pay(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), OffsetSheetsErr
         .map_err(|_| OffsetSheetsError::Check(CheckError::Exhausted { limit }))
 }
 
+/// `f`, an operation of its own, run on what `budget` has left, with what it spent charged to `budget`
+/// once: what the scratch notes inside it, what only its `report` states, and what a failed one
+/// notes as in no report. The caller keeps the report for what else it says. The stop is asked before it starts.
+///
+/// # Errors
+///
+/// A stop, or a spent budget, by the whole call's limit.
+pub(super) fn on_balance<T, C>(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> T,
+    report: impl FnOnce(&T) -> Option<&Report<C>>,
+) -> Result<T, OffsetSheetsError> {
+    pay(budget, cx.stop, 0)?;
+    let (before, since) = (budget.used(), cx.scratch.unreported());
+    let made = cx.metered(budget, f);
+    let inside = budget.used().saturating_sub(before);
+    let lost = cx.scratch.take_unreported(since);
+    let stated = report(&made).map_or(0, |report| report.work);
+    let rest = stated.saturating_sub(inside).saturating_add(lost);
+    let limit = budget.limit();
+    budget
+        .charge(rest)
+        .map_err(|_| OffsetSheetsError::Check(CheckError::Exhausted { limit }))?;
+    Ok(made)
+}
+
+/// What the mating of each sheet `said`, told of the entities it was said of as they are in the
+/// stitched result `done`.
+pub(super) fn said<C>(
+    said: Vec<(usize, Report<Extended>)>,
+    done: &mut Done<C>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetSheetsError> {
+    let mut more = Report::empty(0);
+    for (k, report) in said {
+        if report.is_clean() {
+            continue;
+        }
+        // (the first sheet is the one the stitch edits)
+        let from = u32::try_from(k).map_err(|_| absent())?;
+        let from = (k > 0).then(|| Operand::from_raw(from));
+        let went = Became::read(from, &done.changes, &done.body, |n| pay(budget, stop, n))?;
+        for w in report.warnings {
+            for entity in went.of(w.entity, |n| pay(budget, stop, n))? {
+                more.warnings.push(Warning { entity, ..w });
+            }
+        }
+        for r in report.raised {
+            for entity in went.of(r.entity, |n| pay(budget, stop, n))? {
+                more.raised.push(Raise { entity, ..r });
+            }
+        }
+    }
+    done.report.extend(more);
+    Ok(())
+}
+
 /// A stop or a spent budget as itself: it says nothing about the edge it came at.
-fn unfinished(kind: ErrorKind, limit: u64) -> Option<OffsetSheetsError> {
+pub(super) fn unfinished(kind: ErrorKind, limit: u64) -> Option<OffsetSheetsError> {
     match kind {
         ErrorKind::Exhausted => Some(OffsetSheetsError::Check(CheckError::Exhausted { limit })),
         ErrorKind::Cancelled => Some(OffsetSheetsError::Check(CheckError::Cancelled)),
@@ -584,9 +663,20 @@ fn pair(a: FaceId, b: FaceId) -> [FaceId; 2] {
 pub(super) fn none_cross(
     faces: &[SheetFace],
     body: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<Owed>, OffsetSheetsError> {
-    let found = scx_check::faces_cross(body, cx).map_err(OffsetSheetsError::Check)?;
+    let found = on_balance(
+        budget,
+        cx,
+        |cx| scx_check::faces_cross(body, cx),
+        |_| None::<&Report<Extended>>,
+    )?;
+    let found = found
+        .map_err(|e| unfinished(e.kind(), budget.limit()).unwrap_or(OffsetSheetsError::Check(e)))?;
+    // (each finding is read once, and one that refuses looks its faces up)
+    let read = found.list.len() + found.undecided.len() + found.unchecked.len();
+    pay(budget, cx.stop, read + 2 * faces.len())?;
     // The face of the source that a face of the result is the offset of, or closes the rim of.
     let of = |f: FaceId| {
         (faces.iter().find(|s| s.face == f || s.caps.contains(&f)))

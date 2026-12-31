@@ -5,8 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
@@ -607,40 +608,83 @@ fn two_of_three_walls_on_an_edge_are_told_by_their_own_sides() {
     }
 }
 
-/// A block's tray joined on every grant from one unit up: a grant too short says that it ran out, never
-/// that a corner can't be joined, and one that is enough gives the same sheet. A stop is a stop.
+/// Counts how often `phase` is told, and sets the stop at the `at`-th.
+struct StopAt<'a> {
+    stop: &'a Stop,
+    phase: &'static str,
+    at: usize,
+    told: AtomicUsize,
+}
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase(self.phase)
+            && self.told.fetch_add(1, Ordering::Relaxed) + 1 == self.at
+        {
+            self.stop.set();
+        }
+    }
+}
+
+/// A block's tray joined on one balance: exactly what the call reports as its work is enough, and one unit
+/// less isn't, which is told as a spent budget and never as a corner that can't be joined. The scratch
+/// states the same work as the report, once. A stop between two sheets, or before the second stitch, ends
+/// the call there.
 #[test]
-fn a_short_grant_or_a_stop_is_told_as_itself() {
+fn a_joined_call_has_one_balance_and_stops_between_its_steps() {
     let doc = Document::default();
     let c = scx_make::block(&Frame::WORLD, [mm(10.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
     let mut asks = vec![(c.faces.top, mm(1.0))];
     asks.extend(c.faces.sides.map(|f| (f, mm(1.0))));
-    let run = |settings: &Settings, stop: &Stop| {
+    let run = |grant: u64, phase: &'static str, at: usize| {
+        let (settings, stop) = (Settings::new().with_budget(grant), Stop::new());
+        let watch = StopAt {
+            stop: &stop,
+            phase,
+            at,
+            told: AtomicUsize::new(0),
+        };
         let mut scratch = Scratch::new();
-        let mut cx = Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
-        offset_sheets_with(&c.body, &asks, SheetCorners::Extended, 1e-2, &mut cx)
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &watch);
+        let made = offset_sheets_with(&c.body, &asks, SheetCorners::Extended, 1e-2, &mut cx);
+        assert_eq!(scratch.unreported(), 0, "it is in the scratch's charge");
+        (made, scratch.charged(), watch.told.into_inner())
     };
-    let (mut short, mut built) = (0, 0);
+    let (mate, stitch) = ("offset sheets: mate", "offset sheets: stitch");
+    let (made, all, mates) = run(u64::MAX, mate, 0);
+    assert_eq!((made.unwrap().done.report.work, mates), (all, 5));
+    // the call's own steps, the five mates and the stitch that joined came to 345 on their own grants
+    assert!(all > 345, "{all}");
+
+    let (made, spent, _) = run(all, mate, 0);
+    let made = made.unwrap();
+    assert_eq!((made.done.report.work, spent), (all, all));
+    assert!((area_of(&made.done.body) - (144.0 + 4.0 * 12.0 * 11.0)).abs() < 1e-6);
+    let mut short = vec![all - 1, all - 2, 201];
     let mut grant = 1;
-    while grant < 1 << 24 {
-        match run(&Settings::new().with_budget(grant), &Stop::new()) {
-            Ok(made) => {
-                assert!((area_of(&made.done.body) - (144.0 + 4.0 * 12.0 * 11.0)).abs() < 1e-6);
-                built += 1;
-            }
-            Err(e) => {
-                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e}");
-                assert_eq!(built, 0, "{grant}: less was enough");
-                short += 1;
-            }
-        }
+    while grant < all {
+        short.push(grant);
         grant += grant.div_ceil(4);
     }
-    assert!(short > 5 && built > 5, "{short} short, {built} built");
-    let stop = Stop::new();
-    stop.set();
-    let e = run(&Settings::new(), &stop).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
+    for grant in short {
+        let (made, spent, _) = run(grant, mate, 0);
+        let e = made.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e}");
+        assert!(spent > grant, "{spent} of {grant}");
+    }
+
+    let mut before = 0;
+    for (phase, at) in [(mate, 1), (mate, 2), (mate, 5), (stitch, 1), (stitch, 2)] {
+        let (made, spent, told) = run(u64::MAX, phase, at);
+        let e = made.unwrap_err();
+        assert_eq!(
+            (e.kind(), told),
+            (ErrorKind::Cancelled, at),
+            "{phase} {at}: {e}"
+        );
+        assert!(before < spent && spent < all, "{phase} {at}: {spent}");
+        before = spent;
+    }
 }
 
 /// The prism `h` high over the polygon `at`: its bottom, top and walls.
@@ -815,6 +859,13 @@ fn a_slanted_holes_wall_and_mouth_meet_wherever_its_seam_lies() {
                     want,
                     [2, 7, 6],
                 );
+                // Each on its own: the wall keeps its height, the mouth its size.
+                let asks = [wall, mouth].map(|f| (f, mm(d)));
+                let apart = offset_sheets(&b, &asks, 1e-2, &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{how} {turn} {d} apart: {e}"));
+                let want = 6400.0 - PI * 36.0 * slant + 2.0 * PI * r * 30.0 * slant;
+                let got = area_of(&apart.done.body);
+                assert!((got - want).abs() < 1e-6, "{how} {turn} {d} apart: {got}");
             }
         }
     }
