@@ -207,6 +207,45 @@ impl RolledOff {
     }
 }
 
+/// The knots of `n` along `u` whose spans `over` meets, ends included, in one run or two: by halving,
+/// so the spans beside them are not read. A range past the ends of a net without a period is on its end
+/// spans; along a period it is on the copies it runs over, and on every span where it runs round or
+/// they cannot be told. An end on the cut is on the spans at both sides of it, on every copy.
+fn spans_met(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    [lo, hi]: [f64; 2],
+) -> [core::ops::Range<usize>; 2] {
+    let ks = n.knots(ParamAxis::U);
+    let (Some(&first), Some(&last)) = (ks.first(), ks.last()) else {
+        return [0..0, 0..0];
+    };
+    let (a, b) = n.knot_vector(ParamAxis::U).ends();
+    let degree = n.degree(ParamAxis::U);
+    let inside = degree..ks.len().saturating_sub(degree);
+    if n.period(ParamAxis::U).is_some() && !(a < lo && hi < b) {
+        use scx_nurbs::Approach;
+        let on = |t: f64, side: Approach| n.row_span(ParamAxis::U, t, side);
+        return match (on(lo, Approach::Below), on(hi, Approach::Above)) {
+            (Some(p), Some(q)) if p.turns == q.turns => [p.span..q.span + 2, 0..0],
+            // past one cut, and short of where it began
+            (Some(p), Some(q)) if p.turns + 1.0 == q.turns && q.span < p.span => {
+                [p.span..inside.end, inside.start..q.span + 2]
+            }
+            _ => [inside, 0..0],
+        };
+    }
+    // the first and the last knot stand several times over, and hold no span between them
+    let (start, end) = (
+        ks.partition_point(|&k| k <= first),
+        ks.partition_point(|&k| k < last),
+    );
+    let from = ks.partition_point(|&k| k < lo).clamp(start, end.max(start));
+    let to = ks
+        .partition_point(|&k| k <= hi)
+        .clamp(start, end.max(start));
+    [from - 1..to + 1, 0..0]
+}
+
 impl Support {
     /// The support on `surface`, the ball on `side` of it, its foot at spine parameter `t`
     /// seeded at `rail`'s point at `t` (in `surface`'s uv).
@@ -383,25 +422,48 @@ impl Support {
         reach: f64,
         tol: f64,
     ) -> bool {
+        walk::whole(self.turns_across_walked(axis, knot, at, over, (reach, tol), |_| Ok(())))
+    }
+
+    /// [`Support::turns_across`], telling `poll` what it reads of a blend's own net: each span is an
+    /// item, and where a span turns, so are the points of the net's four sides, read for its normals.
+    /// `poll` is asked at every 64th span, before the points where they make a batch, and at the end;
+    /// it is not asked between the points.
+    fn turns_across_walked<E>(
+        &self,
+        axis: ParamAxis,
+        knot: f64,
+        at: f64,
+        over: [f64; 2],
+        (reach, tol): (f64, f64),
+        poll: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let Surface::Nurbs(n) = self.surface() else {
-            return false;
+            return Ok(false);
         };
         if axis == ParamAxis::U || !self.blend_net {
-            return n.turns_across(axis, knot, at);
+            return Ok(n.turns_across(axis, knot, at));
         }
-        let [lo, hi] = over;
-        n.knots(ParamAxis::U).windows(2).any(|w| {
-            let &[a, b] = w else { return false };
-            let mid = 0.5 * (a + b);
-            // a range past the net's ends is on its end spans
-            let first = n.knots(ParamAxis::U).first() == Some(&a);
-            let last = n.knots(ParamAxis::U).last() == Some(&b);
-            a < b
-                && (lo <= b || last)
-                && (hi >= a || first)
-                && n.turns_across(axis, knot, mid)
-                && n.line_normals_within(axis, knot, mid, reach, tol) != Ok(true)
-        })
+        let ks = n.knots(ParamAxis::U);
+        let mut walk = walk::Walk::new(poll);
+        for w in spans_met(n, over).into_iter().filter_map(|on| ks.get(on)) {
+            for (a, b) in w.iter().zip(w.iter().skip(1)) {
+                walk.step(1)?;
+                #[cfg(test)]
+                walk::seen::one();
+                let mid = 0.5 * (a + b);
+                if a < b && n.turns_across(axis, knot, mid) {
+                    // the normals read the net's four sides for its poles
+                    walk.step(2 * (n.points().nrows() + n.points().ncols()))?;
+                    if n.line_normals_within(axis, knot, mid, reach, tol) != Ok(true) {
+                        walk.end()?;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        walk.end()?;
+        Ok(false)
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link

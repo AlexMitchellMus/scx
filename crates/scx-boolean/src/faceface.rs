@@ -4306,15 +4306,22 @@ fn left_at_rim(
 /// ([`ends_along`]), and a vertex of the edge is on the edge. Both places are at the one vertex,
 /// `rim` within `read` of it and `exit` within `band` (or `read`, where that is wider), and they
 /// are one place, within the coincidence `one`.
+///
+/// `rim` is found by halving down to the last double within `read` of the edge, and the edge's nearest
+/// point may be a rounding beside its vertex: a pocket's round ended at z -1.9999999999999996, its
+/// edge ran on at -2, and the hole's seam was last beside the edge 4e-16 past `read` from the vertex.
+/// So the vertex is read with the rounding of the copies ([`scx_num::tol::rounding_of_copies`]).
 pub(crate) fn leaves_at_vertex(
     vertices: [Point3; 2],
     [rim, exit]: [Point3; 2],
     [read, one, band]: [f64; 3],
 ) -> bool {
+    let size = |p: &Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
     rim.distance(exit) <= one
-        && vertices
-            .iter()
-            .any(|v| v.distance(rim) <= read && v.distance(exit) <= band.max(read))
+        && vertices.iter().any(|v| {
+            let rounding = scx_num::tol::rounding_of_copies(size(v).max(size(&rim))).mm();
+            v.distance(rim) <= read + rounding && v.distance(exit) <= band.max(read)
+        })
 }
 
 /// Whether the piece of `curve` from `other`, an end on the edge, to `at` ends on the edge along
