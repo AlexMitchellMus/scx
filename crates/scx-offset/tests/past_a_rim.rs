@@ -234,7 +234,7 @@ fn a_holes_floor_past_the_rim_two_chamfers_lead_down_to_names_both() {
 }
 
 /// A step from 20 down to 14 at x = 32, and a round hole across it. Past 14 the floor stands on the lower level with half
-/// its outline. Past 20 it has come out whole, and stands on both like a boss.
+/// its outline.
 #[test]
 fn a_floor_past_the_lower_level_of_a_step_says_so() {
     let lower = block([32.0, -1.0, 14.0], [9.0, 42.0, 7.0]);
@@ -364,5 +364,133 @@ fn a_floor_raised_past_a_grooves_fold_leaves_a_dam() {
         // The hole parts each side of the groove in two.
         let over = [3.0, 37.0].map(|x| [[x, 17.0, 18.0], [x, 23.0, 18.0]]);
         stands_over("groove", &b, at, (h, 100.0 * PI * h), over.as_flattened());
+    }
+}
+
+/// A bar along y of the section `[x, z]`, 40 long.
+fn bar(section: &[[f64; 2]]) -> Brep {
+    let along = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    extrude_in(&along, polygon(section), vec![], -40.0, 0.0)
+}
+
+/// A bar 40 wide with a wall `x = x0 - a (z - 16)` from a level at 12 up to its top at 20.
+fn steep(x0: f64, a: f64) -> Brep {
+    bar(&[
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 12.0],
+        [x0 + 4.0 * a, 12.0],
+        [x0 - 4.0 * a, 20.0],
+        [0.0, 20.0],
+    ])
+}
+
+/// A slope a thousandth off upright that the hole reaches at 16. The floor at 17 is out over it by 1e-3, at 18 by
+/// 2e-3, a hundred times the resolution and more: said on both sides of a thousandth, and of a spline copy.
+#[test]
+fn a_floor_out_over_a_very_steep_slope_says_so() {
+    let (at, a) = ([32.0, 20.0, 6.0], 25.0 * PI);
+    for lean in [0.00101, 0.00099] {
+        let b = hole(&steep(37.0, lean), [32.0, 20.0]);
+        let over = [[37.0 + 3.0 * lean, 3.0, 13.0]];
+        builds("steep", &b, at, 9.9, a * 9.9);
+        for h in [11.0, 12.0] {
+            stands_over("steep", &b, at, (h, a * h), &over);
+            stands_over("steep spline", &splined(&b), at, (h, a * h), &over);
+        }
+    }
+}
+
+/// The hole across a wall over a level at 12. The floor at 18 is out over the level. An upright wall is not under it, nor
+/// one that leans out by 6e-6 between the level and the floor, less than the resolution. One that leans out by 2.4e-5 is.
+#[test]
+fn an_upright_wall_is_not_under_the_floor() {
+    let (at, a) = ([32.0, 20.0, 6.0], 25.0 * PI);
+    let level = [38.0, 3.0, 12.0];
+    for (lean, under) in [(0.0, false), (1e-6, false), (4e-6, true)] {
+        let b = hole(&steep(36.0, lean), [32.0, 20.0]);
+        // The hole parts the wall in two.
+        let all = [level, [36.0, 3.0, 16.0], [36.0, 37.0, 16.0]];
+        let over = if under { &all[..] } else { &all[..1] };
+        for h in [11.0, 12.0] {
+            stands_over("wall", &b, at, (h, a * h), over);
+        }
+    }
+}
+
+/// A round hole under a ridge at 18. Level with the ridge its floor has come out whole and stands on both slopes, `4 * 5^3 / 3`
+/// over them: said as a hair lower.
+#[test]
+fn a_floor_come_out_whole_on_a_ridge_says_so() {
+    let ridge = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 10.0],
+        [32.0, 18.0],
+        [24.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let (b, at) = (hole(&bar(&ridge), [32.0, 20.0]), [32.0, 20.0, 6.0]);
+    let over = [[36.0, 3.0, 14.0], [28.0, 3.0, 14.0]];
+    for h in [11.99, 12.0] {
+        stands_over("ridge", &b, at, (h, 25.0 * PI * h), &over);
+    }
+}
+
+/// A square hollow, its corners 6 from the middle, in a top that falls by a fifth: its rim goes from 12.4 to 14.8. Come out
+/// whole there, a hair higher and well above, its floor stands over the slope as before.
+#[test]
+fn a_floor_well_above_a_slope_still_says_so() {
+    let all = bar(&[[0.0, 0.0], [40.0, 0.0], [40.0, 12.0], [0.0, 20.0]]);
+    let square = polygon(&[[38.0, 20.0], [32.0, 26.0], [26.0, 20.0], [32.0, 14.0]]);
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let b = cut(&all, &extrude_in(&up, square, vec![], 6.0, 45.0));
+    let (at, floor) = ([32.0, 20.0, 6.0], face_at(&b, [32.0, 20.0, 6.0]));
+    let slope = face_at(&b, [10.0, 3.0, 18.0]);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for h in [8.8, 8.8001, 9.0, 14.0, 24.0] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = offset_faces(&b, &[(floor, mm(h))], Join::Extend, &mut cx).unwrap();
+            let volume = vol(&b) + 72.0 * h;
+            assert!(rel(vol(&made.body), volume) < 1e-9, "{h} {proofs:?}");
+            sound(&format!("{h} {proofs:?}"), &made.body);
+            assert_eq!(passed(&b, at, &made.report.warnings), [slope], "{h}");
+        }
+    }
+}
+
+/// Come out whole over a step, the floor still stands out over the lower level. The upper one it has climbed.
+#[test]
+fn a_floor_come_out_whole_over_a_step_names_the_lower_level() {
+    let lower = block([32.0, -1.0, 14.0], [9.0, 42.0, 7.0]);
+    let b = pocket(&cut(&part(), &lower), [14.0, 26.0]);
+    for h in [14.1, 18.0] {
+        let over = [[38.0, 3.0, 14.0]];
+        stands_over("step", &b, [30.0, 20.0, 6.0], (h, 144.0 * h), &over);
+    }
+}
+
+/// A level rim is climbed as one: the block's top, and the foot of a pit wider than the hole, its side a cone.
+#[test]
+fn a_floor_come_out_whole_on_a_level_rim_says_nothing() {
+    let at = [32.0, 20.0, 6.0];
+    let (b, h) = (hole(&part(), [32.0, 20.0]), 16.0);
+    let floor = face_at(&b, at);
+    let tool = cylinder([32.0, 20.0, 14.0], [0.0, 0.0, 1.0], 11.0, 7.0);
+    let pit = chamfer(&tool, &[[43.0, 20.0, 14.0]], 5.0);
+    let wide = hole(
+        &cut(&block([0.0; 3], [50.0, 40.0, 20.0]), &pit),
+        [32.0, 20.0],
+    );
+    for (what, b, floor) in [("block", &b, floor), ("pit", &wide, face_at(&wide, at))] {
+        let settings = Settings::new();
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = direct::move_faces(b, &[floor], Motion::Offset(mm(h)), &mut cx).unwrap();
+        let volume = vol(b) + 25.0 * PI * h;
+        assert!(rel(vol(&made.body), volume) < 1e-9, "{what}");
+        assert_eq!(passed(b, at, &made.report.warnings), [], "{what}");
     }
 }

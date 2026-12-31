@@ -16,26 +16,34 @@
 //!
 //! Not said:
 //! - of a floor that stands over a face as it did before the move, on a side it had;
-//! - over an upright face;
-//! - of a floor come out whole, with no wall left ahead of it anywhere and not level with a face beside it: it has climbed the rim and stands on it
-//!   like a boss.
+//! - over an upright face. A face is upright here where it leans out by less than the resolution between the rim's lowest place on
+//!   it and the floor: no angle says that alone, as a slope of a thousandth is 2e-3 out after 2 of height;
+//! - over what a floor come out whole has climbed. With no wall left ahead of it anywhere, and not level with a face
+//!   beside it, it stands on the rim like a boss. Its rim's highest place is what it stands on, so a level rim is
+//!   climbed as one, a countersink's too. What dips below that place by the resolution, a slope or a lower
+//!   level, is under it as before, however high the floor goes.
 //!
 //! Which way a curved face looks is read at three places of the edge the side ends in ([`AT`]).
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use scx_bodyq::{Convexity, convex_mid};
 use scx_brep::op::Done;
 use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId};
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_curve::HeightReach;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
-use super::{End, Meter, Went};
+use super::{End, Meter, Sources, Went};
 use crate::error::LocalError;
 
-/// The angle, rad, under which two faces read as tangent have no corner between them, and a face counts as upright.
+/// The angle, rad, under which two faces read as tangent have no corner between them.
 const SMOOTH: f64 = 1e-3;
 
 /// How finely an edge's heights over the floor are read, as a part of the resolution.
 const FINE: f64 = 1e-3;
+
+/// More than the rounding of a unit normal's part along the floor's way.
+const ROUNDING: f64 = 1e-14;
 
 /// The places of an edge, as parts of it, at which a curved face is asked which way it looks.
 const AT: [f64; 3] = [0.5, 0.25, 0.75];
@@ -93,9 +101,8 @@ impl End<'_> {
             }
             Ok(all)
         };
-        let old = now(&mut had.iter().chain(picks))?;
+        let old = now(&mut had.iter())?;
         let walls = now(&mut walls.iter())?;
-        let mut from: Option<BTreeMap<FaceId, FaceId>> = None;
         let floors: Vec<FaceId> = went.pieces(id).collect();
         for floor in floors.into_iter().filter_map(|f| made.body.face(f)) {
             let (mut whole, mut sides) = (true, BTreeSet::new());
@@ -112,24 +119,36 @@ impl End<'_> {
             if sides.is_empty() {
                 continue;
             }
-            let from = match &from {
-                Some(f) => f,
-                None => &*from.insert(sources(self.body, went, meter)?),
-            };
+            let Sources { from, moved } = went.sources(self.body, picks, meter)?;
             // The outline of a face the floor has become one with has sides of its own.
-            sides.retain(|f| !from.contains_key(f) || walls.contains(f));
-            whole &= floor.id() == id || self.body.face(floor.id()).is_none();
-            for (&other, into) in &went.into {
+            // A face the floor ends on has come up to it, as a chamfer between flat walls, and is no side it made.
+            let ends_on: BTreeSet<FaceId> = (sides.iter().copied())
+                .filter(|f| from.contains_key(f) && !walls.contains(f))
+                .collect();
+            sides.retain(|f| (!from.contains_key(f) || walls.contains(f)) && !moved.contains(f));
+            let source = |f: FaceId| from.get(&f).and_then(|all| all.first()).copied();
+            for &other in from.get(&floor.id()).into_iter().flatten() {
                 meter.spend(1)?;
-                whole &= other == id || !into.contains(&floor.id());
+                whole &= other == id;
             }
-            if whole && gone.is_none() {
-                continue;
-            }
+            // How high the rim goes, over the floor.
+            let top = if whole && gone.is_none() {
+                let is_rim = |f: &FaceId| {
+                    *f != floor.id()
+                        && from.contains_key(f)
+                        && !old.contains(f)
+                        && !ends_on.contains(f)
+                        && !sides.contains(f)
+                        && !moved.contains(f)
+                };
+                self.rim_top(&made.body, &sides, is_rim, meter)?
+            } else {
+                Ivl::new(0., 0.)
+            };
             for side in sides.into_iter().filter_map(|f| made.body.face(f)) {
                 if let Some(gone) = gone {
                     // A wall that went on behind the one used up, over a ledge, has not grown there.
-                    let was = from.get(&side.id()).and_then(|f| self.body.face(*f));
+                    let was = source(side.id()).and_then(|f| self.body.face(f));
                     let mut grown = false;
                     for plane in gone {
                         grown |= was.is_some()
@@ -153,11 +172,11 @@ impl End<'_> {
                     let Some(rim) = across.find(|f| *f != floor.id()) else {
                         continue;
                     };
-                    match self.lies_under(&made.body, e, rim, meter)? {
+                    match self.lies_under(&made.body, e, rim, top, meter)? {
                         Some(false) => {}
                         told => {
                             // A face the move made is no rim: a side on another side.
-                            if let Some(&rim) = from.get(&rim).filter(|f| !picks.contains(f)) {
+                            if let Some(rim) = source(rim).filter(|f| !picks.contains(f)) {
                                 each(told.map(|_| rim));
                             }
                         }
@@ -202,41 +221,104 @@ impl End<'_> {
         Ok(gone)
     }
 
-    /// Whether the edge `e` of the face `rim` of `made` lies below the end where it has come to, by the resolution or
-    /// more, and `rim` looks the way the end went there.
+    /// How high the edges of `sides` with a face that `is_rim` go over the end where it has come to, and no higher than the
+    /// end; the end's own height where there is none.
+    fn rim_top(
+        &self,
+        made: &Brep,
+        sides: &BTreeSet<FaceId>,
+        is_rim: impl Fn(&FaceId) -> bool,
+        meter: &mut Meter<'_>,
+    ) -> Result<Ivl, LocalError> {
+        let mut top: Option<Ivl> = None;
+        for side in sides.iter().filter_map(|&f| made.face(f)) {
+            for u in side.uses() {
+                let e = u.edge();
+                meter.spend(1 + e.fins().len())?;
+                let rim = e.fins().map(|x| x.face).find(|&f| f != side.id());
+                if !rim.is_some_and(|f| is_rim(&f)) || matches!(e.shape(), EdgeShape::Collapsed) {
+                    continue;
+                }
+                // A height that can't be told may be any up to the end's.
+                let most = (self.over_floor(e, meter)?)
+                    .map_or(Ivl::new(f64::NEG_INFINITY, 0.), |h| h.most);
+                top = Some(top.map_or(most, |t| Ivl::new(t.lo.max(most.lo), t.hi.max(most.hi))));
+            }
+        }
+        Ok(top.map_or(Ivl::new(0., 0.), |t| Ivl::new(t.lo.min(0.), t.hi.min(0.))))
+    }
+
+    /// The heights of the edge `e` over the end where it has come to; none where it has no curve or they can't be told.
+    fn over_floor(
+        &self,
+        e: Edge<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<HeightReach>, LocalError> {
+        let (EdgeShape::Curve { curve, interval }, Some(up)) =
+            (e.shape(), UnitVec3::checked(self.ahead))
+        else {
+            return Ok(None);
+        };
+        let (to, fine) = (self.at + self.ahead * self.travel, FINE * self.zone);
+        meter.walk(|b, stop| curve.heights_over(*interval, to, up, fine, b, stop))
+    }
+
+    /// Whether the edge `e` of the face `rim` of `made` lies below the height `top` over the end where it has come to,
+    /// by the resolution or more, and `rim` leans out under the end by as much from there up to `top`.
     fn lies_under(
         &self,
         made: &Brep,
         e: Edge<'_>,
         rim: FaceId,
+        top: Ivl,
         meter: &mut Meter<'_>,
     ) -> Result<Option<bool>, LocalError> {
-        let (EdgeShape::Curve { curve, interval }, Some(up)) =
-            (e.shape(), UnitVec3::checked(self.ahead))
-        else {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Ok(Some(false));
         };
-        let (interval, to) = (*interval, self.at + self.ahead * self.travel);
-        let fine = FINE * self.zone;
-        let low = meter.walk(|b, stop| curve.heights_over(interval, to, up, fine, b, stop))?;
-        let Some(low) = low else {
+        let Some(low) = self.over_floor(e, meter)? else {
             return Ok(None);
         };
-        if low.least.lo > -self.zone {
+        let far = top.hi - low.least.lo;
+        if far < self.zone {
             return Ok(Some(false));
         }
-        let mut told = false;
+        let run = Ivl::new((top.lo - low.least.hi).max(0.), far);
+        let Some(face) = made.face(rim) else {
+            return Ok(None);
+        };
+        if let Some((_, n, _)) = meter.flat(face)? {
+            return Ok(self.leans_out(n, run));
+        }
+        let (mut told, mut unread) = (false, false);
         for part in AT {
             let p: Point3 = curve.point(interval.min() + part * (interval.max() - interval.min()));
             let Some(n) = meter.normal(made, rim, p)? else {
                 continue;
             };
-            told = true;
-            if n.dot(self.ahead) > SMOOTH {
-                return Ok(Some(true));
+            match self.leans_out(n, run) {
+                Some(true) => return Ok(Some(true)),
+                Some(false) => told = true,
+                None => unread = true,
             }
         }
-        Ok(told.then_some(false))
+        Ok((told && !unread).then_some(false))
+    }
+
+    /// Whether a face with the outward unit normal `n` leans out under the end by the resolution or more over a height
+    /// of `run`; `None` where the rounding leaves it open.
+    fn leans_out(&self, n: Vec3, run: Ivl) -> Option<bool> {
+        let up = n.dot(self.ahead);
+        // `run * up / flat` is how far it leans out; a level face has no end of it.
+        let flat = (1. - up * up).max(0.).sqrt();
+        let (need, off) = (self.zone * flat, FINE * self.zone);
+        if run.lo * (up - ROUNDING) >= need + off {
+            Some(true)
+        } else if run.hi * (up + ROUNDING) < need - off {
+            Some(false)
+        } else {
+            None
+        }
     }
 }
 
@@ -265,22 +347,4 @@ fn reaches_behind(
         }
     }
     Ok(false)
-}
-
-/// The face of `body` that each face of the finished body is, or is a piece of; the first where it is of several.
-fn sources(
-    body: &Brep,
-    went: &Went<'_>,
-    meter: &mut Meter<'_>,
-) -> Result<BTreeMap<FaceId, FaceId>, LocalError> {
-    let mut from = BTreeMap::new();
-    for f in body.faces() {
-        meter.spend(1)?;
-        let id = f.id();
-        for piece in went.pieces(id) {
-            meter.spend(1)?;
-            from.entry(piece).or_insert(id);
-        }
-    }
-    Ok(from)
 }

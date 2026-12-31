@@ -1092,3 +1092,79 @@ fn a_floor_out_over_a_slope_is_read_on_the_budget() {
     });
     assert!(work[1] <= 5 * work[0], "{work:?}");
 }
+
+/// `n` square holes in a row across a step from 18 down to 14, their floors raised in one call to 19, where they have come
+/// out whole: each names the lower level. What became of the body's faces is read once for all, so four
+/// times the holes is four times the work. One unit short ends as spent, and a stop on the way as stopped.
+#[test]
+fn floors_raised_together_share_one_reading_of_the_body() {
+    let work = [4, 16].map(|n| {
+        with_cx(|cx| {
+            let long = 4. * n as f64;
+            let section = [
+                [0., 0.],
+                [16., 0.],
+                [16., 14.],
+                [8., 14.],
+                [8., 18.],
+                [0., 18.],
+            ];
+            let at = |y: f64| section.map(|[x, z]| Point3::new(x, y, z));
+            let corners: Vec<Point3> = at(0.).into_iter().chain(at(long)).collect();
+            let mut rings = vec![(0..6).collect::<Vec<_>>(), (6..12).rev().collect()];
+            rings.extend((0..6).map(|i| vec![6 + i, 6 + (i + 1) % 6, (i + 1) % 6, i]));
+            let mut body = scx_make::polyhedron(&corners, &rings, cx).unwrap().body;
+            for i in 0..n {
+                let hole = prism(4, [8.3, 4. * i as f64 + 2.], 1., 6., 30., cx);
+                body = boolean(&body, &hole, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            let floors: BTreeSet<FaceId> = (body.faces())
+                .filter(|f| {
+                    f.outward_flat()
+                        .is_some_and(|(q, m)| m.z > 0.9 && (q.z - 6.).abs() < 1e-9)
+                })
+                .map(Face::id)
+                .collect();
+            assert_eq!(floors.len(), n);
+            let level = facing(&body, Vec3::Z, 14.);
+            let asked: Vec<FaceId> = floors.iter().copied().collect();
+            let made = move_faces(&body, &asked, Motion::Translate(Vec3::Z * 13.), cx).unwrap();
+            let read = |grant: u64, stop_after: Option<u64>| {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut meter = Meter::new(&mut budget, &stop);
+                meter.stop_after = stop_after;
+                let (mut went, mut over) = (None, BTreeSet::new());
+                let mut all = || -> Result<(), LocalError> {
+                    for &floor in &floors {
+                        let end = End::of(&body, floor, &Goes::By(Vec3::Z * 13.), &mut meter)?;
+                        end.unwrap().stands_over(
+                            &floors,
+                            &made,
+                            &mut went,
+                            None,
+                            &mut meter,
+                            |f| {
+                                over.insert((floor, f));
+                            },
+                        )?;
+                    }
+                    Ok(())
+                };
+                let done = all();
+                (done.map(|()| over), budget.used())
+            };
+            let (over, work) = read(u64::MAX, None);
+            let want: BTreeSet<_> = floors.iter().map(|&f| (f, Some(level))).collect();
+            assert_eq!(over.unwrap(), want);
+            assert!(read(work, None).0.is_ok());
+            assert!(spent(&read(work - 1, None).0.unwrap_err()));
+            for after in [1, work / 3, work / 2] {
+                let (stopped, used) = read(u64::MAX, Some(after));
+                assert!(matches!(stopped, Err(LocalError::Stopped)), "{after}");
+                assert!(used < work, "{after}: {used} of {work}");
+            }
+            work
+        })
+    });
+    assert!(work[1] <= 5 * work[0], "{work:?}");
+}

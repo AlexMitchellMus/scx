@@ -1913,7 +1913,8 @@ pub enum WarningKind {
     ///
     /// A hollow's floor raised past a part of its rim is told too (row PF12012, Brett's D211): it keeps the hollow's outline,
     /// and a part of it stands outside over a chamfer, a round, a cove, a groove's side or the lower level of a step.
-    /// Each such face is named. Nothing is said once the floor has come out whole.
+    /// Each such face is named. A floor come out whole, above all of its rim, names what lies lower than the rim's highest
+    /// place: a slope, a lower level, but not the level it has climbed.
     EndRunsOn {
         /// The face it ran on past, or stands out over, an id of the body given.
         beside: FaceId,

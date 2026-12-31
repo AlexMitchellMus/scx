@@ -508,6 +508,17 @@ struct Went<'a> {
     changes: &'a EntityChanges<FaceId>,
     absorbed: BTreeSet<FaceId>,
     into: BTreeMap<FaceId, BTreeSet<FaceId>>,
+    /// [`Went::sources`], once asked for.
+    sources: Option<Sources>,
+}
+
+/// Where the faces of the finished body come from.
+#[derive(Default)]
+struct Sources {
+    /// The faces of the body given that each is, or is a piece of, in that body's order.
+    from: BTreeMap<FaceId, Vec<FaceId>>,
+    /// Those that a face picked became.
+    moved: BTreeSet<FaceId>,
 }
 
 impl<'a> Went<'a> {
@@ -546,7 +557,33 @@ impl<'a> Went<'a> {
             changes,
             absorbed,
             into,
+            sources: None,
         })
+    }
+
+    /// Where each face of the finished body comes from, with the faces `picks` of `body` moved. Read once for all the
+    /// ends of a call.
+    fn sources(
+        &mut self,
+        body: &Brep,
+        picks: &BTreeSet<FaceId>,
+        meter: &mut Meter<'_>,
+    ) -> Result<&Sources, LocalError> {
+        if self.sources.is_none() {
+            let mut all = Sources::default();
+            for f in body.faces() {
+                meter.spend(1)?;
+                for piece in self.pieces(f.id()) {
+                    meter.spend(1)?;
+                    all.from.entry(piece).or_default().push(f.id());
+                    if picks.contains(&f.id()) {
+                        all.moved.insert(piece);
+                    }
+                }
+            }
+            self.sources = Some(all);
+        }
+        Ok(self.sources.get_or_insert_default())
     }
 
     fn pieces(&self, id: FaceId) -> impl Iterator<Item = FaceId> {
