@@ -368,9 +368,9 @@
 //! within the allowance of a rim is not told, only that there is none farther from both.
 //!
 //! **A net over a wall's rim** (row `PF13292`). A patch that runs down to a point on a wall's upper rim,
-//! tangent there to the plane of that rim, as at a corner of a shell open at a rounded foot: the net has
-//! no point under the plane by its poles, the wall none over it, and any point of both is near the
-//! wall's rim (the `stands_over` module doc). Asked of a pair with a shared vertex and no shared edge,
+//! tangent there to the plane of that rim, as at a corner of a shell open at a rounded foot: the net's
+//! poles are not under the plane by more than a part of the allowance, the wall is not over it, and any
+//! point of both is near the wall's rim (the `stands_over` module doc). Asked of a pair with a shared vertex and no shared edge,
 //! before the search, which ran to its limit where the two surfaces cross again beside the point.
 //!
 //! Two pieces of nets are last tried against a plane between them, any way it stands: the strips

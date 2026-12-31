@@ -6,7 +6,8 @@
 //! between two rounds runs down to a point, and the walls of the step below it end at that height.
 //! The patch is tangent there to the plane of the walls' upper rims, its surface and the wall's both
 //! run on past the point, and at a sharp corner they cross again so near it that the search ran to
-//! its limit. Yet the patch has no point under that plane, and the wall none over it.
+//! its limit. Yet the wall has no point over that plane, and the patch none under it by more than its
+//! fit leaves (its poles came to 1.8e-6 mm under it on a box of 60 mm).
 //!
 //! **The proof.** Let `V` be the shared vertex, `W` the wall, `N` the net and `n` a unit vector, any
 //! one: a choice of method. Heights are `h(p) = n . (p - V)`.
