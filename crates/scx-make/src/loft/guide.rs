@@ -164,12 +164,23 @@ pub trait Guides {
     /// # Errors
     ///
     /// The guide's own: a rail that does not reach the wire.
-    fn nodes(
+    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError>;
+
+    /// [`Guides::nodes`], paid for from `budget`, `stop` polled: what the loop asks. By default they
+    /// cost it nothing; a guide that looks for a rail's place on the wire charges its search.
+    ///
+    /// # Errors
+    ///
+    /// [`Guides::nodes`]'s, the budget's and the stop's.
+    fn nodes_paid(
         &self,
         wire: &Wire<'_>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<RailNode>, LoftError>;
+    ) -> Result<Vec<RailNode>, LoftError> {
+        let _ = (budget, stop);
+        self.nodes(wire)
+    }
 
     /// The station between sections `span` and `span + 1` at the share `f` of the step, from
     /// `skin`, the skin's row there: a curve of `skin`'s form (its degree and knots), with
@@ -183,8 +194,6 @@ pub trait Guides {
         span: usize,
         f: f64,
         skin: &NurbsCurve<3>,
-        budget: &mut Budget,
-        stop: &Stop,
     ) -> Result<NurbsCurve<3>, LoftError>;
 
     /// The sections the skin turns a corner at, each with how much of one it turns, where the guide has
@@ -2256,7 +2265,7 @@ pub(super) fn rounds(
             let f = (a.place.1 + f_end) / 2.0;
             let v = (a.v + b.v) / 2.0;
             let row = skinned.surface.iso(ParamAxis::V, v)?;
-            let curve = guides.station(span, f, &row, budget, stop)?;
+            let curve = guides.station(span, f, &row)?;
             let wire = i + 1 + added.len();
             if curve.degree() != row.degree() || curve.knots() != row.knots() {
                 return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
@@ -2393,7 +2402,7 @@ fn checked(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RailNode>, LoftError> {
-    let nodes = guides.nodes(&Wire { curve, at }, budget, stop)?;
+    let nodes = guides.nodes_paid(&Wire { curve, at }, budget, stop)?;
     if nodes.len() != rails.len() {
         return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
     }
@@ -3762,12 +3771,7 @@ mod spacings {
             &self.rail
         }
 
-        fn nodes(
-            &self,
-            wire: &Wire<'_>,
-            _: &mut Budget,
-            _: &Stop,
-        ) -> Result<Vec<RailNode>, LoftError> {
+        fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
             let [_, _, z] = start_of(wire.curve);
             let t = z / 10.0;
             Ok(vec![RailNode { t, u: 0.0 }])
@@ -3778,8 +3782,6 @@ mod spacings {
             _: usize,
             f: f64,
             row: &NurbsCurve<3>,
-            _: &mut Budget,
-            _: &Stop,
         ) -> Result<NurbsCurve<3>, LoftError> {
             if let Some(halt) = self.halt {
                 halt.set();

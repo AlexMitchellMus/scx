@@ -1294,6 +1294,17 @@ struct Placing {
     targets: Vec<Point3>,
 }
 
+impl Placing {
+    /// Each rail guiding the point of the row nearest to where it comes.
+    fn at_feet(self, budget: &mut Budget, stop: &Stop) -> Result<Self, LoftError> {
+        let row = Curve::Nurbs(Arc::new(self.row.clone()));
+        let us = (self.targets.iter())
+            .map(|&q| Ok(nearest(&row, q, budget, stop)?.at))
+            .collect::<Result<_, LoftError>>()?;
+        Ok(Self { us, ..self })
+    }
+}
+
 impl<'a> Railed<'a> {
     #[allow(clippy::too_many_arguments)] // the plan, the rails', what is asked and the run's
     fn new(
@@ -1815,15 +1826,6 @@ impl<'a> Railed<'a> {
             (by - *first.get_or_insert(by)).length() <= slack
         });
         Ok(moved || centroid(&p.row, span)?.distance(centroid(station, span)?) <= slack)
-    }
-
-    /// Where the rails meet the row `p` of the plain loft: the nearest points of it.
-    fn feet(&self, p: Placing, budget: &mut Budget, stop: &Stop) -> Result<Placing, LoftError> {
-        let row = Curve::Nurbs(Arc::new(p.row.clone()));
-        let us = (p.targets.iter())
-            .map(|&q| Ok(nearest(&row, q, budget, stop)?.at))
-            .collect::<Result<_, LoftError>>()?;
-        Ok(Placing { us, ..p })
     }
 
     /// Whether the stations of `span` are the plain loft's rows.
@@ -2789,7 +2791,11 @@ impl Guides for Railed<'_> {
         self.turned.clone()
     }
 
-    fn nodes(
+    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+        self.nodes_paid(wire, &mut Budget::unlimited(), &Stop::new())
+    }
+
+    fn nodes_paid(
         &self,
         wire: &Wire<'_>,
         budget: &mut Budget,
@@ -2808,7 +2814,7 @@ impl Guides for Railed<'_> {
             WireAt::Station { span, f } => {
                 let mut p = self.placing(span, f)?;
                 if self.is_plain(span) {
-                    p = self.feet(p, budget, stop)?;
+                    p = p.at_feet(budget, stop)?;
                 }
                 Ok(p.ts
                     .iter()
@@ -2857,14 +2863,11 @@ impl Guides for Railed<'_> {
         span: usize,
         f: f64,
         _skin: &NurbsCurve<3>,
-        budget: &mut Budget,
-        stop: &Stop,
     ) -> Result<NurbsCurve<3>, LoftError> {
         if let Some(&Some(apart)) = self.apart.get(span) {
             return Err(LoftError::Refused(apart));
         }
         if self.is_plain(span) {
-            pay(self.net(), budget, stop)?;
             return Ok(self.placing(span, f)?.row);
         }
         let (curve, kept) = self.built(span, f)?;
@@ -4064,10 +4067,10 @@ mod tests {
         assert_eq!(list(all, None).0.expect("listed"), 1000);
         assert!(matches!(
             list(all - 1, None).0,
-            Err(super::LoftError::Exhausted(_))
+            Err(LoftError::Exhausted(_))
         ));
         let (met, used) = list(u64::MAX, Some(all / 2));
-        assert!(matches!(met, Err(super::LoftError::Stopped(_))));
+        assert!(matches!(met, Err(LoftError::Stopped(_))));
         assert_eq!(used, all / 2 + 1);
     }
 

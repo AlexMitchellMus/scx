@@ -897,6 +897,7 @@ pub(super) enum Way {
 
 /// What a loft's sections are held to besides each other.
 #[derive(Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // each asked for alone
 pub(super) struct Holds<'a> {
     /// A point the loft runs on to after the last section (a collapsed section, task `CO32b`).
     pub(super) apex: Option<Point3>,
