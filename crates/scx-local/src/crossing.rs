@@ -220,7 +220,7 @@ fn resolved_within(
 }
 
 /// Charges `n` units and polls the stop, before the work they stand for.
-fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), LocalError> {
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), LocalError> {
     #[cfg(test)]
     paid::told(stop, n);
     stop.check().map_err(|_| LocalError::Stopped)?;
