@@ -416,10 +416,10 @@ const HALVINGS: usize = 4096;
 /// by 2e-5 to 0.5 mm, take up to a tenth of it, the most of any crossing measured.
 const PAIR_WORK: u64 = 1 << 18;
 
-/// [`PAIR_WORK`] for a sheet a leaning chain sweeps ([`turned_back`]), where a pair not decided is built
-/// and owed, so a long search buys only the mark. Over 2,598 random chains every sheet found to cross
-/// with [`PAIR_WORK`] (213) is found with this too, 5 of them not with a quarter of it; 10 more are left
-/// undecided (178 for 168), and the question takes a ninth of the time.
+/// The most work the crossing test spends on each pair of walls of a sheet a leaning chain sweeps
+/// ([`turned_back`]), whatever the other pairs took. A pair not decided is built and owed there, so a long
+/// search buys only the mark. Of 2,598 random chains 213 are found to cross with [`PAIR_WORK`] on
+/// average, and all of them with this; of the first 176, half of it loses one and a quarter five.
 const SHEET_PAIR_WORK: u64 = 1 << 14;
 
 /// The most pairs of walls listed at once for the crossing test.
