@@ -1784,7 +1784,10 @@ fn seams_tried(
     // builds owes `Owed::PinRetry`.
     if let Some(cleared) = cleared {
         match tried.next(0, cx, |cx| on(Some(cleared), cx)) {
-            Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),
+            // as below: stopped or out of budget it says nothing of the shell
+            Err(e) if e.out_of_work() => {
+                return Err(OffsetError::of_spent(e.kind()).unwrap_or(e));
+            }
             Err(_) => {}
             Ok(done) => {
                 cx.scratch.owe(Owed::PinRetry, None);
