@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use scx_num::error::ErrorKind;
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector};
 
 use super::*;
 use crate::crossing::paid;
@@ -60,6 +60,75 @@ fn turn(net: &NurbsSurface<3>) -> Option<f64> {
     swept(net, Vec3::Z, ZONE, &mut Budget::unlimited(), &Stop::new())
         .unwrap()
         .map(|s| s.turn)
+}
+
+/// At most how far the wall of `net` seen along +Z is from the section `of`, over 17 x 17 of its points, each
+/// span of the section taken in 16 straight pieces. Both are first moved so that the net's first point is
+/// the origin, a difference of stored numbers, so that a far place costs the measure no digits.
+fn miss(net: &NurbsSurface<3>, of: &NurbsCurve<3>) -> f64 {
+    let o = *net.points().get(0, 0).unwrap();
+    let less = |q: &[f64; 3]| [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
+    let (m, n) = (net.points().nrows(), net.points().ncols());
+    let near = points(m, n, |i, j| {
+        let [x, y, z] = less(net.points().get(i, j).unwrap());
+        [
+            x,
+            y,
+            z,
+            net.weights().map_or(1.0, |w| *w.get(i, j).unwrap()),
+        ]
+    });
+    let near = NurbsSurface::new(
+        net.knot_vector(ParamAxis::U).clone(),
+        net.knot_vector(ParamAxis::V).clone(),
+        Net::new(m, n, near.iter().map(|q| [q[0], q[1], q[2]]).collect()).unwrap(),
+        net.weights()
+            .map(|_| Net::new(m, n, near.iter().map(|q| q[3]).collect()).unwrap()),
+    )
+    .unwrap();
+    let of = NurbsCurve::new(
+        of.knot_vector().clone(),
+        of.points().iter().map(less).collect(),
+        of.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    let ks: Vec<f64> = of.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let mut line = vec![of.point(ks[0], Approach::Above).unwrap()];
+    for k in ks.windows(2) {
+        for i in 1..=16 {
+            let u = k[0] + (k[1] - k[0]) * f64::from(i) / 16.0;
+            line.push(of.point(u, Approach::Below).unwrap());
+        }
+    }
+    let ends = [ParamAxis::U, ParamAxis::V].map(|a| near.knot_vector(a).ends());
+    let mut most = 0.0_f64;
+    for i in 0..=16 {
+        for j in 0..=16 {
+            let [u, v] = [(ends[0], i), (ends[1], j)]
+                .map(|((lo, hi), i)| lo + (hi - lo) * f64::from(i) / 16.0);
+            let q = near.point([u, v], [Approach::Below; 2]).unwrap();
+            let off = line
+                .windows(2)
+                .map(|w| {
+                    let [dx, dy] = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                    let [x, y] = [q[0] - w[0][0], q[1] - w[0][1]];
+                    let l = dx * dx + dy * dy;
+                    let t = if l > 0.0 { (x * dx + y * dy) / l } else { 0.0 };
+                    let t = t.clamp(0.0, 1.0);
+                    fmath::hypot(x - t * dx, y - t * dy)
+                })
+                .fold(f64::INFINITY, f64::min);
+            most = most.max(off);
+        }
+    }
+    most
+}
+
+/// How far off its section the net is, [`miss`], where it is read.
+fn read_off_by(net: &NurbsSurface<3>) -> Option<f64> {
+    swept(net, Vec3::Z, ZONE, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .map(|s| miss(net, &s.section))
 }
 
 /// The eight ways of running through one net: each direction either way, and the two exchanged.
@@ -131,6 +200,72 @@ fn a_joint_that_moves_up_the_wall_is_no_section() {
         [r, (i as f64 - 1.0) * r / 2.0, 5.0 * j as f64, 1.0]
     });
     read([3, 2], [1, 1], &slid, true, "slid along the legs");
+}
+
+/// A flat wall whose top reaches past the foot, its direction (3, 4), `lean` further along at the top. The
+/// section goes on past the foot, by a new point that is rounded where the wall stands: a step of the
+/// coordinates is 3.1e-5 at 2e11 and 1.5e-5 at 1e11. What is returned holds the wall to the zone or the wall
+/// is not read. Every point of the net is exact at each place.
+#[test]
+fn a_section_that_goes_on_is_held_as_stored() {
+    let wall = |lean: f64| {
+        points(2, 2, |i, j| {
+            let h = i as f64 + lean * j as f64;
+            [3.0 * h, 4.0 * h, 5.0 * j as f64, 1.0]
+        })
+    };
+    // whether read at 0, 1e5, 1e11 and 2e11; at 2e11 the first would be 1.8e-5 off
+    let far = [0.0, 1e5, 1e11, 2e11];
+    for (lean, shown) in [
+        (3.0 / 256.0, [true, true, true, false]),
+        (1.0 / 8.0, [true; 4]),
+    ] {
+        for (i, (size, degrees, of)) in ways([2, 2], [1, 1], &wall(lean)).into_iter().enumerate() {
+            for (o, shown) in far.into_iter().zip(shown) {
+                let off = read_off_by(&net(size, degrees, &of, 1.0, o));
+                assert!(off.is_none_or(|x| x <= ZONE), "{lean} {i} {o}: {off:?}");
+                assert_eq!(off.is_some(), shown, "{lean} {i} {o}");
+            }
+        }
+    }
+}
+
+/// Wherever a wall that leans is read, its section holds it to the zone: over directions, leans and
+/// places, of one degree and of two with weights of their own along it. Near the origin all are read.
+#[test]
+fn a_leaning_wall_is_read_to_the_zone_or_not_at_all() {
+    let (mut read, mut not) = (0, 0);
+    for (x, y) in [
+        (3.0, 4.0),
+        (4.0, -3.0),
+        (1.0, 0.0),
+        (5.0, 0.25),
+        (-2.0, 7.0),
+    ] {
+        for lean in [3.0 / 256.0, 0.125, 0.75, -0.375] {
+            for degree in [1, 2] {
+                let of = points(degree + 1, 2, |i, j| {
+                    let h = 2.0 * i as f64 + lean * j as f64;
+                    let w = if (degree, i) == (2, 1) { 1.5 } else { 1.0 };
+                    [x * h, y * h, 5.0 * j as f64, w]
+                });
+                for (size, degrees, of) in ways([degree + 1, 2], [degree, 1], &of) {
+                    for o in [0.0, 1e3, 1e6, 1e9, 2.5e10, 1e11, 2e11] {
+                        let off = read_off_by(&net(size, degrees, &of, 1.0, o));
+                        let said = format!("({x}, {y}) {lean} {degree} at {o}: {off:?}");
+                        assert!(off.is_none_or(|x| x <= ZONE), "{said}");
+                        assert!(off.is_some() || o > 1e9, "{said}");
+                        if off.is_some() {
+                            read += 1;
+                        } else {
+                            not += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(read > 0 && not > 0);
 }
 
 /// A bow far past the zone is refused, whatever factor the weights share and wherever the net stands.

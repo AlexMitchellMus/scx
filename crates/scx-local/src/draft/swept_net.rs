@@ -23,14 +23,17 @@
 //!     `cos(a / 2)` of it: it moves by no more than the pieces' bound over `cos(a / 2)`. So a crease
 //!     that nearly turns back on itself is held to a small part of the zone;
 //!   - at one of the two ends the path may leave. The end then has to lie on the side's end tangent,
-//!     and the section goes on along it as far as it does.
+//!     and the section goes on along it as far as it does. That is asked of the continuation as
+//!     stored: its points are rounded where they stand.
 //!
 //! The bound is held to the zone. A wall that curves along the pull fails both.
 //!
 //! **Numbers.** Weights are taken over the net's greatest and places from a point of the net, before
-//! anything is multiplied, so neither a factor common to the weights nor where the net stands
-//! changes the answer. The rounding of what follows is counted into the bound ([`Bounded`]). What is not
-//! finite, or not decided with its rounding, is not shown.
+//! anything is multiplied, so a factor common to the weights changes the bound by rounding only. The
+//! rounding of what follows is counted into it ([`Bounded`]). Where the net stands matters once: a section
+//! that goes on past its side needs new points, and where coordinates are too coarse to hold them the
+//! net is not shown, though it may be a wall. What is not finite, or not decided with its rounding, is
+//! not shown.
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Stop};
@@ -48,7 +51,8 @@ use crate::error::LocalError;
 #[cfg(test)]
 mod tests;
 
-/// The control points read between two looks at the stop.
+/// The control points read between two looks at the stop, where they are walked one by one ([`Reads`]). A
+/// side, its continuation and the refinement into pieces are paid whole before they are made.
 const BLOCK: usize = 256;
 
 /// Past the rounding of the few operations that put a bound together.
@@ -540,7 +544,13 @@ fn by_side(
             continue;
         }
         let [_, n] = grid.lines(held);
-        pay(budget, stop, units(n.saturating_add(side.line.len())))?;
+        // the beside points, then the section's looked at, continued and put together again
+        let made = side.line.len().saturating_add(2 * section.degree());
+        pay(
+            budget,
+            stop,
+            units(n.saturating_add(made.saturating_mul(3))),
+        )?;
         let Some(longer) = grid
             .line(held, at)
             .and_then(|beside| onward(&section, &side.line, &beside, end, p, zone - drift))
@@ -635,6 +645,9 @@ impl Side {
 /// `section`, on the control points `line`, continued past `end` along its end tangent as far as the
 /// net's side `beside` there goes: `beside` has to stay within `room` of the section so continued, seen
 /// along the pull. Points back over the section are taken only where the section is straight.
+///
+/// It is the stored continuation that is held to `room`. Its points are rounded where they stand, and far
+/// from the origin that alone may turn it off the tangent or leave it short.
 fn onward(
     section: &NurbsCurve<3>,
     line: &[(Point3, f64)],
@@ -651,33 +664,98 @@ fn onward(
     let d = tip - next;
     let level = flat(d, p);
     let way = level.normalized()?.as_vec();
-    // Along the tangent, and at least how far off it.
+    // Along the tangent, at least how far off it, and how far the first may be out; `None` where one of
+    // them is no finite number.
     let place = |q: Point3| {
         let r = flat(q - tip, p);
         let along = r.dot(way);
-        let off = (r - way * along).length() + 2.0 * gamma(FLATTENED) * (q - tip).length();
-        (along, off)
+        let err = 2.0 * gamma(FLATTENED) * (q - tip).length();
+        let off = (r - way * along).length() + err;
+        (along.is_finite() && off.is_finite()).then_some((along, off, err))
     };
     // How far the section itself is off that line.
-    let bend = line.iter().fold(0.0_f64, |m, (q, _)| m.max(place(*q).1));
-    let mut far = 0.0_f64;
+    let mut bend = 0.0_f64;
+    for (q, _) in line {
+        bend = bend.max(place(*q)?.1);
+    }
+    // How far `beside` goes along the tangent, and at most how far it is from the half line that starts at
+    // the tip and from the whole line. Both distances are convex, so they hold between its points too.
+    let (mut far, mut out) = (0.0_f64, 0.0_f64);
+    let (mut from_half, mut from_line) = (0.0_f64, 0.0_f64);
     for (q, _) in beside {
-        let (along, off) = place(*q);
-        // Back over a bent section only the tip itself is known to be near.
-        let near = along >= 0.0 && off <= room
-            || off + bend <= room
-            || fmath::hypot(along, off) * SLACK <= room;
-        if !near {
-            return None;
-        }
+        let (along, off, err) = place(*q)?;
         far = far.max(along);
+        out = out.max(err);
+        from_half = from_half.max(fmath::hypot((along - err).min(0.0), off));
+        from_line = from_line.max(off);
+    }
+    // Back over a bent section only the tip itself is known to be near.
+    let apart = from_half.min(from_line + bend);
+    let near = |more: f64| (apart + more) * SLACK <= room;
+    if !near(0.0) {
+        return None;
     }
     if far <= 0.0 {
         return Some(section.clone());
     }
     // A length asked is met to a small part of it.
     let by = 1.01 * far * (d.length() / level.length());
-    section
+    let (longer, added) = continued(section, end, by)?;
+    // The piece starts at the tip and is no farther off the tangent than its control points, so it passes
+    // each place along it up to its end that near.
+    let mut stray = 0.0_f64;
+    for q in &added {
+        stray = stray.max(place(*q)?.1);
+    }
+    let last = match end {
+        CurveEnd::Start => added.first()?,
+        CurveEnd::End => added.last()?,
+    };
+    let (along, _, err) = place(*last)?;
+    let short = (far + out - (along - err)).max(0.0);
+    near(stray + short).then_some(longer)
+}
+
+/// `section` continued by `by` along its tangent past `end`, and the control points that adds, in the
+/// curve's order. The section's own points stay to the bit: the extension by itself may round those of a
+/// section with weights, multiplying by the weight and dividing again.
+fn continued(
+    section: &NurbsCurve<3>,
+    end: CurveEnd,
+    by: f64,
+) -> Option<(NurbsCurve<3>, Vec<Point3>)> {
+    let longer = section
         .extended_by_length(Reach::Absolute(by), end, Continuation::Tangent)
-        .ok()
+        .ok()?;
+    let (n, degree) = (section.points().len(), section.degree());
+    if longer.points().len() != n + degree || longer.degree() != degree {
+        return None;
+    }
+    let added = match end {
+        CurveEnd::Start => longer.points().get(..degree)?,
+        CurveEnd::End => longer.points().get(n..)?,
+    };
+    let points = joined(section.points(), added, end);
+    let weights = match (section.weights(), longer.weights()) {
+        (Some(own), Some(all)) => {
+            let new = match end {
+                CurveEnd::Start => all.get(..degree)?,
+                CurveEnd::End => all.get(n..)?,
+            };
+            Some(joined(own, new, end))
+        }
+        (None, None) => None,
+        _ => return None,
+    };
+    let added = added.iter().copied().map(Point3::from).collect();
+    let curve = NurbsCurve::new(longer.knot_vector().clone(), points, weights).ok()?;
+    Some((curve, added))
+}
+
+/// `own` with `new` before it or behind it.
+fn joined<T: Copy>(own: &[T], new: &[T], end: CurveEnd) -> Vec<T> {
+    match end {
+        CurveEnd::Start => [new, own].concat(),
+        CurveEnd::End => [own, new].concat(),
+    }
 }
