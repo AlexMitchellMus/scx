@@ -1192,6 +1192,94 @@ mod tests {
         }
     }
 
+    /// `y = k x^2` over `x` from `x0` to `x1`, a quadratic over `over`.
+    fn dish(k: f64, x0: f64, x1: f64, over: Extent1d) -> (Curve, Extent1d) {
+        let (lo, hi) = (over.min(), over.max());
+        let n = NurbsCurve::new(
+            KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap(),
+            vec![
+                [x0, k * x0 * x0, 0.0],
+                [0.5 * (x0 + x1), k * x0 * x1, 0.0],
+                [x1, k * x1 * x1, 0.0],
+            ],
+            None,
+        );
+        (Curve::Nurbs(Arc::new(n.unwrap())), over)
+    }
+
+    fn both_modes(a: &(Curve, Extent1d), b: &(Curve, Extent1d)) -> [Vec<Meeting>; 2] {
+        [Proofs::Prove, Proofs::Sample].map(|proofs| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let met =
+                a.0.meetings_under(proofs, a.1, &b.0, b.1, REACH, &mut budget, &stop);
+            met.unwrap().meets
+        })
+    }
+
+    /// A line that ends at `x = 4` beside the dish `y = 5e-7 x^2`, which starts at `x = -4` or, the
+    /// second time, at the touch itself: the two lie within 8e-6 of each other over 8 mm, or 4 mm,
+    /// from one curve's end to the other's. That is one overlap in either mode and order, not the
+    /// touch alone. The same shape 4e-4 mm long is one point in either mode.
+    #[test]
+    fn a_stretch_within_the_reach_between_two_ends_is_an_overlap_in_either_mode() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        for (k, from, to, whole) in [
+            (5e-7, -4.0, 4.0, true),
+            (5e-7, 0.0, 4.0, true),
+            (2e2, -2e-4, 2e-4, false),
+        ] {
+            let line = dish(0.0, -20.0, to, unit);
+            let curve = dish(k, from, if whole { 30.0 } else { 0.02 }, unit);
+            for (x, y) in [(&line, &curve), (&curve, &line)] {
+                for (mode, met) in ["Prove", "Sample"].into_iter().zip(both_modes(x, y)) {
+                    match met[..] {
+                        [Meeting::Overlap { over, .. }] if whole => {
+                            let ends = [over[0].min(), over[0].max()].map(|t| x.0.point(t).x);
+                            assert!(
+                                (ends[0] - from).abs() < 1e-4 && (ends[1] - to).abs() < 1e-4,
+                                "{mode} from {from}: {ends:?}"
+                            );
+                        }
+                        [Meeting::Point { t, .. }] if !whole => {
+                            assert!(x.0.point(t[0]).x.abs() <= 2e-4, "{mode}: {t:?}");
+                        }
+                        _ => panic!("{mode} from {from}: {met:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A line of 100 mm and a dish that cross at `x = -20` and `x = 20`, each asked over
+    /// parameters near nought and near 1e5 either side of it. There a parameter's last digit is
+    /// 1e-9 mm of the line, so a crossing's gap is not nought; both crossings are found all the same.
+    #[test]
+    fn crossings_far_along_a_curves_parameter_are_found_on_either_side_of_nought() {
+        for from in [0.0, 1e5, -1e5 - 1.0] {
+            let over = Extent1d::new(from, from + 1.0).unwrap();
+            for turned in 0..12 {
+                // the line leans through both crossings of the lifted dish
+                let k = 0.01 * (1.0 + 0.07 * f64::from(turned));
+                let (dish, unit) = dish(k, -40.0, 45.0, Extent1d::new(0.0, 1.0).unwrap());
+                let up = k * 400.0;
+                let n = NurbsCurve::new(
+                    KnotVector::new(1, vec![from, from, from + 1.0, from + 1.0]).unwrap(),
+                    vec![[-50.0, up, 0.0], [50.0, up, 0.0]],
+                    None,
+                );
+                let line = (Curve::Nurbs(Arc::new(n.unwrap())), over);
+                for met in both_modes(&line, &(dish, unit)) {
+                    let at: Vec<f64> = met.iter().map(|m| line.0.point(m.start()).x).collect();
+                    assert_eq!(at.len(), 2, "from {from}, k {k}: {met:?}");
+                    assert!(
+                        (at[0] + 20.0).abs() < 1e-6 && (at[1] - 20.0).abs() < 1e-6,
+                        "from {from}, k {k}: {at:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The ellipse of [`ellipse`] turned a quarter turn about its centre: 30.4 by 56.8.
     fn turned() -> Curve {
         let w = std::f64::consts::FRAC_1_SQRT_2;

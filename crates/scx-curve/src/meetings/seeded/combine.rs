@@ -14,9 +14,9 @@
 //!    a range that goes gives its exact ends as points.
 //! 3. **Spurious points** (`cull_spurious_points`): of two points close on both curves, one
 //!    a hundred times nearer, the worse goes where the gap falls from it to the better.
-//! 4. **Ranges** (`classify_ranges`): a range with exact ends is kept; a very short range,
-//!    or one whose gap grows away from its better end as a tangency's does
-//!    (`ClassifyIntersectingRangeSolution`), becomes a point.
+//! 4. **Ranges** (`classify_ranges`): a range longer than a place is an overlap, as on the
+//!    certified route; a shorter one is a point. The pin's test for a tangency's gap
+//!    (`ClassifyIntersectingRangeSolution`) is not taken: it gives an overlap up for a point.
 //!
 //! The pin's drops of the opening's middles in (1) are left out: they are `Minimize` drops,
 //! which find a nearest point whenever they run, and their results are read only for a curve
@@ -30,11 +30,9 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::{are_same, scaled_zero};
-use scx_num::vector3d::Vec3;
-use scx_nurbs::Approach;
 
 use super::super::{Pair, Search};
-use crate::proximity::steer_foot;
+use crate::places::LEAF;
 use crate::sampled_gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::{Curve, CurveError};
 
@@ -334,15 +332,20 @@ impl Search<'_, '_> {
         sols
     }
 
-    /// Phase 4: the pin's `classify_ranges`.
-    fn classify_ranges(&mut self, mut sols: Vec<Sol>, frame: &Frame) -> Vec<Sol> {
-        let [a, b] = [self.c[0].curve, self.c[1].curve];
+    /// Phase 4: which ranges are overlaps, by the rule of the certified route
+    /// ([`Curve::meetings`]): the curves lie within the reach along all of a range, so one longer
+    /// than a place ([`LEAF`] reaches) is an overlap, whether or not the gap has a zero or a
+    /// tangency's growth in it. A shorter one is a point, the curves' nearest approach there,
+    /// but where its ends are exact and further apart than the rounding: that stays.
+    ///
+    /// The pin's `classify_ranges` makes a point of a range of any length whose gap grows from its
+    /// better end as a tangency's does (`ClassifyIntersectingRangeSolution`): two edges that lie
+    /// within 1e-5 of each other over 8 mm then share one point.
+    fn classify_ranges(&self, mut sols: Vec<Sol>, frame: &Frame) -> Vec<Sol> {
+        let a = self.c[0].curve;
         let [ivl, o_ivl] = frame.whole;
-        let mut lengths: Option<(f64, f64)> = None;
-        // carried from one range to the next, as the pin's
-        let mut degenerate = false;
         for s in &mut sols {
-            let Sol::Range(mut start, end) = *s else {
+            let Sol::Range(start, end) = *s else {
                 continue;
             };
             let (Some(r1), Some(r2)) = (
@@ -351,202 +354,37 @@ impl Search<'_, '_> {
             ) else {
                 continue;
             };
-            let (this_len, other_len) = *lengths
-                .get_or_insert_with(|| (polygon_length(a, ivl, 5), polygon_length(b, o_ivl, 5)));
-            let seg_len = polygon_length(a, r1, 5);
+            if polygon_length(a, r1, 5) > LEAF * self.reach {
+                continue;
+            }
             let zero = EFF_ZERO * (1.0 + a.point(start.t[0]).max_dimension());
-            let ps_tol = 10_000.0 * EFF_ZERO * (1.0 + ivl.max_dimension());
-            let ps_tol2 = 10_000.0 * EFF_ZERO * (1.0 + o_ivl.max_dimension());
-            // exact ends over a range of some length: an overlap
-            if start.gap < zero && end.gap < zero && r1.length() > ps_tol && r2.length() > ps_tol2 {
+            if start.gap < zero && end.gap < zero {
+                let apart = |r: Extent1d, whole: Extent1d| {
+                    r.length() > 10_000.0 * EFF_ZERO * (1.0 + whole.max_dimension())
+                };
+                if apart(r1, ivl) && apart(r2, o_ivl) {
+                    continue;
+                }
+                // of two exact ends, one at an end of a curve is the point
+                let use_end = start.t[0] - ivl.min() >= EFF_ZERO
+                    && [(end.t[0], ivl), (end.t[1], o_ivl)]
+                        .into_iter()
+                        .any(|(t, whole)| whole.is_value_on_boundary(t, EFF_ZERO).0);
+                *s = Sol::bare(if use_end { end } else { start });
                 continue;
             }
-            let large = seg_len > this_len.min(other_len) / 10.0;
-            let small = r1.length() < ps_tol || r2.length() < ps_tol2;
-            if !small {
-                let (deg, point) = self.tangent_range(start, end);
-                degenerate = deg;
-                if let Some(p) = point {
-                    start = p;
-                }
-                *s = Sol::Range(start, end);
-            }
-            if large && !degenerate {
-                continue;
-            }
-            if small || degenerate {
-                if small && start.gap < EFF_ZERO && end.gap < EFF_ZERO {
-                    let del_start0 = start.t[0] - ivl.min();
-                    let del_end0 = ivl.max() - end.t[0];
-                    let del_end_beg1 = end.t[1] - o_ivl.min();
-                    let del_end_end1 = o_ivl.max() - end.t[1];
-                    let del1_min = (start.t[1] - o_ivl.min())
-                        .min(o_ivl.max() - start.t[1])
-                        .min(del_end_beg1)
-                        .min(del_end_end1);
-                    let use_end = del_start0 >= EFF_ZERO
-                        && (del_end0 < EFF_ZERO
-                            || del_end_beg1 == del1_min
-                            || del_end_end1 == del1_min);
-                    if use_end {
-                        start = end;
-                    }
-                } else if start.gap > end.gap {
-                    start = end;
-                }
-                *s = Sol::bare(start);
-            }
+            let t = [r1.mid(), r2.mid()];
+            let mid = Pair {
+                t,
+                gap: self.gap(t),
+            };
+            let best = [end, mid]
+                .into_iter()
+                .fold(start, |x, y| if y.gap < x.gap { y } else { x });
+            *s = Sol::bare(self.polished(best, [r1, r2]));
         }
         sols
     }
-
-    /// The pin's `ClassifyIntersectingRangeSolution` for a range from `start` to `end`:
-    /// whether it is a tangency's (its gap grows away from its better end, faster than
-    /// linearly), and then that end as the point.
-    fn tangent_range(&mut self, start: Pair, end: Pair) -> (bool, Option<Pair>) {
-        let [a, b] = [self.c[0].curve, self.c[1].curve];
-        let ivl = natural(a).unwrap_or(self.c[0].over);
-        let o_ivl = natural(b).unwrap_or(self.c[1].over);
-        let (orig_best, worst) = if start.gap < end.gap {
-            (start, end)
-        } else {
-            (end, start)
-        };
-        let (Some(dom1), Some(dom2)) = (
-            Extent1d::new(start.t[0].min(end.t[0]), start.t[0].max(end.t[0])),
-            Extent1d::new(start.t[1].min(end.t[1]), start.t[1].max(end.t[1])),
-        ) else {
-            return (false, None);
-        };
-        // only where the gap has a minimum inside, well below the better end's
-        // (unless the better end is already within zero)
-        let best_zero = EFF_ZERO * (1.0 + a.point(orig_best.t[0]).max_dimension());
-        let mid = [dom1.mid(), dom2.mid()];
-        let least = self.polished(
-            Pair {
-                t: mid,
-                gap: self.gap(mid),
-            },
-            [dom1, dom2],
-        );
-        let mut best = orig_best;
-        let mut polished = false;
-        if orig_best.gap >= best_zero {
-            if least.gap > orig_best.gap / 10.0 {
-                return (false, None);
-            }
-            best = least;
-            polished = true;
-        } else if least.gap < orig_best.gap {
-            best = least;
-            polished = true;
-        }
-        if !self.tangent_side(best, worst, ivl, o_ivl) {
-            return (false, None);
-        }
-        // When interior polishing moved `best` off `orig_best`, the range has a second side
-        // toward `orig_best` as well: a flat overlap on that side must stay a range rather than
-        // collapsing to a single tangency point.
-        let has_second_side = (orig_best.t[0] - best.t[0]).abs() > EFF_ZERO
-            || (orig_best.t[1] - best.t[1]).abs() > EFF_ZERO;
-        if polished
-            && has_second_side
-            && (orig_best.gap >= best_zero
-                || (a.point(orig_best.t[0]) - a.point(best.t[0])).length() > self.reach)
-            && !self.tangent_side(best, orig_best, ivl, o_ivl)
-        {
-            return (false, None);
-        }
-        (true, Some(best))
-    }
-
-    /// Whether the gap grows faster than linearly moving from `best` toward `toward`.
-    fn tangent_side(&self, best: Pair, toward: Pair, ivl: Extent1d, o_ivl: Extent1d) -> bool {
-        let [a, b] = [self.c[0].curve, self.c[1].curve];
-        let delta = [toward.t[0] - best.t[0], toward.t[1] - best.t[1]];
-        if delta[0].abs() <= EFF_ZERO && delta[1].abs() <= EFF_ZERO {
-            return false;
-        }
-        let p0 = a.point(best.t[0]);
-        let start_gap = b.point(best.t[1]) - p0;
-        let zero = EFF_ZERO * (1.0 + p0.max_dimension());
-        let mut gap = [Vec3::ZERO; 3];
-        let mut len = [0.0_f64; 3];
-        let (mut zero_gap, mut mono, mut grows) = (true, true, true);
-        let mut step = 1.0 / 16.0001;
-        let mut degenerate = false;
-        let mut done = false;
-        let mut i = 1_usize;
-        while !done && step < 1.0 {
-            let k = if i > 1 { 2 } else { 1 };
-            let t1 = best.t[0] + step * delta[0];
-            let t2 = best.t[1] + step * delta[1];
-            let p = a.point(t1);
-            let Some(s) = normal_foot(b, o_ivl, p, t2) else {
-                // a point of the range that drops on no normal of the other curve
-                degenerate = true;
-                done = true;
-                i += 1;
-                step *= 2.0;
-                continue;
-            };
-            let g = (b.point(s) - p) - start_gap;
-            if let (Some(gk), Some(lk)) = (gap.get_mut(k), len.get_mut(k)) {
-                *gk = g;
-                *lk = g.length();
-            }
-            if i >= 2 {
-                let [_, g1, g2] = gap;
-                let [l0, l1, l2] = len;
-                if l2 > zero {
-                    zero_gap = false;
-                }
-                if g2.dot(g1) <= 0.0 {
-                    mono = false;
-                }
-                if l2 == 0.0 || l2 < l1 + 1.0001 * (l1 - l0) {
-                    grows = false;
-                }
-                if !zero_gap && mono && grows {
-                    degenerate = true;
-                    done = true;
-                } else if zero_gap && mono && grows {
-                    gap[1] = gap[2];
-                    len[1] = len[2];
-                } else {
-                    degenerate = false;
-                    done = true;
-                }
-            }
-            i += 1;
-            step *= 2.0;
-        }
-        if !done && grows {
-            degenerate =
-                delta[0].abs() < ivl.length() / 10.0 && delta[1].abs() < o_ivl.length() / 10.0;
-        }
-        degenerate
-    }
-}
-
-/// The pin's `local_point_solve` with `Normalize` from `guess`: the foot of `p` on `curve`
-/// over `over` where the line to it is normal to the curve; `None` at an end the normal
-/// misses.
-fn normal_foot(
-    curve: &Curve,
-    over: Extent1d,
-    p: scx_num::vector3d::Point3,
-    guess: f64,
-) -> Option<f64> {
-    let s = steer_foot(curve, (over.min(), over.max()), p, guess);
-    let j = curve.jet::<1>(s, Approach::Above);
-    let r = j.point - p;
-    let [d] = j.d;
-    let (rl, dl) = (r.length(), d.length());
-    if rl <= EFF_ZERO * (1.0 + p.max_dimension()) || dl == 0.0 {
-        return Some(s);
-    }
-    (r.dot(d).abs() <= 1e-6 * rl * dl).then_some(s)
 }
 
 /// Phase 2: the pin's `cull_ranges_near_points`; `ivl` the first curve's range.
@@ -680,71 +518,6 @@ mod tests {
         let starts: Vec<f64> = kept.iter().map(|s| s.start().t[0]).collect();
         assert_eq!(starts, [2.0, 2.002], "{kept:?}");
         assert!(kept.iter().all(|s| !s.is_range()));
-    }
-
-    #[test]
-    fn tangent_range_collapses_interior_and_endpoint_tangencies_to_the_tangent_point() {
-        let whole = e(0.0, 1.0);
-        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        // Interior tangency at t = 0.5: y(t) = 0.05 * (t - 0.5)^2.
-        let c = 0.05;
-        let b_mid = bezier(&[
-            [0.0, c / 4.0, 0.0],
-            [0.5, -c / 4.0, 0.0],
-            [1.0, c / 4.0, 0.0],
-        ]);
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut search = Search {
-            c: [
-                Ranged::new(&a, whole, 1e-5),
-                Ranged::new(&b_mid, whole, 1e-5),
-            ],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let start = at([0.49, 0.49], search.gap([0.49, 0.49]));
-        let end = at([0.51, 0.51], search.gap([0.51, 0.51]));
-        let (deg, pt) = search.tangent_range(start, end);
-        assert!(deg, "interior tangency must be classified degenerate");
-        let p = pt.expect("interior tangency must return the minimum point");
-        assert!(
-            (p.t[0] - 0.5).abs() < 1e-6 && (p.t[1] - 0.5).abs() < 1e-6,
-            "{p:?}"
-        );
-        assert!(p.gap < 1e-12, "{p:?}");
-
-        let classified = search.classify_ranges(
-            vec![Sol::Range(start, end)],
-            &Frame {
-                whole: [whole, whole],
-            },
-        );
-        assert!(
-            matches!(classified[..], [Sol::Point(q, None)] if (q.t[0] - 0.5).abs() < 1e-6 && q.gap < 1e-12),
-            "{classified:?}"
-        );
-
-        // Exact-endpoint tangency at t = 0.0: y(t) = 0.05 * t^2.
-        let b_end = bezier(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.05, 0.0]]);
-        let mut search = Search {
-            c: [
-                Ranged::new(&a, whole, 1e-5),
-                Ranged::new(&b_end, whole, 1e-5),
-            ],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let start = at([0.0, 0.0], 0.0);
-        let end = at([0.01, 0.01], search.gap([0.01, 0.01]));
-        let (deg, pt) = search.tangent_range(start, end);
-        assert!(
-            deg,
-            "endpoint tangency at t=0 must be classified degenerate"
-        );
-        let p = pt.expect("endpoint tangency must return the tangent point");
-        assert!(p.t[0].abs() < 1e-6 && p.gap < 1e-12, "{p:?}");
     }
 
     #[test]
@@ -1033,174 +806,64 @@ mod tests {
         ));
     }
 
+    /// A range longer than a place (64 reaches) is an overlap, whatever the gap does along it: none,
+    /// constant, growing as a line's, a touch in the middle, a touch at an end. A shorter one is
+    /// the nearest approach, and two exact ends stay apart unless they are one place.
     #[test]
-    fn classify_ranges_and_tangent_range_cover_overlaps_linear_small_and_near_tangencies() {
+    fn a_range_longer_than_a_place_is_an_overlap_and_a_shorter_one_a_point() {
         let whole = e(0.0, 1.0);
         let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let frame = Frame {
-            whole: [whole, whole],
+        // y = h + m x + k (x - 0.5)^2 as a quadratic
+        let curve = |h: f64, m: f64, k: f64| {
+            let q = k / 4.0;
+            bezier(&[
+                [0.0, h + q, 0.0],
+                [0.5, h + 0.5 * m - q, 0.0],
+                [1.0, h + m + q, 0.0],
+            ])
         };
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-
-        // 1. Exact ends over non-tiny length -> kept as Sol::Range
-        let b_coinc = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let mut s = Search {
-            c: [
-                Ranged::new(&a, whole, 1e-5),
-                Ranged::new(&b_coinc, whole, 1e-5),
-            ],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let exact = s.classify_ranges(
-            vec![Sol::Range(at([0.1, 0.1], 0.0), at([0.5, 0.5], 0.0))],
-            &frame,
-        );
-        assert!(matches!(exact[..], [Sol::Range(..)]), "{exact:?}");
-
-        // 2. Small range (< ps_tol = 2e-8) with exact zero ends -> collapses to curve end
-        let small_at_end = s.classify_ranges(
-            vec![Sol::Range(
-                at([1.0 - 1e-9, 1.0 - 1e-9], 0.0),
-                at([1.0, 1.0], 0.0),
-            )],
-            &frame,
-        );
-        assert!(
-            matches!(small_at_end[..], [Sol::Point(p, None)] if p.t[0] == 1.0),
-            "{small_at_end:?}"
-        );
-        // Small range with unequal gaps -> picks the smaller-gap end
-        let small_gap = s.classify_ranges(
-            vec![Sol::Range(
-                at([0.5, 0.5], 5e-6),
-                at([0.5 + 1e-9, 0.5 + 1e-9], 1e-6),
-            )],
-            &frame,
-        );
-        assert!(
-            matches!(small_gap[..], [Sol::Point(p, None)] if p.gap == 1e-6),
-            "{small_gap:?}"
-        );
-
-        // 3. Parallel offset lines (constant 3e-6 gap over 0.5) -> NOT tangent, stays Range
-        let b_par = bezier(&[[0.0, 3e-6, 0.0], [1.0, 3e-6, 0.0]]);
-        let mut s_par = Search {
-            c: [
-                Ranged::new(&a, whole, 1e-5),
-                Ranged::new(&b_par, whole, 1e-5),
-            ],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let par = s_par.classify_ranges(
-            vec![Sol::Range(at([0.1, 0.1], 3e-6), at([0.6, 0.6], 3e-6))],
-            &frame,
-        );
-        assert!(matches!(par[..], [Sol::Range(..)]), "{par:?}");
-
-        // 4. Linear shallow meeting (y = 5e-5 * t, gap grows linearly) -> NOT tangent, stays Range
-        let b_lin = bezier(&[[0.0, 0.0, 0.0], [1.0, 5e-5, 0.0]]);
-        let mut s_lin = Search {
-            c: [
-                Ranged::new(&a, whole, 1e-5),
-                Ranged::new(&b_lin, whole, 1e-5),
-            ],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let lin = s_lin.classify_ranges(
-            vec![Sol::Range(at([0.0, 0.0], 0.0), at([0.2, 0.2], 1e-5))],
-            &frame,
-        );
-        assert!(matches!(lin[..], [Sol::Range(..)]), "{lin:?}");
-
-        // 5. Near-tangency (minimum gap 1e-7 <= 5e-6 / 10 at t = 0.5) -> collapses to minimum
-        let c = 0.05;
-        let b_near = bezier(&[
-            [0.0, 1e-7 + c / 4.0, 0.0],
-            [0.5, 1e-7 - c / 4.0, 0.0],
-            [1.0, 1e-7 + c / 4.0, 0.0],
-        ]);
-        let mut s_near = Search {
-            c: [
-                Ranged::new(&a, whole, 1e-5),
-                Ranged::new(&b_near, whole, 1e-5),
-            ],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let st = at([0.49, 0.49], s_near.gap([0.49, 0.49]));
-        let en = at([0.51, 0.51], s_near.gap([0.51, 0.51]));
-        let (deg, pt) = s_near.tangent_range(st, en);
-        assert!(
-            deg,
-            "near-tangency with 10x tighter interior minimum must collapse"
-        );
-        let p = pt.unwrap();
-        assert!(
-            (p.t[0] - 0.5).abs() < 1e-6 && (p.gap - 1e-7).abs() < 1e-12,
-            "{p:?}"
-        );
-
-        // 6. Normal foot misses end of other curve -> degenerate = true
-        let b_short = bezier(&[[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]]);
-        let mut s_short = Search {
-            c: [
-                Ranged::new(&a, whole, 1e-5),
-                Ranged::new(&b_short, whole, 1e-5),
-            ],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let (deg, pt) =
-            s_short.tangent_range(at([0.0, 0.0], 0.0), at([0.5, 1.0], s_short.gap([0.5, 1.0])));
-        assert!(deg && pt.is_some());
-    }
-
-    #[test]
-    fn a_flat_overlap_survives_interior_polishing() {
-        let whole = e(0.0, 1.0);
-        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
-        let b = Curve::Nurbs(Arc::new(
-            NurbsCurve::new(
-                KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.4, 0.4, 0.6, 0.6, 1.0, 1.0, 1.0]).unwrap(),
-                vec![
-                    [0.2, 8e-6, 0.0],
-                    [0.4, 0.0, 0.0],
-                    [0.6, 0.0, 0.0],
-                    [0.7, 0.0, 0.0],
-                    [0.8, 0.0, 0.0],
-                    [1.0, 0.0, 0.0],
-                    [1.2, 8e-6, 0.0],
-                ],
-                None,
-            )
-            .unwrap(),
-        ));
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut search = Search {
-            c: [Ranged::new(&a, whole, 1e-5), Ranged::new(&b, whole, 1e-5)],
-            reach: 1e-5,
-            budget: &mut budget,
-            stop: &stop,
-        };
-        let s = crate::proximity::steer_foot(&b, (0.0, 1.0), a.point(1.0), 0.8);
-        let range = Sol::Range(
-            at([0.2, 0.0], search.gap([0.2, 0.0])),
-            at([1.0, s], search.gap([1.0, s])),
-        );
-        let result = search.classify_ranges(
-            vec![range],
-            &Frame {
+        let classified = |b: &Curve, lo: f64, hi: f64| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let search = Search {
+                c: [Ranged::new(&a, whole, 1e-5), Ranged::new(b, whole, 1e-5)],
+                reach: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let [x, y] = [lo, hi].map(|t| at([t, t], search.gap([t, t])));
+            let frame = Frame {
                 whole: [whole, whole],
-            },
+            };
+            search.classify_ranges(vec![Sol::Range(x, y)], &frame)
+        };
+        for (what, b, lo, hi) in [
+            ("on each other", curve(0.0, 0.0, 0.0), 0.1, 0.5),
+            ("beside each other", curve(3e-6, 0.0, 0.0), 0.1, 0.6),
+            ("parting slowly", curve(0.0, 5e-5, 0.0), 0.0, 0.2),
+            ("touching inside", curve(0.0, 0.0, 0.05), 0.49, 0.51),
+            ("near inside", curve(1e-7, 0.0, 0.05), 0.49, 0.505),
+            ("touching at the start", curve(0.0, 0.0, 0.05), 0.5, 0.51),
+        ] {
+            let got = classified(&b, lo, hi);
+            let [Sol::Range(x, y)] = got[..] else {
+                panic!("{what}: {got:?}");
+            };
+            assert_eq!([x.t[0], y.t[0]], [lo, hi], "{what}");
+        }
+        // 4e-4 long, the touch a quarter of the way
+        let got = classified(&curve(0.0, 0.0, 50.0), 0.4999, 0.5003);
+        assert!(
+            matches!(got[..], [Sol::Point(p, None)] if (p.t[0] - 0.5).abs() < 1e-7 && p.gap < 1e-12),
+            "{got:?}"
         );
-        assert!(matches!(result[..], [Sol::Range(..)]), "{result:?}");
+        // exact ends: apart they stay a range, at one place the curve's end is the point
+        let line = curve(0.0, 0.0, 0.0);
+        let got = classified(&line, 0.5, 0.5 + 1e-4);
+        assert!(matches!(got[..], [Sol::Range(..)]), "{got:?}");
+        let got = classified(&line, 1.0 - 1e-9, 1.0);
+        assert!(
+            matches!(got[..], [Sol::Point(p, None)] if p.t[0] == 1.0),
+            "{got:?}"
+        );
     }
 }
