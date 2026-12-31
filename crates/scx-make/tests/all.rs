@@ -271,6 +271,7 @@ mod seam_turn;
 mod section_nurbs;
 mod sew;
 mod shallow_dip;
+mod sharp_tipped_blade;
 mod sheet_joined;
 mod sheet_lines;
 mod sheet_side;

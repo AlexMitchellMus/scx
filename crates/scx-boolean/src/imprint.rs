@@ -74,6 +74,7 @@ use scx_surface::{
     Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
 };
 
+use self::creased::{Creases, Seen, Stand};
 use self::fitted_off::{Allowed, Stands};
 use crate::ball_ring::{SeamAtPlane, dip_clears, seam_at_plane, seam_surface};
 use crate::boolean::Interference;
@@ -4065,7 +4066,7 @@ impl Build<'_> {
         for (i, h) in halves.iter().enumerate() {
             out.entry(h.from).or_default().push(i);
         }
-        let mut foot = |q: Point3| -> Result<Point2, BooleanError> {
+        let foot = |q: Point3, budget: &mut Budget| -> Result<Point2, BooleanError> {
             budget.charge(1)?;
             Ok(surface
                 .invert(q, None, None, budget, stop)
@@ -4077,6 +4078,9 @@ impl Build<'_> {
         };
         // Each vertex's view: the surface's normal there, else (a pole of the face, a point
         // where the surface has no normal) the order of its half-edges in uv.
+        // On a crease of the surface, the direction every side of it faces ([`Creases`]).
+        let mut creases = Creases::of(surface);
+        let zone = self.doc.resolution().zone().mm();
         let mut normals: BTreeMap<VertexId, Vec3> = BTreeMap::new();
         let mut fans: BTreeMap<VertexId, Fan> = BTreeMap::new();
         for (&v, leaving) in &out {
@@ -4085,7 +4089,7 @@ impl Build<'_> {
                 .vertex(v)
                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
                 .point();
-            let at = foot(p)?;
+            let at = foot(p, budget)?;
             // At a pole of the face, only a normal proved over the whole pole line (a
             // sphere's) orders the half-edges: the foot of a cone's apex has the normal along
             // one generator.
@@ -4093,16 +4097,23 @@ impl Build<'_> {
             let n = if pole {
                 pole_normal(surface, p)
             } else {
-                surface
-                    .normal(at, [Approach::Above; 2])
-                    .map(UnitVec3::as_vec)
+                match creases.seen(&Stand { p, at, zone }, &mut |units| {
+                    stop.check()?;
+                    Ok(budget.charge(units)?)
+                })? {
+                    Seen::Smooth => surface
+                        .normal(at, [Approach::Above; 2])
+                        .map(UnitVec3::as_vec),
+                    Seen::Along(n) => Some(n),
+                    Seen::Untold => None,
+                }
             };
             if let Some(n) = n {
                 normals.insert(v, n);
                 continue;
             }
             let first = leaving.first().and_then(|&h| halves.get(h));
-            let off = first.map(|h| foot(p + h.out_chord)).transpose()?;
+            let off = first.map(|h| foot(p + h.out_chord, budget)).transpose()?;
             fans.insert(v, Fan::new(surface, p, at, pole, off));
         }
         // Each half-edge's place in the fan at either end it has one: along its tangent and
@@ -4117,12 +4128,11 @@ impl Build<'_> {
                 let (Some(fan), Some(slot)) = (fans.get(&end), slot) else {
                     continue;
                 };
-                let tan = fan.place(foot(fan.point + dir * chord.length())?);
-                *slot = Some([tan, fan.place(foot(fan.point + chord)?)]);
+                let tan = fan.place(foot(fan.point + dir * chord.length(), budget)?);
+                *slot = Some([tan, fan.place(foot(fan.point + chord, budget)?)]);
             }
         }
         // The cycles.
-        let zone = self.doc.resolution().zone().mm();
         let plane = matches!(surface, Surface::Plane(_));
         // A plane's normal, the same everywhere: a line on the face then bounds the plane
         // through it square to the face ([`Build::lens_apart`]).
@@ -6229,6 +6239,7 @@ impl ChordFrame {
     }
 }
 
+mod creased;
 mod doubled;
 pub(crate) use doubled::near;
 mod ends_off;
