@@ -8,22 +8,24 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
+use scx_check::{Scope, check};
 use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_make::PatchSide;
 use scx_make::loft::{
     Leave, Loft, LoftCapped, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section,
-    SectionPoint, loft, loft_capped, loft_sheet_by, loft_to_point_by, loft_uncapped,
+    SectionPoint, loft, loft_capped, loft_rails, loft_sheet_by, loft_to_point_by, loft_uncapped,
     matched_sections,
 };
-use scx_make::{Made, MakeError};
+use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -35,7 +37,12 @@ const NEW: LoftRules = LoftRules::for_new_loft();
 /// `2 pi` times the integral of its square over `[0, 1]` is this times `pi`.
 const BY_HEIGHT: f64 = 2.0 * (400.0 + 1180.0 + 1961.0 / 3.0 - 1121.0 + 1444.0 / 5.0);
 
+/// The volume of `body`, which the full check finds nothing against.
+#[track_caller]
 fn volume_of(body: &Brep) -> f64 {
+    let doc = Document::default();
+    let found = check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(found.is_clean(), "{:?} {:?}", found.list, found.undecided);
     let accuracy = RelAccuracy::new(1e-11).unwrap();
     let mut budget = Budget::unlimited();
     let v = volume(
@@ -286,6 +293,34 @@ fn a_connector_on_a_part_of_an_arc_stays_where_it_is() {
     near(with(&[0.2, 0.7], on(1, 0.9)), whole);
     near(with(&[0.65], on(0, 1.0)), whole);
     near(with(&[0.65], on(1, 0.0)), whole);
+}
+
+/// A connector off its segment is refused as it is on a whole arc, though the place would be on the
+/// whole of it.
+#[test]
+fn a_connector_past_the_end_of_a_part_is_refused() {
+    let top = || Section::new(level(20.0), circle(5.0, &[0.0]));
+    for fraction in [1.5, -0.25, f64::NAN] {
+        let at = SectionPoint {
+            segment: 1,
+            fraction,
+        };
+        let up = SectionPoint {
+            segment: 0,
+            fraction: 0.7,
+        };
+        let how = Loft::new(NEW).with_connectors(vec![vec![at, up]]);
+        for cuts in [&[][..], &[0.5], &[0.2, 0.7]] {
+            let refused = made(&[bent_square(cuts, 0), top()], &how).unwrap_err();
+            assert!(
+                matches!(
+                    refused,
+                    MakeError::Loft(LoftError::Refused(LoftRefusal::ConnectorOffSection { .. }))
+                ),
+                "{cuts:?} {fraction}: {refused:?}"
+            );
+        }
+    }
 }
 
 /// Arcs of two circles stay two, smooth as they meet: an oval of four arcs is the loft of before.
@@ -763,4 +798,138 @@ fn a_flat_corner_is_not_a_part_of_a_line() {
     let whole = of(0.0);
     assert!((of(5e-6) - whole).abs() < 1e-2);
     assert!((of(1e-3) - whole).abs() > 1.0, "{}", of(1e-3) - whole);
+}
+
+/// The frustum from radius 5 to radius 3 ten above it, held by straight rails: a circle cut in
+/// parts is the circle, along one rail, two and four, and the parts keep a face each.
+#[test]
+fn along_rails_a_cut_circle_is_the_circle() {
+    let rail = |degrees: f64| {
+        let (s, c) = fmath::sin_cos(degrees.to_radians());
+        let ends = vec![[5.0 * c, 5.0 * s, 0.0], [3.0 * c, 3.0 * s, 10.0]];
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            ends,
+            None,
+        )
+        .unwrap()
+    };
+    let halves = [45.0, 225.0];
+    for on in [vec![0.0], vec![0.0, 180.0], vec![0.0, 90.0, 180.0, 270.0]] {
+        let rails: Vec<_> = on.iter().copied().map(rail).collect();
+        for (low, high) in [
+            (&[0.0][..], &halves[..]),
+            (&halves, &[0.0]),
+            (&halves, &halves),
+        ] {
+            let sections = [
+                Section::new(level(0.0), circle(5.0, low)),
+                Section::new(level(10.0), circle(3.0, high)),
+            ];
+            let m = loft_rails(
+                &sections,
+                &Loft::new(NEW),
+                &rails,
+                RailFit::Scale,
+                Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap();
+            near(volume_of(&m.body), 490.0 * PI / 3.0);
+            assert!(m.faces.walls.len() >= 2, "{on:?} {low:?} {high:?}");
+        }
+    }
+}
+
+/// Along rails that bow out a split side is the whole one: the bent square to the circle, whose
+/// volume is the one of the whole arcs, and another one as drawn.
+#[test]
+fn along_rails_a_split_side_is_the_whole_one() {
+    let bowed = |corner: [f64; 2], top: [f64; 2]| {
+        let [x, y] = corner;
+        let points = vec![
+            [x, y, 0.0],
+            [0.9 * x, 0.9 * y, 10.0],
+            [top[0], top[1], 20.0],
+        ];
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            points,
+            None,
+        )
+        .unwrap()
+    };
+    let d = 5.0 * 0.5_f64.sqrt();
+    let rails = [bowed([-10.0, -10.0], [-d, -d]), bowed([10.0, 10.0], [d, d])];
+    let railed = |cuts: &[f64], rules: LoftRules| {
+        let top = Section::new(level(20.0), circle(5.0, &[0.0]));
+        let m = loft_rails(
+            &[bent_square(cuts, 0), top],
+            &Loft::new(rules),
+            &rails,
+            RailFit::Scale,
+            Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+            &mut PlainCx::new().cx(&Document::default()),
+        );
+        volume_of(&m.unwrap().body)
+    };
+    let whole = railed(&[], NEW);
+    near(railed(&[], LoftRules::as_saved()), whole);
+    for cuts in [&[0.5][..], &[0.3], &[0.2, 0.7]] {
+        near(railed(cuts, NEW), whole);
+    }
+}
+
+/// Arcs of an ellipse turning 80 and 130 degrees, whole and both cut at a half of their turn: one
+/// sheet. The whole arc kept the joints of its quarters, the cut one had two equal spans.
+#[test]
+fn arcs_of_an_ellipse_cut_at_one_share_loft_as_the_whole_ones() {
+    let strip = |cuts: &[f64]| {
+        let at =
+            |from: f64, turn: f64| -> Vec<f64> { cuts.iter().map(|t| from + turn * t).collect() };
+        let sections = [
+            ring(Point3::ORIGIN, 10.0, 0.5, &at(0.0, 80.0)),
+            ring(Point3::new(0.0, 0.0, 10.0), 8.0, 0.5, &at(10.0, 130.0)),
+        ];
+        let doc = Document::default();
+        let free = [Leave::default(); 2];
+        let sheet = loft_sheet_by(&sections, 1, free, NEW, &mut PlainCx::new().cx(&doc)).unwrap();
+        let accuracy = RelAccuracy::new(1e-11).unwrap();
+        let mut all = Budget::unlimited();
+        scx_mass::area(
+            &sheet.body,
+            accuracy,
+            &mut Scratch::new(),
+            &mut all,
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let whole = strip(&[0.0, 1.0]);
+    near(strip(&[0.0, 0.5, 1.0]), whole);
+    near(strip(&[0.0, 0.2, 0.9, 1.0]), whole);
+}
+
+/// Two circles make a cone by the rules of a new loft and of a saved one, and by this rule alone.
+#[test]
+fn two_circles_make_a_cone_by_every_rule() {
+    let sections =
+        [(5.0, 0.0), (3.0, 10.0)].map(|(r, z)| Section::new(level(z), circle(r, &[0.0])));
+    let alone = LoftRules::as_saved().with_whole_curves(true);
+    for rules in [
+        NEW,
+        LoftRules::as_saved(),
+        alone,
+        NEW.with_whole_curves(false),
+    ] {
+        let doc = Document::default();
+        let made = loft_uncapped(&sections, &Loft::new(rules), &mut PlainCx::new().cx(&doc));
+        let body = made.unwrap().body;
+        assert!(
+            body.faces()
+                .all(|f| matches!(f.surface(), Surface::Cone(_))),
+            "{rules:?}"
+        );
+    }
 }

@@ -76,8 +76,12 @@ impl Whole<'_> {
         last.map_or(i, |&(k, _)| k)
     }
 
-    /// The place `p`, on a segment of the kept section, on this one's.
+    /// The place `p`, on a segment of the kept section, on this one's. One off its segment, a
+    /// fraction not in `[0, 1]`, stays as it is, for the match to refuse.
     pub(super) fn place(&self, p: SectionPoint) -> SectionPoint {
+        if !(0.0..=1.0).contains(&p.fraction) {
+            return p;
+        }
         for (segment, run) in self.runs.iter().enumerate() {
             let Some(at) = run.iter().position(|&(k, _)| k == p.segment) else {
                 continue;

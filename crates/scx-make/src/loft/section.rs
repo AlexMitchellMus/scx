@@ -1913,16 +1913,29 @@ pub(super) fn piece_sources(
                     (hi + round).min(at + half) - (lo + round).max(at - half) > END_SLACK
                 })
             };
-            from.push(
-                (0..given.len())
-                    .filter(|&i| i == holds || runs_over(i))
-                    .collect(),
-            );
+            // The others it may have a length of begin before its end, or end after its start: on from
+            // the one that holds its middle, and back.
+            let n = given.len();
+            let start = |i: usize| before.get(i % n).copied().unwrap_or(total);
+            let on = (1..n)
+                .take_while(|&k| (start(holds + k) - at).rem_euclid(total) < half)
+                .map(|k| (holds + k) % n);
+            let back = (1..n)
+                .take_while(|&k| (at - start(holds + n + 1 - k)).rem_euclid(total) < half)
+                .map(|k| (holds + n - k) % n);
+            let mut over: Vec<usize> = on.chain(back).filter(|&i| runs_over(i)).collect();
+            over.push(holds);
+            over.sort_unstable();
+            over.dedup();
+            from.push(over);
             middles.push(at);
         }
-        let named: Vec<bool> = (0..given.len())
-            .map(|i| from.iter().any(|f| f.contains(&i)))
-            .collect();
+        let mut named = vec![false; given.len()];
+        for &i in from.iter().flatten() {
+            if let Some(named) = named.get_mut(i) {
+                *named = true;
+            }
+        }
         for (i, &b) in before.iter().enumerate() {
             if named.get(i) == Some(&true) {
                 continue;
