@@ -32407,16 +32407,32 @@ impl Insert<'_> {
     /// [`InsertError::Loop`] where a face's loops do not close or turn as read.
     fn creased_ring(
         &mut self,
-        mut free: Vec<FreePiece>,
+        free: Vec<FreePiece>,
         budget: &mut Budget,
     ) -> Result<Vec<FreePiece>, InsertError> {
         if self.passed.creased.is_empty() {
             return Ok(free);
         }
-        // a round before may have crossed the same edge (row PF2674: both rims of a post over the
+        // a round before may have crossed the same edge (#2674: both rims of a post over the
         // round at a boss's foot): what it left of that edge
         let mut left: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
         let mut rings: Vec<(EdgeId, VertexId, Vec<FreePiece>)> = Vec::new();
+        // the pieces of each round: those whose join is the edge's vertex, dealt out in one pass
+        let mut of: BTreeMap<VertexId, Vec<FreePiece>> = BTreeMap::new();
+        for (edge, _) in &self.passed.creased {
+            spend(budget, self.stop)?;
+            if let Some([v, _]) = self.draft.edge(*edge).map(scx_brep::Edge::ends) {
+                of.entry(v).or_default();
+            }
+        }
+        ring::pay(free.len(), budget, self.stop)?;
+        let mut others: Vec<FreePiece> = Vec::with_capacity(free.len());
+        for piece in free {
+            match of.get_mut(&piece.3) {
+                Some(mine) => mine.push(piece),
+                None => others.push(piece),
+            }
+        }
         for k in 0..self.passed.creased.len() {
             let Some((edge, creases)) = self.passed.creased.get(k) else {
                 break;
@@ -32426,9 +32442,7 @@ impl Insert<'_> {
             let Some([v, _]) = self.draft.edge(edge).map(scx_brep::Edge::ends) else {
                 continue;
             };
-            // the pieces of this round: those whose join is the edge's vertex
-            let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.3 == v);
-            free = others;
+            let mine = of.remove(&v).unwrap_or_default();
             let mut ends: Vec<VertexId> = mine.iter().flat_map(|p| p.2).collect();
             ends.sort_unstable();
             ends.dedup();
@@ -32443,6 +32457,8 @@ impl Insert<'_> {
         // its own gap
         let carried = self.carried_to(budget)?;
         let mut on_faces: Vec<(FaceId, Vec<RingOn>)> = Vec::new();
+        // each face's place in the list
+        let mut place: BTreeMap<FaceId, usize> = BTreeMap::new();
         for (edge, v, mine) in rings {
             let mut parts: Vec<FreePiece> = Vec::with_capacity(mine.len());
             for piece in mine {
@@ -32451,6 +32467,7 @@ impl Insert<'_> {
             for (face, news, ends, _) in parts {
                 spend(budget, self.stop)?;
                 if ends[0] == ends[1] {
+                    self.pay_loops(face, budget)?;
                     self.ring_on(face, edge, v, &news, budget)?;
                     continue;
                 }
@@ -32459,20 +32476,35 @@ impl Insert<'_> {
                     v,
                     pieces: vec![(news, ends)],
                 };
-                match on_faces.iter_mut().find(|f| f.0 == face) {
-                    Some((_, on)) => match on.last_mut() {
-                        // the rounds come one after the other
-                        Some(last) if last.edge == edge => last.pieces.extend(ring.pieces),
-                        _ => on.push(ring),
-                    },
-                    None => on_faces.push((face, vec![ring])),
+                let k = *place.entry(face).or_insert(on_faces.len());
+                let Some((_, on)) = on_faces.get_mut(k) else {
+                    on_faces.push((face, vec![ring]));
+                    continue;
+                };
+                match on.last_mut() {
+                    // the rounds come one after the other
+                    Some(last) if last.edge == edge => last.pieces.extend(ring.pieces),
+                    _ => on.push(ring),
                 }
             }
         }
         for (face, on) in on_faces {
             self.rings_on_face(face, on, &carried, budget)?;
         }
-        Ok(free)
+        Ok(others)
+    }
+
+    /// Pays for one reading of all the loops of `face`.
+    fn pay_loops(&self, face: FaceId, budget: &mut Budget) -> Result<(), InsertError> {
+        let Some(f) = self.draft.face(face) else {
+            return Ok(());
+        };
+        let loops = &f.record().loops;
+        ring::pay(loops.len(), budget, self.stop)?;
+        for l in loops {
+            ring::pay(l.uses.len(), budget, self.stop)?;
+        }
+        Ok(())
     }
 
     /// The pieces of the closed rounds `on` that run on `face`, written into it. Where a round only
@@ -32488,19 +32520,27 @@ impl Insert<'_> {
     ) -> Result<(), InsertError> {
         let mut edges: Vec<EdgeId> = Vec::with_capacity(on.len());
         let mut all: Vec<FreePiece> = Vec::new();
+        ring::pay(carried.len() + on.len(), budget, self.stop)?;
         let mut at = carried.to_vec();
+        // which of the rounds' edges the face holds, read once for them all: a piece spliced in below is
+        // of new edges
+        let rims: BTreeSet<EdgeId> = on.iter().map(|r| r.edge).collect();
+        self.pay_loops(face, budget)?;
+        let held: BTreeSet<EdgeId> = (self.draft.face(face).iter())
+            .flat_map(|f| &f.record().loops)
+            .flat_map(|l| &l.uses)
+            .map(|u| u.edge)
+            .filter(|e| rims.contains(e))
+            .collect();
         for RingOn { edge, v, pieces } in on {
-            let holds_edge = self.draft.face(face).is_some_and(|f| {
-                f.record()
-                    .loops
-                    .iter()
-                    .any(|l| l.uses.iter().any(|u| u.edge == edge))
-            });
+            let holds_edge = held.contains(&edge);
+            ring::pay(pieces.len(), budget, self.stop)?;
             let seamed = pieces
                 .iter()
                 .any(|p| p.1.iter().any(|w| carried.binary_search(w).is_ok()));
             if !holds_edge && (seamed || pieces.len() == 1) {
                 for (news, ends) in pieces {
+                    self.pay_loops(face, budget)?;
                     self.splice_piece(face, &news, ends, v)?;
                 }
                 continue;
@@ -32573,6 +32613,7 @@ impl Insert<'_> {
                 });
             }
         }
+        ring::pay(parts.len(), budget, self.stop)?;
         parts.retain(|e| self.draft.edge(*e).is_some());
         Ok(())
     }
