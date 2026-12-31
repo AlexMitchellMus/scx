@@ -26,7 +26,9 @@
 //!   runs on at the near height, or falls with the roof.
 //!
 //! A wall moved in over a ridge leaves nothing over either way, and is made. Past it the walls' corner may come to more
-//! folds: it is followed over the roof ([`comes_to_a_valley`]), and past a valley there the move is refused too.
+//! folds: it is followed over the roof ([`comes_to_a_valley`]), and past a valley there the move is refused too. That
+//! hangs on how far it goes in plan and not on how far it comes under the near plane: past a shallow ridge that is less
+//! than the zone for a long way.
 
 use scx_brep::{Brep, EdgeId, FaceId, Vertex, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -137,8 +139,8 @@ struct Path {
 }
 
 /// Whether the corner comes past a valley of the roof on `path`, or its way isn't told: along an edge, through a
-/// vertex, over a face that stands or leans back under the roof, by an edge whose ends move with a face of the roof, or by two
-/// edges at one place.
+/// vertex, over a face that stands or leans back under the roof, by an edge whose ends move with a face of the roof, by
+/// two edges at one place, or by an edge so shallow that its two planes put it elsewhere than its ends do.
 fn comes_to_a_valley(
     body: &Brep,
     planes: &BTreeMap<FaceId, In>,
@@ -187,8 +189,19 @@ fn comes_to_a_valley(
                 return Ok(true);
             };
             let place = path.way.dot(meet - path.from);
-            if place < at - tol || place > path.reach - tol {
+            let off = |place: f64| place < at - tol || place > path.reach - tol;
+            // Where neither face moves the edge itself says it too, and of two planes nearly in one it says it better.
+            let still = me.d == 0.0 && other.d == 0.0 && !clear && p != q;
+            let told = still.then(|| {
+                let [a, b] = [edge.start(), edge.end()].map(|v| v.point().to_vec() - path.from);
+                let (a, b) = (path.way.dot(a), path.way.dot(b));
+                a + (b - a) * (p / (p - q)).clamp(0.0, 1.0)
+            });
+            if off(place) && told.is_none_or(&off) {
                 continue;
+            }
+            if told.is_some_and(|told| (told - place).abs() > tol) {
+                return Ok(true);
             }
             // The ends are read where they were: one on a face of the roof that moves may come to the path's other side.
             let crosses = lo < -tol && hi > tol;
@@ -366,7 +379,12 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<(Corn
             out,
         })
     };
-    let path = past(over).then(path).flatten();
+    // How far the walls' corner lies past the fold in plan, seen along the edge they share. However little of that is
+    // left square to the near plane, it may come to another fold. Along this fold, and beside it by no more than the
+    // zone, it may come to the fold's end, on either side of it.
+    let aside = post.to.cross(f0.to).normalized()?.as_vec();
+    let aside = aside.dot(tip - v.point().to_vec()) * -aside.dot(r0.to).signum();
+    let path = (!drawn_back || aside >= -tol).then(path).flatten();
     let pl = |i: In| {
         let (n, c) = moved(i);
         Pl { n, c }

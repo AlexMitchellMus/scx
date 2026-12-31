@@ -370,65 +370,158 @@ fn one_wall_moved_in_and_the_other_out() {
     }
 }
 
-/// A ridge through the corner and a second fold past it, at x + y = 22. A wall moved in by 1 stays before that one, by 2
-/// the corner ends on it and doesn't pass it, by 3 and by 5 the corner goes past both. Past a second ridge it is one body; past a valley what rises beyond is a
-/// choice (#3737), so it is refused. It was built with that left standing.
+/// The L under a roof that falls by `s` past the fold through the corner and by `t` more past a second one, at
+/// x + y = 22: the shape under the first fold alone, the body, and the same as a hole in a block.
+fn two_folds(s: f64, t: f64) -> (Shape, [Brep; 2]) {
+    let (long, it) = (2.0_f64.sqrt(), ell(s, 0.0));
+    let knee = (SECOND - it.fold) / long;
+    let at = |d: f64| it.high - long * (s * d + t * (d - knee).max(0.0));
+    let air = [
+        [-90.0, 60.0],
+        [0.0, 60.0],
+        [knee, at(knee)],
+        [90.0, at(90.0)],
+        [90.0, 350.0],
+        [-90.0, 350.0],
+    ];
+    let f = frame(
+        [10.0, 10.0, 0.0],
+        [1.0 / long, -1.0 / long, 0.0],
+        [1.0 / long, 1.0 / long, 0.0],
+    );
+    let air = extrude_in(&f, polygon(&air), Vec::new(), -120.0, 120.0);
+    let one = cut(&extrude_xy(polygon(&it.plan), 0.0, 160.0), &air);
+    let volume = under_two(&it, t);
+    assert!(
+        rel(vol(&one), volume) < 1e-9,
+        "{s} {t}: {} for {volume}",
+        vol(&one)
+    );
+    let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &one);
+    (it, [one, hole])
+}
+
+/// Where the second fold of [`two_folds`] lies: x + y.
+const SECOND: f64 = 22.0;
+
+/// The volume of `p` where its roof falls by `t` more past the second fold.
+fn under_two(p: &Shape, t: f64) -> f64 {
+    let more = Shape {
+        high: 0.0,
+        fold: SECOND,
+        s: t,
+        ..p.clone()
+    };
+    p.volume() + more.volume()
+}
+
+/// Each of the two walls of [`two_folds`] moved in by each of `by`, on the body and as a pocket: what is not as due.
+/// Past a valley what rises beyond is a choice (#3737), so there it is to be refused.
+fn past_two(s: f64, t: f64, by: &[f64]) -> Vec<String> {
+    let (it, bodies) = two_folds(s, t);
+    let mut wrong = Vec::new();
+    for &by in by {
+        let due = if t < 0.0 && by > 2.0 {
+            Due::Open
+        } else {
+            Due::Right
+        };
+        for (wall, then) in [
+            ([10.0, 0.0, 30.0], it.plan_moved([0, 1], [0.0, by])),
+            ([20.0, -10.0, 30.0], it.plan_moved([1, 2], [by, 0.0])),
+        ] {
+            let told = format!("folds {s} and {t}, {wall:?} in by {by}");
+            let more = under_two(&then, t) - under_two(&it, t);
+            wrong.extend(tried(&told, &bodies, &[(wall, -by)], more, due, 1e-9));
+        }
+    }
+    wrong
+}
+
+/// A ridge through the corner and a second fold past it. A wall moved in by 1 stays before that one, by 2 the corner
+/// ends on it and doesn't pass it, by 3 and by 5 the corner goes past both. Past a second ridge it is one body; past a
+/// valley it was built with what rises beyond left standing.
 #[test]
 fn a_wall_moved_in_past_a_second_fold() {
-    let (long, second) = (2.0_f64.sqrt(), 22.0);
+    let mut bad = Vec::new();
     for (s, t) in [(0.5, 0.4), (0.2, 0.6), (0.5, -0.3)] {
-        // the roof falls by `s` past the first fold and by `t` more past the second
+        bad.extend(past_two(s, t, &[1.0, 2.0, 3.0, 5.0]));
+    }
+    none(&bad);
+}
+
+/// The first fold so shallow that a corner millimetres past it lies less than the resolution under the plane before it.
+/// It has come to the second fold all the same: past a valley there the move is refused, where it was built with a
+/// corner on the first slope's plane run on, clean and 0.05 too much at 3. Shallow ridges and shallow valleys, and as
+/// controls the same with a ridge second, with nothing second, and stopping before the second.
+#[test]
+fn a_shallow_first_fold_hides_no_valley_behind_it() {
+    let mut bad = Vec::new();
+    for (s, t, by) in [
+        (4e-6, -0.3, &[2.0, 2.5, 3.0, 5.0][..]),
+        (3e-6, -0.3, &[1.0, 2.0, 2.5, 3.0, 5.0]),
+        (2e-6, -0.3, &[2.0, 3.0, 5.0]),
+        (1e-7, -0.3, &[2.0, 3.0]),
+        (-3e-6, -0.3, &[2.0, 3.0]),
+        (3e-6, 0.2, &[2.0, 3.0, 5.0]),
+        (2e-6, 0.2, &[3.0, 5.0]),
+        (-3e-6, 0.2, &[2.0, 3.0]),
+    ] {
+        bad.extend(past_two(s, t, by));
+    }
+    for s in [4e-6, 3e-6, 2e-6] {
         let it = ell(s, 0.0);
-        let volume = |p: &Shape| {
-            let more = Shape {
-                high: 0.0,
-                fold: second,
-                s: t,
-                ..p.clone()
-            };
-            p.volume() + more.volume()
-        };
-        let knee = (second - it.fold) / long;
-        let at = |d: f64| it.high - long * (s * d + t * (d - knee).max(0.0));
-        let air = [
-            [-90.0, 60.0],
-            [0.0, 60.0],
-            [knee, at(knee)],
-            [90.0, at(90.0)],
-            [90.0, 350.0],
-            [-90.0, 350.0],
-        ];
-        let f = frame(
-            [10.0, 10.0, 0.0],
-            [1.0 / long, -1.0 / long, 0.0],
-            [1.0 / long, 1.0 / long, 0.0],
-        );
-        let air = extrude_in(&f, polygon(&air), Vec::new(), -120.0, 120.0);
-        let one = cut(&extrude_xy(polygon(&it.plan), 0.0, 160.0), &air);
-        assert!(
-            rel(vol(&one), volume(&it)) < 1e-9,
-            "{s} {t}: {} for {}",
-            vol(&one),
-            volume(&it)
-        );
+        let mut cases: Vec<Case> = Vec::new();
+        for by in [-2.0, -3.0, -5.0] {
+            let (low, left) = (
+                it.plan_moved([0, 1], [0.0, -by]),
+                it.plan_moved([1, 2], [-by, 0.0]),
+            );
+            cases.push(("wall y = 0", vec![[10.0, 0.0, 30.0]], by, low, Due::Right));
+            cases.push((
+                "wall x = 20",
+                vec![[20.0, -10.0, 30.0]],
+                by,
+                left,
+                Due::Right,
+            ));
+        }
+        bad.extend(wrong(&format!("fold {s} alone"), &it, &cases, 1e-9));
+    }
+    none(&bad);
+}
+
+/// The fold through the corner ends at (24, -4), where a third roof begins that falls along x. The walls' corner runs
+/// along the fold, on it and half the resolution to either side. By 3 it stays before that end. By 5 it goes past it,
+/// which is right or refused, and the same for all three.
+#[test]
+fn the_walls_corner_moved_past_the_end_of_the_fold() {
+    let mut bad = Vec::new();
+    for s in [0.5, 3e-6] {
+        let it = ell(s, 0.0);
+        let falling = over([-0.4, 0.0, 69.6]);
+        let one = cut(&it.body(), &falling);
         let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &one);
         let bodies = [one, hole];
-        for by in [-1.0, -2.0, -3.0, -5.0] {
-            let due = if t < 0.0 && by < -2.0 {
-                Due::Open
-            } else {
-                Due::Right
-            };
-            for (wall, then) in [
-                ([10.0, 0.0, 30.0], it.plan_moved([0, 1], [0.0, -by])),
-                ([20.0, -10.0, 30.0], it.plan_moved([1, 2], [-by, 0.0])),
-            ] {
-                let told = format!("folds {s} and {t}, {wall:?} by {by}");
-                let more = volume(&then) - volume(&it);
-                none(&tried(&told, &bodies, &[(wall, by)], more, due, 1e-9));
+        for by in [3.0, 5.0] {
+            let mut made = Vec::new();
+            for off in [0.0, 5e-6, -5e-6] {
+                let then = it
+                    .plan_moved([0, 1], [0.0, -by])
+                    .plan_moved([1, 2], [by - off, 0.0]);
+                let more = vol(&cut(&then.body(), &falling)) - vol(&bodies[0]);
+                let asks = [([10.0, 0.0, 30.0], by), ([20.0, -10.0, 30.0], off - by)];
+                let told = format!("{s}, along by {by} off {off:e}");
+                let due = if by < 4.0 { Due::Right } else { Due::Owed };
+                bad.extend(tried(&told, &bodies, &asks, more, due, 2e-9));
+                made.push(tried(&told, &bodies, &asks, more, Due::Right, 2e-9).len());
+            }
+            if made.iter().any(|&n| n != made[0]) {
+                bad.push(format!("{s}, along by {by}: {made:?}"));
             }
         }
     }
+    none(&bad);
 }
 
 /// The space over the plane z = a x + b y + c.
