@@ -181439,3 +181439,12 @@ Tests: `post_in_groove`.
 - The ridge below the disc of the issue's pyramid: its faces go on past curved lines, not straight ones. Refused (`trace_roll_on`); the pin refuses it as well. PF13441 (#4156).
 - Chamfers between spline copies by `AsBefore`, as before.
 - A post whose foot has unlike radii edge by edge: the third foot edge is refused (`blend_face_closes_to_point`), before any upright is asked.
+
+## `Untrim::Whole`, as built (12-31): a piece of a turned surface goes back to all of it
+
+`Untrim::Outer` puts a face's outer loop back on the box of the old one. `Untrim::Whole` takes a larger box (#1540, `scx_local::untrim`).
+
+- **The box.** Where the surface closes on itself it takes a full period, from where the old box starts, so a hole that stays lies in it as it did. On a sphere it goes to both poles. A direction that does not close keeps the old box: the length of a cylinder, a cone, whose apex is an end on one side only, a plane.
+- **Everything else is as for `Outer`:** a solid's face is copied out, a border another face shares is refused (`SharedBoundary`), holes go or stay as given.
+- **Refused by name** (`LocalCause::WholeThroughPole`): all of a torus whose tube touches its axis. Its one face would run through the pole, which has to be a vertex, and `scx_make::face` does not end a box there. `Outer` takes it as before.
+- Tests: scx-local `sc_b23_untrim`, areas in closed form. sampled: none. retries: none. slow-downs: none.
