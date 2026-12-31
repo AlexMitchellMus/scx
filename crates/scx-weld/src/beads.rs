@@ -584,7 +584,8 @@ pub struct Welds {
 /// more beads, and [`BeadsError::Exhausted`] where matching the places runs out of work.
 ///
 /// The order of `outside.at` changes nothing: of several places refused alike the least by x,
-/// then y, then z is named, and a place in doubt before a corner that is refused.
+/// then y, then z is named, and a place in doubt before a corner that is refused. A place with a
+/// coordinate that is not finite is no outside corner, and is named before any other.
 pub fn beads_at(
     parts: &[&Brep],
     joints: &[BeadJoint],
@@ -747,7 +748,8 @@ fn built(
     let mut carried: Vec<[f64; 2]> = vec![[0.0; 2]; units.len()];
     let mut failed: Vec<JointFailure> = Vec::new();
     let mut refused: Option<(Point3, Vec<usize>, CornerWhy)> = None;
-    let picks = Picks::new(outside, &corners, cx)?;
+    let mut picks = Picks::default();
+    picks.fill(outside, &corners, cx)?;
     // per corner, how its outside pair is met, also where the corner is then refused
     let mut reads: Vec<Option<CornerRead>> = vec![None; corners.len()];
     let mut planned: Vec<(Point3, Vec<CornerEnd>, Vec<corner::Wrap>)> = Vec::new();
@@ -982,38 +984,54 @@ fn built(
 
 /// The single corners chosen, matched to the corners once: planning a corner and judging a
 /// place read the same matches.
+#[derive(Default)]
 struct Picks {
-    /// Per corner of [`corners`], the choices whose place is within [`MEET`] of it.
+    /// Per corner of [`corners`], the choices whose place is within [`MEET`] of it; empty
+    /// without choices.
     of: Vec<Vec<usize>>,
     /// Per choice, the corners within [`MEET`] of its place.
     near: Vec<Vec<usize>>,
 }
 
 impl Picks {
-    /// The choices `outside` makes for single ones of `corners`: one unit of work for each
-    /// choice and one for each corner looked at for it.
-    fn new(
+    /// Matches the choices `outside` makes for single ones of `corners`: one unit of work for
+    /// each corner, each choice and each corner looked at for a choice. The lists grow only
+    /// with what is paid for, so a stop or a spent budget leaves them no longer than that.
+    ///
+    /// # Errors
+    ///
+    /// A stop, a spent budget, or [`BeadsError::NoOutsideCorner`] for the least place that is
+    /// not finite, after every choice is paid for.
+    fn fill(
+        &mut self,
         outside: &OutsideCorners,
         corners: &[Found],
         cx: &mut Cx<'_>,
-    ) -> Result<Self, BeadsError> {
-        let mut of = vec![Vec::new(); corners.len()];
-        let mut near = Vec::with_capacity(outside.at.len());
+    ) -> Result<(), BeadsError> {
         if outside.at.is_empty() {
-            return Ok(Self { of, near });
+            return Ok(());
         }
         let mut budget = cx.budget();
         cx.stop.check()?;
         budget.charge(corners.len() as u64)?;
+        self.of.resize_with(corners.len(), Vec::new);
         let grid = PointGrid::new(corners.iter().map(|c| c.at), MEET);
+        let mut unreal: Option<Point3> = None;
         for (i, &(place, _)) in outside.at.iter().enumerate() {
             cx.stop.check()?;
             budget.charge(1)?;
             let mut mine = Vec::new();
+            if ![place.x, place.y, place.z].iter().all(|v| v.is_finite()) {
+                if unreal.is_none_or(|l| less(place, l)) {
+                    unreal = Some(place);
+                }
+                self.near.push(mine);
+                continue;
+            }
             for c in grid.near(place) {
                 cx.stop.check()?;
                 budget.charge(1)?;
-                let (Some(corner), Some(of)) = (corners.get(c), of.get_mut(c)) else {
+                let (Some(corner), Some(of)) = (corners.get(c), self.of.get_mut(c)) else {
                     continue;
                 };
                 if corner.at.distance(place) <= MEET {
@@ -1021,9 +1039,12 @@ impl Picks {
                     mine.push(c);
                 }
             }
-            near.push(mine);
+            self.near.push(mine);
         }
-        Ok(Self { of, near })
+        match unreal {
+            Some(at) => Err(BeadsError::NoOutsideCorner { at: unsigned(at) }),
+            None => Ok(()),
+        }
     }
 
     /// The one choice made for corner `c`; none where there are more, which
@@ -1050,7 +1071,7 @@ impl Picks {
                 continue;
             };
             let fault = if mine.next().is_some() {
-                (at, BeadsError::BetweenCorners { at })
+                (at, BeadsError::BetweenCorners { at: unsigned(at) })
             } else if taken
                 .get_mut(c)
                 .is_some_and(|t| core::mem::replace(t, true))
@@ -1072,7 +1093,7 @@ impl Picks {
             .filter(|(_, near)| !near.iter().any(|&c| matches!(read.get(c), Some(Some(_)))))
             .map(|(p, _)| p.0)
             .reduce(|p, q| if less(q, p) { q } else { p })
-            .map(|at| BeadsError::NoOutsideCorner { at })
+            .map(|at| BeadsError::NoOutsideCorner { at: unsigned(at) })
     }
 }
 
@@ -1217,11 +1238,18 @@ fn weld_groups(
     Ok(welds)
 }
 
-/// `p` against `q` by x, then y, then z; zero is one place, whatever its sign.
+/// `p` with each zero positive: the one way a place is compared and named.
+fn unsigned(p: Point3) -> Point3 {
+    Point3::new(p.x + 0.0, p.y + 0.0, p.z + 0.0)
+}
+
+/// `p` against `q` by x, then y, then z; zero is one place, whatever its sign, and what is not
+/// a number has its place too, so the least of a list is the same in any order.
 fn order(p: Point3, q: Point3) -> core::cmp::Ordering {
-    (p.x, p.y, p.z)
-        .partial_cmp(&(q.x, q.y, q.z))
-        .unwrap_or(core::cmp::Ordering::Equal)
+    let (p, q) = (unsigned(p), unsigned(q));
+    (p.x.total_cmp(&q.x))
+        .then(p.y.total_cmp(&q.y))
+        .then(p.z.total_cmp(&q.z))
 }
 
 /// Whether `p` comes before `q` by x, then y, then z.
@@ -1612,5 +1640,62 @@ impl scx_brep::Located for CornerBuild {
             Self::Boolean(c0) => c0.loci(),
             Self::Frame | Self::Profile(..) => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+
+    /// What the matching holds after a stop or a spent budget depends on what was paid for, not
+    /// on how many choices follow: nothing before the first unit, `k` choices after `k` more.
+    #[test]
+    fn matching_holds_no_more_than_is_paid_for() {
+        let corners: Vec<Found> = (0..4)
+            .map(|i| Found {
+                at: Point3::new(f64::from(i), 0.0, 0.0),
+                ends: Vec::new(),
+            })
+            .collect();
+        let fill = |choices: usize, grant: u64, stop: &Stop| {
+            let d = Document::default();
+            let settings = Settings::new().with_budget(grant);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
+            let outside = OutsideCorners {
+                all: OutsideCorner::Wrap,
+                at: vec![(Point3::new(0.0, 9.0, 0.0), OutsideCorner::Mitre); choices],
+            };
+            let mut picks = Picks::default();
+            let end = picks.fill(&outside, &corners, &mut cx);
+            (
+                end,
+                picks.of.capacity(),
+                picks.near.len(),
+                picks.near.capacity(),
+            )
+        };
+        let set = Stop::new();
+        set.set();
+        for choices in [100, 10_000] {
+            let (end, of, _, near) = fill(choices, 1_000_000, &set);
+            assert!(matches!(end, Err(BeadsError::Stopped)), "{end:?}");
+            assert_eq!((of, near), (0, 0));
+            for grant in [0, 3] {
+                let (end, of, _, near) = fill(choices, grant, &Stop::new());
+                assert!(matches!(end, Err(BeadsError::Exhausted(_))), "{end:?}");
+                assert_eq!((of, near), (0, 0), "{grant}");
+            }
+            let (end, _, len, near) = fill(choices, 4 + 20, &Stop::new());
+            assert!(matches!(end, Err(BeadsError::Exhausted(_))), "{end:?}");
+            assert_eq!(len, 20);
+            assert!(near <= 40, "{near} of {choices}");
+        }
+        let (end, of, _, near) = fill(0, 0, &Stop::new());
+        assert!(end.is_ok(), "{end:?}");
+        assert_eq!((of, near), (0, 0));
     }
 }

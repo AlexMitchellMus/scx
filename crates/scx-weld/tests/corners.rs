@@ -1668,6 +1668,52 @@ fn the_order_of_the_choices_changes_no_refusal() {
     );
 }
 
+/// A place that is not finite is refused by name before any other, in either order: beside a
+/// place of no corner, a corner named twice, and other such places, of which the least by x,
+/// then y, then z is named (what is not a number after infinity). A place given with either sign
+/// of zero is one place, named alike.
+#[test]
+fn a_place_that_is_not_finite_is_refused_in_any_order() {
+    let (part, edges) = plate();
+    let whole = BeadRun::whole();
+    let named = |places: &[Point3]| {
+        let ask = |list: Vec<Point3>| {
+            let at = list.into_iter().map(|p| (p, OutsideCorner::Mitre));
+            let outside = OutsideCorners {
+                all: OutsideCorner::Wrap,
+                at: at.collect(),
+            };
+            match try_welds_at(&part, &edges, &whole, &outside).unwrap_err() {
+                BeadsError::NoOutsideCorner { at } => format!("{at:?}"),
+                other => panic!("{places:?}: {other:?}"),
+            }
+        };
+        let one = ask(places.to_vec());
+        assert_eq!(one, ask(places.iter().rev().copied().collect()));
+        one
+    };
+    let p = Point3::new;
+    let is = |q: Point3| format!("{q:?}");
+    let (nan, inf) = (f64::NAN, f64::INFINITY);
+    let (off, corner) = (p(-110.0, 3.0, 0.0), at(PLATE[3]));
+    for odd in [
+        p(nan, 3.0, 0.0),
+        p(inf, 3.0, 0.0),
+        p(-inf, 3.0, 0.0),
+        p(20.0, nan, 0.0),
+        p(20.0, 12.5, inf),
+    ] {
+        assert_eq!(named(&[odd]), is(odd));
+        assert_eq!(named(&[odd, off]), is(odd));
+        assert_eq!(named(&[corner, odd, corner]), is(odd));
+    }
+    let (first, second) = (p(inf, 3.0, 0.0), p(nan, 1.0, 0.0));
+    assert_eq!(named(&[second, off, first]), is(first));
+    assert_eq!(named(&[p(nan, 3.0, 0.0), second]), is(second));
+    let zeros = [p(-0.0, 3.0, 0.0), p(0.0, 3.0, -0.0)];
+    assert_eq!(named(&zeros), is(p(0.0, 3.0, 0.0)));
+}
+
 /// Matching the places is paid for: one for each corner, each choice and each corner near a
 /// choice. The plate's four corners and `n` places far from them take `4 + n`, the same four and
 /// one at a corner 6; one less is refused as run out, and a stop as the stop.
