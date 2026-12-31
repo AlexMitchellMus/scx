@@ -203,7 +203,7 @@ impl<'b> Read<'b> {
         });
         let mut out: Vec<Flat> = Vec::new();
         for p in &sides {
-            crate::room::pay(sides.len(), budget, stop)?;
+            crate::room::pay(1, budget, stop)?;
             let lean = p.own.dot(p.other);
             if lean <= PARALLEL
                 || !level_face(self.body, p.face)
@@ -211,6 +211,7 @@ impl<'b> Read<'b> {
             {
                 continue;
             }
+            crate::room::pay(sides.len(), budget, stop)?;
             let round = p.own.cross(p.other).length() <= PARALLEL;
             let above = |q: Point3| (q - p.at).dot(p.other) > zone;
             let wall = |w: &Across| {
@@ -308,7 +309,7 @@ fn level_face(body: &Brep, f: FaceId) -> bool {
 /// [`LocalError::Stopped`] and a spent budget.
 ///
 /// **Cost.** A walk of the edges of each face made, of each face beside one, and of the faces beside those that are
-/// no planes; a foot's edges by pairs with those of its flats.
+/// no planes; an edge that leans up from a flat with the others of its face.
 pub fn hanging_foot(
     body: &Brep,
     (made, changes): (&Brep, &Changes),

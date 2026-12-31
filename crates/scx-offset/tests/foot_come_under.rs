@@ -62,7 +62,14 @@ fn a_foot_that_the_corner_comes_in_under_is_not_left_hanging() {
     ] {
         let part = part(round);
         let side = face_at(&part, [30.0, 0.0, 3.0]);
-        let foot = face_at(&part, [AT[0] - 6.0, AT[1], if round { 6.6 } else { 7.0 }]);
+        let foot = face_at(
+            &part,
+            [
+                AT[0] - 6.0,
+                AT[1],
+                if round { 8.0 - 3f64.sqrt() } else { 7.0 },
+            ],
+        );
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let offset = under(proofs, |cx| {
                 offset_faces(&part, &[(side, mm(d))], Join::Extend, cx)
