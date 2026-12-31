@@ -81,6 +81,7 @@ mod flush_notch;
 mod flush_rib;
 mod fold_past_face;
 mod folding_form_wall;
+mod foot_come_under;
 mod foot_over_a_division;
 mod foot_over_a_seam;
 mod foot_over_a_spline_seam;

@@ -43,6 +43,30 @@ struct Across {
     other: Vec3,
     /// From the edge into the face itself.
     into: Vec3,
+    /// Whether the face itself is seen to bend along the edge.
+    bends: bool,
+}
+
+/// Whether the face of `rail` faces another way a quarter and three quarters along its edge than at the middle.
+/// Both circles of a whole cone have their middles at one angle, so the middles alone do not show it.
+fn bends(rail: Use<'_>) -> bool {
+    let UseGeom::Pcurve { curve, interval } = rail.geom() else {
+        return false;
+    };
+    let normal = |part: f64| {
+        let t = interval.min() + interval.length() * part;
+        let n = rail
+            .face()
+            .surface()
+            .normal(curve.point(t), [Approach::Above; 2]);
+        n.map(scx_num::math::UnitVec3::as_vec)
+    };
+    let middle = normal(0.5);
+    [0.25, 0.75].into_iter().any(|part| {
+        middle
+            .zip(normal(part))
+            .is_some_and(|(n, m)| n.cross(m).length() > PARALLEL || n.dot(m) < 0.0)
+    })
 }
 
 /// The faces of one body, each read once.
@@ -135,6 +159,7 @@ impl<'b> Read<'b> {
                 continue;
             };
             let ends = [edge.start().point(), edge.end().point()];
+            let bends = bends(u);
             for n in edge.fins().filter(|n| n.face != f) {
                 crate::room::pay(1, budget, stop)?;
                 let other = match flat(self.body, n.face) {
@@ -151,6 +176,7 @@ impl<'b> Read<'b> {
                     own,
                     other,
                     into,
+                    bends,
                 }));
             }
         }
@@ -170,9 +196,10 @@ impl<'b> Read<'b> {
             self.body.face(f).map(scx_brep::Face::surface),
             Some(Surface::Plane(_))
         ) || sides.iter().all(|s| {
-            sides
-                .first()
-                .is_some_and(|o| s.own.cross(o.own).length() <= PARALLEL)
+            !s.bends
+                && sides
+                    .first()
+                    .is_some_and(|o| s.own.cross(o.own).length() <= PARALLEL)
         });
         let mut out: Vec<Flat> = Vec::new();
         for p in &sides {
