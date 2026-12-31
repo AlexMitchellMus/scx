@@ -367,6 +367,12 @@
 //! surface through the rim they share stands between the walls (row PF11512). Either way a common point
 //! within the allowance of a rim is not told, only that there is none farther from both.
 //!
+//! **A net over a wall's rim** (row `PF13292`). A patch that runs down to a point on a wall's upper rim,
+//! tangent there to the plane of that rim, as at a corner of a shell open at a rounded foot: the net's
+//! poles are not under the plane by more than a part of the allowance, the wall is not over it, and any
+//! point of both is near the wall's rim (the `stands_over` module doc). Asked of a pair with a shared vertex and no shared edge,
+//! before the search, which ran to its limit where the two surfaces cross again beside the point.
+//!
 //! Two pieces of nets are last tried against a plane between them, any way it stands: the strips
 //! beside a curved shared edge have boxes many times their own size, which meet those of most
 //! pieces of the other face ([`hulls`], row PF7284).
@@ -939,6 +945,7 @@ mod rims;
 mod ruling;
 mod shallow;
 mod side;
+mod stands_over;
 mod wedge;
 
 pub(crate) use self::band::speeds;
@@ -3722,6 +3729,15 @@ fn pair<'n, 'b: 'n>(
     // "Two balls side by side", row PF8798): their boxes may well meet.
     if shared.is_empty() && !check_contact && corners_of().is_empty() {
         match balls::apart([a, b], (allowed, zone, size), budget, stop) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(h) => return halt(h, open, out),
+        }
+    }
+    // A net and a wall that share a vertex and no edge, the net over the wall's rim there (module
+    // doc, "A net over a wall's rim", row PF13292): the search does not end where they touch.
+    if shared.is_empty() && !check_contact && proved_one.is_none() {
+        match stands_over::meets_at_a_rim([a, b], corners_of(), (allowed, zone), budget, stop) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(h) => return halt(h, open, out),

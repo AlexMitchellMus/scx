@@ -181092,7 +181092,19 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 
 **Pin.** Builds it.
 
-**Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+**Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds; PF13292, below). Spline copies with geometry promotion off, refused with the top open too.
+
+## PF13292 as built (2026-12-31): a three-cornered box with a wide foot round, shelled open at the foot at a thin wall
+
+**Seen.** A triangle with corners (-30, -20), (30, -20), (-6, 20), 20 high, uprights rounded by 3 and the foot by 4, shelled 0.5 inward with the foot open: refused after 17 to 34 s, `FacesUndecided`, `Ceiling`. A foot of 3.1 with walls of 0.3 to 1 was refused alike.
+
+**Cause.** The corner patch of the cavity runs down to a point, and the two steps under it end at that height. The patch and a step share that vertex and no edge. The patch is tangent there to the level of the step's upper rim. The surfaces run on past the point, and the crossing search did not end beside it: it spent the most one pair may.
+
+**Cure.** Neither face passes that level by more than a part of the allowance: the step ends at it, and the poles of the patch's net are at most 1.8e-6 mm under it here. `scx_check`'s `cross::stands_over` proves it from the poles of the patch's net, the heights of the step's rim, and the slopes of the step. A common point is then within the allowance of the step's rim, so it is no crossing. It is asked before the search, of a pair that shares a vertex and no edge, one of them on a net; what it does not prove is searched as before.
+
+**Checked.** Shells of three, five and six corners against the integral of PF13178, in both modes and on spline copies (`tests/foot_wider_than_uprights.rs`); two sheets in closed form, clear of each other, crossing, and either side of the allowance (`stands_over/tests.rs`).
+
+**Pin.** Builds it.
 
 ## PF11307 as built (2026-12-31): the edge between two rounds, blended alone (#2763)
 
