@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_algo::box_tree::BoxTree;
 use scx_brep::op::{Cx, Event};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
 use scx_curve::{Curve, Line};
@@ -780,6 +781,119 @@ fn chord_on_conic(a: &Piece, b: &Piece, pad: f64) -> bool {
     covered(a0, a1, &parts, 0.0)
 }
 
+/// A piece's curve and its place in it.
+type Place = (usize, usize);
+
+/// The pairs of pieces of two curves whose boxes meet within `pad`, each pair and the list
+/// ascending; not two curves of one group ([`groups`], with its `scale`).
+///
+/// A box tree over the pieces, joined with itself. It splits where the boxes spread, so the
+/// steps follow the pieces and the pairs found however the curves lie on the screen: a curve
+/// seen edge on, whose thousands of chords share one x (or one y, or lie along a slope), costs
+/// about what it costs in any other view. Two nodes that hold pieces of one group alone are
+/// not descended: a curve's own chords, which meet each other at every joint, are left out
+/// before the search. Charges one unit a piece for the boxes and the tree, before they are
+/// made, and one for each step of the join and each pair.
+fn meeting(
+    pieces: &[&[Piece]],
+    pad: f64,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Place, Place)>, HlrError> {
+    stop.check()?;
+    let total: usize = pieces.iter().map(|p| p.len()).sum();
+    budget.charge(total as u64)?;
+    let group = groups(pieces, pad, scale);
+    let mut places = Vec::with_capacity(total);
+    let mut boxes = Vec::with_capacity(total);
+    let mut of = Vec::with_capacity(total);
+    for (i, (ps, &g)) in pieces.iter().zip(&group).enumerate() {
+        for (k, piece) in ps.iter().enumerate() {
+            if let Some(b) = extent(piece.bounds) {
+                places.push(((i, k), piece.bounds));
+                boxes.push(b);
+                of.push(g);
+            }
+        }
+    }
+    // twice the zone: the tree's test and `meet`'s round differently, and `meet` decides
+    let near = BoxTree::new(&boxes).self_pairs_across_until(&of, 2.0 * pad, || {
+        stop.check()?;
+        budget.charge(1)?;
+        Ok::<(), HlrError>(())
+    })?;
+    // the pieces are listed in order, so the tree's pairs are in order too
+    let mut pairs = Vec::with_capacity(near.len());
+    for (a, b) in near {
+        let (&(x, a), &(y, b)) = (at(&places, a)?, at(&places, b)?);
+        if meet(&a, &b, pad) {
+            pairs.push((x, y));
+        }
+    }
+    Ok(pairs)
+}
+
+/// The box `b` for a tree of boxes. A side with no bound reaches past every other; one that is
+/// no number leaves no box, and meets none ([`meet`]).
+fn extent(b: [f64; 4]) -> Option<Extent2d> {
+    let [x0, y0, x1, y1] = b.map(|v| v.clamp(-f64::MAX, f64::MAX));
+    Extent2d::from_bounds(x0, y0, x1, y1)
+}
+
+/// The most times an arc is halved to tell it from a chord ([`chord_near_arc`]).
+const ARC_HALVINGS: u32 = 10;
+
+/// Whether the exact conic arc `arc` may come within reach of the chord `chord`: whether a
+/// part of it, halved while its box is larger than the chord's, has a control triangle whose
+/// box meets the chord's within twice `pad` and the chord's sag. The arc lies in its
+/// parts' triangles and the chord's curve in the chord's box, so where none does the two are
+/// farther apart than any crossing search looks, and their exact crossing would find nothing.
+/// The box of a whole quarter circle holds all of a curve that runs through the inside of
+/// the circle. True for any other two pieces. Charges one unit for each halving.
+fn chord_near_arc(
+    chord: &Piece,
+    arc: &Piece,
+    pad: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, HlrError> {
+    let (
+        Curve2::Line { .. },
+        &Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        },
+    ) = (&chord.image, &arc.image)
+    else {
+        return Ok(true);
+    };
+    if chord.sag <= 0.0 || weight.is_nan() || weight <= 0.0 {
+        return Ok(true);
+    }
+    let size = |b: &[f64; 4]| (b[2] - b[0]).max(b[3] - b[1]);
+    let near = 2.0 * pad + chord.sag;
+    let small = size(&chord.bounds) + near;
+    let mut parts = vec![([start, apex, end], weight, 0)];
+    while let Some(([start, apex, end], w, depth)) = parts.pop() {
+        let own = hull([start, apex, end]);
+        if !meet(&own, &chord.bounds, near) {
+            continue;
+        }
+        if depth >= ARC_HALVINGS || size(&own) <= small {
+            return Ok(true);
+        }
+        stop.check()?;
+        budget.charge(1)?;
+        let (mid, left, right, half) = halve(start, apex, end, w);
+        parts.push(([mid, right, end], half, depth + 1));
+        parts.push(([start, left, mid], half, depth + 1));
+    }
+    Ok(false)
+}
+
 /// The chord of `pieces` across chord `k`'s high or low end, when the two abut.
 #[allow(clippy::float_cmp)] // abutting chords share their end parameter exactly
 fn across(pieces: &[Piece], k: usize, high: bool) -> Option<&Piece> {
@@ -1395,34 +1509,21 @@ impl<'a> Work<'a, '_> {
     /// Two curves of one group ([`groups`]) are not crossed with each other, nor are
     /// two chords that lie on each other ([`coincide`]): see there.
     fn image_cuts(&mut self) -> Result<(), HlrError> {
-        let mut all: Vec<(usize, usize, [f64; 4])> = Vec::new();
-        for (i, item) in self.items.iter().enumerate() {
-            for (k, piece) in item.pieces.iter().enumerate() {
-                all.push((i, k, piece.bounds));
-            }
-        }
-        all.sort_by(|a, b| a.2[0].total_cmp(&b.2[0]).then((a.0, a.1).cmp(&(b.0, b.1))));
         let pad = self.res.zone().mm();
         let pieces: Vec<&[Piece]> = self.items.iter().map(|i| i.pieces.as_slice()).collect();
-        let group = groups(&pieces, pad, self.chord / CHORD);
-        let mut pairs = Vec::new();
-        for (n, a) in all.iter().enumerate() {
-            for b in all.iter().skip(n + 1) {
-                if b.2[0] > a.2[2] + pad {
-                    break;
-                }
-                if a.0 != b.0 && group.get(a.0) != group.get(b.0) && meet(&a.2, &b.2, pad) {
-                    let (x, y) = ((a.0, a.1), (b.0, b.1));
-                    pairs.push(if x < y { (x, y) } else { (y, x) });
-                }
-            }
-        }
-        pairs.sort_unstable();
+        let scale = self.chord / CHORD;
+        let pairs = meeting(&pieces, pad, scale, self.budget, self.stop)?;
         let mut events: BTreeMap<(usize, usize), Vec<Crossed>> = BTreeMap::new();
         for ((i, k), (j, l)) in pairs {
             self.stop.check()?;
-            let pa = at(&at(&self.items, i)?.pieces, k)?.clone();
-            let pb = at(&at(&self.items, j)?.pieces, l)?.clone();
+            let pa = at(&at(&self.items, i)?.pieces, k)?;
+            let pb = at(&at(&self.items, j)?.pieces, l)?;
+            if !(chord_near_arc(pa, pb, pad, self.budget, self.stop)?
+                && chord_near_arc(pb, pa, pad, self.budget, self.stop)?)
+            {
+                continue;
+            }
+            let (pa, pb) = (pa.clone(), pb.clone());
             if pa.sag + pb.sag > 0.0
                 && (coincide(&pa, &pb, pad)
                     || chord_on_conic(&pa, &pb, pad)
@@ -1565,17 +1666,19 @@ impl<'a> Work<'a, '_> {
                     let (ia, ib) = (at(&self.items, i)?, at(&self.items, j)?);
                     let (ki, kj) = shared.unwrap_or((usize::MAX, usize::MAX));
                     // the piece each lies on, for `outermost`; a finer chord's is its chord's
+                    // (found by its middle: its end may be the end of the piece before)
                     let none = found.meets.is_empty() && found.overlaps.is_empty();
+                    let middle = |p: &Piece| 0.5 * (p.t[0] + p.t[1]);
                     let (ki, kj) = (
                         if shared.is_some() || none {
                             ki
                         } else {
-                            piece_at(&ia.pieces, pa.t[0])
+                            piece_at(&ia.pieces, middle(pa))
                         },
                         if shared.is_some() || none {
                             kj
                         } else {
-                            piece_at(&ib.pieces, pb.t[0])
+                            piece_at(&ib.pieces, middle(pb))
                         },
                     );
                     for m in &found.meets {
@@ -3399,6 +3502,128 @@ mod tests {
     }
 
     /// The halves of a conic's arc are its parts up to the middle parameter and from it on.
+    /// `n` chords of a straight run of length 60 from (`off`, 0) along the direction at `turn`.
+    fn run(n: usize, off: f64, turn: f64) -> Vec<Piece> {
+        let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+        let p = |k: usize| {
+            let l = 60.0 * k as f64 / n as f64;
+            [off + l * c, l * s]
+        };
+        (0..n).map(|k| chord(p(k), p(k + 1), 1e-9)).collect()
+    }
+
+    /// Two curves of `n` and `n + 1` chords on one straight line of the sheet, at any slope:
+    /// every pair whose boxes meet is found, as by looking at all of them, a curve's own
+    /// chords are never paired, and the work grows with the chords, not with their square.
+    #[test]
+    fn curves_seen_edge_on_are_paired_in_step_with_their_chords_at_any_slope() {
+        use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+        let pad = 1e-5;
+        let work = |curves: &[&[Piece]]| {
+            let mut budget = Budget::unlimited();
+            let pairs = meeting(curves, pad, 60.0, &mut budget, &Stop::new()).unwrap();
+            (pairs, budget.used())
+        };
+        for turn in [FRAC_PI_2, 0.0, FRAC_PI_4, 0.3, 2.0] {
+            let (a, b) = (run(300, 0.0, turn), run(301, 0.0, turn));
+            let (found, small) = work(&[&a, &b]);
+            let mut all = Vec::new();
+            for (k, p) in a.iter().enumerate() {
+                for (l, q) in b.iter().enumerate() {
+                    if meet(&p.bounds, &q.bounds, pad) {
+                        all.push(((0, k), (1, l)));
+                    }
+                }
+            }
+            assert_eq!(found, all, "{turn}");
+            assert!(small < 20 * 601, "{turn}: {small}");
+            let (a, b) = (run(4800, 0.0, turn), run(4801, 0.0, turn));
+            let large = work(&[&a, &b]).1;
+            assert!(large < 20 * small, "{turn}: {small}, {large}");
+            // one curve alone: its own chords cost the boxes and one look at the tree
+            assert_eq!(work(&[&a]), (Vec::new(), 4801), "{turn}");
+        }
+    }
+
+    /// The search takes exactly what it charges: one unit less runs out, and a stop is a stop.
+    #[test]
+    fn the_pairing_of_pieces_is_paid_before_it_is_done() {
+        let (a, b) = (run(40, 0.0, 0.7), run(41, 0.0, 0.7));
+        let ask =
+            |limit: u64, stop: &Stop| meeting(&[&a, &b], 1e-5, 60.0, &mut Budget::new(limit), stop);
+        let mut budget = Budget::unlimited();
+        let pairs = meeting(&[&a, &b], 1e-5, 60.0, &mut budget, &Stop::new()).unwrap();
+        let whole = budget.used();
+        assert_eq!(ask(whole, &Stop::new()), Ok(pairs));
+        for short in [0, 80, 81, whole / 2, whole - 1] {
+            assert!(
+                matches!(ask(short, &Stop::new()), Err(HlrError::Exhausted(_))),
+                "{short}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(whole, &stop), Err(HlrError::Stopped));
+    }
+
+    /// A quarter circle's box holds every chord inside the circle; only those by the arc itself
+    /// are crossed with it, and none that comes within the zone is left out.
+    #[test]
+    fn a_chord_is_near_an_arc_only_where_it_comes_near_the_arc_itself() {
+        let arc = piece(
+            Curve2::Conic {
+                start: Point2::new(10.0, 0.0),
+                apex: Point2::new(10.0, 10.0),
+                end: Point2::new(0.0, 10.0),
+                weight: 0.5_f64.sqrt(),
+            },
+            0.0,
+        );
+        let near = |c: &Piece| {
+            let mut budget = Budget::unlimited();
+            let n = chord_near_arc(c, &arc, 1e-5, &mut budget, &Stop::new()).unwrap();
+            assert!(budget.used() <= 60, "{}", budget.used());
+            n
+        };
+        let (mut kept, mut left) = (0, 0);
+        for turn in [0.0, 0.2, 0.7, 1.1, core::f64::consts::FRAC_PI_2] {
+            for r in 0..2000 {
+                let r = 0.0055 * f64::from(r);
+                let p = [r * scx_num::fmath::cos(turn), r * scx_num::fmath::sin(turn)];
+                let c = chord(p, [p[0] + 0.001, p[1] + 0.001], 1e-9);
+                let gap = [p, [p[0] + 0.001, p[1] + 0.001]]
+                    .map(|q| (scx_num::fmath::hypot(q[0], q[1]) - 10.0).abs())
+                    .into_iter()
+                    .fold(f64::INFINITY, f64::min);
+                let n = near(&c);
+                assert!(n || gap > 1e-5, "{turn} {r}");
+                if n {
+                    kept += 1;
+                    assert!(gap < 0.05, "{turn} {r}: {gap}");
+                } else {
+                    left += 1;
+                }
+            }
+        }
+        assert!(kept >= 5 && left > 9000, "{kept} {left}");
+        // the two pieces the other way round, and an exact line, are left to the crossing
+        let c = chord([1.0, 1.0], [1.1, 1.1], 1e-9);
+        let line = chord([1.0, 1.0], [1.1, 1.1], 0.0);
+        let mut b = Budget::new(0);
+        assert_eq!(
+            chord_near_arc(&arc, &c, 1e-5, &mut b, &Stop::new()),
+            Ok(true)
+        );
+        assert_eq!(
+            chord_near_arc(&line, &arc, 1e-5, &mut b, &Stop::new()),
+            Ok(true)
+        );
+        assert!(matches!(
+            chord_near_arc(&c, &arc, 1e-5, &mut b, &Stop::new()),
+            Err(HlrError::Exhausted(_))
+        ));
+    }
+
     #[test]
     fn a_conic_is_halved_at_its_middle_parameter() {
         let [start, apex, end] = [[1.0, 2.0], [7.0, 5.0], [4.0, -3.0]].map(Point2::from_array);
