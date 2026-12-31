@@ -33,7 +33,8 @@
 //! is no end of it, but where the moved face is a wall of that hole. And a face whose hole is the foot of the walls
 //! beside the moved one is not past them: a boss pushed down into its plate leaves a pocket there, and a pocket's floor
 //! raised out of its mouth leaves a boss. So too a hole in the moved face, or a boss on it: passed whole it goes along
-//! (rows `PF8476` and `PF8492`), with all that its walls lead to ([`Sweep::holds`]). Where a wall of it ends on the way and other
+//! (rows `PF8476` and `PF8492`), with all that its walls lead to ([`Sweep::holds`]). A chamfered or rounded rim passed whole, and an
+//! upright wall that ends at a level face, are decided too ([`Sweep::passes_rims`]). Where a wall of it ends on the way and other
 //! parts go on, that is not decided here.
 
 mod sweep;
@@ -448,7 +449,10 @@ fn read(
                 let Some(sweep) = &sweep else { continue };
                 let mut near = Found::default();
                 near.near(*id, beside.clone(), sweep, body, meter)?;
-                if !near.undecided.is_empty() && !sweep.holds(body, beside.copied(), meter)? {
+                if !near.undecided.is_empty()
+                    && !sweep.holds(body, beside.copied(), meter)?
+                    && !sweep.passes_rims(body, &near.undecided, end.way < 0., meter)?
+                {
                     found.undecided.append(&mut near.undecided);
                     found.unread_at.append(&mut near.unread_at);
                 }
@@ -456,6 +460,8 @@ fn read(
             }
             meter.spend(n)?;
             let inside = turns_in(&runs, out);
+            let mut near = Found::default();
+            let ends = (found.places.len(), found.held.len(), found.apart);
             for (i, run) in runs.iter().enumerate() {
                 meter.spend(1)?;
                 let (Some(before), Some(after), false) =
@@ -479,7 +485,7 @@ fn read(
                         sweep = Some(swept(meter)?);
                     }
                     let Some(sweep) = &sweep else { continue };
-                    found.near(*id, &run.faces, sweep, body, meter)?;
+                    near.near(*id, &run.faces, sweep, body, meter)?;
                     continue;
                 };
                 let ways = [(a - run.from).dot(out), (b - run.to).dot(out)];
@@ -549,6 +555,18 @@ fn read(
                         found.places.extend(passed);
                     }
                 }
+            }
+            // Beside an end that is read, the move is made another way.
+            let alone = ends == (found.places.len(), found.held.len(), found.apart);
+            let settled = match &sweep {
+                Some(sweep) if alone && !near.undecided.is_empty() => {
+                    sweep.passes_rims(body, &near.undecided, end.way < 0., meter)?
+                }
+                _ => false,
+            };
+            if !settled {
+                found.undecided.append(&mut near.undecided);
+                found.unread_at.append(&mut near.unread_at);
             }
         }
     }

@@ -75,8 +75,10 @@ that ends, the face past it, how far the moved face goes until then, and the fac
 have to go along for nothing to stay, each with its distance where one distance does it. If
 `MoveReach::undecided` names a face, it could not tell there, and an empty list is no promise.
 
-Only flat faces are looked at. Beside a curved one, or for a face that turns, the move is made
-as before there was a choice, and `Report::unread` lists the face.
+An end is looked for beside flat faces that move level with themselves. A round face, one that
+turns, or a curved neighbour is settled only where nothing can end on the way, or where a
+chamfered or rounded rim is passed whole. Elsewhere the move is made as before there was a choice,
+`EndNotDecided` warns at the moved face, and `Report::unread` lists the faces beside it.
 
 The choice is not the `Stop flush` that an application may offer for a face pushed out past
 its neighbour. There the pushed face goes where it is pushed under `Stop` too, and

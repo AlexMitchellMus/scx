@@ -3118,8 +3118,7 @@ pub struct Report<C> {
     pub closed: Vec<Closure>,
     /// The faces beside a moved one, ids of the body given and in their order, at which it was not told whether they end
     /// on the way with something left past them, so that the choice asked for there may not have been kept
-    /// (`scx_local::PastEnd`). Most curved ones are here that are met before their far edges are out of reach, and at
-    /// most of them nothing is left. [`WarningKind::EndNotDecided`] names the moved faces concerned.
+    /// (`scx_local::PastEnd`). At many of them nothing is left. [`WarningKind::EndNotDecided`] names the moved faces concerned.
     pub unread: Vec<FaceId>,
 }
 

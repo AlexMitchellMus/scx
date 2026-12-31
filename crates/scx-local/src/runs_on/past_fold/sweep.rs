@@ -13,7 +13,11 @@
 //! **Sideways.** Over a flat neighbour a flat face sweeps what lies between its edge there and the line it gets to, and between the sides,
 //! the edges that begin at the ends of that edge. No other edge of the neighbour crosses one of these, for its outlines cross nowhere. So
 //! one that lies beside all of them, along the first edge, is not in what is swept ([`Beside`]). A straight side counts with the
-//! line it is on as far as both planes, and an arc with its circle, as the new edge may end on what continues them.
+//! line it is on as far as both planes, and an arc with its circle, as the new edge may end on what continues them. What is swept is
+//! bounded by the two edges and the sides, so it reaches no farther along than these do. A circle that one of the planes misses bounds
+//! nothing there, and then nothing is told sideways.
+
+mod rims;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -599,7 +603,14 @@ impl<'a> Sweep<'a> {
                 let Some((middle, r)) = circle(hull) else {
                     return Ok(None);
                 };
-                // Of a circle in the neighbour's plane.
+                // A circle that a plane misses has no corner with it, so the new edge ends elsewhere. Its plane is the
+                // neighbour's, over which a height changes by `slope` at most.
+                for (height, at) in planes {
+                    let slope = own.cross(height.axis).length();
+                    if (height.value(middle) - at).abs() > (r - self.zone) * slope {
+                        return Ok(None);
+                    }
+                }
                 reach.add(middle + along * r);
                 reach.add(middle - along * r);
             }

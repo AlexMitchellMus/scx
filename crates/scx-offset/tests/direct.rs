@@ -1211,7 +1211,9 @@ fn the_turned_end_shares_one_budget_with_its_crossing_check() {
         axis: Vec3::X.normalized().unwrap(),
         angle: 70_f64.to_radians(),
     };
-    let run = |pc: &mut PlainCx| direct::move_faces(&b, &[lid], motion, &mut pc.cx(&d));
+    // As before there was a choice: no end is read first.
+    let past = scx_local::PastEnd::AsBefore;
+    let run = |pc: &mut PlainCx| direct::move_faces_with(&b, &[lid], motion, past, &mut pc.cx(&d));
     let mut counter = PlainCx::new();
     let done = run(&mut counter).unwrap();
     let used = counter.charged();

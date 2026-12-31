@@ -1141,16 +1141,12 @@ fn a_spent_grant_charges_what_it_tells() {
 }
 
 /// Where the end isn't read, one warning at the moved face says that it was not decided, for both choices that are offered. A
-/// saved move says nothing of it. Here the top of a box turns.
+/// saved move says nothing of it. Here a shaft's end goes in past its cone to a flatter one, on which the first one would stand.
 #[test]
 fn an_end_that_is_not_read_is_said_once() {
-    let body = slab([0.0; 3], [10.0; 3]);
-    let top = face_at(&body, [5.0, 5.0, 10.0]);
-    let turn = Motion::Rotate {
-        point: Point3::new(5.0, 5.0, 10.0),
-        axis: Vec3::new(0.0, 1.0, 0.0).normalized().unwrap(),
-        angle: 0.1,
-    };
+    let body = coned(10.0);
+    let top = face_at(&body, [0.0, 0.0, 20.0]);
+    let turn = Motion::Offset(mm(-3.0));
     for past in [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore] {
         let of = |w: &&Warning| w.kind == WarningKind::EndNotDecided;
         let local =
@@ -1507,4 +1503,166 @@ fn what_lies_beside_the_moved_face_is_no_end() {
             assert_eq!(told.decided(), clear, "{form}, turned by {angle}: {told:?}");
         }
     }
+}
+
+/// A shaft 16 long, on it a cone 2 high from `foot` in to 6, and one 2 high from 6 in to 4.
+fn coned(foot: f64) -> Brep {
+    let up = [0.0, 0.0, 1.0];
+    let cone = |z: f64, r: [f64; 2]| {
+        let on = frame([0.0, 0.0, z], up, [1.0, 0.0, 0.0]);
+        with_cx(|cx| scx_make::cone(&on, r.map(mm), mm(2.0), cx).unwrap().body)
+    };
+    let shaft = cylinder([0.0; 3], up, foot, 16.0);
+    union(
+        &union(&shaft, &cone(16.0, [foot, 6.0])),
+        &cone(18.0, [6.0, 4.0]),
+    )
+}
+
+/// Parts with a rim that a flat face passes whole, or an upright wall that ends at a level face: a point of the moved face, how far it goes
+/// out of the material, and the volume then.
+fn rims() -> Vec<(String, Brep, [f64; 3], f64, f64)> {
+    use core::f64::consts::PI;
+    let up = [0.0, 0.0, 1.0];
+    let plate = || slab([0.0; 3], [40.0, 40.0, 10.0]);
+    let rod = cylinder([0.0; 3], up, 6.0, 20.0);
+    let bored = cut(&plate(), &cylinder([20.0, 20.0, -5.0], up, 5.0, 30.0));
+    let boss = union(&plate(), &cylinder([20.0, 20.0, 5.0], up, 5.0, 30.0));
+    let upright = [
+        [0.0, 0.0, 5.0],
+        [40.0, 0.0, 5.0],
+        [40.0, 40.0, 5.0],
+        [0.0, 40.0, 5.0],
+    ];
+    let soft = fillet(&plate(), &upright, 6.0);
+    let mut all = Vec::new();
+    for (kind, blend) in [
+        ("bevel", chamfer as fn(&Brep, &[[f64; 3]], f64) -> Brep),
+        ("round", fillet),
+    ] {
+        let mut put = |name: &str,
+                       body: &Brep,
+                       edge: [f64; 3],
+                       at: [f64; 3],
+                       by: &[f64],
+                       v: &dyn Fn(f64) -> f64| {
+            let body = blend(body, &[edge], 2.0);
+            for &d in by {
+                all.push((format!("{name}, {kind}, by {d}"), body.clone(), at, d, v(d)));
+            }
+        };
+        let in_past = [-2.0, -2.001, -2.5, -5.0];
+        let out_past = [2.0, 2.001, 2.5, 5.0];
+        put(
+            "end of a rod",
+            &rod,
+            [6.0, 0.0, 20.0],
+            [0.0, 0.0, 20.0],
+            &in_past,
+            &|d| 36.0 * PI * (20.0 + d),
+        );
+        put(
+            "plate about a bore",
+            &bored,
+            [25.0, 20.0, 10.0],
+            [35.0, 35.0, 10.0],
+            &in_past,
+            &|d| (1600.0 - 25.0 * PI) * (10.0 + d),
+        );
+        put(
+            "plate about a boss",
+            &boss,
+            [25.0, 20.0, 10.0],
+            [35.0, 35.0, 10.0],
+            &out_past,
+            &|d| 1600.0 * (10.0 + d) + 25.0 * PI * (25.0 - d),
+        );
+        put(
+            "top with one edge",
+            &plate(),
+            [20.0, 0.0, 10.0],
+            [20.0, 20.0, 10.0],
+            &in_past,
+            &|d| 1600.0 * (10.0 + d),
+        );
+        put(
+            "top with a soft rim",
+            &soft,
+            [20.0, 0.0, 10.0],
+            [20.0, 20.0, 10.0],
+            &in_past,
+            &|d| (1600.0 - (4.0 - PI) * 36.0) * (10.0 + d),
+        );
+    }
+    // Its cones lean in 1 in 1 and then 1 in 2: nothing stands out past the upper one.
+    let steep = PI / 3.0 * (49.0 + 42.0 + 36.0) * 2.0;
+    let r = 6.5;
+    let top = PI / 3.0 * (r * r + r * 6.0 + 36.0);
+    all.push((
+        "steeper cone".into(),
+        coned(7.0),
+        [0.0, 0.0, 20.0],
+        -3.0,
+        784.0 * PI + steep - top,
+    ));
+    // Past the ledge of a counterbore the ring that carried it stays.
+    let stepped = cut(&bored, &cylinder([20.0, 20.0, 6.0], up, 8.0, 30.0));
+    let ring = (1600.0 - 64.0 * PI) * 5.0 + (64.0 - 25.0) * PI * 6.0;
+    all.push(("ledge".into(), stepped, [35.0, 35.0, 10.0], -5.0, ring));
+    all
+}
+
+/// A rim passed whole is no end that something is left at, and that is told: by the reading in every form of the part, and by the move,
+/// which makes what a saved one does. A flatter cone past a rim stands out, and stays undecided.
+#[test]
+fn a_rim_that_is_passed_whole_is_decided() {
+    let mut open = Vec::new();
+    for (name, body, at, by, want) in rims() {
+        let f = face_at(&body, at);
+        let i = body.faces().position(|x| x.id() == f).unwrap();
+        let nets = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let g = nets.faces().nth(i).unwrap().id();
+        let (turned, h) = slanted(&body, f);
+        for (form, b, f) in [
+            ("as it is", &body, f),
+            ("nets", &nets, g),
+            ("slanted", &turned, h),
+        ] {
+            let told = with_cx(|cx| move_reach(b, &[f], Motion::Offset(mm(by)), cx)).unwrap();
+            if !told.decided() || !told.ends.is_empty() {
+                open.push(format!("{name}, {form}: {told:?}"));
+            }
+            for call in CALLS {
+                let [now, saved] = [PastEnd::Stop, PastEnd::AsBefore]
+                    .map(|past| moved(call, b, f, by, past, Proofs::Sample));
+                match (now, saved) {
+                    (Ok((made, said)), Ok((saved, _))) => {
+                        let v = vol(&made);
+                        if (v - want).abs() > 1e-4 || !made.same_content(&saved) {
+                            open.push(format!("{name}, {form}, {call}: {v} for {want}"));
+                        }
+                        if said.iter().any(|w| w.kind == WarningKind::EndNotDecided) {
+                            open.push(format!("{name}, {form}, {call}: said"));
+                        }
+                        sound(&name, &made);
+                    }
+                    (Err(e), Err(_)) => {
+                        open.push(format!("{name}, {form}, {call}: both refuse, {e:.90}"))
+                    }
+                    (now, saved) => open.push(format!(
+                        "{name}, {form}, {call}: {:?} against {:?}",
+                        now.map(|m| vol(&m.0)),
+                        saved.map(|m| vol(&m.0))
+                    )),
+                }
+            }
+        }
+    }
+    let flat = coned(10.0);
+    let top = face_at(&flat, [0.0, 0.0, 20.0]);
+    for (by, clear) in [(-1.0, true), (-3.0, false)] {
+        let told = with_cx(|cx| move_reach(&flat, &[top], Motion::Offset(mm(by)), cx)).unwrap();
+        assert_eq!(told.decided(), clear, "{by}");
+    }
+    assert!(open.is_empty(), "{}:\n{}", open.len(), open.join("\n"));
 }
