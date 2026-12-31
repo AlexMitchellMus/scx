@@ -73,6 +73,11 @@
 //! it would stand there without the arm. The floor under the hub, which the blend does not come near,
 //! takes no part ([`carried_run`]).
 //!
+//! **A round's end on a wall that stands there** (row `PF12843`): step 1 leaves the wall level with the
+//! face, and there [`crate::SurfaceExtension`] would choose what closes the round. The wall is there
+//! in the part as drawn, so the round ends on it under every choice, also where the wall is
+//! divided into faces there ([`standing`]).
+//!
 //! The pin's third wall kind, a surface of extrusion along the face's normal: scx holds no
 //! `SurfOfExtrusion` kind, so it is a NURBS wall whose net is one (`net_is_extrusion`), its foot
 //! cut into the segments of its spans.
@@ -102,6 +107,7 @@ use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, nurbs_segments};
 use scx_surface::{Plane, Surface};
 
 mod other_ends;
+mod standing;
 
 use crate::balance::noted;
 use crate::behind_front::{Behind, Fold, behind, end_of};
@@ -5455,6 +5461,24 @@ fn all_into_walls(
             return Ok(None);
         };
         moved_opts.end_at = styles;
+    }
+    // an end on a wall that stands there keeps it, whatever is asked of a face that stops (row PF12843)
+    let cuts = each.iter().zip(&sections);
+    let reaches: Vec<f64> = cuts.map(|(p, s)| cut_reach(p, s.as_ref())).collect();
+    let mut budget = cx.budget();
+    let on_walls = standing::ends_on_walls(
+        (body, &without),
+        &columns,
+        (&each, &found, &reaches),
+        &moved_opts,
+        tolerance,
+        (&mut budget, cx),
+    );
+    cx.scratch.note_charged(budget.used());
+    match on_walls? {
+        standing::Ends::AsAsked => {}
+        standing::Ends::These(ends) => moved_opts.edge_extensions = ends,
+        standing::Ends::Untold => return Ok(None),
     }
     // the rounds of several picks that keep an outer far edge once the walls are gone (row PF7336)
     let now = (picked.iter().zip(&found)).map(|(&e, now)| (e, now.as_slice()));

@@ -180474,3 +180474,32 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
 
 - `Curve2::reparametrized` gives `None` where the shift overflows, as it does for the other kinds, not a curve with an infinite coefficient. Only a shift near 1e308 reaches it.
 - sampled: none. retries: none. splits: none. slow-downs: none.
+
+## PF12843 as built (12-30, issue #3566): a round beside a post higher than the plate
+
+- Case: a short plate joined with an upright post that stands higher, the plate's top edge rounded up to the post. For some sizes and
+  plate lengths the round ended on the plane that touches the post at the edge's end and left material beside the post, with a clean check.
+  Under `SurfaceExtension::Follow` every size was right.
+- Cause: `round_into_wall`, asked where the round's contact line runs into the post's foot, cuts off what stands above the plate,
+  blends the rest and gives the top back. On the cut part the post is level with the plate, and there the caller's choice (D120) says
+  what closes the round: under `Tangent` the flat end.
+- Rule (`round_into_wall::standing`): the choice is for a face that stops at the wall. Where the pick ends in the part as drawn at a foot
+  of a column's wall, the wall is looked for on the pick's other face there, from face to face across the edges they share at that vertex.
+  One wall, whole or divided there (one stored surface, or nets read as one plane, cylinder or cone): the wall stands there and the
+  round follows it under every choice. A crease between them: another wall, and what was asked stands. A post level with the plate as drawn has no foot
+  there, so nothing changes at it.
+- Two surfaces count as tangent only as far as the end needs it: their tilt at the common line comes to no more than the body's zone over
+  the reach of the blend's cut. More is a crease, however slight, and what was asked stands. Where the recorded accuracy of the edge or its faces
+  could hide a crease, it is not told. Faces read from nets as one surface are one wall whatever their nets' tilt.
+- Two tangent surfaces: read as planes and cylinders by how each bends beside the common line. The asked end stands where it lies
+  within the wall over the face to the zone; else the round follows the lower wall where that one does. Where neither does (a flat or a flatter
+  front that runs on into a rounder wall), or a surface is no plane or cylinder, or the join is not told, this route is not taken. The
+  routes after it answer as they did; in the tests they refuse. An asked `Follow` stands where the surfaces are not told.
+- Where the front wall is cut away too, its own surface is carried on past the common line. The route is not taken where that comes to lie
+  out of the wall over the face, at a tangent join or at a crease of less than half a degree. A sharper crease there is not looked at.
+- `FollowUnlessLevel` follows such a wall too, so a saved round that had the flat end here is built again with another volume, the right one.
+- The walk at the ends has a grant of its own, paid step by step and stoppable. It is not one balance over the whole blend, and at a vertex
+  of many edges its cost grows faster than their number.
+- Truth: the part less, at each distance from the edge, the round's depth times the plate's length left beside the post.
+- Tests: scx-blend `round_beside_tall_post`. sampled: none new. retries: none new. slow-downs: on this route only, the edges at
+  each pick's ends are read, and two faces' surfaces where a wall is divided there.
