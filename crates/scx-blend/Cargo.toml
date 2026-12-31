@@ -60,7 +60,7 @@ scx-tess = { path = "../scx-tess" }
 # The drafted boss of the probe3 tests: a tapered extrusion (#27335).
 scx-taper = { path = "../scx-taper" }
 # The result relations (research 74 MR1).
-scx-testkit = { path = "../scx-testkit", features = ["relations"] }
+scx-testkit = { path = "../scx-testkit", features = ["bodies", "relations"] }
 
 [lints]
 workspace = true
