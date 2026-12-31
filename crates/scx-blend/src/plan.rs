@@ -7851,10 +7851,85 @@ fn made_earlier(body: &Brep, o: EdgeId, earlier: Earlier<'_>) -> bool {
             .is_some_and(|x| x.fins().any(|f| earlier.faces.contains(&f.face)))
 }
 
-/// Whether a face beside `o` closes to a point at `v`, a collapsed edge of its lying there, and `o`
-/// is no crease at its middle, read at the scale of its own chord. The middle says nothing of the rest
-/// of `o`: it only chooses how a round ends at `v`, and the cap it chooses lies on the round's own two
-/// faces, whatever `o` does. Each edge at `v` is paid for.
+/// Whether the two faces of `e` meet at an angle at its end `v`, past the pin's tangency, from both
+/// normals read there: `Some(true)` for a crease, `Some(false)` where they are tangent. `None` where one
+/// of them is not read: that is no crease, and no tangency.
+fn crease_at(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, PlanError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Ok(None);
+    };
+    let t = if edge.start().id() == v {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    match read(body, e, t, budget, stop) {
+        Ok(r) => {
+            let [a, b] = r.n;
+            let sin = a.cross(b).length();
+            Ok(sin
+                .is_finite()
+                .then_some(sin > crate::corner::PIN_TANGENCY_SIN))
+        }
+        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The normal of `s` along `S_u x S_v` at `uv`, where one of its sides closes to a point: the limit
+/// along the way `inside` it. A net's partial along the closed side is nothing there, and grows into the
+/// face by the mixed one, or by the next where that is nothing too (a ring that touches its own axis
+/// there). `None` where none of them gives a direction.
+fn normal_at_point(s: &Surface, uv: Point2, inside: Point2) -> Option<Vec3> {
+    let Surface::Nurbs(_) = s else {
+        return s.normal(uv, [Approach::Above; 2]).map(Vec3::from);
+    };
+    let side = |at: f64, to: f64| {
+        if to < at {
+            Approach::Below
+        } else {
+            Approach::Above
+        }
+    };
+    let j = s.jet::<3>(uv, [side(uv.x, inside.x), side(uv.y, inside.y)]);
+    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+    // rounding of a partial that is nothing, beside the other one
+    let nothing = |a: Vec3, b: Vec3| a.length() <= 1e-9 * b.length();
+    // what the closed side's partial grows by first, `along` the other direction into the face
+    let grows = |first: Vec3, second: Vec3, other: Vec3, along: f64| {
+        if !nothing(first, other) {
+            Some(first * along)
+        } else if !nothing(second, other) {
+            Some(second)
+        } else {
+            None
+        }
+    };
+    let way = if nothing(su, sv) {
+        grows(j.get(1, 1)?, j.get(1, 2)?, sv, inside.y - uv.y)?.cross(sv)
+    } else if nothing(sv, su) {
+        su.cross(grows(j.get(1, 1)?, j.get(2, 1)?, su, inside.x - uv.x)?)
+    } else {
+        su.cross(sv)
+    };
+    way.normalized().map(Vec3::from)
+}
+
+/// Whether the two faces of `o` run on into each other at its end `v`, where one of them closes to a
+/// point there (a collapsed edge of its lies at `v`), so that the point alone has no normal: that face's
+/// is read where `o` comes in, by `o`'s own place on it ([`normal_at_point`]), the other one's as
+/// anywhere. `false` where neither closes, where a normal is not read, and where the faces fold back.
+/// Each edge at `v` and each edge use of the two faces looked through is paid for.
 fn smooth_to_point(
     body: &Brep,
     o: EdgeId,
@@ -7862,21 +7937,78 @@ fn smooth_to_point(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
+    let mut pay = |stop: &Stop| {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        budget.charge(1).map_err(PlanError::Exhausted)
+    };
     let (Some(edge), Some(vertex)) = (body.edge(o), body.vertex(v)) else {
         return Ok(false);
     };
-    let mut closes = false;
-    for c in vertex.edges() {
-        stop.check().map_err(|_| PlanError::Stopped)?;
-        budget.charge(1).map_err(PlanError::Exhausted)?;
-        closes |= matches!(c.shape(), EdgeShape::Collapsed)
-            && c.fins().any(|fin| edge.fins().any(|x| x.face == fin.face));
-    }
-    if !closes {
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Ok(false);
+    };
+    let mut fins = edge.fins();
+    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
+        return Ok(false);
+    };
+    if a.face == b.face {
         return Ok(false);
     }
-    let chord = (edge.start().point() - edge.end().point()).length();
-    Ok(character(body, o, chord, budget, stop)? == Character::Smooth)
+    let mut closes = [false; 2];
+    for c in vertex.edges() {
+        pay(stop)?;
+        // a collapsed edge is one face's own
+        if matches!(c.shape(), EdgeShape::Collapsed)
+            && let Some(own) = c.fins().next()
+        {
+            for (closed, fin) in closes.iter_mut().zip([a, b]) {
+                *closed |= own.face == fin.face;
+            }
+        }
+    }
+    if closes == [false; 2] {
+        return Ok(false);
+    }
+    let Some(way) = crate::runout::leaving(body, o, v) else {
+        return Ok(false);
+    };
+    let t = if edge.start().id() == v {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let mut read = [None; 2];
+    for ((slot, fin), closed) in read.iter_mut().zip([a, b]).zip(closes) {
+        let Some(face) = body.face(fin.face) else {
+            return Ok(false);
+        };
+        for u in face.uses() {
+            pay(stop)?;
+            if u.record().edge != o || u.sense() != fin.sense {
+                continue;
+            }
+            let (at, inside) = (u.uv_at(t), u.uv_at(interval.mid()));
+            let n = if closed {
+                normal_at_point(face.surface(), at, inside)
+            } else {
+                face.surface()
+                    .normal(at, [Approach::Above; 2])
+                    .map(Vec3::from)
+            };
+            // the way into the face from the edge, along one way of the edge for both
+            let run = if fin.sense == Sense::Forward {
+                way
+            } else {
+                -way
+            };
+            *slot = n.map(|n| (n, n.cross(run)));
+            break;
+        }
+    }
+    let [Some((n, into)), Some((m, beyond))] = read else {
+        return Ok(false);
+    };
+    Ok(n.cross(m).length() <= crate::corner::PIN_TANGENCY_SIN && into.dot(beyond) < 0.0)
 }
 
 /// The edge of `others` that `e` runs on into at `v` where it is the only crease there: each face
@@ -7906,6 +8038,10 @@ fn dies_past_both(
     let Some(&first) = on.first() else {
         return none;
     };
+    // `e` itself is a crease at `v`, read there: an end that is not read is none
+    if crease_at(body, e, v, budget, stop)? != Some(true) {
+        return none;
+    }
     let mut beside = 0_usize;
     for &o in others {
         stop.check().map_err(|_| PlanError::Stopped)?;
@@ -7914,6 +8050,10 @@ fn dies_past_both(
             .edge(o)
             .is_some_and(|x| matches!(x.shape(), EdgeShape::Collapsed))
         {
+            // a face of `e` that closes to a point at `v` has no one normal to read there
+            if shares_face(body, e, o) {
+                return none;
+            }
             continue;
         }
         let tangent =
@@ -7921,22 +8061,16 @@ fn dies_past_both(
                 TraceError::Exhausted(x) => PlanError::Exhausted(x),
                 _ => PlanError::Stopped,
             })?;
-        // a face that closes to a point at `v` has no normal there: its edge is read at its middle
-        let smooth = tangent.value || smooth_to_point(body, o, v, budget, stop)?;
-        if !smooth || tangent.retried.is_some() {
+        // a face that closes to a point at `v` has no one normal there: read where `o` comes in
+        let smooth = (tangent.value && tangent.retried.is_none())
+            || smooth_to_point(body, o, v, budget, stop)?;
+        if !smooth {
             return none;
         }
         beside += usize::from(shares_face(body, e, o));
     }
-    // one more edge on each of its faces, and `e` itself a crease
-    if beside != 2
-        || crate::corner::tangent_at(body, e, v, budget, stop)
-            .map_err(|cause| match cause {
-                TraceError::Exhausted(x) => PlanError::Exhausted(x),
-                _ => PlanError::Stopped,
-            })?
-            .value
-    {
+    // one more edge on each of its faces
+    if beside != 2 {
         return none;
     }
     for o in on {
@@ -7988,6 +8122,25 @@ fn past_both_stays(
     Ok(if bends { all } else { Some(false) })
 }
 
+/// The edges at `v` but `e`, in id order, each paid for before it is kept.
+fn star_but(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<EdgeId>, PlanError> {
+    let mut others = Vec::new();
+    for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        budget.charge(1).map_err(PlanError::Exhausted)?;
+        if x.id() != e {
+            others.push(x.id());
+        }
+    }
+    Ok(others)
+}
+
 /// Whether a round of radius `r` along `e` ends at `v` on a cap square to `e` for an edge between
 /// two faces that continue both of `e`'s ([`at_smooth`]'s second case), told from the body alone.
 /// `false` also where that is not decided. Each edge at `v` is paid for.
@@ -8006,17 +8159,10 @@ pub(crate) fn capped_past_both(
     let reach = Reach {
         foot: (r > 0.0).then(|| r.recip()),
     };
-    let Some(vertex) = body.vertex(v) else {
-        return Ok(false);
-    };
     let Character::Sharp(mine) = character(body, e, r, budget, stop)? else {
         return Ok(false);
     };
-    let others: Vec<EdgeId> = vertex
-        .edges()
-        .map(scx_brep::Edge::id)
-        .filter(|&o| o != e)
-        .collect();
+    let others = star_but(body, v, e, budget, stop)?;
     let cut = CutEdges::default();
     for &o in &others {
         stop.check().map_err(|_| PlanError::Stopped)?;
@@ -11402,5 +11548,124 @@ mod tests {
             assert!(cuts(r), "rail {rail} onto R");
             assert!(!cuts(y0), "rail {rail} past a crease");
         }
+    }
+
+    /// A pyramid of `n` sides, its top at (0, 0, 9): each side leans past the next.
+    fn pyramid(n: usize) -> scx_brep::Brep {
+        let mut corners: Vec<Point3> = (0..n)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let a = core::f64::consts::TAU * i as f64 / n as f64;
+                let (sin, cos) = scx_num::fmath::sin_cos(a);
+                Point3::new(10.0 * cos, 10.0 * sin, 0.0)
+            })
+            .collect();
+        corners.push(Point3::new(0.0, 0.0, 9.0));
+        let mut rings: Vec<Vec<usize>> = vec![(0..n).rev().collect()];
+        rings.extend((0..n).map(|i| vec![i, (i + 1) % n, n]));
+        made_polyhedron(&corners, &rings)
+    }
+
+    /// PF11307: the edges at a vertex are paid for as they are gathered, before any is looked at: the
+    /// charge grows as their number, each short grant is a spent one, and a stop is a stop.
+    #[test]
+    fn a_large_star_is_paid_for_as_it_is_gathered() {
+        let mut spent = Vec::new();
+        for n in [40, 160] {
+            let body = pyramid(n);
+            let top = body.vertices().find(|v| v.edges().count() == n).unwrap();
+            let e = top.edges().next().unwrap().id();
+            let star = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let got = super::star_but(&body, top.id(), e, &mut budget, &Stop::new());
+                (got, budget.used())
+            };
+            let all = n as u64;
+            assert_eq!(star(all).0.unwrap().len(), n - 1);
+            assert_eq!(star(all).1, all);
+            for limit in [0, 1, all / 2, all - 1] {
+                let (got, used) = star(limit);
+                assert!(
+                    matches!(got, Err(PlanError::Exhausted(_))),
+                    "{limit}: {got:?}"
+                );
+                assert_eq!(used, limit + 1);
+            }
+            // no edge here runs on from another: the whole question, and every grant under its cost
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = super::capped_past_both(&body, top.id(), e, 1.0, &mut budget, stop);
+                (got, budget.used())
+            };
+            let (got, used) = ask(u64::MAX, &Stop::new());
+            assert!(!got.unwrap());
+            assert!(!ask(used, &Stop::new()).0.unwrap());
+            for limit in 0..used {
+                let got = ask(limit, &Stop::new()).0;
+                assert!(
+                    matches!(got, Err(PlanError::Exhausted(_))),
+                    "{limit}: {got:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let got = ask(u64::MAX, &stop).0;
+            assert!(matches!(got, Err(PlanError::Stopped)), "{got:?}");
+            spent.push(used);
+        }
+        let [few, many] = spent[..] else { panic!() };
+        assert!(many > 3 * few && many < 5 * few, "{few}, {many}");
+    }
+
+    /// Half a cone of radius 5 at `z` = 0, its tip at (0, 0, 8), on the side `y` over 0.
+    fn half_cone() -> scx_brep::Brep {
+        use scx_brep::op::PlainCx;
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let whole = scx_make::cone(&Frame::WORLD, [mm(5.0), mm(0.0)], mm(8.0), &mut cx)
+            .unwrap()
+            .body;
+        let corner = Point3::new(-10.0, -20.0, -10.0);
+        let at = Frame::new(corner, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let half = made::block(&at, [mm(20.0), mm(20.0), mm(30.0)], &doc)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(&whole, &half, scx_boolean::BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body
+    }
+
+    /// PF11307: a half cone's side edge is a crease all along, and read as one at its foot; at the cone's
+    /// tip the cone has no normal, so nothing is said there, and no blend is capped on its account.
+    #[test]
+    fn an_end_that_is_not_read_is_no_crease() {
+        let body = half_cone();
+        let tip = Point3::new(0.0, 0.0, 8.0);
+        let e = edge_between(&body, tip, Point3::new(5.0, 0.0, 0.0));
+        let edge = body.edge(e).unwrap();
+        let at = |p: Point3| {
+            [edge.start(), edge.end()]
+                .into_iter()
+                .find(|v| (v.point() - p).length() < 1e-7)
+                .unwrap()
+                .id()
+        };
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        assert!(matches!(
+            super::character(&body, e, 1.0, budget, stop),
+            Ok(super::Character::Sharp(_))
+        ));
+        let foot = at(Point3::new(5.0, 0.0, 0.0));
+        assert_eq!(
+            super::crease_at(&body, e, foot, budget, stop).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            super::crease_at(&body, e, at(tip), budget, stop).unwrap(),
+            None
+        );
+        assert!(!super::capped_past_both(&body, at(tip), e, 1.0, budget, stop).unwrap());
     }
 }

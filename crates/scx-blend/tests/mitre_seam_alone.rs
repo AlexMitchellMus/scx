@@ -8,16 +8,20 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EndStyle, EndsNow, InsertError, PlanError, Size, TraceError,
     blend, blend_ends, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_num::budget::Stop;
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::Section;
 
 use crate::sc::{
@@ -327,6 +331,107 @@ fn a_seam_that_ends_on_the_rounds_of_the_rim() {
             (took - truth).abs() < 1e-5,
             "{proofs:?}: {took}, not {truth}"
         );
+    }
+}
+
+/// `b` with each of its edges that ends at `at` on a face that closes to a point there, but no line,
+/// written as a rational quarter turn that runs `speed` times as fast at its start as evenly.
+fn at_another_speed(b: &Brep, at: Point3, speed: f64) -> (Brep, usize) {
+    let doc = Document::default();
+    let v = b
+        .vertices()
+        .find(|v| (v.point() - at).length() < 1e-9)
+        .unwrap();
+    let closed: Vec<_> = v
+        .edges()
+        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect();
+    let mut draft = b.edit();
+    let (mut faces, mut n) = (Vec::new(), 0);
+    for e in v.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if !e.fins().any(|f| closed.contains(&f.face)) {
+            continue;
+        }
+        let ends = [e.start().point(), e.end().point()];
+        let [a, z] = [interval.min(), interval.max()].map(|t| curve.jet::<1>(t, Approach::Above));
+        // the corner of the quarter turn: along the start's tangent, level with the end
+        let way = a.d[0] / a.d[0].length();
+        let corner = ends[0] + way * (ends[1] - ends[0]).dot(way);
+        assert!((corner - ends[1]).cross(z.d[0]).length() < 1e-9 * z.d[0].length());
+        let weights = vec![1.0, speed * std::f64::consts::FRAC_1_SQRT_2, speed * speed];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = [ends[0], corner, ends[1]].map(|p| [p.x, p.y, p.z]);
+        let arc = NurbsCurve::new(knots, poles.to_vec(), Some(weights)).unwrap();
+        draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+            interval: arc.domain(),
+            curve: Curve::Nurbs(Arc::new(arc)),
+        };
+        faces.extend(e.fins().map(|f| f.face));
+        n += 1;
+    }
+    faces.sort_unstable();
+    faces.dedup();
+    for f in faces {
+        draft
+            .write_pcurves_fitting(
+                f,
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    (draft.finish(&doc).unwrap().0, n)
+}
+
+/// What the full check leaves undecided of `b`, which it finds to be a solid without a fault.
+fn left_open(b: &Brep) -> Vec<String> {
+    let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+    assert_eq!(found.class, scx_check::Class::Solid, "{found:?}");
+    assert!(found.list.is_empty(), "{found:?}");
+    found.undecided.iter().map(|u| format!("{u:?}")).collect()
+}
+
+/// The rim's corner closes to a point where the seam ends, and its two edges come in there as smooth
+/// ones however fast they run, and also where every face is a spline surface.
+#[test]
+fn the_point_the_rim_closes_to_is_read_where_its_edges_come_in() {
+    let (r, rim, s) = (3.0, 2.0, 1.0);
+    let deep = r + rim;
+    let stock = block([-10.0, -10.0, -10.0], [40.0, 40.0, 10.0 + deep]);
+    let body = cut(&stock, &block([0.0; 3], [LONG, LONG, HIGH]));
+    let around = |z: f64| [[0.5 * LONG, 0.0, z], [0.0, 0.5 * LONG, z]];
+    let rimmed = blended(&body, &around(deep), (rim, true), Proofs::Prove).unwrap();
+    let first = blended(&rimmed, &around(0.0), (r, true), Proofs::Prove).unwrap();
+    let at = Point3::new(0.0, 0.0, r);
+    let mut bodies = vec![(
+        "splines".to_string(),
+        scx_bodyq::nurbs_twin(&first, &[]).unwrap().body,
+    )];
+    for speed in [0.125, 2.0] {
+        let (body, n) = at_another_speed(&first, at, speed);
+        assert_eq!(n, 2);
+        bodies.push((format!("speed {speed}"), body));
+    }
+    let truth = SQUARE.filled(r, s);
+    for (what, body) in bodies {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{what}, {proofs:?}");
+            let out = blended(&body, &[SQUARE.on_rounds(r)], (s, true), proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            // where an edge slows down toward the point, the full check can't order its two faces there:
+            // so in the body as it came, and in the blended one no more
+            let (before, after) = (left_open(&body), left_open(&out));
+            assert_eq!(after, before, "{case}");
+            assert!(what.starts_with("speed") || after.is_empty(), "{case}");
+            let took = vol(&out) - vol(&body);
+            assert!((took - truth).abs() < 1e-5, "{case}: {took}, not {truth}");
+        }
     }
 }
 
