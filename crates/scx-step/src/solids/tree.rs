@@ -51,7 +51,7 @@ pub const MAX_TREE_NODES: usize = 10_000;
 pub const MAX_TREE_DEPTH: usize = 1_000;
 /// Most work of the operations and copies of one tree together, in the units of [`Budget`], where the caller's
 /// budget leaves as much. 5,000 holes drilled one after another take half of it.
-/// The control points of copied solids count too, four units each.
+/// The control points of copied solids are charged to the caller's budget alone, four units each.
 pub const MAX_TREE_WORK: u64 = 200_000_000;
 /// What a control point of a copied solid is charged, in the units of [`Budget`]: one for each of its
 /// numbers and its weight.
@@ -599,6 +599,14 @@ impl Left<'_> {
         self.all.charge(work)?;
         self.operations.charge(work)
     }
+
+    /// Charges a copy of `body` before it is made: a unit for each face and each edge to both, and
+    /// [`POINT`] for each control point to the build's budget alone. So a larger budget lets every
+    /// copy through that its faces and edges do.
+    fn charge_copy(&mut self, body: &Brep) -> Result<(), Exhausted> {
+        self.charge((body.faces().len() + body.edges().len()) as u64)?;
+        self.all.charge(own_points(body).saturating_mul(POINT))
+    }
 }
 
 /// What a node of a tree is once it is built.
@@ -674,7 +682,7 @@ pub(super) fn build(
             }
             What::Copy(by, of) => match held.get(of).and_then(Option::as_ref) {
                 Some(Space::Body(body)) => {
-                    left.charge(copy_work(body))
+                    left.charge_copy(body)
                         .map_err(|e| of_boolean(entity, e.into()))?;
                     let made = copy(body, &by, *cx.doc);
                     Some(Space::Body(
@@ -769,9 +777,9 @@ fn half_space(side: &Side, cx: &Cx<'_>, budget: &mut Budget) -> Result<Space, Bu
     Ok(Space::Half(made.0, side.behind))
 }
 
-/// The work of a copy of `body`: one unit for each face and each edge, and [`POINT`] for each
-/// control point of their surfaces and curves, all of which the copy has for itself.
-fn copy_work(body: &Brep) -> u64 {
+/// The control points of the surfaces and curves of `body`, those of its curves on faces too: a copy
+/// has all of them for itself.
+fn own_points(body: &Brep) -> u64 {
     let faces = body.faces().map(|f| {
         let own = match f.surface() {
             Surface::Nurbs(n) => n.points().points().len(),
@@ -789,10 +797,7 @@ fn copy_work(body: &Brep) -> u64 {
         } => n.points().len() as u64,
         _ => 0,
     });
-    faces.chain(edges).fold(0, |work, points| {
-        work.saturating_add(1)
-            .saturating_add(points.saturating_mul(POINT))
-    })
+    faces.chain(edges).fold(0, u64::saturating_add)
 }
 
 /// `body` moved by `by`, which may mirror and scale it.
@@ -1183,14 +1188,58 @@ mod tests {
         let both = both.unwrap();
         assert_eq!(both.faces().len(), 12);
         let points = POINT * (N * N) as u64;
-        assert!(copy_work(&both) >= 2 * points);
         assert!(used >= points);
+        assert_eq!(made(used).0.unwrap().faces().len(), 12);
+        assert_eq!(made(used - 1).0.unwrap_err().kind(), ErrorKind::Exhausted);
         let why = made(points / 2).0.unwrap_err();
         assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
         assert!(
             matches!(why, BuildError::Tree { entity: 90_003, .. }),
             "{why:?}"
         );
+    }
+
+    /// The control points of a copy count for the build's budget and not for the limit of a tree's
+    /// own, which no budget lifts. What the faces and edges are charged counts for both.
+    #[test]
+    fn the_points_of_a_copy_are_paid_by_the_budget_alone() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (text, of) = block();
+        let (head, tail) = text.rsplit_once("ENDSEC;").unwrap();
+        let roofed = roofed_and_copy(12).replace('#', "#9000");
+        let ex = scx_p21::parse(&format!("{head}{roofed}ENDSEC;{tail}"));
+        let ex = ex.unwrap().exchange;
+        let entity = 90_001;
+        let body = ImportedBody { entity, ..of };
+        let tree = read_again(&ex, &body, &|| false, &mut Budget::unlimited()).unwrap();
+        let by_faces: ByFaces = |ex, body, cx, _| crate::build(ex, body, cx);
+        let made = build(
+            &ex,
+            &body,
+            tree,
+            by_faces,
+            &mut cx,
+            &mut Budget::unlimited(),
+        );
+        let body = made.unwrap().0;
+        let counted = (body.faces().len() + body.edges().len()) as u64;
+        let points = own_points(&body);
+        assert!(points >= 2 * 12 * 12);
+        let charged = |all: u64, operations: u64| {
+            let mut all = Budget::new(all);
+            let mut left = Left {
+                all: &mut all,
+                operations: Budget::new(operations),
+            };
+            let done = left.charge_copy(&body).is_ok();
+            (done, left.operations.used())
+        };
+        let whole = counted + POINT * points;
+        assert_eq!(charged(whole, counted), (true, counted));
+        assert!(!charged(whole - 1, counted).0);
+        assert!(!charged(whole, counted - 1).0);
     }
 
     /// A file of one block, and the block read of it.
