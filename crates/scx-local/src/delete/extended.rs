@@ -2680,12 +2680,13 @@ pub(super) fn boxed_face(
     scx_make::face(on, &Trim::Box(uv), cx).map_err(face_not_made)
 }
 
-/// Why [`scx_make::face`] made no face, for the deletion: the caller's stop as it is, and all
-/// else, a defect of the maker too, as a boundary this build does not make, which the closure
+/// Why [`scx_make::face`] made no face, for the deletion: the caller's stop and a spent budget as they
+/// are, and all else, a defect of the maker too, as a boundary this build does not make, which the closure
 /// may try again at another distance ([`passed_over`]).
 pub(super) fn face_not_made(e: MakeError) -> LocalError {
     match e.kind() {
         ErrorKind::Cancelled => LocalError::Stopped,
+        ErrorKind::Exhausted => LocalDefect::Make(e).into(),
         _ => LocalCause::Boundary(e).into(),
     }
 }

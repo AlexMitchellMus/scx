@@ -710,6 +710,9 @@ fn a_boxed_face_stopped_says_so() {
         matches!(wide, LocalError::Unsupported(LocalCause::Boundary(_))),
         "{wide:?}"
     );
+    let spent = scx_surface::SurfaceError::Exhausted(scx_num::budget::Exhausted { limit: 7 });
+    let short = super::extended::face_not_made(spent.into());
+    assert_eq!(short.kind(), scx_num::error::ErrorKind::Exhausted);
 }
 
 /// Three bores, radius 3, through an 80 x 50 x 10 block, their axes (q, q, 1) for q 0, 8e-7
