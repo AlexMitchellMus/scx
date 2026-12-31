@@ -417,8 +417,13 @@ impl<'a> Wall<'a> {
         }
     }
 
+    /// Whether `other`, a face of `body`, lies on this wall's own surface.
+    pub(super) fn holds(&self, body: &Brep, other: FaceId) -> bool {
+        kind(body, other).is_ok_and(|(k, _)| self.kind.holds(body, other, &k))
+    }
+
     /// The refusal of its first face as a wall.
-    fn refused(&self) -> BetweenError {
+    pub(super) fn refused(&self) -> BetweenError {
         self.faces
             .first()
             .map_or(BetweenError::NoFaces, |&face| BetweenError::Wall { face })
@@ -554,7 +559,7 @@ impl<'a> Wall<'a> {
                     && let Entry::Vacant(told) = told.entry(g)
                 {
                     outlines_paid(body, &[g], budget, stop)?;
-                    told.insert(kind(body, g).is_ok_and(|(k, _)| self.kind.holds(body, g, &k)));
+                    told.insert(self.holds(body, g));
                 }
                 let own = |g: FaceId| told.get(&g) == Some(&true);
                 let [start, end] = [lo, hi].map(|t| strip.along(seat, curve.point(t)));
@@ -829,7 +834,7 @@ pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<f64, B
 /// square to the axis `z`, and the unit way out of the plane there: where the plane cuts the
 /// section at `from`. A plane that leans to the axis is met there whichever of its points `at`
 /// is. `None` for a plane square to the axis.
-fn in_section(from: Point3, z: Vec3, (at, out): (Point3, Vec3)) -> Option<(f64, Vec3)> {
+pub(super) fn in_section(from: Point3, z: Vec3, (at, out): (Point3, Vec3)) -> Option<(f64, Vec3)> {
     let (_, way) = (out - z * out.dot(z)).length_and_unit()?;
     let across = ivl_cross(&enclosed(z), &enclosed(out));
     let share = ivl_length(&across) / ivl_length(&enclosed(z));

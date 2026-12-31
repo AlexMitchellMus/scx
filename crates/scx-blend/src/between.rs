@@ -16,7 +16,7 @@
 //!
 //! One of the two sides may be flat: faces of one plane along the other side's axis, facing it.
 //! The ball's centre is then `r` from the plane and `R + r` from the axis, its path a line as
-//! before.
+//! before. A plane that leans to the axis is one of the tapered walls below.
 //!
 //! **Two flat walls.** Both may be flat where their planes cross and something narrow lies between
 //! them: a groove's floor, a chamfer, a strip that stops part way ([`flats`]). The ball touches
@@ -42,7 +42,7 @@
 //! contact bounds cover the whole height ([`MadeBetween::contact_bound`]).
 //!
 //! **Tapered walls.** A side may be faces of one cone about such an axis instead ([`taper`]),
-//! beside a boss, not beside a flat wall.
+//! beside a boss or a flat wall, and a flat wall beside either may lean to the axis.
 //! The ball then climbs along the walls, and where they draw apart upwards it can cross over
 //! the gap from in front to behind: the two rounds are one face with a saddle. Such a round is a
 //! [`Blend`] with its certified net. Where the two cross below that saddle they are cut off along
@@ -190,9 +190,10 @@ pub struct BlendedBetween {
     /// behind: a point has nothing to choose, and two sizes are refused
     /// ([`BetweenError::AskedTwice`]). That holds too where the round is cut off along a ridge
     /// over the gap, which leaves it in several faces, each with the round's ask and names. Two
-    /// straight boss walls, or one and a flat wall, always have two separate rounds. Two flat walls
-    /// have one for each stretch they stand across from each other, and no front and behind. Read
-    /// each round by [`MadeBetween::ask`] and [`MadeBetween::between`], not by its place.
+    /// straight boss walls, or one and a flat wall along its axis, always have two separate rounds.
+    /// Two flat walls have one for each stretch they stand across from each other, and no front and
+    /// behind. Read each round by [`MadeBetween::ask`] and [`MadeBetween::between`], not by its
+    /// place.
     pub made: Vec<MadeBetween>,
 }
 
@@ -302,8 +303,9 @@ struct Asked {
 ///   through (naming a radius that fills the gap, where one was found), walls no ball touches
 ///   or that stand over no common height, another face in the way, no floor under the filling;
 /// - [`BetweenError::Contact`] when refinement cannot prove both contacts of a spline round,
-/// - unsupported: a wall outside the spline, boss and flat pairs above, a flat wall beside a
-///   tapered boss, two flat sides that do not cross, axes that lean to each other, an end on a face that is
+/// - unsupported: a wall outside the spline, boss and flat pairs above, a flat wall square to the
+///   boss's axis or one a law's radius goes with that leans, two flat sides that do not cross, axes
+///   that lean to each other, an end on a face that is
 ///   none of those the module docs name or on two that cross in the gap, an end between tapered
 ///   walls that is not square to them, another size or section, an edge that parts a wall in the
 ///   gap, such as a groove's, which leaves two stretches of height to choose from, a ridge
@@ -690,8 +692,14 @@ fn fill_as_asked(
     }
     let zone = body.resolution().zone().mm();
     let (wall_a, wall_b) = (Wall::read(body, a)?, Wall::read(body, b)?);
-    let drift = wall::faces_an_axis(body, [&wall_a, &wall_b])?;
     let shapes = [&wall_a, &wall_b].map(Wall::shape);
+    let drift = match wall::faces_an_axis(body, [&wall_a, &wall_b]) {
+        // beside a flat wall that leans to the boss's axis the ball climbs as beside a cone
+        Err(BetweenError::Wall { .. }) if shapes != [Shape::Flat; 2] => {
+            return taper::fill(body, sides, gap, asks, budget, cx);
+        }
+        drift => drift?,
+    };
     let seat = wall::seat(body, [&wall_a, &wall_b]);
     let touch = seat
         .as_ref()
