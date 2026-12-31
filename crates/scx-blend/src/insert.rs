@@ -2512,7 +2512,7 @@ impl InsertError {
 
     /// Whether this is a stop or a spent budget, whatever wraps it: no other route is tried after
     /// it. A defect is none: after one the routes older than [`crate::opposite`] still try the next.
-    const fn halts(&self) -> bool {
+    pub(crate) const fn halts(&self) -> bool {
         matches!(self.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted)
     }
 
@@ -11499,21 +11499,22 @@ fn parted_in_turns(
             a.edges.iter().map(move |&e| (e, size))
         })
         .collect();
+    // each asked edge is held against every other for its chain
+    let mut left = cx.budget();
+    let n = asked.len() as u64;
+    crate::flat::pay(n.saturating_mul(n), &mut left, cx.stop)?;
     let Some(chain_of) = chains_of(body, &asked) else {
         return Ok(None);
     };
-    let of = |e: EdgeId| {
-        let at = asked.iter().position(|x| x.0 == e)?;
-        chain_of.get(at).copied()
-    };
-    let Some(its) = of(parted) else {
+    let of: BTreeMap<EdgeId, usize> = asked.iter().map(|x| x.0).zip(chain_of).collect();
+    let Some(&its) = of.get(&parted) else {
         return Ok(None);
     };
     let turn = |alone: bool| -> Vec<BlendAsk> {
         asks.iter()
             .map(|a| BlendAsk {
                 edges: (a.edges.iter().copied())
-                    .filter(|&e| (of(e) == Some(its)) == alone)
+                    .filter(|&e| (of.get(&e) == Some(&its)) == alone)
                     .collect(),
                 size: a.size.clone(),
                 section: a.section,
@@ -11522,7 +11523,7 @@ fn parted_in_turns(
             .collect()
     };
     let [alone, rest] = [turn(true), turn(false)];
-    let ends = |asks: &[BlendAsk]| -> Vec<VertexId> {
+    let ends = |asks: &[BlendAsk]| -> BTreeSet<VertexId> {
         let edges = asks.iter().flat_map(|a| &a.edges);
         edges
             .filter_map(|&e| body.edge(e))
@@ -11530,11 +11531,11 @@ fn parted_in_turns(
             .collect()
     };
     let others = ends(&rest);
-    if others.is_empty() || ends(&alone).iter().any(|v| others.contains(v)) {
+    if others.is_empty() || !ends(&alone).is_disjoint(&others) {
         return Ok(None);
     }
     let turns = [vec![alone, rest]];
-    let made = first_built(&turns, &mut cx.budget(), cx, |turns, spent, cx| {
+    let made = first_built(&turns, &mut left, cx, |turns, spent, cx| {
         in_turns(body, asks, turns, spent, Later::Carried, opts, earlier, cx)
     })?;
     Ok(made.map(|(_, made)| made))
@@ -17874,6 +17875,12 @@ fn finish_plan(
     {
         return Ok(done);
     }
+    // an end face that cuts the section a foot changes support at (#2724), where a spline there ends
+    // with its face: the blend is made with it run on, its refusal too
+    if let Some((on, first)) = crate::crease_sheet::parted_on_wider(body, &plan, asks, budget, cx)?
+    {
+        return on_edited(&on, first, asks, opts, cx, budget);
+    }
     // a blend wider than the bevel its edge ends on, beside a corner the crease trim does not
     // cut (row PF8811): the part filled out to the bevel's foot, all of it blended there, the
     // fill cut away again; decided from the plan, its corners and the sections
@@ -20874,8 +20881,8 @@ fn passes(
                 // alone did not build: the sheet of both, else the refusal
                 // perf: #2724: on a refusal only, the end's reading, and where it is one the sheet
                 if crate::crease_sheet::cut_seam_refused(&e).is_none()
-                    && let Some(at) =
-                        crate::crease_sheet::parted_end(body, plan, asks, true, budget, cx)?
+                    && let ends = crate::crease_sheet::parted_end(body, plan, asks, budget, cx)?
+                    && let Some(at) = ends.told.or(ends.close)
                 {
                     match crate::crease_sheet::cut_seam(body, plan, asks, at, budget, cx) {
                         Ok((out, changes, made, corners)) => {
@@ -24152,6 +24159,10 @@ pub(crate) fn places_index<'a>(
 }
 
 /// [`once`], before what its rails' places owe is noted.
+///
+/// A chain whose end face cuts the section its foot changes support at (#2724), but whose sheet of both
+/// supports is not built there, is built as any other and kept only where its foot has changed: else the
+/// refusal stands.
 fn once_made(
     body: &Brep,
     plan: &Plan,
@@ -24159,6 +24170,55 @@ fn once_made(
     routes: &[(VertexId, CornerRoute)],
     opts: &BlendOptions,
     budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
+    let refused = match once_by(
+        body,
+        plan,
+        asks,
+        routes,
+        opts,
+        true,
+        (budget, in_scratch),
+        cx,
+    ) {
+        Err(e) if crate::crease_sheet::cut_seam_refused(&e).is_some() => e,
+        made => return made,
+    };
+    let made = match once_by(
+        body,
+        plan,
+        asks,
+        routes,
+        opts,
+        false,
+        (budget, in_scratch),
+        cx,
+    ) {
+        Ok(made) => made,
+        Err(e) if e.halts() => return Err(e),
+        // the end face is why the first route did not build it: what this one makes of the wrong
+        // support, a draft that is no body among it, says nothing about the size
+        Err(_) => return Err(refused),
+    };
+    if crate::crease_sheet::foot_changed(body, plan, (&made.0, &made.2), budget, cx)? {
+        cx.scratch.owe(Owed::SupportKept, None);
+        return Ok(made);
+    }
+    Err(refused)
+}
+
+/// [`once_made`] by the first route that takes it; `cut` for the sheet of both supports where an end
+/// face cuts the section between them.
+#[allow(clippy::too_many_arguments)]
+fn once_by(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    opts: &BlendOptions,
+    cut: bool,
+    (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
     // a chain on nets read off its face, though its width is read short of that face's end (row PF9280)
@@ -24211,10 +24271,16 @@ fn once_made(
     // alone would run on over the wrong face in the corner there
     // perf: #2724: beside a smooth edge that ends on a chain's flat end face only, the end run is
     // marched on past that face; where it is, the sheet's nets, cut and sewn
-    if let Some(at) = crate::crease_sheet::parted_end(body, plan, asks, false, budget, cx)? {
-        let made = crate::crease_sheet::cut_seam(body, plan, asks, at, budget, cx)?;
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
-        return Ok(made);
+    if cut {
+        let ends = crate::crease_sheet::parted_end(body, plan, asks, budget, cx)?;
+        if ends.close.is_some_and(|at| at.rim) {
+            cx.scratch.owe(Owed::SupportKept, None);
+        }
+        if let Some(at) = ends.told {
+            let made = crate::crease_sheet::cut_seam(body, plan, asks, at, budget, cx)?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+            return Ok(made);
+        }
     }
     // a closed convex chamfer that takes the wall it runs along whole, down to its far edge or
     // past it (row PF5548), decided from the geometry

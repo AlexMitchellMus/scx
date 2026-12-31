@@ -26,10 +26,11 @@
 //! the face, so the sheet can turn its corner there: the pin's sheet is one piece per pair of
 //! supports, split where its rail rolls over a seam (`Recovery::split_rail`).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -258,6 +259,24 @@ pub(crate) fn chords_and_seams(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Chord>, Vec<SeamSection>), TraceError> {
+    chords_seams_lost(body, run, ts, tol, budget, stop).map(|(at, seams, _)| (at, seams))
+}
+
+/// [`chords_and_seams`], and whether a crossing was left out.
+///
+/// # Errors
+///
+/// As [`chords_at`].
+#[allow(clippy::type_complexity)]
+pub(crate) fn chords_seams_lost(
+    body: &Brep,
+    run: &Run,
+    ts: &[f64],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Chord>, Vec<SeamSection>, bool), TraceError> {
+    let mut swapped = 0;
     let mut swaps = Vec::new();
     let chords = marched(
         body,
@@ -266,13 +285,14 @@ pub(crate) fn chords_and_seams(
         true,
         tol,
         Some(&mut swaps),
-        &mut 0,
+        &mut swapped,
         budget,
         stop,
     )?;
+    let lost = swaps.len() != swapped;
     let mut seams: Vec<SeamSection> = swaps.into_iter().map(|s| s.at).collect();
     seams.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok((chords, seams))
+    Ok((chords, seams, lost))
 }
 
 /// The pieces of `run`'s sheet from `lo` to `hi` (its whole reach, [`reach`], or on past an end
@@ -853,7 +873,15 @@ fn seam_section(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<SeamSection>, TraceError> {
-    let (curve, [c0, c1]) = curve_of(body, seam)?;
+    let (curve, [c0, c1]) = if x.run_on {
+        match run_on_curve(body, seam, budget, stop)? {
+            Some(of) => of,
+            None => return Ok(None),
+        }
+    } else {
+        let (curve, over) = curve_of(body, seam)?;
+        (Cow::Borrowed(curve), over)
+    };
     let Some(edge) = body.edge(seam) else {
         return Ok(None);
     };
@@ -965,9 +993,45 @@ fn seam_section(
     Ok(None)
 }
 
-/// Whether `foot` stands on the far side of `seam`'s line or conic run on, seen from `face`: past
-/// the end of the seam, where neither of its faces holds the foot. `false` for a seam on any other
-/// curve, which has no run-on of its own, and where a side is not read.
+/// The curve `seam` runs on along past its ends, and the seam's own range on it: its line, circle or
+/// ellipse, or the line a spline is within the body's zone, from its start to its end. `None` for any
+/// other curve, which has no run-on of its own.
+///
+/// # Errors
+///
+/// A spent budget or a stop: each pole of a spline is paid for.
+#[allow(clippy::type_complexity)]
+fn run_on_curve<'a>(
+    body: &'a Brep,
+    seam: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Cow<'a, Curve>, [f64; 2])>, TraceError> {
+    let (curve, [a, b]) = curve_of(body, seam)?;
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
+        return Ok(Some((Cow::Borrowed(curve), [a, b])));
+    }
+    let Some(over) = Extent1d::new(a, b) else {
+        return Ok(None);
+    };
+    let within = body.resolution().zone().mm();
+    let line = curve.line_within_paid(over, within, || {
+        stop.check()?;
+        budget.charge(1)?;
+        Ok::<_, TraceError>(())
+    })?;
+    let Some((from, along)) = line else {
+        return Ok(None);
+    };
+    let length = curve.point(a).distance(curve.point(b));
+    Ok(Line::new(from, along)
+        .ok()
+        .map(|l| (Cow::Owned(Curve::Line(l)), [0.0, length])))
+}
+
+/// Whether `foot` stands on the far side of `seam`'s curve run on ([`run_on_curve`]), seen from
+/// `face`: past the end of the seam, where neither of its faces holds the foot. `false` for a seam
+/// that has no run-on of its own, and where a side is not read.
 fn past_line(
     body: &Brep,
     seam: EdgeId,
@@ -976,10 +1040,9 @@ fn past_line(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let (curve, _) = curve_of(body, seam)?;
-    if !matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
+    let Some((curve, _)) = run_on_curve(body, seam, budget, stop)? else {
         return Ok(false);
-    }
+    };
     let (Some(f), Ok(sense)) = (body.face(face), fin_sense(body, seam, face)) else {
         return Ok(false);
     };

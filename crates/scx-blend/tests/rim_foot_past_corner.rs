@@ -16,17 +16,19 @@
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 /// The block's height.
@@ -92,10 +94,24 @@ fn blended(
     (size, section): (f64, Section),
     proofs: Proofs,
 ) -> Result<Brep, InsertError> {
+    under(
+        body,
+        edges,
+        (size, section),
+        &Settings::new().with_proofs(proofs),
+    )
+}
+
+/// [`blended`] under `settings`.
+fn under(
+    body: &Brep,
+    edges: Vec<EdgeId>,
+    (size, section): (f64, Section),
+    settings: &Settings,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     let size = match section {
         Section::Chord => Size::Chamfer(Chamfer::Equal(mm(size))),
         _ => Size::Radius(mm(size)),
@@ -115,10 +131,26 @@ fn blended(
 /// The body with `rim`, the seam of its hole or boss turned `seam` degrees from `+x`, and the rim's
 /// edges: two where the seam is within the body.
 fn part(rim: Rim, seam: f64) -> (Brep, Vec<EdgeId>) {
-    let Rim { of, big, r, a, h } = rim;
+    let big = rim.big;
     let raw = bx([0.0; 3], [60.0, 50.0, TOP]);
     let corner = edges(&raw, |q| q.x.abs() < 1e-9 && (q.z - TOP).abs() < 1e-9);
     let rounded = blended(&raw, corner, (big, Section::Circle), Proofs::Prove).unwrap();
+    let body = bored(&rounded, rim, seam);
+    let ring = ring(&body, rim);
+    (body, ring)
+}
+
+/// The edges of `rim` on the top of `body`.
+fn ring(body: &Brep, rim: Rim) -> Vec<EdgeId> {
+    let Rim { big, r, a, h, .. } = rim;
+    edges(body, |q| {
+        (fmath::hypot(q.x - big - a, q.y - h) - r).abs() < 1e-6 && (q.z - TOP).abs() < 1e-7
+    })
+}
+
+/// `rounded` with the hole or boss of `rim`.
+fn bored(rounded: &Brep, rim: Rim, seam: f64) -> Brep {
+    let Rim { of, big, r, a, h } = rim;
     let round = |z: f64, height: f64| {
         let doc = Document::default();
         let at = up([big + a, h, z], seam);
@@ -126,18 +158,14 @@ fn part(rim: Rim, seam: f64) -> (Brep, Vec<EdgeId>) {
             .unwrap()
             .body
     };
-    let body = match of {
-        Of::Hole => joined(&rounded, &round(-1.0, TOP + 2.0), BooleanOp::Subtract),
+    match of {
+        Of::Hole => joined(rounded, &round(-1.0, TOP + 2.0), BooleanOp::Subtract),
         Of::Boss => {
-            let whole = joined(&rounded, &round(TOP - 5.0, 15.0), BooleanOp::Union);
+            let whole = joined(rounded, &round(TOP - 5.0, 15.0), BooleanOp::Union);
             let past = bx([-20.0, -40.0, -10.0], [100.0, 40.0, 60.0]);
             joined(&whole, &past, BooleanOp::Subtract)
         }
-    };
-    let ring = edges(&body, |q| {
-        (fmath::hypot(q.x - big - a, q.y - h) - r).abs() < 1e-7 && (q.z - TOP).abs() < 1e-9
-    });
-    (body, ring)
+    }
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -440,6 +468,402 @@ fn a_rims_foot_changes_with_another_edge_asked() {
             assert!(
                 (got - truth).abs() < 3e-4,
                 "{section:?} {proofs:?}: {got}, not {truth}"
+            );
+        }
+    }
+}
+
+/// The block of [`part`] with a corner that is no circle: a cubic across it, its middle poles 0.8 of
+/// `big` along the flats, extruded as a spline.
+fn spline_corner(big: f64) -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    // the profile's (height, x)
+    let p = Point2::new;
+    let k = 0.8 * big;
+    let round = Segment::cubic(
+        p(TOP - big, 0.0),
+        p(TOP - big + k, 0.0),
+        p(TOP, big - k),
+        p(TOP, big),
+    );
+    let sides = vec![
+        Segment::line(p(0.0, 0.0), p(TOP - big, 0.0)),
+        round,
+        Segment::line(p(TOP, big), p(TOP, 60.0)),
+        Segment::line(p(TOP, 60.0), p(0.0, 60.0)),
+        Segment::line(p(0.0, 60.0), p(0.0, 0.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(50.0));
+    let (o, y, z) = (
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let at = Frame::new(o, y, z).unwrap();
+    scx_make::extrude(&region, &at, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// Which faces of a part are written as splines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Splines {
+    /// The side the rim ends on.
+    Side,
+    /// The flat top.
+    Top,
+    /// The corner's round.
+    Round,
+    /// The hole's or boss's wall.
+    Wall,
+    All,
+}
+
+/// `body` with those of its faces as splines, the same places to the last digit but for rounding.
+fn as_splines(body: &Brep, which: Splines) -> Brep {
+    let picked = |f: &scx_brep::Face<'_>| match f.surface() {
+        Surface::Plane(p) => {
+            let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+            match which {
+                Splines::Side => z.y.abs() > 0.9 && o.y.abs() < 1.0,
+                Splines::Top => z.z.abs() > 0.9 && (o.z - TOP).abs() < 1.0,
+                _ => false,
+            }
+        }
+        Surface::Cylinder(c) => {
+            let upright = c.frame().z().as_vec().z.abs() > 0.5;
+            which
+                == if upright {
+                    Splines::Wall
+                } else {
+                    Splines::Round
+                }
+        }
+        _ => false,
+    };
+    let faces: Vec<FaceId> = if which == Splines::All {
+        Vec::new()
+    } else {
+        body.faces()
+            .filter(picked)
+            .map(scx_brep::Face::id)
+            .collect()
+    };
+    if which == Splines::All {
+        return scx_bodyq::nurbs_twin(body, &faces).unwrap().body;
+    }
+    assert!(!faces.is_empty(), "{which:?}");
+    scx_bodyq::nurbs_twin_of(body, &faces).unwrap().body
+}
+
+/// Whether `made` is the refusal that names the end face.
+fn parted(made: &Result<Brep, InsertError>) -> bool {
+    matches!(
+        made,
+        Err(InsertError::Unrolled {
+            why: RollWhy::PartedEnd { .. },
+            ..
+        })
+    )
+}
+
+/// What a blend of `rim` made is held to: the integral's volume, or the refusal that names the end face
+/// where it `may` be one. Whether it was built.
+fn right_or_parted(
+    made: Result<Brep, InsertError>,
+    (of, body, truth): (Of, &Brep, f64),
+    may: bool,
+    what: &str,
+) -> bool {
+    if may && parted(&made) {
+        return false;
+    }
+    let out = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let got = moved(of, body, &out);
+    assert!((got - truth).abs() < 3e-5, "{what}: {got}, not {truth}");
+    true
+}
+
+/// The rim of [`a_rims_foot_changes_at_the_rounds_edge`] whose change is off the body, some of its faces
+/// written as splines, which end with their face. It builds the same body. Only the chamfer with the wall
+/// a spline may be refused by name at this size, where it was wrong by up to 0.08 without a message.
+#[test]
+fn a_rims_foot_changes_beside_splines() {
+    beside_splines(false);
+}
+
+/// [`a_rims_foot_changes_beside_splines`] with no spline read as the plane or cylinder it is.
+#[test]
+fn a_rims_foot_changes_beside_splines_with_promotion_off() {
+    beside_splines(true);
+}
+
+fn beside_splines(off: bool) {
+    use Splines::{All, Round, Side, Top, Wall};
+    let settings = Settings::new().with_geometry_promotion_disabled(off);
+    for (of, truths, copies) in [
+        (
+            Of::Hole,
+            [54.328_877, 22.358_412],
+            [Side, Top, Round, Wall, All].as_slice(),
+        ),
+        (Of::Boss, [54.242_074, 22.175_845], [Side, Wall].as_slice()),
+    ] {
+        let rim = Rim {
+            of,
+            big: 10.0,
+            r: 2.5,
+            a: 4.5,
+            h: 2.4,
+        };
+        let (drawn, _) = part(rim, 90.0);
+        for &which in copies {
+            let body = as_splines(&drawn, which);
+            let ring = ring(&body, rim);
+            for (section, truth) in SECTIONS.into_iter().zip(truths) {
+                let made = under(&body, ring.clone(), (2.6, section), &settings);
+                let may = matches!(which, Wall | All) && section == Section::Chord;
+                let what = format!("{of:?} {which:?} {section:?}, promotion off {off}");
+                right_or_parted(made, (of, &body, truth), may, &what);
+            }
+        }
+    }
+}
+
+/// Chamfers with the wall a spline, which is not run on past its face: the drawn part's volume.
+#[test]
+fn a_rims_foot_changes_beside_a_spline_wall() {
+    for (of, sizes) in [
+        (Of::Hole, [(1.743_819, 23.304_645), (1.75, 23.478_802)]),
+        (Of::Boss, [(1.743_819, 23.223_424), (1.75, 23.395_709)]),
+    ] {
+        let rim = Rim {
+            of,
+            big: 10.0,
+            r: 2.5,
+            a: 3.5,
+            h: 2.4,
+        };
+        let body = as_splines(&part(rim, 90.0).0, Splines::Wall);
+        for (size, truth) in sizes {
+            let made = blended(
+                &body,
+                ring(&body, rim),
+                (size, Section::Chord),
+                Proofs::Prove,
+            );
+            right_or_parted(made, (of, &body, truth), false, &format!("{of:?} {size}"));
+        }
+    }
+}
+
+/// A corner that is no circle, a true spline: the foot changes to the flat at its edge as at a round's.
+#[test]
+fn a_rims_foot_changes_beside_a_spline_corner() {
+    for (of, truths) in [
+        (Of::Hole, [54.295_802, 22.261_700]),
+        (Of::Boss, [54.276_804, 22.224_667]),
+    ] {
+        let rim = Rim {
+            of,
+            big: 10.0,
+            r: 2.5,
+            a: 4.5,
+            h: 2.4,
+        };
+        let body = bored(&spline_corner(rim.big), rim, 90.0);
+        let ring = ring(&body, rim);
+        for (section, truth) in SECTIONS.into_iter().zip(truths) {
+            let made = blended(&body, ring.clone(), (2.6, section), Proofs::Prove);
+            let what = format!("{of:?} {section:?}");
+            right_or_parted(made, (of, &body, truth), false, &what);
+        }
+    }
+}
+
+/// A side that is no plane, a cylinder of 40 hollowed out of it, touching `y = 0` at the rim's axis: no
+/// sheet is cut by it. The chamfer that ran on over the round there, 0.0027 off, is refused by name.
+#[test]
+fn a_rims_foot_change_cut_by_a_curved_side_is_refused() {
+    for (of, truth) in [(Of::Hole, 86.562_570), (Of::Boss, 86.012_440)] {
+        let rim = Rim {
+            of,
+            big: 10.0,
+            r: 2.5,
+            a: 4.5,
+            h: 2.4,
+        };
+        let raw = bx([0.0, -10.0, 0.0], [60.0, 60.0, TOP]);
+        let corner = edges(&raw, |q| q.x.abs() < 1e-9 && (q.z - TOP).abs() < 1e-9);
+        let rounded = blended(&raw, corner, (rim.big, Section::Circle), Proofs::Prove).unwrap();
+        let doc = Document::default();
+        let tool = |at: Frame, r: f64, height: f64| {
+            cylinder(&at, mm(r), mm(height), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let (x, z) = (
+            rim.big + rim.a,
+            if of == Of::Hole { -1.0 } else { TOP - 5.0 },
+        );
+        let (op, height) = match of {
+            Of::Hole => (BooleanOp::Subtract, TOP + 2.0),
+            Of::Boss => (BooleanOp::Union, 15.0),
+        };
+        let whole = joined(&rounded, &tool(up([x, rim.h, z], 90.0), rim.r, height), op);
+        let side = tool(up([x, -40.0, -20.0], 90.0), 40.0, 80.0);
+        let body = joined(&whole, &side, BooleanOp::Subtract);
+        let ring = ring(&body, rim);
+        let made = blended(&body, ring, (3.2, Section::Chord), Proofs::Prove);
+        right_or_parted(made, (of, &body, truth), true, &format!("{of:?}"));
+    }
+}
+
+/// A round whose march doesn't come past the side, as no ball fits farther on: a corner of 4.5, a hole
+/// of 2.5. It was wrong by 0.62 at two sizes, without a message, between sizes that are refused and
+/// sizes that are right.
+#[test]
+fn a_rims_round_near_the_largest_that_fits_is_right_or_refused() {
+    let rim = Rim {
+        of: Of::Hole,
+        big: 4.5,
+        r: 2.5,
+        a: 4.0,
+        h: -1.75,
+    };
+    let (body, ring) = part(rim, 35.13);
+    for (size, truth, may) in [
+        (3.001_12, 12.438_701, true),
+        (3.100_12, 13.592_132, true),
+        (3.101_12, 13.604_417, true),
+        (3.102_12, 13.616_717, false),
+        (3.111_12, 13.728_057, false),
+    ] {
+        let made = blended(&body, ring.clone(), (size, Section::Circle), Proofs::Prove);
+        right_or_parted(made, (rim.of, &body, truth), may, &format!("{size}"));
+    }
+}
+
+/// On any grant the blend is the whole one or ends in the budget, never another body or a refusal that
+/// reads as the part's: beside a round, where the sheet is built, and with a spline wall, where the
+/// other route is tried and its body held against the sections. A stop that is set ends it at once.
+#[test]
+fn a_rims_foot_change_on_less_than_it_takes_ends_in_the_budget() {
+    let rim = Rim {
+        of: Of::Hole,
+        big: 10.0,
+        r: 2.5,
+        a: 4.5,
+        h: 2.4,
+    };
+    let (drawn, _) = part(rim, 90.0);
+    let doc = Document::default();
+    for which in [None, Some(Splines::Wall)] {
+        let body = which.map_or_else(|| drawn.clone(), |w| as_splines(&drawn, w));
+        let asks = [BlendAsk {
+            edges: ring(&body, rim),
+            size: Size::Chamfer(Chamfer::Equal(mm(2.6))),
+            section: Section::Chord,
+        }];
+        let within = |limit: Option<u64>, stopped: bool| {
+            let mut settings = Settings::new();
+            if let Some(limit) = limit {
+                settings = settings.with_budget(limit);
+            }
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let made = {
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                blend(&body, &asks, &mut cx).map(|b| vol(&b.done.body).to_bits())
+            };
+            (made, scratch.charged())
+        };
+        let (whole, work) = within(None, false);
+        assert_eq!(whole.is_ok(), which.is_none(), "{whole:?}");
+        // whether `limit` is enough: the whole answer, else the budget's end
+        let enough = |limit: u64| match (within(Some(limit), false).0, &whole) {
+            (Err(e), _) if e.kind() == ErrorKind::Exhausted => false,
+            (Ok(v), Ok(w)) => {
+                assert_eq!(v, *w, "{which:?}, on {limit}");
+                true
+            }
+            (Err(e), Err(w)) => {
+                assert_eq!(format!("{e:?}"), format!("{w:?}"), "{which:?}, on {limit}");
+                true
+            }
+            (got, _) => panic!("{which:?}, on {limit} of {work}: {got:?}"),
+        };
+        for limit in [
+            1,
+            work / 7,
+            work / 3,
+            work / 2,
+            2 * work / 3,
+            work - 1,
+            work,
+        ] {
+            enough(limit);
+        }
+        assert!(enough(64 * work));
+        // the least that is enough, to the unit
+        if which.is_none() {
+            let (mut short, mut full) = (1, 64 * work);
+            while full - short > 1 {
+                let mid = short + (full - short) / 2;
+                if enough(mid) {
+                    full = mid;
+                } else {
+                    short = mid;
+                }
+            }
+            assert!(enough(full) && !enough(full - 1), "{full} of {work}");
+        }
+        let e = within(None, true).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{which:?}: {e:?}");
+    }
+}
+
+/// A little past the size at which the change comes to the side the flat and the round are not told apart
+/// between the two, in samples: the body is right and says that it owes the bound, in both proof
+/// modes. Where the sheet of both is built, nothing is owed for it.
+#[test]
+fn a_change_its_supports_are_not_told_apart_at_owes_the_bound() {
+    let doc = Document::default();
+    for (r, a, h, size, owes) in [
+        (6.2, 7.7, -1.24, 1.609_205, true),
+        (2.5, 4.5, 2.4, 2.6, false),
+    ] {
+        let rim = Rim {
+            of: Of::Hole,
+            big: 10.0,
+            r,
+            a,
+            h,
+        };
+        let (body, ring) = part(rim, 90.0);
+        let asks = [BlendAsk {
+            edges: ring,
+            size: Size::Radius(mm(size)),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let out = blend(&body, &asks, &mut cx).unwrap();
+            let kind = WarningKind::Sampled {
+                owed: Owed::SupportKept,
+            };
+            let said = out.done.report.warnings.iter().any(|w| w.kind == kind);
+            assert_eq!(
+                said, owes,
+                "h {h}, {proofs:?}: {:?}",
+                out.done.report.warnings
             );
         }
     }

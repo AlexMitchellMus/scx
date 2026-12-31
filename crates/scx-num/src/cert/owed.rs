@@ -261,4 +261,5 @@ owed_kinds! {
     RoundWidth = 126, "round_width", "none", pending;
     PassedCorner = 239, "passed_corner", "none", pending;
     InnerMeetings = 182, "inner_meetings", "none", pending;
+    SupportKept = 162, "support_kept", "none", pending;
 }

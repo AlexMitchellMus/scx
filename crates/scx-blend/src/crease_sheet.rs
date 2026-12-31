@@ -127,7 +127,7 @@ const START: usize = 16;
 mod ring;
 mod touching;
 
-pub(crate) use cut_seam::{cut_seam, cut_seam_refused, parted_end};
+pub(crate) use cut_seam::{cut_seam, cut_seam_refused, foot_changed, parted_end, parted_on_wider};
 pub(crate) use ring::{net_ring, ring_trim};
 pub(crate) use touching::{Arc1, Rim, Touch, Uncut, rims_trim};
 
@@ -1286,7 +1286,7 @@ impl Inside {
         };
         if sheet.run_on {
             let ends: Vec<FaceId> = sheet.flat_ends().collect();
-            open = cut_seam::to_corners(self, open, &ends, cx)?;
+            open = cut_seam::to_corners(self, open, &ends, &mut *budget, cx)?;
         }
         let mut closers = Vec::new();
         for (e, lies) in &self.on {
@@ -1303,7 +1303,7 @@ impl Inside {
         // the pieces the end faces grow by, each with the end face it is merged into
         let mut grown: Vec<(usize, FaceId)> = Vec::new();
         if fills {
-            let Some(pieces) = cut_seam::grown(self, &open, &kept, *cx.doc) else {
+            let Some(pieces) = cut_seam::grown(self, &open, &kept, &mut *budget, cx)? else {
                 return Ok(None);
             };
             for (piece, g) in pieces {
@@ -2708,7 +2708,18 @@ pub(crate) fn sheet_of(
             if near(b) && near(0.5 * (a + b)) {
                 continue;
             }
-            let Some(one) = place(&p, run, link.is_forward(), tol, budget, cx)? else {
+            let mut one = place(&p, run, (link.is_forward(), None), tol, budget, cx)?;
+            // run on past an end face over a spline, no net of it certified within the
+            // tolerance: the sampled one, recorded as owing that (#2724)
+            let net = |f: FaceId| {
+                let of = body.face(f).map(scx_brep::Face::surface);
+                matches!(of, Some(Surface::Nurbs(_)))
+            };
+            if one.is_none() && past != [None; 2] && p.faces.into_iter().any(net) {
+                let sampled = Some(Owed::TraceAtSeam);
+                one = place(&p, run, (link.is_forward(), sampled), tol, budget, cx)?;
+            }
+            let Some(one) = one else {
                 return Ok(None);
             };
             these.push(one);
@@ -2834,7 +2845,16 @@ pub(crate) fn sheet_of(
             sheet.ends.push((EndBy::Section(v), cut));
             continue;
         }
-        if let Some((g, cut)) = crate::crease_trim::end_face_plane(body, v, &chain_faces, keep) {
+        // a sheet run on past its end faces is cut by the plane of a spline that is one too
+        let at = if sheet.run_on {
+            match crate::crease_trim::end_face(body, v, &chain_faces) {
+                Some(g) => cut_seam::proved_cut(body, g, keep, budget, cx)?.map(|cut| (g, cut)),
+                None => None,
+            }
+        } else {
+            crate::crease_trim::end_face_plane(body, v, &chain_faces, keep)
+        };
+        if let Some((g, cut)) = at {
             sheet.ends.push((EndBy::Face(g), cut));
             continue;
         }
@@ -2917,11 +2937,12 @@ fn section_plane(c: Cut) -> Option<Surface> {
 
 /// `piece`'s certified net, turned to agree with its first support, as a [`Placed`] taken
 /// `forward` along the chain or against it; `None` where the net is not certified within
-/// `tol` or has no normal at its middle.
+/// `tol` or has no normal at its middle. Of `sampled` it is the sampled net, read within `tol` at its
+/// samples, which owes that.
 fn place(
     piece: &Piece,
     run: &crate::trace::Run,
-    forward: bool,
+    (forward, sampled): (bool, Option<Owed>),
     tol: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -2953,7 +2974,9 @@ fn place(
     // nearer, and a run that owes its trace another proof has one all the same
     let held = piece.blend.held_along().then_some(Owed::ChamferAlong);
     let nets = (piece.blend.supports().iter()).all(|s| matches!(s.surface(), Surface::Nurbs(_)));
-    let owed = held.or_else(|| (run.sampled()).filter(|o| *o == Owed::TraceAtSeam && nets));
+    let owed = held
+        .or(sampled)
+        .or_else(|| (run.sampled()).filter(|o| *o == Owed::TraceAtSeam && nets));
     let (joints, exact) = (if piece.own { run.joints() } else { &[] }, NetFit::Exact);
     let built = match owed {
         Some(_) => piece

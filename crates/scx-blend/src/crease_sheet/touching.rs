@@ -241,7 +241,7 @@ fn ring(
             if p.over[0] >= p.over[1] {
                 continue;
             }
-            let Some(net) = place(&p, run, arc.forward, tol, budget, cx)? else {
+            let Some(net) = place(&p, run, (arc.forward, None), tol, budget, cx)? else {
                 return Ok(None);
             };
             these.push(net);
