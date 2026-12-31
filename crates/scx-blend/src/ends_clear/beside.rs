@@ -23,6 +23,8 @@
 //! - `W` against a curved `F` is only told through a side.
 //! - Whether the blend bares more of `W` is read at the two rails, and nothing is asked of `W` between
 //!   them.
+//! - Two sides on one support are held against each other in space. Where the stored edges stand off
+//!   the support by different amounts they can go past each other further apart than the allowance.
 //! - A crossing of the sides, or a place against the outline of the part taken, that is not told is
 //!   not refused.
 
@@ -42,7 +44,7 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Plane, Surface};
 
 use super::{
-    Course, FACES, LINK, On, Piece, RIBS, SLACK, boxed, crosses, curved, foot, near, piece,
+    BLOCK, Course, FACES, LINK, On, Piece, RIBS, SLACK, boxed, crosses, curved, foot, near, piece,
 };
 use crate::cliff::outward_at;
 use crate::geom::{BlendFace, FaceEnd, GeomError};
@@ -263,7 +265,7 @@ impl<'a> End<'a> {
             // one within is a pass, whichever it is: where the curve starts says nothing
             for quarter in 0..4 {
                 let at = c.span.min() + 0.25 * TAU * f64::from(quarter);
-                if rim.holds(c.curve.point(at), tol, budget, stop)? {
+                if rim.holds(c.curve.point(at), budget, stop)? {
                     return Ok(true);
                 }
             }
@@ -374,13 +376,18 @@ struct Rim<'a> {
     pieces: Vec<Piece<'a>>,
     flat: &'a Plane,
     hull: Extent3d,
+    /// How near a line in the plane a piece is asked for in space: the working allowance, and as far as
+    /// any piece stands off the plane. Where a piece goes over the line as seen along the plane's normal,
+    /// it is no further from it than it stands off the plane, so it is within this.
+    reach: f64,
     /// How far a place has to stand from the outline, and the line through it from each corner, so that
-    /// neither the working allowance nor a gap at a corner can put it on the other side.
+    /// neither the reach nor a gap at a corner can put it on the other side.
     clear: f64,
 }
 
 impl<'a> Rim<'a> {
-    /// `None` where the pieces, in order, do not close.
+    /// `None` where the pieces, in order, do not close, or stand further off the plane than a gap may be
+    /// wide.
     fn new(
         pieces: &[Piece<'a>],
         flat: &'a Plane,
@@ -397,36 +404,42 @@ impl<'a> Rim<'a> {
         for ((a, [_, end]), (b, [start, _])) in way.iter().zip(way.iter().cycle().skip(1)) {
             gap = gap.max(a.curve.point(*end).distance(b.curve.point(*start)));
         }
+        let mut off = 0.0_f64;
+        for piece in pieces {
+            off = off.max(off_plane(piece, flat, budget, stop)?);
+        }
+        let reach = tol + off;
         let b = boxed(pieces, budget, stop)?;
         let hull = Extent3d::hull([
             Point3::new(b.x.lo, b.y.lo, b.z.lo),
             Point3::new(b.x.hi, b.y.hi, b.z.hi),
         ]);
-        Ok(hull.filter(|_| gap <= LINK * tol).map(|hull| Self {
-            pieces: pieces.to_vec(),
-            flat,
-            hull,
-            clear: gap.max((1.0 + SLACK) * tol),
-        }))
+        Ok(hull
+            .filter(|_| gap.max(off) <= LINK * tol)
+            .map(|hull| Self {
+                pieces: pieces.to_vec(),
+                flat,
+                hull,
+                reach,
+                clear: gap.max((1.0 + SLACK) * reach),
+            }))
     }
 
-    /// Whether `p`, a point of the plane, is shown to lie within. `false` also where it is not told.
+    /// Whether `p`, brought onto the plane, is shown to lie within the outline as seen along the plane's
+    /// normal. `false` also where it is not told.
     ///
     /// The outline is closed, so it goes over a line through `p` an odd number of times on either side of
     /// it from within, and an even number from without. Between two neighbouring places where a piece
-    /// meets the line it stands on one side of it. A place counts where the piece comes from one side and
+    /// comes within [`Rim::reach`] of the line it stands on one side of it. A place counts where the piece comes from one side and
     /// leaves to the other. A graze doesn't, and neither do two crossings so near each other that the
     /// search gives them as one place. A line with such a place, with one at a corner, or with a
     /// reading that isn't proved to be of all places is not counted, and another way is tried.
-    fn holds(
-        &self,
-        p: Point3,
-        tol: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, GeomError> {
+    fn holds(&self, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<bool, GeomError> {
         /// The ways tried, a radian apart.
         const WAYS: u32 = 5;
+        let frame = self.flat.frame();
+        let normal = Vec3::from(frame.z());
+        let p = p - normal * (p - frame.origin()).dot(normal);
         // further from every piece than the search tells apart, so that no place is on both sides of `p`
         for piece in &self.pieces {
             stop.check()?;
@@ -437,7 +450,7 @@ impl<'a> Rim<'a> {
             }
         }
         for way in 0..WAYS {
-            if let Some(odd) = self.odd(p, f64::from(way), tol, budget, stop)? {
+            if let Some(odd) = self.odd(p, f64::from(way), budget, stop)? {
                 return Ok(odd);
             }
         }
@@ -450,7 +463,6 @@ impl<'a> Rim<'a> {
         &self,
         p: Point3,
         turn: f64,
-        tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<bool>, GeomError> {
@@ -475,7 +487,7 @@ impl<'a> Rim<'a> {
             if first.abs() <= self.clear || last.abs() <= self.clear {
                 return Ok(None);
             }
-            let met = match line.meetings(over, curve, *on, tol, budget, stop) {
+            let met = match line.meetings(over, curve, *on, self.reach, budget, stop) {
                 Ok(met) => met,
                 Err(e) => return unread(e).map(|()| None),
             };
@@ -500,7 +512,7 @@ impl<'a> Rim<'a> {
                     Some(next) => [0.5, 0.25, 0.75]
                         .map(|part| off(t + part * (next - t)))
                         .into_iter()
-                        .find(|off| off.abs() > (1.0 + SLACK) * tol),
+                        .find(|off| off.abs() > (1.0 + SLACK) * self.reach),
                 };
                 let Some(after) = after.filter(|after| (*after > 0.0) != (before > 0.0)) else {
                     return Ok(None);
@@ -518,6 +530,55 @@ impl<'a> Rim<'a> {
         let [ahead, behind] = odd;
         Ok((ahead == behind).then_some(ahead))
     }
+}
+
+/// A distance no point of `piece` stands further than off the plane `flat`.
+fn off_plane(
+    piece: &Piece<'_>,
+    flat: &Plane,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, GeomError> {
+    stop.check()?;
+    let frame = flat.frame();
+    let normal = Vec3::from(frame.z());
+    let off = |p: Point3| (p - frame.origin()).dot(normal).abs();
+    let of = match piece.curve {
+        Curve::Line(_) => {
+            budget.charge(1)?;
+            let ends = [piece.over.min(), piece.over.max()];
+            return Ok(ends
+                .map(|t| off(piece.curve.point(t)))
+                .into_iter()
+                .fold(0.0, f64::max));
+        }
+        Curve::Nurbs(n) => {
+            // with weights above zero, and no others are read by a search, it lies in its poles' hull
+            budget.charge(1 + (n.points().len() / BLOCK) as u64)?;
+            let far = n
+                .points()
+                .iter()
+                .map(|&[x, y, z]| off(Point3::new(x, y, z)));
+            return Ok(far.fold(0.0, f64::max));
+        }
+        Curve::Circle(c) => c.frame(),
+        Curve::Ellipse(c) => c.frame(),
+        Curve::Parabola(c) => c.frame(),
+        Curve::Hyperbola(c) => c.frame(),
+        _ => return Ok(f64::INFINITY),
+    };
+    // flat itself: as far off as its frame's origin, and by its lean as far as it runs from there
+    budget.charge(1)?;
+    let b = (piece.curve).enclose_over(piece.over.min(), piece.over.max());
+    let hull = Extent3d::hull([
+        Point3::new(b.x.lo, b.y.lo, b.z.lo),
+        Point3::new(b.x.hi, b.y.hi, b.z.hi),
+    ]);
+    let lean = |axis: Vec3| axis.dot(normal);
+    let lean = fmath::hypot(lean(of.x().into()), lean(of.y().into()));
+    Ok(hull.map_or(f64::INFINITY, |hull| {
+        off(of.origin()) + lean * hull.max_distance_to_point(of.origin())
+    }))
 }
 
 #[cfg(test)]
@@ -542,8 +603,9 @@ mod tests {
 
     /// The arc of radius 1 about `(2, 1)` from 225 to 315 degrees and the two lines that touch it at its
     /// ends, down to `(2, 1 - sqrt 2)`, as curves with their ranges, all turned by `turn` about the
-    /// origin. The arc is a circle's, or a spline's where `net`.
-    fn drop(turn: f64, net: bool) -> [(Curve, Extent1d); 3] {
+    /// origin. The arc is a circle's, or a spline's where `net`. The circle's stands `peak` off the
+    /// plane, the spline's bows off it by that and ends on the lines.
+    fn drop(turn: f64, net: bool, peak: f64) -> [(Curve, Extent1d); 3] {
         let (s, c) = fmath::sin_cos(turn);
         let at = |x: f64, y: f64| Point3::new(x * c - y * s, x * s + y * c, 0.0);
         let h = core::f64::consts::FRAC_1_SQRT_2;
@@ -558,11 +620,13 @@ mod tests {
         };
         let arc = if net {
             let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-            let poles = [ends[0], tip, ends[1]].map(|p| [p.x, p.y, p.z]).to_vec();
+            let mut poles = [ends[0], tip, ends[1]].map(|p| [p.x, p.y, p.z]).to_vec();
+            poles[1][2] = peak * (1.0 + h) / h;
             let n = NurbsCurve::new(knots, poles, Some(vec![1.0, h, 1.0])).unwrap();
             (Curve::Nurbs(Arc::new(n)), Extent1d::new(0.0, 1.0).unwrap())
         } else {
-            let frame = Frame::new(at(2.0, 1.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+            let centre = at(2.0, 1.0) + Vec3::Z * peak;
+            let frame = Frame::new(centre, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
             let circle = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
             let over = Extent1d::new(0.625 * TAU, 0.875 * TAU).unwrap();
             (Curve::Circle(circle), over)
@@ -571,9 +635,10 @@ mod tests {
     }
 
     /// Whether `(x, y)` is within the drop: turned with it, in either order of the pieces, on the
-    /// plane as its axes stand and turned by a tenth. All agree.
+    /// plane as its axes stand and turned by a tenth and by 45 degrees, with any of the pieces first and
+    /// the plane's normal either way, with the arc off the plane to either side by `peak`. All agree.
     #[track_caller]
-    fn in_drop(x: f64, y: f64) -> bool {
+    fn in_drop_off(x: f64, y: f64, peak: f64) -> bool {
         let mut said = vec![];
         let on = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
         let (surface, on) = (Surface::Plane(Plane::new(Frame::WORLD)), Curve2::Line(on));
@@ -583,25 +648,105 @@ mod tests {
         {
             let (s, c) = fmath::sin_cos(turn);
             let p = Point3::new(x * c - y * s, x * s + y * c, 0.0);
-            let curves = drop(turn, net);
-            let piece = |(curve, over)| Piece {
-                curve,
-                over,
-                on: On::Blend(&surface, &on),
-            };
-            let pieces: Vec<_> = curves.iter().map(|(c, o)| piece((c, *o))).collect();
-            let back: Vec<_> = pieces.iter().rev().copied().collect();
-            for x_axis in [Vec3::X, Vec3::new(1.0, 0.1, 0.0), Vec3::new(c, s, 0.0)] {
-                let flat = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, x_axis).unwrap());
-                for pieces in [&pieces, &back] {
-                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                    let rim = Rim::new(pieces, &flat, TOL, &mut budget, &stop).unwrap();
-                    said.push(rim.unwrap().holds(p, TOL, &mut budget, &stop).unwrap());
+            for peak in [peak, -peak] {
+                let curves = drop(turn, net, peak);
+                let piece = |(curve, over)| Piece {
+                    curve,
+                    over,
+                    on: On::Blend(&surface, &on),
+                };
+                let pieces: Vec<_> = curves.iter().map(|(c, o)| piece((c, *o))).collect();
+                let back: Vec<_> = pieces.iter().rev().copied().collect();
+                for x_axis in [
+                    Vec3::X,
+                    Vec3::new(1.0, 0.1, 0.0),
+                    Vec3::new(1.0, 1.0, 0.0),
+                    Vec3::new(c, s, 0.0),
+                ] {
+                    for up in [Vec3::Z, -Vec3::Z] {
+                        let flat = Plane::new(Frame::new(Point3::ORIGIN, up, x_axis).unwrap());
+                        for (pieces, first) in [
+                            (&pieces, 0),
+                            (&pieces, 1),
+                            (&pieces, 2),
+                            (&back, 0),
+                            (&back, 1),
+                            (&back, 2),
+                        ] {
+                            let mut pieces = pieces.clone();
+                            pieces.rotate_left(first);
+                            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                            let rim = Rim::new(&pieces, &flat, TOL, &mut budget, &stop).unwrap();
+                            said.push(rim.unwrap().holds(p, &mut budget, &stop).unwrap());
+                        }
+                    }
                 }
             }
         }
         assert!(said.iter().all(|s| *s == said[0]), "{x} {y}: {said:?}");
         said[0]
+    }
+
+    #[track_caller]
+    fn in_drop(x: f64, y: f64) -> bool {
+        in_drop_off(x, y, 0.0)
+    }
+
+    /// The line along `x` at `y = 0.05` goes over the arc twice above `(2, 0.05)`, which is outside, and
+    /// passes under it there where the arc stands off the plane. The outline is read as seen along the normal.
+    #[test]
+    fn an_arc_off_the_plane_is_crossed_where_it_is_seen_to_be() {
+        for peak in [0.0, 4e-6, 6e-6, 8e-6, 9.9e-6, 1e-4] {
+            for (x, y) in [
+                (2.0, 0.05),
+                (2.0, 0.2),
+                (1.9, 0.1),
+                (1.45, 0.0),
+                (2.0, -0.5),
+            ] {
+                assert!(!in_drop_off(x, y, peak), "{x} {y} {peak:e}");
+            }
+            for (x, y) in [
+                (2.0, -0.05),
+                (2.0, -0.2),
+                (1.65, 0.0),
+                (1.5, 0.12),
+                (2.35, 0.0),
+            ] {
+                assert!(in_drop_off(x, y, peak), "{x} {y} {peak:e}");
+            }
+        }
+    }
+
+    /// No curve of a kind stands further off a plane than is said, and a flat one in it stands off by
+    /// rounding only.
+    #[test]
+    fn how_far_a_piece_stands_off_a_plane_is_covered() {
+        let on = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let (surface, on) = (Surface::Plane(Plane::new(Frame::WORLD)), Curve2::Line(on));
+        for (curve, over) in drop(0.3, false, 8e-6).iter().chain(&drop(0.3, true, 8e-6)) {
+            for (lean, most) in [(0.0, 2e-5), (1e-3, 0.02), (0.7, 10.0)] {
+                let up = Vec3::new(lean, -0.4 * lean, 1.0);
+                let flat = Plane::new(Frame::new(Point3::ORIGIN, up, Vec3::X).unwrap());
+                let piece = Piece {
+                    curve,
+                    over: *over,
+                    on: On::Blend(&surface, &on),
+                };
+                let said =
+                    off_plane(&piece, &flat, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                let normal = Vec3::from(flat.frame().z());
+                let seen = (0..=100).map(|i| {
+                    let t = over.min() + f64::from(i) / 100.0 * over.length();
+                    (curve.point(t) - Point3::ORIGIN).dot(normal).abs()
+                });
+                let seen = seen.fold(0.0, f64::max);
+                assert!(
+                    seen <= said + 1e-15 && said <= most,
+                    "{lean}: {seen:e} {said:e}"
+                );
+            }
+        }
     }
 
     /// At `y = 0` the line touches the arc at `(2, 0)`, and a little above it goes over the arc
@@ -634,7 +779,7 @@ mod tests {
         let on = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
         let (surface, on) = (Surface::Plane(Plane::new(Frame::WORLD)), Curve2::Line(on));
         let flat = Plane::new(Frame::WORLD);
-        let curves = drop(0.0, false);
+        let curves = drop(0.0, false, 0.0);
         let pieces = curves.each_ref().map(|(curve, over)| Piece {
             curve,
             over: *over,
@@ -642,7 +787,7 @@ mod tests {
         });
         let asked = |budget: &mut Budget, stop: &Stop| {
             let rim = Rim::new(&pieces, &flat, TOL, budget, stop)?.unwrap();
-            rim.holds(Point3::new(1.65, 0.0, 0.0), TOL, budget, stop)
+            rim.holds(Point3::new(1.65, 0.0, 0.0), budget, stop)
         };
         let mut all = Budget::unlimited();
         assert!(asked(&mut all, &Stop::new()).unwrap());
