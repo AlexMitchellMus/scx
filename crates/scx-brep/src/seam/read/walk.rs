@@ -15,10 +15,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::{
-    CLOSE, COPIES, CUTS, Contacts, EndOn, Event, FLAT, GRAZE, Halt, Line, MORE, OnWall, ROUGH_CUTS,
-    RUN, STEPS, SWEEP, SeamPiece, Speeds, Stand, Turn, part, part_over, root, rounding, sign,
-    spread, turned_back,
+    CLOSE, COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, MORE, OnWall, ROUGH_CUTS, RUN,
+    STEPS, SWEEP, SeamPiece, Speeds, Stand, Turn, part, part_over, root, rounding, sign, spread,
+    turned_back,
 };
+
+mod grazes;
 
 /// Parts a stretch is measured in.
 const PARTS: u32 = 16;
@@ -615,13 +617,17 @@ impl Walk<'_> {
 
     /// Whether the curve over `[a, b]` is proved beside the piece's inside.
     fn inside(&self, a: f64, b: f64) -> bool {
+        self.inside_box([a, b], self.over(a, b))
+    }
+
+    /// [`Walk::inside`], the pcurve there in `p`.
+    fn inside_box(&self, [a, b]: [f64; 2], p: Point2<Ivl>) -> bool {
         let k = 1 - self.line.across;
-        let w = part_over(self.over(a, b), k);
+        let w = part_over(p, k);
         let [s, e] = self.line.ends();
         let period = self.piece.domain(k).period();
         let turns = period.map_or(0.0, |p| ((w.mid() - 0.5 * (s + e)) / p).round());
         let here = turned_back(w, turns, period);
-        let p = self.over(a, b);
         let more = self.line.ends_loose + self.band([a, b], part_over(p, self.line.across), w).w;
         (s + more).next_up() < here.lo && here.hi < (e - more).next_down()
     }
@@ -773,20 +779,19 @@ impl Walk<'_> {
         stop: &Stop,
     ) -> Result<(), Halt> {
         let (arcs, nears) = self.closer(budget, stop)?;
-        let mut nears = self.grazes(nears, budget, stop)?;
         let mut lined: Vec<Near> = Vec::new();
-        let mut i = 0;
-        while let Some(n) = nears.get(i) {
-            let runs = self.runs(n);
+        let mut places: Vec<Near> = Vec::new();
+        for mut n in self.grazes(nears, budget, stop)? {
+            let runs = self.runs(&n, budget, stop)?;
             if runs.is_empty() {
-                i += 1;
+                places.push(n);
                 continue;
             }
-            let mut n = nears.remove(i);
             n.flats = runs;
             self.along(&n, met, budget, stop)?;
             lined.push(n);
         }
+        let mut nears = places;
         self.ends(met, &mut nears, &lined, &arcs)?;
         for n in &nears {
             if let Some(event) = self.event(n)? {
@@ -794,117 +799,6 @@ impl Walk<'_> {
             }
         }
         Ok(())
-    }
-
-    /// `nears`, each run along the line of no more than a few zones ([`GRAZE`]) made one place with the
-    /// stretches as near to its middle: a curve that only just comes to the line, or bends through it, lies
-    /// on it that long, and rounding may cut the stretch in two. It is one place only where the curve is
-    /// off the line on a known side before and after, all of it is proved within the reach of the seam
-    /// ([`Walk::touches`]) and it is beside the piece's inside. The two sides then say whether it is a
-    /// touch or a crossing. Any other run stays as it is.
-    // perf: nothing where no stretch runs along the line; else a step for each stretch, for each one as near
-    // to a run, and what a touch costs for each group.
-    fn grazes(
-        &self,
-        nears: Vec<Near>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Vec<Near>, Halt> {
-        // The chart alone does not say how long a run is there.
-        if self.chart || nears.iter().all(|n| n.flats.is_empty()) {
-            return Ok(nears);
-        }
-        // The first and the last of the stretches of each group.
-        let mut groups: Vec<[usize; 2]> = Vec::new();
-        for (i, n) in nears.iter().enumerate() {
-            Halt::charge(budget, stop)?;
-            if self.runs(n).is_empty() {
-                continue;
-            }
-            let Some([a, b]) = n.places() else { continue };
-            let middle = 0.5 * (a + b);
-            let mut group = [i; 2];
-            let beside = |m: &Near| {
-                m.places().is_some_and(|p| {
-                    p.iter().all(|&t| {
-                        let (from, to) = (t.min(middle), t.max(middle));
-                        spread(self.rail.curve, from, to) <= 0.5 * GRAZE * self.piece.reach
-                    })
-                })
-            };
-            for (j, m) in nears.iter().enumerate().skip(i + 1) {
-                Halt::charge(budget, stop)?;
-                if !beside(m) {
-                    break;
-                }
-                group[1] = j;
-            }
-            for (j, m) in nears.iter().enumerate().take(i).rev() {
-                Halt::charge(budget, stop)?;
-                if !beside(m) {
-                    break;
-                }
-                group[0] = j;
-            }
-            match groups.last_mut() {
-                Some(last) if group[0] <= last[1] => {
-                    *last = [last[0].min(group[0]), last[1].max(group[1])];
-                }
-                _ => groups.push(group),
-            }
-        }
-        let mut out = Vec::new();
-        let mut left = nears.into_iter().enumerate().peekable();
-        for [first, last] in groups {
-            while let Some((_, n)) = left.next_if(|(i, _)| *i < first) {
-                out.push(n);
-            }
-            let mut group = Vec::new();
-            while let Some((_, n)) = left.next_if(|(i, _)| *i <= last) {
-                group.push(n);
-            }
-            Halt::charge(budget, stop)?;
-            match self.graze(&group) {
-                Some(one) => out.push(one),
-                None => out.extend(group),
-            }
-        }
-        out.extend(left.map(|(_, n)| n));
-        Ok(out)
-    }
-
-    /// The stretches `group`, side by side, as one place; `None` where they are not known to be one.
-    fn graze(&self, group: &[Near]) -> Option<Near> {
-        let (first, last) = (group.first()?, group.last()?);
-        let (a, b) = (first.over[0], last.over[1]);
-        let beside = [first.beside[0], last.beside[1]];
-        let hits = [first.places()?[0], last.places()?[1]];
-        let band = group.iter().map(|n| n.band).fold(0.0, f64::max);
-        let one = matches!(beside, [Beside::Side(_), Beside::Side(_)])
-            && !group.iter().any(|n| n.lost)
-            && spread(self.rail.curve, hits[0], hits[1]) <= GRAZE * self.piece.reach
-            && !self.any_turn(band)
-            && self.inside(a, b)
-            && self.touches(a, b);
-        one.then(|| Near {
-            over: [a, b],
-            beside,
-            hits: hits.to_vec(),
-            flats: Vec::new(),
-            lost: false,
-            low: [0.5 * (hits[0] + hits[1]), 0.0],
-            band,
-            one: true,
-        })
-    }
-
-    /// The stretches of `n` that run along the line: longer than the reach, or the whole curve.
-    fn runs(&self, n: &Near) -> Vec<[f64; 2]> {
-        let over = self.rail.over;
-        let whole = |f: &[f64; 2]| f[0] <= over.min() && f[1] >= over.max();
-        let mut out = n.flats.clone();
-        out.retain(|f| whole(f) || !self.short(f[0], f[1]));
-        out
     }
 
     /// `n`, that runs along the line over its flats: what it shares with the piece into `met`.
@@ -975,7 +869,8 @@ impl Walk<'_> {
         let a = n.over[0].next_down().max(over.min());
         let b = n.over[1].next_up().min(over.max());
         let undecided = Halt::Undecided(self.point(n.low[0]));
-        if self.clear(a, b) {
+        // One made of a few zones is known to be beside the piece's inside.
+        if !n.one && self.clear(a, b) {
             return Ok(None);
         }
         let ([Beside::Side(before), Beside::Side(after)], false) =
@@ -1045,22 +940,11 @@ impl Walk<'_> {
         if spread(self.rail.curve, a, b) > RUN * self.piece.reach {
             return false;
         }
-        let k = self.line.across;
         let mut left = vec![(a, b)];
         let mut cuts = 0;
         while let Some((a, b)) = left.pop() {
-            let p = self.over(a, b);
-            let off = (part_over(p, k) - Ivl::from(self.at)).mag() + self.line.loose;
-            if off.is_finite() && !self.any_turn(off) {
-                let c = Ivl::new((self.at - off).next_down(), (self.at + off).next_up());
-                let speed = self.speeds.over(c, part_over(p, 1 - k));
-                let far = Ivl::from(off.next_up()) * Ivl::from(speed.whole)
-                    + Ivl::from(self.step(k, c))
-                    + Ivl::from(self.gap_over(a, b))
-                    + Ivl::from(self.own);
-                if far.hi <= self.piece.reach {
-                    continue;
-                }
+            if self.farthest([a, b], self.over(a, b)) <= self.piece.reach {
+                continue;
             }
             let m = 0.5 * (a + b);
             cuts += 1;
@@ -1324,23 +1208,6 @@ impl Near {
         if off < self.low[1] {
             self.low = [t, off];
         }
-    }
-
-    /// The first and the last place it is on the line; its lowest where it is not seen there.
-    fn places(&self) -> Option<[f64; 2]> {
-        let first = self
-            .hits
-            .first()
-            .into_iter()
-            .chain(self.flats.iter().map(|f| &f[0]));
-        let last = self
-            .hits
-            .last()
-            .into_iter()
-            .chain(self.flats.iter().map(|f| &f[1]));
-        let low = self.low[1].is_finite().then_some(self.low[0]);
-        let from = first.copied().reduce(f64::min).or(low)?;
-        Some([from, last.copied().reduce(f64::max).or(low)?])
     }
 
     fn hit(&mut self, t: f64) {
