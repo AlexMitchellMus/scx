@@ -881,7 +881,8 @@ fn read(
 ///
 /// That two places are one over again doesn't carry over to a third: another place may be the same as
 /// one of `ends` and not as the next. So it is held against each of them, and where they don't say the
-/// same of it, whether it is another crossing isn't known.
+/// same of it, whether it is another crossing isn't known. Nor is it where two that are both the end
+/// over again aren't each other's, or where one of them is the same place as another crossing.
 fn beside(
     chains: &[Chain],
     all: &[Place],
@@ -893,7 +894,8 @@ fn beside(
     let near = (ends.iter()).fold(f64::INFINITY, |x, (_, over)| x.min(over.at[0]));
     // as far as the curve can go over the line there, by any of them
     let mut reach = 0.0_f64;
-    let mut known = 0.0_f64;
+    // all of them are one place, so it is known as well as the best of them tells it
+    let mut known = f64::INFINITY;
     for (place, over) in ends {
         // a trim that turns along the line beside the point where it goes over it goes over it anywhere
         // there: a joint, or a chord, may stand on either side of the line
@@ -902,9 +904,18 @@ fn beside(
             return Ok(Trim::Unsure);
         }
         reach = reach.max(place.far(near));
-        known = known.max(angle);
+        let most = angle + (over.at[0] - near);
+        known = known.min(leeway(
+            chains,
+            place,
+            (near, most),
+            (top, width, tol),
+            budget,
+            stop,
+        )?);
     }
-    let mut rest = Vec::new();
+    let mut twins: Vec<&Place> = Vec::new();
+    let mut rest: Vec<&Place> = Vec::new();
     for o in all {
         pay(ends.len(), budget, stop)?;
         let own = |e: &Place| (o.chain, o.pieces) == (e.chain, e.pieces);
@@ -921,8 +932,17 @@ fn beside(
         }
         if same == Some(true) {
             reach = reach.max(o.far(near));
+            twins.push(o);
         } else {
             rest.push(o);
+        }
+    }
+    for (i, a) in twins.iter().enumerate() {
+        let others = twins.iter().skip(i + 1).map(|b| (b, true));
+        for (b, one) in others.chain(rest.iter().map(|b| (b, false))) {
+            if again(chains, top, width, (a, b), tol, budget, stop)? != one {
+                return Ok(Trim::Unsure);
+            }
         }
     }
     let mut within = known.max(reach);
@@ -946,6 +966,59 @@ fn beside(
         others,
         within,
     })
+}
+
+/// How far from `near` along the edge the end at `place` may be if the chords stand `10 tol` off: as far
+/// as its chain stays that near the line, and as much again as it may be off. At most `most`, which is
+/// what the angle it goes over the line at says: a chord too short to get off the line says nothing by
+/// its angle.
+///
+/// The chain comes from the vertex, so it leaves the line on one side at least; where it stops on the
+/// other, it is followed up to there.
+fn leeway(
+    chains: &[Chain],
+    place: &Place,
+    (near, most): (f64, f64),
+    (Level { level, .. }, width, tol): (Level, f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, Halt> {
+    let Some(chain) = chains.get(place.chain) else {
+        return Ok(most);
+    };
+    let band = 10.0 * tol;
+    let high = |p: Point2| (p.y - level) * width;
+    let mut far = 0.0_f64;
+    for on in [true, false] {
+        // the point it goes on from: of the place's last piece, or back from its first
+        let mut at = if on {
+            place.pieces[1]
+        } else {
+            place.pieces[0] + 1
+        };
+        while far + band < most {
+            pay(0, budget, stop)?;
+            let next = if on { Some(at + 1) } else { at.checked_sub(1) };
+            let Some((next, (&a, &b))) =
+                next.and_then(|n| Some((n, chain.get(at).zip(chain.get(n))?)))
+            else {
+                break;
+            };
+            let (p, q) = (high(a), high(b));
+            let leaves = q.abs() > band;
+            let x = if leaves {
+                a.x + (b.x - a.x) * ((q.signum() * band - p) / (q - p)).clamp(0.0, 1.0)
+            } else {
+                b.x
+            };
+            far = far.max((x - near).abs());
+            if leaves {
+                break;
+            }
+            at = next;
+        }
+    }
+    Ok(most.min(far + band))
 }
 
 /// The place of `all` that piece `i` of chain `c` is on: they come by chain and along it, no two on one
@@ -1379,6 +1452,154 @@ mod tests {
             );
             assert_eq!(at(&[&steep, &flat], t), Some(Trim::Unsure));
         }
+    }
+
+    /// Review 1418F's: two other places that are each the same as the end and not as each other. C and D go
+    /// along the line beside the trim, at `g t` under and over it, so they are `2 g t` apart. With the
+    /// trim's last chord gone they compete without it.
+    #[test]
+    fn two_places_that_are_the_end_have_to_be_each_others() {
+        let t = 5e-6;
+        let a = [
+            (0.0, -0.2),
+            (0.0, 0.5),
+            (-3.0, 0.9),
+            (-3.0, 1.0 - 6.0 * t),
+            (3.0, 1.0 + 6.0 * t),
+        ];
+        let line = |g: f64, x: f64| (x, 1.0 + (2.0 * x + g) * t);
+        for (g, want) in [(0.9, 1), (1.9, 2), (2.1, 2)] {
+            let c = [line(-g, -2.5), line(-g, 3.5)];
+            let d = [line(g, -2.7), line(g, 3.7)];
+            for turned in [false, true] {
+                let of = |p: &[(f64, f64)]| if turned { mirrored(p) } else { p.to_vec() };
+                let (a, c, d) = (of(&a), of(&c), of(&d));
+                let got = at(&[&a, &c, &d], t);
+                if want == 1 {
+                    let end = matches!(got, Some(Trim::End { near, others: [p, q], .. })
+                        if near.abs() < 1e-9 && p.is_infinite() && q.is_infinite());
+                    assert!(end, "{g}: {got:?}");
+                } else {
+                    assert_eq!(got, Some(Trim::Unsure), "{g}");
+                }
+                let got = at(&[&a[..4], &c, &d], t);
+                assert!(
+                    matches!(got, Some(Trim::Lost { met, .. }) if met == want),
+                    "{g}: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// A crossing told from the end, and not from another place that is the end over again.
+    #[test]
+    fn a_crossing_beside_a_twin_of_the_end_tells_no_end() {
+        let t = 5e-6;
+        let a = [(0.0, -0.2), (0.0, 1.3)];
+        let twin = [(1.8 * t, 0.7), (1.8 * t, 1.5)];
+        for (d, told) in [(2.2, false), (3.7, false), (3.9, true), (6.0, true)] {
+            let c = [(d * t, 0.8), (d * t, 1.4)];
+            for turned in [false, true] {
+                let of = |p: &[(f64, f64)]| if turned { mirrored(p) } else { p.to_vec() };
+                let got = at(&[&of(&a), &of(&twin), &of(&c)], t);
+                if told {
+                    let Some(Trim::End {
+                        near,
+                        others,
+                        within,
+                    }) = got
+                    else {
+                        panic!("{d}: {got:?}")
+                    };
+                    let other = others[usize::from(!turned)];
+                    assert!(
+                        near == 0.0 && (other.abs() - d * t).abs() < 1e-12,
+                        "{got:?}"
+                    );
+                    assert!(within >= 1.8 * t && within < d * t, "{d}: {got:?}");
+                } else {
+                    assert_eq!(got, Some(Trim::Unsure), "{d}");
+                }
+            }
+        }
+    }
+
+    /// Review 1418F's: two ways 5e-6 apart, one with a chord of that length at the slope `h` where it goes
+    /// over the line. However small that is, the end is known to a few times the tolerance.
+    #[test]
+    fn a_short_chord_along_the_line_opens_no_window() {
+        let t = 5e-6;
+        let a = [(0.0, -0.2), (0.0, 1.3)];
+        for h in [1e-6, 1e-4, 0.01] {
+            let b = [(0.0, -0.3), (0.0, 1.0 - h * t), (t, 1.0), (t, 1.5)];
+            for (a, b) in [(a.to_vec(), b.to_vec()), (mirrored(&a), mirrored(&b))] {
+                for chains in [vec![&a[..], &b[..]], vec![&b[..]]] {
+                    let got = at(&chains, t);
+                    let Some(Trim::End {
+                        near,
+                        others,
+                        within,
+                    }) = got
+                    else {
+                        panic!("{h}: {got:?}")
+                    };
+                    assert!(near.abs() <= t && others.iter().all(|x| x.is_infinite()));
+                    // it covers both, and no more than what is known of a steep one beside
+                    assert!(within >= 10.0 * t - 1e-12, "{h}: {got:?}");
+                    assert!(within <= 11.0 * t + 1e-12, "{h}: {got:?}");
+                }
+            }
+        }
+        // one that does run along the line is known no better than that, whatever the length of the
+        // chord that goes over it
+        for long in [1e-3, 0.1, 1.0] {
+            let b = [
+                (0.0, -0.3),
+                (0.0, 1.0 - 1e-6 * t),
+                (t, 1.0),
+                (long, 1.0 + 1.9 * t),
+                (long, 1.5),
+            ];
+            for b in [b.to_vec(), mirrored(&b)] {
+                let got = at(&[&b], t);
+                assert!(
+                    matches!(got, Some(Trim::End { within, .. })
+                        if within >= long - t && within <= long + 11.0 * t),
+                    "{long}: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// The walks beside the end are paid for, by the chords they pass, and look at the stop.
+    #[test]
+    fn the_walk_along_the_line_is_paid() {
+        let t = 5e-6;
+        let top = Level {
+            level: 1.0,
+            band: 2.0 * t,
+        };
+        let walk = |n: u32, budget: &mut Budget, stop: &Stop| {
+            // it goes over the line, and then on along it between the two bands
+            let mut chain = vec![Point2::new(0.0, 0.0), Point2::new(0.0, 1.0 + 5.0 * t)];
+            chain.extend((1..=n).map(|i| Point2::new(f64::from(i) / f64::from(n), 1.0 + 5.0 * t)));
+            let chains = [chain];
+            let all = places(&chains, top, 1.0);
+            assert_eq!(all.len(), 1);
+            leeway(&chains, &all[0], (0.0, 5.0), (top, 1.0, t), budget, stop)
+        };
+        for n in [50, 200] {
+            // the way in, the way over, the chords along it, and the look past its end
+            let used = u64::from(n) + 3;
+            let got = walk(n, &mut Budget::new(used), &Stop::new());
+            assert!(matches!(got, Ok(x) if (x - 1.0 - 10.0 * t).abs() < 1e-12));
+            let short = walk(n, &mut Budget::new(used - 1), &Stop::new());
+            assert!(matches!(short, Err(Halt::Exhausted(_))));
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let got = walk(50, &mut Budget::unlimited(), &stopped);
+        assert!(matches!(got, Err(Halt::Stopped)));
     }
 
     /// A place beside the end that goes over the line three times is as near as the nearest of them, on
