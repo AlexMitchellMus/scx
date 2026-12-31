@@ -76,6 +76,7 @@ use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::eft::two_sum;
 use scx_num::expansion::Expansion;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -1295,6 +1296,11 @@ struct Placing {
 }
 
 impl Placing {
+    /// Where each of the two `rails` meets the station.
+    fn met(&self, [a, b]: [usize; 2]) -> Option<[f64; 2]> {
+        Some([*self.ts.get(a)?, *self.ts.get(b)?])
+    }
+
     /// Each rail guiding the point of the row nearest to where it comes.
     fn at_feet(self, budget: &mut Budget, stop: &Stop) -> Result<Self, LoftError> {
         let row = Curve::Nurbs(Arc::new(self.row.clone()));
@@ -1770,13 +1776,18 @@ impl<'a> Railed<'a> {
     /// Two points of a station that come together say where it is, and less and less of how large it
     /// is and which way it is turned: that is then the ratio of two small distances, the rails' and
     /// the guided points', and where the two do not run at one pace it is any size. Two ways the
-    /// station is known all the same, and both hold at every distance from the crossing: it only
-    /// moves with the rails (they run along walls that do), or it is sized about its own middle (they
-    /// run along walls that swell or narrow evenly). Asked of the stations as they are built
-    /// ([`Railed::built`]) at [`BESIDE`] on either side, as near as the points tell it there: they are
-    /// held to [`Railed::within`], which counts for more in the station's size and place the closer
-    /// the two guided points are. Not asked along three rails or more: the others size those stations.
-    // perf: up to six stations for each crossing of a span whose rails cross at one point.
+    /// station is known all the same: it only moves with the rails (they run along walls that do), or
+    /// it is sized about its own middle (they run along walls that swell or narrow evenly). Asked of
+    /// the stations as they are built, from the crossing out to where the guided points stand an
+    /// [`APART`]th of the loft's size apart, or to the section. They are held to [`Railed::within`],
+    /// which counts for more in the station's size and place the closer the two guided points are.
+    ///
+    /// It is read at places ([`BESIDE`] and wider), and between two of them both rails have to run
+    /// straight within that tolerance, by their control points ([`Railed::steady`]): so no rail turns
+    /// aside and back between two readings unseen. Not asked along three rails or more: the
+    /// others size those stations.
+    // perf: some eight stations for each crossing of a span whose rails cross at one point, and as many
+    // more as cut the rails beside it in pieces that are straight within the tolerance.
     fn sized_at(
         &self,
         span: usize,
@@ -1787,18 +1798,10 @@ impl<'a> Railed<'a> {
         if self.crossed.len() > 2 {
             return Ok(None);
         }
+        let each = &mut |n| pay(n, budget, stop);
         for &Crossed { at, rails } in crossings {
-            for f in BESIDE.into_iter().flat_map(|by| [at - by, at + by]) {
-                if f <= 0.0 || f >= 1.0 {
-                    continue;
-                }
-                pay(self.net().saturating_mul(4), budget, stop)?;
-                let known = match (self.built(span, f), self.placing(span, f)) {
-                    (Ok((station, _)), Ok(p)) => self.known_beside(&p, &station, rails, span)?,
-                    (Err(LoftError::Refused(_)), _) | (_, Err(LoftError::Refused(_))) => false,
-                    (Err(e), _) | (_, Err(e)) => return Err(e),
-                };
-                if !known {
+            for side in [-1.0, 1.0] {
+                if !self.sized_beside(span, (at, side), rails, each)? {
                     return Ok(Some(LoftRefusal::CrossingUnsized { span, at, rails }));
                 }
             }
@@ -1806,29 +1809,137 @@ impl<'a> Railed<'a> {
         Ok(None)
     }
 
+    /// [`Railed::sized_at`] on one side of the crossing `at`: before it (-1) or past it (1).
+    fn sized_beside(
+        &self,
+        span: usize,
+        (at, side): (f64, f64),
+        rails: [usize; 2],
+        each: &mut Each<'_, LoftError>,
+    ) -> Result<bool, LoftError> {
+        let met = |k: usize| -> Option<[f64; 2]> {
+            let t = |r: usize| Some(self.anchors.get(r)?.get(k)?.t);
+            Some([t(rails[0])?, t(rails[1])?])
+        };
+        let (room, section) = if side < 0.0 {
+            (at, span)
+        } else {
+            (1.0 - at, span + 1)
+        };
+        let Some(end) = met(section) else {
+            return Ok(false);
+        };
+        let Some(p) = refused_none(self.placing_by(span, at, each))? else {
+            return Ok(false);
+        };
+        let Some(mut near) = p.met(rails).map(|ts| Read { f: at, ts }) else {
+            return Ok(false);
+        };
+        let mut by = BESIDE;
+        loop {
+            // (the station at the section is the section)
+            let last = by >= room;
+            let (far, apart) = if last {
+                let f = if side < 0.0 { 0.0 } else { 1.0 };
+                (Read { f, ts: end }, f64::INFINITY)
+            } else {
+                match self.sized(span, at + side * by, rails, each)? {
+                    Some(read) => read,
+                    None => return Ok(false),
+                }
+            };
+            if !self.steady(span, rails, [near, far], HALVES, each)? {
+                return Ok(false);
+            }
+            if last || (by >= WIDE && apart * APART >= self.size) {
+                return Ok(true);
+            }
+            near = far;
+            by *= if by < WIDE { 4.0 } else { 2.0 };
+        }
+    }
+
+    /// The station `f` of the way across `span`, where it is known beside a crossing of `rails`
+    /// ([`Railed::known_beside`]), and how far apart its two guided points are.
+    fn sized(
+        &self,
+        span: usize,
+        f: f64,
+        rails: [usize; 2],
+        each: &mut Each<'_, LoftError>,
+    ) -> Result<Option<(Read, f64)>, LoftError> {
+        each(self.net().saturating_mul(4))?;
+        let Some(p) = refused_none(self.placing_by(span, f, each))? else {
+            return Ok(None);
+        };
+        let Some((station, _)) = refused_none(self.built_on(&p, span, f))? else {
+            return Ok(None);
+        };
+        let apart = self.known_beside(&p, &station, rails, span)?;
+        Ok(apart
+            .zip(p.met(rails))
+            .map(|(apart, ts)| (Read { f, ts }, apart)))
+    }
+
+    /// Whether both of `rails` run straight between two readings, by their control points, within
+    /// [`Railed::within`] together, or do between each two of as many more as `halves` halvings make,
+    /// each of those a station that is known.
+    fn steady(
+        &self,
+        span: usize,
+        rails: [usize; 2],
+        [a, b]: [Read; 2],
+        halves: u32,
+        each: &mut Each<'_, LoftError>,
+    ) -> Result<bool, LoftError> {
+        let mut off = 0.0;
+        for (r, (&t0, &t1)) in rails.into_iter().zip(a.ts.iter().zip(&b.ts)) {
+            let Some(rail) = self.rails.get(r) else {
+                return Ok(false);
+            };
+            each(rail.knot_vector().point_count())?;
+            off += bows(rail, t0, t1)?;
+        }
+        if off <= self.within {
+            return Ok(true);
+        }
+        // (NaN too)
+        let Some(halves) = halves.checked_sub(1) else {
+            return Ok(false);
+        };
+        let Some((mid, _)) = self.sized(span, 0.5 * (a.f + b.f), rails, each)? else {
+            return Ok(false);
+        };
+        Ok(self.steady(span, rails, [a, mid], halves, each)?
+            && self.steady(span, rails, [mid, b], halves, each)?)
+    }
+
     /// Whether `station`, made from the row `p` of the plain loft beside where `rails` cross, is that
-    /// row moved alike, or has its middle where the row has ([`Railed::sized_at`]).
+    /// row moved alike, or has its middle where the row has ([`Railed::sized_at`]): then how far apart
+    /// the row's two guided points are.
     fn known_beside(
         &self,
         p: &Placing,
         station: &NurbsCurve<3>,
         rails: [usize; 2],
         span: usize,
-    ) -> Result<bool, LoftError> {
+    ) -> Result<Option<f64>, LoftError> {
         let on = |r: usize| {
             let u = p.us.get(r).copied();
             u.map(|u| point_at(&p.row, u)).transpose()
         };
         let (Some(a), Some(b)) = (on(rails[0])?, on(rails[1])?) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let slack = self.within * (self.size / a.distance(b)).max(1.0);
+        let apart = a.distance(b);
+        let slack = self.within * (self.size / apart).max(1.0);
         let mut first = None;
         let moved = (points_of(&p.row).iter().zip(&points_of(station))).all(|(&a, &b)| {
             let by = b - a;
             (by - *first.get_or_insert(by)).length() <= slack
         });
-        Ok(moved || centroid(&p.row, span)?.distance(centroid(station, span)?) <= slack)
+        let known = moved || centroid(&p.row, span)?.distance(centroid(station, span)?) <= slack;
+        Ok(known.then_some(apart))
     }
 
     /// Whether the stations of `span` are the plain loft's rows.
@@ -2564,7 +2675,16 @@ impl<'a> Railed<'a> {
 
     /// The station `f` of the way across `span`, and whether it was made keeping the side planes.
     fn built(&self, span: usize, f: f64) -> Result<(NurbsCurve<3>, bool), LoftError> {
-        let p = self.placing(span, f)?;
+        self.built_on(&self.placing(span, f)?, span, f)
+    }
+
+    /// [`Railed::built`], from its placing.
+    fn built_on(
+        &self,
+        p: &Placing,
+        span: usize,
+        f: f64,
+    ) -> Result<(NurbsCurve<3>, bool), LoftError> {
         if p.targets.len() >= 3 {
             let size = self.size;
             return Ok((
@@ -3031,9 +3151,59 @@ const FOLLOWED: u32 = 16;
 /// takes some of the rest.
 const ALMOST: f64 = 0.875;
 
-/// How far beside a crossing of two rails its stations are asked how they are sized, as parts of the
-/// span ([`Railed::sized_at`]): from about where the loop begins to halve one down to the finest.
-const BESIDE: [f64; 3] = [1.0 / 16.0, 1.0 / 64.0, 1.0 / 256.0];
+/// How far beside a crossing of two rails the first of its stations is asked how it is sized, as a part
+/// of the span ([`Railed::sized_at`]): about the finest the loop halves one down to. The next are each
+/// four times as far.
+const BESIDE: f64 = 1.0 / 256.0;
+
+/// How far beside it at least one is asked: from about there the loop begins to halve a span.
+const WIDE: f64 = 1.0 / 16.0;
+
+/// The part of the loft's size two guided points are apart where they size a station by themselves: a
+/// rail's tolerance then counts for no more than this many times in it.
+const APART: f64 = 8.0;
+
+/// How often the way between two such stations is halved to find both rails straight.
+const HALVES: u32 = 12;
+
+/// A station read beside a crossing: how far across the span, and where the two rails meet it.
+#[derive(Clone, Copy, Debug)]
+struct Read {
+    f: f64,
+    ts: [f64; 2],
+}
+
+/// `None` for a refusal; what stops the work goes on.
+fn refused_none<T>(made: Result<T, LoftError>) -> Result<Option<T>, LoftError> {
+    match made {
+        Ok(made) => Ok(Some(made)),
+        Err(LoftError::Refused(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The most that `rail` between `t0` and `t1` stands off the chord between the two, by the control
+/// points of that piece, which hold it.
+fn bows(rail: &NurbsCurve<3>, t0: f64, t1: f64) -> Result<f64, LoftError> {
+    let Some(range) = Extent1d::new(t0.min(t1), t0.max(t1)).filter(|_| t0 != t1) else {
+        return Ok(0.0);
+    };
+    let points = points_of(&rail.trimmed(range)?);
+    let (Some(&a), Some(&b)) = (points.first(), points.last()) else {
+        return Ok(f64::INFINITY);
+    };
+    let along = b - a;
+    let long = along.dot(along);
+    let off = |&p: &Point3| {
+        let part = if long > 0.0 {
+            ((p - a).dot(along) / long).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (a + along * part).distance(p)
+    };
+    Ok(points.iter().map(off).fold(0.0, f64::max))
+}
 
 /// The chords each knot span of a section's outline is measured by ([`Outline`]).
 const ROUND: usize = 16;

@@ -487,7 +487,10 @@ fn a_helix_across_a_straight_rail_leaves_the_cylinder() {
         pairs.push((helix(0.0, -by), helix(-stays, 0.0)));
         pairs.push((as_cubics(&helix(0.0, by)), as_cubics(&helix(stays, 0.0))));
         for (i, (a, b)) in pairs.iter().enumerate() {
-            for (fit, rails) in FITS.into_iter().zip(orders(a, b)) {
+            let each = orders(a, b)
+                .into_iter()
+                .flat_map(|r| FITS.map(|fit| (fit, r.clone())));
+            for (fit, rails) in each {
                 let what = format!("{by} past {stays}, {i}, {fit:?}");
                 let (body, _) = built(&circles(), &rails, fit).unwrap();
                 full_clean(&body, &what);
@@ -550,6 +553,82 @@ fn rails_that_cross_off_the_walls_do_not_size_the_loft() {
             assert!((at - 2.0 / 3.0).abs() < 1e-3, "{at}");
         }
     }
+}
+
+/// Two rails that move out alike and cross half way out keep the square they carry: 7680. Where one of them runs
+/// ahead for a short stretch beside the crossing, a fiftieth of the height, nothing says whether the
+/// square is to grow there: it did, by a tenth and to 7718.07, between the places it was read at. Wherever the
+/// stretch lies, the loft is refused.
+#[test]
+fn a_rail_that_runs_ahead_beside_a_crossing_does_not_size_the_loft() {
+    let out = |f: f64| -8.0 - 8.0 * f * (1.0 - f);
+    let ahead = |by: f64, at: f64, short: f64| {
+        along(160, move |f| {
+            let bump = (1.0 - (short * (f - at)).powi(2)).max(0.0);
+            [-8.0 + 16.0 * f + by * bump, out(f)]
+        })
+    };
+    let other = along(160, |f| [-4.0 * f, out(f)]);
+    for rails in orders(&ahead(0.0, 0.5, 1.0), &other) {
+        let (body, _) = built(&squares(), &rails, RailFit::Scale).unwrap();
+        full_clean(&body, "carried out");
+        assert!((volume(&body) - 7680.0).abs() < 1e-3 * 7680.0);
+    }
+    for (by, at, short) in [
+        (0.03, 0.4375, 50.0),
+        (0.08, 0.4375, 50.0),
+        (-0.05, 0.4375, 50.0),
+        (0.2, 0.4375, 50.0),
+        (0.03, 0.43125, 64.0),
+        (0.08, 0.36, 50.0),
+        (0.08, 0.475, 50.0),
+    ] {
+        for rails in orders(&ahead(by, at, short), &other) {
+            let made = built(&squares(), &rails, RailFit::Scale).map(|(body, _)| volume(&body));
+            let named = matches!(
+                made,
+                Err(LoftError::Refused(LoftRefusal::CrossingUnsized { span: 0, at, .. }))
+                    if (at - 0.4).abs() < 1e-6
+            );
+            assert!(named, "{by} at {at}: {made:?}");
+        }
+    }
+}
+
+/// The readings beside a crossing walk both rails, and those walks are paid for: four times the
+/// chords cost more and not over five times as much, and every shorter grant ends as exhausted, not as a
+/// refusal of the rails.
+#[test]
+fn the_readings_beside_a_crossing_are_paid_for() {
+    let doc = Document::with_resolution(Resolution::default());
+    let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
+    let cost = |n: u32| {
+        let out = |f: f64| -8.0 - 8.0 * f * (1.0 - f);
+        let rails = [
+            along(n, |f| [-8.0 + 16.0 * f, out(f)]),
+            along(n, |f| [-4.0 * f, out(f)]),
+        ];
+        let ask = |grant: u64| {
+            let mut plain = PlainCx::with_budget(grant);
+            let cx = &mut plain.cx(&doc);
+            let fit = RailFit::Scale;
+            let made = loft_rails(&squares(), &Loft::new(), &rails, fit, tolerance, cx);
+            (made.err().map(|e| e.kind()), plain.charged())
+        };
+        let (failed, all) = ask(1 << 40);
+        assert_eq!(failed, None);
+        for part in 1..=24 {
+            assert_eq!(
+                ask(all / 25 * part).0,
+                Some(ErrorKind::Exhausted),
+                "{part} of 25"
+            );
+        }
+        assert_eq!(ask(all - 1).0, Some(ErrorKind::Exhausted));
+        all as f64
+    };
+    let (some, many) = (cost(160), cost(640));
+    assert!(many > 1.5 * some && many < 5.0 * some, "{some} {many}");
 }
 
 /// The rail on the prism that runs `by` sides round it from the first corner at an even pace.
