@@ -7,13 +7,15 @@
 //!   upper mouth rounded 2, the lower one 2, 1.7 or 1.5.
 //! - **The ring**: 16 and 8 about z, what of it lies in a ball of radius 19 about its centre; both
 //!   edges rounded 1.65 or 0.3.
+//! - **The cut ring**: 18 and 7 about z, what of it lies under a plane 3 above its centre that leans
+//!   12 or 5 degrees; both edges rounded 1.8. The flat and the ring's wall are the only other faces.
 //!
 //! **Volumes.** The bar's by quadrature, without the kernel: `14^2 pi 60` less the chords of the bar
 //! over the hole's section, less at each mouth what its round takes off, which is what lies between
 //! the ball and the first of hole and bar on each ray from the ball's centre, in the plane square to
 //! the centre's path; a slice at the distance `s` weighs `s (1 - k s)`, `k` the path's curvature toward
-//! the ray. A shell is the solid less the one inside it, or the one outside it less the solid. The
-//! ring's by building it at the new size and rounding it there.
+//! the ray. A shell is the solid less the one inside it, or the one outside it less the solid. Those of
+//! the rings by building them at the new size and rounding them there.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -195,6 +197,46 @@ fn both_edges_of_a_ring_in_a_ball_keep_their_rounds() {
                 stands(&made, want, 1e-9, &tag);
             }
         }
+    }
+}
+
+/// The ring of tube `tube` cut by its leaning plane, moved out by `up`, both edges rounded `r`; the outer
+/// edge first or the inner one.
+fn cut_ring(tube: f64, up: f64, lean: f64, r: f64, outer_first: bool) -> Brep {
+    let (sin, cos) = scx_num::fmath::sin_cos(lean.to_radians());
+    let (n, x) = (Vec3::new(sin, 0.0, cos), Vec3::new(cos, 0.0, -sin));
+    let body = with_cx(|cx| {
+        let ring = scx_make::torus(&Frame::WORLD, mm(18.0), mm(tube), cx).unwrap();
+        let at = Point3::new(0.0, 0.0, 3.0) + n * up - x * 100.0 - Vec3::Y * 100.0;
+        let over = Frame::new(at, n, x).unwrap();
+        let over = scx_make::block(&over, [mm(200.0), mm(200.0), mm(50.0)], cx).unwrap();
+        boolean(&ring.body, &over.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    // straight out along y the plane is as high as on the axis
+    let z = 3.0 + up / cos;
+    let reach = (tube * tube - z * z).sqrt();
+    let [first, then] = if outer_first {
+        [18.0 + reach, 18.0 - reach]
+    } else {
+        [18.0 - reach, 18.0 + reach]
+    };
+    let one = fillet(&body, &[[0.0, first, z]], r);
+    fillet(&one, &[[0.0, then, z]], r)
+}
+
+#[test]
+fn a_ring_cut_by_a_leaning_plane_is_shelled() {
+    for (lean, by, outer_first) in [(12.0, 1.0, true), (12.0, -1.0, false), (5.0, -1.0, true)] {
+        let body = cut_ring(7.0, 0.0, lean, 1.8, outer_first);
+        let other = vol(&cut_ring(7.0 + by, by, lean, 1.8 + by, true));
+        let want = (other - vol(&body)).abs();
+        let tag = format!("{lean} by {by}, outer first {outer_first}");
+        let made = shelled(&body, by, Proofs::Sample, &tag);
+        // four stored rounds of a thin wall: their fits weigh more in it
+        stands(&made, want, 2e-7, &tag);
+        assert_eq!(made.faces().count(), 8, "{tag}");
     }
 }
 
