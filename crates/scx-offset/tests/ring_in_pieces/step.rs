@@ -89,6 +89,18 @@ fn both(b: &Brep, f: FaceId, d: f64, expected: f64, walls: impl Fn(&Brep)) {
     }
 }
 
+fn area(face: scx_brep::Face<'_>) -> f64 {
+    face_area(
+        face,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
 /// Each annulus runs outwards from the patch that grew, or into the patch that shrank.
 fn flat(b: &Brep, d: f64, count: usize, mut expected: [(Vec3, f64); 2]) {
     assert_eq!(b.faces().len(), count);
@@ -100,15 +112,7 @@ fn flat(b: &Brep, d: f64, count: usize, mut expected: [(Vec3, f64); 2]) {
         assert_eq!(face.loops().len(), 2);
         assert!(face.shell(FaceSide::Back).region().is_solid());
         let n = *plane.frame().z() * d.signum();
-        let area = face_area(
-            face,
-            RelAccuracy::new(1e-10).unwrap(),
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value;
+        let area = area(face);
         let (_, want) = expected
             .iter_mut()
             .find(|(axis, a)| n.dot(*axis) > 1. - 1e-10 && (area - *a).abs() < 1e-8)
@@ -168,6 +172,91 @@ fn round_the_ring_both_equators_change() {
     }
 }
 
+/// Cut across and round, a piece ends on four arcs: each step is a sector of a flat ring, not a spline.
+#[test]
+fn a_piece_between_two_cuts_gets_four_flat_steps() {
+    let b = split(&split(&ring(), Vec3::X), Vec3::Z);
+    for (side, d) in [(1., 0.5), (1., -0.5), (-1., 0.5)] {
+        let f = pick(&b, Point3::new(-10., 0., 3. * side));
+        // cos v, which weighs the tube's outside more, sums to nothing over the upper half
+        let want = 0.75 * of_ring(3.) + 0.25 * of_ring(3. + d);
+        let half = |r: f64, s: f64| PI / 2. * (s * s - r * r).abs();
+        let across = (Vec3::X, half(3., 3. + d));
+        let round = |r: f64, s: f64| (-Vec3::Z * side, half(r, s));
+        let ends = [across, across, round(13., 13. + d), round(7., 7. - d)];
+        both(&b, f, d, want, |made| {
+            assert_eq!(made.faces().len(), b.faces().len() + 4);
+            let mut left = ends.to_vec();
+            for wall in made.faces().filter(|w| b.face(w.id()).is_none()) {
+                let Surface::Plane(plane) = wall.surface() else {
+                    panic!("a flat step on {:?}", wall.surface())
+                };
+                assert_eq!((wall.loops().len(), wall.uses().count()), (1, 4));
+                let n = *plane.frame().z() * d.signum();
+                let area = area(wall);
+                let at = left
+                    .iter()
+                    .position(|(z, a)| n.dot(*z) > 1. - 1e-10 && (area - a).abs() < 1e-8)
+                    .unwrap_or_else(|| panic!("unexpected step: {n:?}, area {area}"));
+                left.swap_remove(at);
+            }
+            assert!(left.is_empty(), "{left:?}");
+        });
+    }
+}
+
+fn refused(b: &Brep, f: FaceId, asks: &[(FaceId, scx_num::units::Length)]) {
+    let err = run(|cx| offset_faces(b, asks, Join::Extend, cx)).unwrap_err();
+    assert!(matches!(
+        err,
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            cause: Some(TopologyCause::RingStep { face }),
+            ..
+        }) if face == f
+    ));
+}
+
+/// The ring cut by the plane x = 2.
+fn cut_beside_the_axis() -> Brep {
+    let ring = ring();
+    let cut = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(2., 0., 0.), Vec3::X, Vec3::Y).unwrap(),
+    ));
+    run(|cx| split_faces(&ring, &all(&ring), &[Tool::Surface(&cut)], cx))
+        .unwrap()
+        .body
+}
+
+/// A flat step of exactly the resolution stays. What is thinner is refused with the name of the piece, and
+/// beside the axis, where the wall is fitted, so is all below twice the resolution.
+#[test]
+fn a_step_of_exactly_the_resolution_is_built() {
+    let b = split(&ring(), Vec3::X);
+    let f = pick(&b, Point3::new(-10., 0., 3.));
+    let res = b.resolution().zone().mm();
+    for d in [res, -res] {
+        both(&b, f, d, 0.5 * (of_ring(3.) + of_ring(3. + d)), |made| {
+            assert_eq!(made.faces().len(), 5);
+        });
+        let thin = [(f, mm(0.9 * d))];
+        refused(&b, f, &thin);
+    }
+    let b = cut_beside_the_axis();
+    let f = pick(&b, Point3::new(-10., 0., 3.));
+    for d in [res, -1.9 * res] {
+        refused(&b, f, &[(f, mm(d))]);
+    }
+    // from twice the resolution on it is built, both ways and by both calls
+    assert_eq!(2. * res, b.resolution().xsect().mm());
+    for d in [2. * res, -2. * res] {
+        both(&b, f, d, beside(3. + d, 512), |made| {
+            let fitted = |w: &scx_brep::Face<'_>| matches!(w.surface(), Surface::Nurbs(_));
+            assert!(made.faces().filter(fitted).count() >= 2);
+        });
+        refused(&b, f, &[(f, mm(d * (1. - 1e-9)))]);
+    }
+}
+
 /// In tube coordinates (u, v, r) the volume element is r (10 + r cos v).
 /// The step follows the normal from x = 2 at the *original* r = 3, so at
 /// each v the moving piece spans 2π - 2 acos(2 / (10 + 3 cos v)) at every
@@ -186,13 +275,7 @@ fn beside(r: f64, n: u32) -> f64 {
 
 #[test]
 fn beside_the_axis_the_steps_follow_the_normals() {
-    let ring = ring();
-    let cut = Surface::Plane(Plane::new(
-        Frame::new(Point3::new(2., 0., 0.), Vec3::X, Vec3::Y).unwrap(),
-    ));
-    let b = run(|cx| split_faces(&ring, &all(&ring), &[Tool::Surface(&cut)], cx))
-        .unwrap()
-        .body;
+    let b = cut_beside_the_axis();
     let f = pick(&b, Point3::new(-10., 0., 3.));
     for d in [0.5, -0.5] {
         let expected = beside(3. + d, 512);
