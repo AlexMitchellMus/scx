@@ -181342,4 +181342,4 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - sampled: none. retries: none. slow-downs: 99 of the 1,521 try the added terms, two each for four concave pairs. Against main
   they take 1.42 times the work and 1.20 times the time in the middle (at most 1.49 and 1.54); 56 of them were wrong there. The chamfer of
   1 under a post that hangs over by 1.3, wall 2, exact: 23,581 units for 16,390, and 94 ms for 72.
-- Tests: `scx-offset/tests/shell_under_bevel.rs`, and the corner's table in `replace/ear.rs`.
+- Tests: `scx-offset/tests/shell_under_bevel.rs` and `wall_past_round_under_post.rs` (#4148, all but its round of 3 with a wall of 3), and the corner's table in `replace/ear.rs`.
