@@ -163,6 +163,8 @@ impl From<Exhausted> for CdtError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// perf: a triangle fills half a cache line, so it never lies across two.
+#[repr(align(32))]
 struct Tri {
     /// Corners, counter-clockwise.
     v: [u32; 3],
@@ -172,17 +174,17 @@ struct Tri {
     c: [u8; 3],
 }
 
-/// `a` turned so that its entry `k` (taken mod 3) comes first.
+/// `a` turned so that its entry `k` (0, 1 or 2) comes first.
 fn turn<T: Copy>(a: [T; 3], k: usize) -> [T; 3] {
     let [x, y, z] = a;
-    match k % 3 {
+    match k {
         0 => [x, y, z],
         1 => [y, z, x],
         _ => [z, x, y],
     }
 }
 
-/// Entry `k` (mod 3) of `a`.
+/// Entry `k` (0, 1 or 2) of `a`.
 fn nth<T: Copy>(a: [T; 3], k: usize) -> T {
     let [x, ..] = turn(a, k);
     x
@@ -649,18 +651,21 @@ fn encroaches(a: Point2, b: Point2, q: Point2) -> bool {
 /// The indices of `p` along a Hilbert curve over their box, ties in `(x, y)` order (equal
 /// points side by side).
 fn hilbert_order(p: &[Point2]) -> Vec<u32> {
-    let mut keyed: Vec<(u32, Point2, u32)> = hilbert_keys(p)
-        .into_iter()
-        .zip(p.iter().copied())
-        .zip(0..)
-        .map(|((k, p), i)| (k, p, i))
+    // The key above the index: most points are alone in their cell, so sorting these numbers
+    // is most of the work.
+    let mut keyed: Vec<u64> = (0..)
+        .zip(hilbert_keys(p))
+        .map(|(i, k): (u64, u32)| u64::from(k) << 32 | i)
         .collect();
-    keyed.sort_by(|(ka, a, _), (kb, b, _)| {
-        ka.cmp(kb)
-            .then(a.x.total_cmp(&b.x))
-            .then(a.y.total_cmp(&b.y))
-    });
-    keyed.into_iter().map(|(_, _, i)| i).collect()
+    keyed.sort_unstable();
+    let at = |v: u64| p.get(v as u32 as usize).map_or((0.0, 0.0), |q| (q.x, q.y));
+    for cell in keyed.chunk_by_mut(|a, b| a >> 32 == b >> 32) {
+        cell.sort_by(|&a, &b| {
+            let ((ax, ay), (bx, by)) = (at(a), at(b));
+            ax.total_cmp(&bx).then(ay.total_cmp(&by))
+        });
+    }
+    keyed.into_iter().map(|v| v as u32).collect()
 }
 
 /// Each point's place on a Hilbert curve of order 16 over the points' bounding box.
@@ -682,27 +687,23 @@ fn hilbert_keys(p: &[Point2]) -> Vec<u32> {
             0
         }
     };
-    p.iter()
-        .map(|q| {
-            let (mut x, mut y) = (cell(q.x, lo.x, hi.x), cell(q.y, lo.y, hi.y));
-            let mut d = 0_u32;
-            let mut s = SIDE / 2;
-            while s > 0 {
-                let (rx, ry) = (u32::from(x & s > 0), u32::from(y & s > 0));
-                d += s * s * ((3 * rx) ^ ry);
-                // Rotate the quadrant.
-                if ry == 0 {
-                    if rx == 1 {
-                        x = SIDE - 1 - x;
-                        y = SIDE - 1 - y;
-                    }
-                    core::mem::swap(&mut x, &mut y);
-                }
-                s /= 2;
-            }
-            d
-        })
-        .collect()
+    let mut x: Vec<u32> = p.iter().map(|q| cell(q.x, lo.x, hi.x)).collect();
+    let mut y: Vec<u32> = p.iter().map(|q| cell(q.y, lo.y, hi.y)).collect();
+    let mut d = vec![0_u32; p.len()];
+    // perf: all points one level of the curve down, then the next level, with no branch: the
+    // compiler takes four points at a time.
+    for level in (0..SIDE.ilog2()).rev() {
+        for ((x, y), d) in x.iter_mut().zip(&mut y).zip(&mut d) {
+            let (rx, ry) = (*x >> level & 1, *y >> level & 1);
+            *d = *d << 2 | ((3 * rx) ^ ry);
+            // Rotate the quadrant: half a turn in the last one, then the axes swapped, in it
+            // and in the first.
+            let turn = if (rx, ry) == (1, 0) { SIDE - 1 } else { 0 };
+            let (a, b) = (*x ^ turn, *y ^ turn);
+            (*x, *y) = if ry == 0 { (b, a) } else { (a, b) };
+        }
+    }
+    d
 }
 
 #[derive(Clone)]
@@ -774,14 +775,17 @@ impl Cdt {
         let mut at = Vec::with_capacity(p.len());
         at.extend([0; 3]);
         at.resize(p.len(), NONE);
+        // Each point adds two triangles to the first one.
+        let mut tris = Vec::with_capacity(2 * points.len() + 1);
+        tris.push(Tri {
+            v: OUTER,
+            n: [NONE; 3],
+            c: [0; 3],
+        });
         Ok(Self {
             p,
             n,
-            tris: vec![Tri {
-                v: OUTER,
-                n: [NONE; 3],
-                c: [0; 3],
-            }],
+            tris,
             at,
             last: 0,
         })
@@ -839,21 +843,20 @@ impl Cdt {
         Ok(())
     }
 
-    fn set(&mut self, t: u32, tri: Tri, watch: &mut impl Watch) -> Result<(), CdtError> {
-        *self.tri_mut(t)? = tri;
-        for v in tri.v {
+    /// Makes `t` the triangle at the point `v`, for each `(v, t)` of `at` in turn. The next walk
+    /// starts at `last`.
+    fn anchor<const N: usize>(
+        &mut self,
+        at: [(u32, u32); N],
+        last: u32,
+        watch: &mut impl Watch,
+    ) -> Result<(), CdtError> {
+        for (v, t) in at {
             watch.write(v);
             *self.at.get_mut(slot(v)).ok_or(CdtError::Lost)? = t;
         }
-        self.last = t;
+        self.last = last;
         Ok(())
-    }
-
-    fn push(&mut self, tri: Tri, watch: &mut impl Watch) -> Result<u32, CdtError> {
-        let t = self.next_id(0)?;
-        self.tris.push(tri);
-        self.set(t, tri, watch)?;
-        Ok(t)
     }
 
     /// The index the triangle made `ahead` after the next will have.
@@ -942,31 +945,22 @@ impl Cdt {
                     c: [ca, cb, cc],
                 } = self.tri(t)?;
                 let (t1, t2) = (self.next_id(0)?, self.next_id(1)?);
-                self.set(
-                    t,
-                    Tri {
-                        v: [q, b, c],
-                        n: [na, t1, t2],
-                        c: [ca, 0, 0],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [q, c, a],
-                        n: [nb, t2, t],
-                        c: [cb, 0, 0],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [q, a, b],
-                        n: [nc, t, t1],
-                        c: [cc, 0, 0],
-                    },
-                    watch,
-                )?;
+                *self.tri_mut(t)? = Tri {
+                    v: [q, b, c],
+                    n: [na, t1, t2],
+                    c: [ca, 0, 0],
+                };
+                self.tris.push(Tri {
+                    v: [q, c, a],
+                    n: [nb, t2, t],
+                    c: [cb, 0, 0],
+                });
+                self.tris.push(Tri {
+                    v: [q, a, b],
+                    n: [nc, t, t1],
+                    c: [cc, 0, 0],
+                });
+                self.anchor([(c, t1), (q, t2), (a, t2), (b, t2)], t2, watch)?;
                 self.repoint(nb, t, t1, watch)?;
                 self.repoint(nc, t, t2, watch)?;
                 todo.extend([(t, 0), (t1, 0), (t2, 0)]);
@@ -1000,40 +994,27 @@ impl Cdt {
                     c: [_, uc, ub],
                 } = self.facing(t, u)?.0;
                 let (t1, u1) = (self.next_id(0)?, self.next_id(1)?);
-                self.set(
-                    t,
-                    Tri {
-                        v: [a, b, q],
-                        n: [u1, t1, nc],
-                        c: [m, 0, cc],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [a, q, c],
-                        n: [u, nb, t],
-                        c: [m, cb, 0],
-                    },
-                    watch,
-                )?;
-                self.set(
-                    u,
-                    Tri {
-                        v: [d, c, q],
-                        n: [t1, u1, mb],
-                        c: [m, 0, ub],
-                    },
-                    watch,
-                )?;
-                self.push(
-                    Tri {
-                        v: [d, q, b],
-                        n: [t, mc, u],
-                        c: [m, uc, 0],
-                    },
-                    watch,
-                )?;
+                *self.tri_mut(t)? = Tri {
+                    v: [a, b, q],
+                    n: [u1, t1, nc],
+                    c: [m, 0, cc],
+                };
+                self.tris.push(Tri {
+                    v: [a, q, c],
+                    n: [u, nb, t],
+                    c: [m, cb, 0],
+                });
+                *self.tri_mut(u)? = Tri {
+                    v: [d, c, q],
+                    n: [t1, u1, mb],
+                    c: [m, 0, ub],
+                };
+                self.tris.push(Tri {
+                    v: [d, q, b],
+                    n: [t, mc, u],
+                    c: [m, uc, 0],
+                });
+                self.anchor([(a, t1), (c, u), (d, u1), (q, u1), (b, u1)], u1, watch)?;
                 self.repoint(nb, t, t1, watch)?;
                 self.repoint(mc, u, u1, watch)?;
                 todo.extend([(t, 2), (t1, 1), (u, 2), (u1, 1)]);
@@ -1065,24 +1046,17 @@ impl Cdt {
             n: [_, mc, mb],
             c: [_, uc, ub],
         } = self.facing(t, u)?.0;
-        self.set(
-            t,
-            Tri {
-                v: [a, b, d],
-                n: [mc, u, nc],
-                c: [uc, 0, cc],
-            },
-            watch,
-        )?;
-        self.set(
-            u,
-            Tri {
-                v: [a, d, c],
-                n: [mb, nb, t],
-                c: [ub, cb, 0],
-            },
-            watch,
-        )?;
+        *self.tri_mut(t)? = Tri {
+            v: [a, b, d],
+            n: [mc, u, nc],
+            c: [uc, 0, cc],
+        };
+        *self.tri_mut(u)? = Tri {
+            v: [a, d, c],
+            n: [mb, nb, t],
+            c: [ub, cb, 0],
+        };
+        self.anchor([(b, t), (a, u), (d, u), (c, u)], u, watch)?;
         self.repoint(mc, u, t, watch)?;
         self.repoint(nb, t, u, watch)?;
         Ok(u)
@@ -1135,7 +1109,7 @@ impl Cdt {
                 v: turn(tri.v, i),
             });
             // Across the side (v, tri.v[i + 2]): the next triangle counter-clockwise.
-            t = nth(tri.n, i + 1);
+            t = nth(tri.n, (i + 1) % 3);
             if t == start {
                 return Ok(());
             }
