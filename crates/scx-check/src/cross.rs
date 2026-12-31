@@ -4301,6 +4301,8 @@ fn pair<'n, 'b: 'n>(
             )
         };
         out.asked.short |= short;
+        // The bands' proofs end at a set stop with what was proved before it: no answer is made of it.
+        stop.check().map_err(|_| CheckError::Cancelled)?;
         // A face trimmed past its seam has pcurves outside the one turn its box is cut to: its
         // tubes are read where the box holds them (module doc, "The band").
         let domains = [nets[0].domain(), nets[1].domain()];

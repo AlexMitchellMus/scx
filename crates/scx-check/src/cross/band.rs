@@ -282,9 +282,10 @@
 //! finer ends). The run first dropped, 0.96 mm, was then kept with a ball proved to 0.68, and a
 //! column of the wall along the joint lay in neither the hole nor the kept tube. So where the
 //! graded cut is not proved at a smooth joint, the edge is cut into twice as many even pieces and
-//! those graded, up to [`MAX_PIECES`], at the tubes' full width, on the edge's share. The first
-//! count whose graded cut is proved is taken; one that is not, and leaves neither run shorter
-//! than the count before, is the last asked. The band first proved is kept where none is.
+//! those graded, up to [`MAX_PIECES`] (in a long edge's own search up to its count), at the
+//! tubes' full width, on the edge's share. The first count whose graded cut is proved is taken;
+//! one that is not, and leaves neither run shorter than the count before, is the last asked. The
+//! band first proved is kept where none is.
 //! Where the ball is cut short by another edge passing near the vertex
 //! (`corner::Widest::capped`, row `PF2931`: a rail ending at a blend's cut 7e-4 mm or less
 //! from the seam vertex of the face it runs on), the run is brought within half the ball,
@@ -612,7 +613,9 @@ pub(super) mod graze;
 mod joint_held;
 mod tube;
 mod unrolled;
+mod walk;
 pub(super) use tube::KeptBoxes;
+use walk::Walk;
 
 /// How many allowances apart, over `sin theta`, the band's far side is put from the other
 /// face: far past the coincidence, so the intersector separates the band's sides from the
@@ -1573,6 +1576,10 @@ pub(super) fn banded(
     let mut links = KeptLinks::default();
     let count = laid.len();
     for (i, (e, l)) in laid.into_iter().enumerate() {
+        // A set stop ends the search for bands: the pair's caller reads it before it takes an answer.
+        if stop.is_set() {
+            break;
+        }
         // The units the finer counts a crease's run past its corner's ball asks for may spend
         // at this edge (module doc, "Runs the corner covers"): an even share of what is left
         // over the edges still to band and the asks after them, so no one edge's search
@@ -1615,6 +1622,7 @@ pub(super) fn banded(
         // over every count again, at a quarter of the reach.
         if closed
             && refused.is_none()
+            && !stop.is_set()
             && let Some(l) = laid_along(
                 body,
                 faces,
@@ -2596,7 +2604,8 @@ fn band_of(
                     }
                 };
                 // The even and the graded cut at another count, at the full width, `None` within where
-                // either is not proved (module doc, "Runs within the ball", row `PF9430`).
+                // either is not proved (module doc, "Runs within the ball", row `PF9430`). A stop ends
+                // the search and leaves the band proved before: `cross::pair` reads it next.
                 let mut last = reach;
                 let graded_at_count = |m: usize, b: &mut Budget| {
                     let even = graded_proof(m, &[None; 2], false, b)?;
@@ -2621,7 +2630,8 @@ fn band_of(
                 match taken(&graded, v) {
                     Some(t) => band = t,
                     None if smooth && whole => {
-                        let Some(next) = next_count(n, most, finer, budget, graded_at_count) else {
+                        let Some(next) = next_count(n, most, finer, budget, stop, graded_at_count)
+                        else {
                             return Some(found(band));
                         };
                         (n, graded, reach, band) = next;
@@ -2718,6 +2728,8 @@ fn band_of(
     if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
         return Some(found);
     }
+    // A set stop leaves no answer to look for: no other search is begun.
+    stop.check().ok()?;
     if let Some(pl) = plane()
         && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
     {
@@ -2734,6 +2746,7 @@ fn band_of(
     if !refused_unbanded {
         return None;
     }
+    stop.check().ok()?;
     let full = sides.clone();
     let mut narrowed = false;
     for s in &mut sides {
@@ -2746,12 +2759,14 @@ fn band_of(
         if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
             return Some(found);
         }
+        stop.check().ok()?;
         if let Some(pl) = plane()
             && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
         {
             return Some(found);
         }
     }
+    stop.check().ok()?;
     // Still none, on a pair refused unbanded: the images are linked where they were not, and
     // the counts searched once more with the sides as the last search left them (module doc,
     // "Linked where nothing else proves", row PF3809). Every band proved before is proved as
@@ -2778,7 +2793,7 @@ fn band_of(
     // bands reach is cut finer, at the tubes' full width, on the edge's share (module doc, "Long
     // edges", row PF8294).
     // perf: row PF8294: one or two more proofs of the band for such an edge.
-    if closed {
+    if closed || stop.is_set() {
         return None;
     }
     let most = finest_long(curve, (t0, t1), reach);
@@ -2841,9 +2856,11 @@ fn next_count<B>(
     most: usize,
     finer: &mut Finer,
     budget: &mut Budget,
+    stop: &Stop,
     mut at: impl FnMut(usize, &mut Budget) -> Option<Option<B>>,
 ) -> Option<B> {
     while n <= most / 2 {
+        stop.check().ok()?;
         n *= 2;
         if let Some(found) = finer.prove(budget, |b| at(n, b))? {
             return Some(found);
@@ -3846,6 +3863,8 @@ fn proved_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Verdict> {
+    let mut walk = Walk::new(budget, stop);
+    walk.poll()?;
     let points = own
         .as_ref()
         .map_or_else(|| cuts.points((t0, t1)), |h| h.points.to_vec());
@@ -3884,7 +3903,7 @@ fn proved_on(
                 speeds: band_speeds,
             } => (*surface, *pcurve, *band, *uv, *off, band_speeds),
             Kind::Tube(t) => {
-                match t.pieces((t0, t1), cuts, &mut far, kept, budget).ok()? {
+                match t.pieces((t0, t1), cuts, &mut far, kept, &mut walk).ok()? {
                     Some((p, b)) => {
                         *out = p;
                         *tube_boxes = b;
@@ -3925,10 +3944,11 @@ fn proved_on(
         // Each piece's reach along the side, then the outermost ones taken to the box's ends.
         let mut reach: Vec<(f64, f64)> = (0..n)
             .map(|k| {
+                walk.poll()?;
                 let r = along_of(cut(k), cut(k + 1));
-                (r.lo, r.hi)
+                Some((r.lo, r.hi))
             })
-            .collect();
+            .collect::<Option<_>>()?;
         let low = reach.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
         let high = reach.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
         // Where the pieces' reach falls short of an end of the box by more than the
@@ -3970,7 +3990,9 @@ fn proved_on(
         // cover it; the strip past it is asked with the rest, as above. Decided from the
         // enclosures before anything is asked.
         let (low, high) = if cut_lo || cut_hi {
-            let images: Vec<Ivl> = (0..=n).map(|k| along_of(cut(k), cut(k))).collect();
+            let images: Vec<Ivl> = (0..=n)
+                .map(|k| walk.poll().map(|()| along_of(cut(k), cut(k))))
+                .collect::<Option<_>>()?;
             for (k, r) in reach.iter_mut().enumerate() {
                 for i in [k, k + 1] {
                     if let Some(x) = images.get(i) {
@@ -4017,8 +4039,7 @@ fn proved_on(
             }
         }
         for (k, &(lo, hi)) in reach.iter().enumerate() {
-            budget.charge(1).ok()?;
-            stop.check().ok()?;
+            walk.charge(1)?;
             // The parameters known to be reached: between the pcurve's images at the ends
             // of the piece and its two neighbours.
             let (tl, th) = (cut(k.saturating_sub(1)), cut(k + 2));
@@ -4097,10 +4118,11 @@ fn proved_on(
     for (i, p) in pa.iter().enumerate() {
         // A cut of its own is walked up to some twenty times, up to 512 pieces against 512.
         if own.is_some() {
-            budget.charge(1).ok()?;
-            stop.check().ok()?;
+            walk.charge(1)?;
         }
         for (j, q) in pb.iter().enumerate() {
+            // perf: row PF9430: a unit for every 1,024 pairs looked at, most of them apart.
+            walk.read(1)?;
             if ends.gone(p.own) || ends.gone(q.own) {
                 continue;
             }
@@ -4112,7 +4134,7 @@ fn proved_on(
             {
                 continue;
             }
-            budget.charge(1).ok()?;
+            walk.charge(1)?;
             // The edge between the two pieces' parameters: on a closed edge across its start
             // where that way is shorter (a ring's pieces either side of where it starts),
             // `C(t) - C(t')` is then the spread times the hull of `C'` over the two arcs,
@@ -4256,7 +4278,7 @@ fn proved_on(
                 let late = p.own.0 + q.own.1 > t0 + t1;
                 let [first, last] = h.frames;
                 if let Some(frame) = if late { last } else { first } {
-                    budget.charge(FRAME_PARTS as u64).ok()?;
+                    walk.charge(FRAME_PARTS as u64)?;
                     let mut across = |b: bool, k: usize, side: &Side<'_>, uv: Extent2d| {
                         *across_framed
                             .entry((b, k, late))
@@ -4302,6 +4324,7 @@ fn proved_on(
     if own.is_some_and(|h| !h.failed.is_empty()) {
         return Some(Verdict::Not);
     }
+    walk.poll()?;
     // Each side's kept pieces: the tube's boxes merged for the asks, a side band cut to the
     // kept pieces' stretch along its side where an end dropped; and how far the dropped end
     // runs reach and how many of the cut's pieces each holds.
@@ -5220,7 +5243,7 @@ mod tests {
     }
 
     /// Bands on two dense rational walls: each strip is one unit and is paid before it is read,
-    /// so a short grant ends the proof within a strip of it, a set flag at the first strip, and
+    /// so a short grant ends the proof within a strip of it, a set flag before the first strip, and
     /// a strip that gives no partial is paid like any other.
     #[test]
     fn a_dense_walls_band_ends_with_its_grant_and_its_flag() {
@@ -5308,7 +5331,7 @@ mod tests {
         for limit in [0, 1, N as u64 / 2, 2 * N as u64 - 1] {
             assert_eq!(ask(&sound, 0.05, limit, &run), (false, limit + 1));
         }
-        assert_eq!(ask(&sound, 0.05, 1 << 40, &set), (false, 1));
+        assert_eq!(ask(&sound, 0.05, 1 << 40, &set), (false, 0));
         // a band out to the side whose weight is lost in the rounding of the other's
         let lost = [wall(-1.0, 1e-20), wall(0.0, 1e-20)];
         assert_eq!(ask(&lost, 1.0, 1 << 40, &run), (false, 1));
@@ -6410,17 +6433,22 @@ mod tests {
     }
 
     /// Row PF9430: the counts past the first are tried each twice the last, up to the most and on the
-    /// edge's share, and the first that gives a band is taken; a count that ends without an
-    /// answer (its budget, a stop, runs no shorter) ends the search.
+    /// edge's share, and the first that gives a band is taken; a stop set at one count ends the search
+    /// before the next is charged.
     #[test]
     fn the_next_count_is_taken_on_the_edges_share() {
         let go = |share: u64, from: usize, gives: usize, stops: usize| {
             let (mut finer, mut budget) = (Finer::of(share), Budget::new(1_000));
+            let stop = Stop::new();
             let mut tried = Vec::new();
-            let got = next_count(from, 64, &mut finer, &mut budget, |n, b| {
+            let got = next_count(from, 64, &mut finer, &mut budget, &stop, |n, b| {
                 b.charge(10).ok()?;
                 tried.push(n);
-                (n != stops).then_some((n >= gives).then_some(n))
+                // set by the caller while this count is proved, which no poll in it sees
+                if n == stops {
+                    stop.set();
+                }
+                Some((n >= gives).then_some(n))
             });
             (got, tried, finer.short, budget.used())
         };

@@ -18,6 +18,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Cylinder, Plane, Torus};
 
 use super::super::corner::{self, KeptCorners, Local};
+use super::walk::tests::stopped_at;
 use super::*;
 
 const ALLOWED: f64 = 1e-5;
@@ -214,9 +215,13 @@ fn bent_floor(round: f64, long: f64, lean: f64, turn: f64, copies: bool) -> (Bre
     )
 }
 
-/// The points of the faces' joint that neither the holes at its ends nor its bands hold, as the
-/// pair's proof lays them, of 4,096 a joint: the joint, the face and how far along.
-fn left_between(body: &Brep, ids: [FaceId; 2]) -> Vec<(EdgeId, usize, f64)> {
+/// The edges the two faces share, and the bands proved along them.
+fn bands_of(
+    body: &Brep,
+    ids: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> (Vec<EdgeId>, Banded) {
     let faces = ids.map(|f| body.face(f).unwrap());
     let surfaces = faces.map(Face::surface);
     let boxes = faces.map(|f| f.uv_box().unwrap());
@@ -231,7 +236,6 @@ fn left_between(body: &Brep, ids: [FaceId; 2]) -> Vec<(EdgeId, usize, f64)> {
         .collect();
     let bounds = faces.map(|f| super::super::bounds(f).unwrap());
     let bounds = [&bounds[0][..], &bounds[1][..]];
-    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
     let laid = banded(
         body,
         faces,
@@ -248,9 +252,22 @@ fn left_between(body: &Brep, ids: [FaceId; 2]) -> Vec<(EdgeId, usize, f64)> {
         &mut KeptBoxes::default(),
         &Arc::default(),
         Lifts::SEARCHED,
-        &mut budget,
-        &stop,
+        budget,
+        stop,
     );
+    (shared, laid)
+}
+
+/// The points of the faces' joint that neither the holes at its ends nor its bands hold, as the
+/// pair's proof lays them, of 4,096 a joint: the joint, the face and how far along.
+fn left_between(body: &Brep, ids: [FaceId; 2]) -> Vec<(EdgeId, usize, f64)> {
+    let faces = ids.map(|f| body.face(f).unwrap());
+    let surfaces = faces.map(Face::surface);
+    let boxes = faces.map(|f| f.uv_box().unwrap());
+    let bounds = faces.map(|f| super::super::bounds(f).unwrap());
+    let bounds = [&bounds[0][..], &bounds[1][..]];
+    let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+    let (shared, laid) = bands_of(body, ids, &mut budget, &stop);
     assert_eq!(laid.bands.len(), shared.len(), "every joint has its bands");
     let (mut reads, mut speeds) = (KeptCorners::default(), KeptSpeeds::default());
     let mut holes: [Vec<Extent2d>; 2] = [Vec::new(), Vec::new()];
@@ -364,5 +381,52 @@ fn a_smooth_joint_lies_in_the_holes_at_its_ends_or_in_its_band() {
                 );
             }
         }
+    }
+}
+
+/// Row PF9430: a stop set at any place where the bands' proofs read it, in a tube's pieces, among the
+/// pairs of pieces or between two counts, ends them there: they read and charge nothing more. The edge
+/// of this joint is proved at the fourth count.
+#[test]
+fn a_stop_anywhere_in_the_bands_ends_them() {
+    let (body, ids) = foot_round(8.0, 0.6, &[1.2, 2.4], 1.2, 0.3, true);
+    let run = |stop: &Stop| {
+        let mut budget = Budget::unlimited();
+        let (shared, laid) = bands_of(&body, ids, &mut budget, stop);
+        (laid.bands.len(), shared.len(), budget.used())
+    };
+    let ((bands, shared, units), polls) = stopped_at(0, run);
+    assert_eq!(bands, shared);
+    assert!(polls.len() > 1_000, "{}", polls.len());
+    for at in (1..=polls.len()).step_by(polls.len() / 150) {
+        let ((_, _, used), polls) = stopped_at(at, run);
+        assert_eq!(polls.len(), at, "nothing is read past the stop");
+        assert!(used <= units, "poll {at}: {used} of {units}");
+    }
+}
+
+/// The check of a pair whose bands are stopped is cancelled, wherever that is, and nothing they proved
+/// before is taken for an answer: two faces of a loft to a tangent tip.
+#[test]
+fn a_pair_whose_bands_are_stopped_is_cancelled() {
+    let text = include_str!("../../../tests/data/loft_tangent_tip.scx.txt");
+    let limits = scx_record::Limits::default();
+    let body = scx_record::read_text(text, &Document::default(), limits).unwrap();
+    let pair: Vec<FaceId> = body.faces().map(Face::id).take(2).collect();
+    let run = |stop: &Stop| {
+        let touch = super::super::Touching::Unasked;
+        let mut budget = Budget::unlimited();
+        super::super::run_pairs(&body, &[(pair[0], pair[1])], touch, &mut budget, stop)
+    };
+    let (whole, polls) = stopped_at(0, run);
+    assert!(whole.is_ok());
+    assert!(polls.len() > 100, "{}", polls.len());
+    for at in (1..=polls.len()).step_by(polls.len().div_ceil(40)) {
+        let (got, polls) = stopped_at(at, run);
+        assert!(
+            matches!(got, Err(crate::CheckError::Cancelled)),
+            "poll {at}"
+        );
+        assert_eq!(polls.len(), at, "no band is read past the stop");
     }
 }
