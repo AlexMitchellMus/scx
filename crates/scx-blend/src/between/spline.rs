@@ -224,7 +224,8 @@ mod tests {
             let mut read = |limit: u64, stop: &Stop| {
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
                 let mut budget = Budget::new(limit);
-                let sides = [vec![wall], vec![other]];
+                // only a pair of nets is read as profiles
+                let sides = [vec![wall], vec![if plain { wall } else { other }]];
                 let done = fill(&body, &sides, &[], &[], &mut budget, &mut cx);
                 (done.map(|_| ()), budget.used())
             };
