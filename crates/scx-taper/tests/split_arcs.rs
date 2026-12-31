@@ -145,8 +145,18 @@ fn raised(
     degrees: f64,
     proofs: Proofs,
 ) -> Result<Brep, TaperError> {
+    raised_with(outer, Vec::new(), height, degrees, proofs)
+}
+
+fn raised_with(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    height: f64,
+    degrees: f64,
+    proofs: Proofs,
+) -> Result<Brep, TaperError> {
     let doc = Document::default();
-    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let region = Region::new(outer, holes, doc.resolution()).unwrap();
     let up = Vec3::new(0.0, 0.0, 1.0);
     let frame = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
     let settings = Settings::new().with_proofs(proofs);
@@ -327,6 +337,41 @@ fn a_keyhole_in_pieces_is_one_anywhere() {
                 // the coordinates' own rounding at 14 000 from the origin
                 right(&body, want, e + 1e-8, &what);
             }
+        }
+    }
+}
+
+/// A round hole in two halves reaches the plate's side at the joint between them. With one half's
+/// centre out by nearly half the resolution its walls cross the side anew just above each meeting,
+/// without end: the taper must stop there, with the right body or a refusal.
+#[test]
+fn a_hole_whose_joint_meets_the_side_comes_to_an_end() {
+    // the disc grows past the left side, and then past the top
+    let section = |d: f64| {
+        let r = 2.0 + d;
+        let past = |x: f64| 2.0 * (cap(r, r) - cap(r, x));
+        (20.0 - 2.0 * d) * (12.0 - 2.0 * d) - PI * r * r + past(5.0 - d) + past(5.5 - d)
+    };
+    let t = fmath::tan(PI / 6.0);
+    let part = |lo: f64, hi: f64| integral(lo, hi, |h| section(h * t));
+    let want = part(0.0, 1.5 / t) + part(1.5 / t, 1.75 / t) + part(1.75 / t, 3.5);
+    let (left, right_end) = (point([3.0, 6.5]), point([7.0, 6.5]));
+    for e in [2e-6, 4.194304e-6, 5e-6, -2e-6, -4.194304e-6, -5e-6] {
+        let mut plate = Vec::new();
+        let corners = [
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 12.0],
+            [0.0, 12.0],
+            [0.0, 0.0],
+        ];
+        chain(&mut plate, &corners);
+        let hole = vec![
+            Segment::arc(point([5.0 + e, 6.5]), right_end, left, Sense::Reversed),
+            Segment::arc(point([5.0, 6.5]), left, right_end, Sense::Reversed),
+        ];
+        if let Ok(body) = raised_with(plate, vec![hole], 3.5, 30.0, Proofs::Prove) {
+            right(&body, want, e.abs(), &format!("{e}"));
         }
     }
 }

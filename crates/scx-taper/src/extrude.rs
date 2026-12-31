@@ -440,9 +440,19 @@ fn plan(
 ) -> Result<Vec<Stage>, TaperError> {
     type Parent = Option<(usize, Vec<Vec<Vec<PlanRef>>>)>;
     let mut stages: Vec<Stage> = Vec::new();
-    let mut queue: VecDeque<(Region, f64, Parent)> = VecDeque::new();
-    queue.push_back((region.clone(), 0.0, None));
-    while let Some((r, h0, parent)) = queue.pop_front() {
+    // each region with its start, and the events just below it that follow one another within
+    // the resolution: where the first is and how many there are
+    let mut queue: VecDeque<(Region, f64, (f64, usize), Parent)> = VecDeque::new();
+    queue.push_back((region.clone(), 0.0, (0.0, 0), None));
+    // Walls that touch at a joint out by nearly the resolution can meet anew just above every
+    // event there, without end. A section's events come from its walls' ends and meets, a few to
+    // a wall; more than this many within the resolution are such a touch.
+    let walls: usize = core::iter::once(region.outer())
+        .chain(region.holes())
+        .map(|l| l.segments().len())
+        .sum();
+    let most = walls.saturating_mul(4);
+    while let Some((r, h0, (low, near), parent)) = queue.pop_front() {
         cx.stop.check()?;
         let me = stages.len();
         if let Some((p, _)) = &parent
@@ -476,13 +486,22 @@ fn plan(
                 EventKind::Ridge { from, to } => (e.height, Top::Close(Closing::Ridge(from, to))),
                 EventKind::WallsMeet { at, .. } => {
                     let h = h0 + e.height;
-                    let above = off.past(budget, cx.stop).map_err(|why| {
+                    let past = |why| {
                         TaperError::Unsupported(TaperUnsupported::Past {
                             at: Length::from_mm(h),
                             point: place.at(at, h),
                             why,
                         })
-                    });
+                    };
+                    let run = if near > 0 && h - low <= tol {
+                        (low, near + 1)
+                    } else {
+                        (h, 1)
+                    };
+                    if run.1 > most {
+                        return Err(past(PastError::Arrangement(RegionBooleanError::Undecided)));
+                    }
+                    let above = off.past(budget, cx.stop).map_err(past);
                     if let Err(TaperError::Unsupported(TaperUnsupported::Past {
                         why: PastError::Arrangement(RegionBooleanError::Stopped),
                         ..
@@ -491,7 +510,7 @@ fn plan(
                         cx.stop.check()?;
                     }
                     for a in above? {
-                        queue.push_back((a.region, h, Some((me, a.sources))));
+                        queue.push_back((a.region, h, run, Some((me, a.sources))));
                     }
                     (e.height, Top::Event)
                 }
