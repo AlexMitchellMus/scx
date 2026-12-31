@@ -180544,3 +180544,29 @@ between the two places, the section's and the seam's, and a face between them th
 - **solidcore (pin 42939542c5), run:** has no such step, and refuses part of the same places
   ([12](../12-solidcore-bugs.md), `seam-a-hair-beside-an-edge-refused`). Nothing is ported.
 - Tests: `crates/scx-boolean/tests/seam_beside_corner.rs`, volumes by an integral that reads no seam.
+
+## PF12041 as built (12-31): a shell under Sample reads a moved round's folding off its net
+
+- **What was slow.** A tapered box with a rounded foot (60 x 40 x 20, -2 degrees, uprights 5, foot 2, wall 1.5, top open) took 57.5 G
+  instructions under Sample for the pin's 10.4 G. Three quarters went into the fold test of the four corners of the foot.
+- **Why.** PF8713 reads that test off the round's net and asks the ball solve only where the reading is within an estimate of
+  folding, `32 bound / h^2` (`Surface::drawn_curvatures`). A net fitted by samples states no bound, so the estimate was infinite and
+  every point was solved, an interval solve at four points of every span on both sides, as before PF8713. Without the taper the
+  corners are tori, and with a foot no larger than the wall they shrink to nothing, so neither came here.
+- **Now** such a net's largest sampled distance, doubled as the pin doubles its own, stands for the bound there
+  (`BlendSurface::gap_estimate`, worked out once where the face is made). It is read for this choice only; `BlendSurface::bound` stays infinite. Where the reading is within
+  the estimate of folding, the ball is solved as before. Prove is not touched: its nets have a bound.
+| Shell alone, Sample | Before | Now | The pin |
+|---|---|---|---|
+| 60 x 40 x 20, -2 degrees, uprights 5, foot 2, wall 1.5 | 57.5 G | 10.5 G | 10.4 G |
+| the same, 3 degrees, foot 3 | 134.6 G | 19.2 G | 11.0 G |
+| the same, -0.5 degrees, foot 3, wall 0.5 | 74.7 G | 12.7 G | 14.0 G |
+| 35 x 50 x 12, 3 degrees, uprights 8, foot 3, wall 2 | 125.7 G | 17.7 G | 14.4 G |
+| 60 x 40 x 20, -2 degrees, foot 4, wall 3.99: at the fold, solved as before | 43.2 G | 43.2 G | 20.3 G |
+
+- The first row under Prove takes 19.8 G, before and now. Its full check takes 20.2 G under Sample and 19.9 G under Prove, before and now, on
+  the same body. Instructions of the operation alone, release builds.
+- **Nothing else moved:** 116 shells in both modes (tapers -5 to 3 degrees, foot rounds 1 to 4, walls 0.5 to 3.99 and outward, walls
+  within 1e-5 of the round on both sides) give the same answers, volumes to six places, findings and warnings as before.
+- sampled: no new site (the moved round is `Owed::MovedRound` as before). retries: none. slow-downs: none. splits: none.
+- Tests: `scx-surface/tests/blend_tp.rs`, `a_sampled_nets_curvature_comes_with_an_estimate_that_holds`.
