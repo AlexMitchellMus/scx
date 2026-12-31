@@ -27,7 +27,7 @@
 //!    vertex with none is a class of its own.
 //! 2. Two curve edges are copies when each has two fins, they share no face, their ends lie
 //!    in the same two classes and their Hausdorff distance is proved within the pair's
-//!    coincidence (no assumed correspondence): by the pin's bound
+//!    coincidence, no rounding of coordinates added (no assumed correspondence): by the pin's bound
 //!    ([`Curve::coincident_within`](scx_curve::Curve::coincident_within), a few hull reads),
 //!    else by both directed [`curve_curve_gap`]s. A pair with a stretch proved farther
 //!    ([`Curve::proved_beyond`](scx_curve::Curve::proved_beyond)) is none, unsearched. An
@@ -112,6 +112,9 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         .fold(0.0, |m: f64, x| m.max(x.abs()));
     let acc = |r: Option<&Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
     let reach = |a: Accuracy, b: Accuracy| coincidence_reach_3d(res, a, b, size).mm();
+    // Two curves' gap is a bracket that states its own rounding: with that of the coordinates
+    // in the allowance too, two rims 1.29e-5 apart were one edge 960 km from the origin.
+    let along = |a: Accuracy, b: Accuracy| coincidence_reach_3d(res, a, b, 0.0).mm();
     // 1. Vertex classes.
     let verts: Vec<(VertexId, Point3, Accuracy)> = body
         .vertices()
@@ -230,7 +233,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         for (k, &x) in edges.iter().enumerate() {
             for &y in edges.iter().skip(k + 1) {
                 budget.charge(UNIT)?;
-                match copies(body, x, y, &reach, &mut budget, cx.stop)? {
+                match copies(body, x, y, &along, &mut budget, cx.stop)? {
                     Copy::Yes(gap) => found.push((x, y, gap)),
                     Copy::No => {}
                     Copy::Undecided => return Ok(None),

@@ -1,0 +1,244 @@
+// Written for solidcorex. Apache-2.0.
+//! The distance between two curves far from the origin (#4074): the same as at the origin, for the
+//! same search, and an end to it where a width is below what rounding lets anything be read to.
+//!
+//! The control points stand on a grid of 2^-20 mm, so a move by whole millimetres is exact at
+//! every place here and the moved pair's distance is the pair's own.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "fixtures of known-good values; a failure fails the test"
+)]
+
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{
+    Aim, Bracket, GapError, Plane, Short, Surface, curve_curve_gap, pcurve_edge_gap,
+};
+
+const GRID: f64 = 1_048_576.0;
+
+fn cubic(knots: &[f64], points: &[[f64; 3]], by: [f64; 3]) -> Curve {
+    let mut all = vec![0.0; 4];
+    all.extend(knots);
+    all.extend([1.0; 4]);
+    let at = |p: &[f64; 3]| [p[0] + by[0], p[1] + by[1], p[2] + by[2]];
+    let points = points.iter().map(at).collect();
+    let n = NurbsCurve::new(KnotVector::new(3, all).unwrap(), points, None).unwrap();
+    Curve::Nurbs(Arc::new(n))
+}
+
+/// Two fits of one curve about 8 long: their knots differ by a hundredth, their points by up to
+/// 11 grid steps (1e-5).
+fn fits(by: [f64; 3]) -> [Curve; 2] {
+    let p = [
+        [0.0, 0.5, -0.25],
+        [1.5, 1.25, 0.5],
+        [3.0, -0.75, 1.0],
+        [5.0, 0.25, -0.5],
+        [6.5, 1.0, 0.75],
+        [8.0, 0.0, 0.25],
+    ];
+    let off = [
+        [3.0, -7.0, 2.0],
+        [-9.0, 4.0, 11.0],
+        [5.0, 8.0, -6.0],
+        [-2.0, -10.0, 7.0],
+        [10.0, 1.0, -4.0],
+        [-6.0, 9.0, 3.0],
+    ];
+    let mut q = p;
+    for (q, o) in q.iter_mut().zip(off) {
+        for (q, o) in q.iter_mut().zip(o) {
+            *q += o / GRID;
+        }
+    }
+    [cubic(&[0.25, 0.6], &p, by), cubic(&[0.26, 0.59], &q, by)]
+}
+
+fn unit() -> Extent1d {
+    Extent1d::new(0.0, 1.0).unwrap()
+}
+
+fn gap(a: &Curve, b: &Curve, aim: Aim, m: &mut Budget, s: &Stop) -> Result<Bracket, GapError> {
+    curve_curve_gap(a, &unit(), b, &unit(), aim, m, s)
+}
+
+/// The places tried, each a move by whole millimetres.
+const PLACES: [[f64; 3]; 5] = [
+    [1000.0, -700.0, 400.0],
+    [1500.0, -1050.0, 600.0],
+    [0.0, 10_000.0, 0.0],
+    [-7000.0, 4900.0, 10_000.0],
+    [1e6, -7e5, 4e5],
+];
+
+/// Asked to 1e-9, as a stitch asks, or against an allowance.
+#[test]
+fn two_fits_of_one_curve_are_read_alike_wherever_they_stand() {
+    let [a, b] = fits([0.0; 3]);
+    for aim in [Aim::Width(1e-9), Aim::near(1e-5), Aim::Against(1e-5)] {
+        for swapped in [false, true] {
+            let ask = |a: &Curve, b: &Curve| {
+                let mut m = Budget::new(20_000);
+                let (a, b) = if swapped { (b, a) } else { (a, b) };
+                let got = gap(a, b, aim, &mut m, &Stop::new());
+                (got.unwrap_or_else(|e| panic!("{aim:?}: {e:?}")), m.used())
+            };
+            let (home, work) = ask(&a, &b);
+            for by in PLACES {
+                let [a, b] = fits(by);
+                let (got, used) = ask(&a, &b);
+                assert!(aim.met(got), "{aim:?} {by:?}: {got:?}");
+                // both hold the one distance
+                assert!(
+                    got.lower() <= home.upper() && home.lower() <= got.upper(),
+                    "{aim:?} {by:?}: {got:?} and {home:?}"
+                );
+                assert_eq!(got.exceeds(1e-5), home.exceeds(1e-5), "{aim:?} {by:?}");
+                assert!(
+                    used <= work + work / 20 + 8,
+                    "{aim:?} {by:?}: {used} and {work}"
+                );
+            }
+        }
+    }
+}
+
+/// The grant it needs is enough, one less is run out, and a stop is a stop.
+#[test]
+fn a_far_pair_pays_for_its_move_and_stops() {
+    let [a, b] = fits(PLACES[1]);
+    let aim = Aim::Width(1e-9);
+    let mut m = Budget::unlimited();
+    let whole = gap(&a, &b, aim, &mut m, &Stop::new()).unwrap();
+    let need = m.used();
+    let mut exact = Budget::new(need);
+    assert_eq!(gap(&a, &b, aim, &mut exact, &Stop::new()), Ok(whole));
+    // short of the last unit, after the move's own two, within them, and of any
+    for grant in [need - 1, 2, 1, 0] {
+        let mut m = Budget::new(grant);
+        match gap(&a, &b, aim, &mut m, &Stop::new()) {
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                reached,
+            }) => {
+                assert_eq!(e.limit, grant);
+                assert!(reached.lower() <= whole.upper() && whole.lower() <= reached.upper());
+            }
+            other => panic!("{grant}: {other:?}"),
+        }
+    }
+    let stop = Stop::new();
+    stop.set();
+    let mut m = Budget::unlimited();
+    assert!(matches!(
+        gap(&a, &b, aim, &mut m, &stop),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        })
+    ));
+    assert_eq!(m.used(), 0);
+}
+
+/// A long curve is moved over the stretch asked alone: four times the knots, the same work.
+#[test]
+fn the_move_takes_no_more_than_the_stretch_asked() {
+    let wave = |n: u32, by: f64, off: f64| {
+        let knots: Vec<f64> = (1..n).map(|i| f64::from(i) / f64::from(n)).collect();
+        let at = |i: u32| {
+            let y = f64::from(i % 5) / 8.0 + off * f64::from(i % 3) / GRID;
+            [by + f64::from(i), y, 0.0]
+        };
+        cubic(&knots, &(0..n + 3).map(at).collect::<Vec<_>>(), [0.0; 3])
+    };
+    let work = [512_u32, 2048].map(|n| {
+        let (a, b) = (wave(n, 1e5, 0.0), wave(n, 1e5, 5.0));
+        // spans 8 to 12 of the one, 7 to 13 of the other
+        let part = |lo: u32, hi: u32| {
+            Extent1d::new(f64::from(lo) / f64::from(n), f64::from(hi) / f64::from(n)).unwrap()
+        };
+        let (ao, bo) = (part(8, 12), part(7, 13));
+        let mut m = Budget::new(100_000);
+        let aim = Aim::Width(1e-9);
+        curve_curve_gap(&a, &ao, &b, &bo, aim, &mut m, &Stop::new()).unwrap();
+        m.used()
+    });
+    assert!(work[1] <= work[0] + work[0] / 10, "{work:?}");
+}
+
+/// Two curves too large to be read to the width asked: the search ends by itself, says that
+/// rounding held it, and its bracket still holds the distance.
+#[test]
+fn a_width_below_rounding_ends_the_search() {
+    let large = |by: f64| {
+        let p = [
+            [0.0, by, 0.0],
+            [3e6, 1e6, by],
+            [6e6, -1e6, 0.0],
+            [9e6, by, 0.0],
+        ];
+        cubic(&[], &p, [0.0; 3])
+    };
+    let (a, b) = (large(0.0), large(4.0));
+    let mut m = Budget::new(2_000_000);
+    match gap(&a, &b, Aim::Width(1e-12), &mut m, &Stop::new()) {
+        Err(GapError::Undecided {
+            why: Short::Precision,
+            reached,
+        }) => {
+            // at the start the two stand 4 apart, and no point is moved by more than 4
+            assert!(reached.upper() > 0.0 && reached.lower() <= 4.0 + 1e-6);
+            assert!(reached.width() < 1e-6, "{reached:?}");
+        }
+        other => panic!("{other:?} after {}", m.used()),
+    }
+    assert!(m.used() < 500_000, "{}", m.used());
+}
+
+/// The same end for a surface's side (#1607): a flat spline face 10,000 wide standing 100,000 out,
+/// asked to 1e-9 how far a line 3e-7 off lies from its side.
+#[test]
+fn a_far_flat_spline_side_ends_its_search() {
+    let from = Point3::new(1e5 + 0.3, 1e5 - 0.7, 1e5 + 0.1);
+    let z = Vec3::new(0.3, -0.5, 0.8).normalized();
+    let frame = Frame::new(from, z.unwrap().as_vec(), Vec3::new(1.0, 0.2, 0.0)).unwrap();
+    let size = Extent2d::from_bounds(0.0, 0.0, 1e4, 1e4).unwrap();
+    let flat = Surface::from(Plane::new(frame));
+    let side = Surface::Nurbs(Arc::new(flat.to_nurbs(&size).unwrap()));
+    let [a, b] = [0.0, 1e4].map(|x| side.point(Point2::new(x, 0.0)));
+    let off = frame.z().as_vec() * 3e-7;
+    let run = (b - a) * 1e-4;
+    let line = Curve::from(Line::new(a + off, run).unwrap());
+    let along = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+    let over = Extent1d::new(0.0, 1e4).unwrap();
+    let mut m = Budget::new(1_000_000);
+    let got = pcurve_edge_gap(
+        &side,
+        &Curve2::Line(along),
+        &line,
+        &over,
+        Aim::Width(1e-9),
+        &mut m,
+        &Stop::new(),
+    );
+    let reached = match got {
+        Ok(b)
+        | Err(GapError::Undecided {
+            reached: b,
+            why: Short::Precision,
+        }) => b,
+        other => panic!("{other:?}"),
+    };
+    assert!(reached.lower() <= 3e-7 + 1e-9 && reached.upper() >= 3e-7 - 1e-9);
+    assert!(m.used() < 40_000, "{}", m.used());
+}
