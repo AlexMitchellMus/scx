@@ -42,7 +42,10 @@ const MEASURES: &str = "
 #79=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.),#65);
 #81=MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#5);
 #82=MEASURE_REPRESENTATION_ITEM('side',LENGTH_MEASURE(12.),#5);
-#83=MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#63);";
+#83=MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#63);
+#84=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#5)REPRESENTATION_ITEM('side'));
+#85=MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(90.),#65);
+#86=RATIO_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.),#5);";
 
 /// The position #43 and the unrelated flatness #46 from the reader tests.
 /// An empty `b` omits the second parameter entirely.
@@ -189,6 +192,30 @@ fn plain_measures_keep_lengths_when_value_and_unit_agree() {
     }
 }
 
+/// Only a name that says something else than the value and its unit is a contradiction. An entity of
+/// several records that names no kind has none, nor has a plain angle.
+#[test]
+fn a_measure_without_a_kind_of_its_own_is_what_its_value_and_unit_say() {
+    kept(
+        &input("CIRCULAR", "#84", "$", PLAIN_ZONE),
+        PerUnit::Circle(25.),
+    );
+    let got = input("CYLINDRICAL", "#84", "#85", PLAIN_ZONE);
+    assert!(got.skipped.is_empty(), "{:?}", got.skipped);
+    let unit = got.parts[0].pmi.tolerances[0].per_unit.unwrap();
+    let PerUnit::Cylindrical {
+        length_mm,
+        angle_rad,
+    } = unit
+    else {
+        panic!("{unit:?}");
+    };
+    assert!(length_mm == 25. && (angle_rad - PI / 2.).abs() < 1e-12);
+    // A length by its value and unit, in an entity that says it is a ratio.
+    let got = input("CIRCULAR", "#86", "$", PLAIN_ZONE);
+    skipped(&got, Skip::UnitArea, "CIRCULAR");
+}
+
 #[test]
 fn only_a_circle_or_square_can_omit_the_second_size() {
     for b in ["$", "*", ""] {
@@ -253,6 +280,58 @@ fn only_an_oriented_zone_on_the_spherical_requirement_satisfies_wr5() {
         t.zone_with_datum.as_ref().unwrap().direction,
         ZoneDirection::OrientedParallel
     );
+}
+
+/// The line of an affected plane belongs to the zone that is read, also where a plain zone of the
+/// same tolerance follows it: the import does not call the line unused.
+#[test]
+fn a_line_of_the_oriented_zone_is_read_whatever_zone_follows() {
+    let (b, top) = plain();
+    let area = Tolerance {
+        per_unit: Some(PerUnit::Spherical {
+            first_rad: 1.,
+            second_rad: 2.,
+        }),
+        affected_planes: vec![AffectedPlane::Line {
+            from: [0., 0., 10.],
+            to: [40., 0., 10.],
+        }],
+        ..directed(ZoneDirection::OrientedParallel)
+    };
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: vec![top],
+        }],
+        ..pmi_of(vec![area])
+    };
+    let file = export(&[b], pmi).unwrap().into_parts().0;
+    let (tolerance, _) = named(&file.exchange, "POSITION_TOLERANCE")[0];
+    let (_, zone) = named(&file.exchange, "ORIENTED_TOLERANCE_ZONE")[0];
+    let [shape, form] = [2, 5].map(|i| rid(&zone.params()[i]));
+    // In a representation that is neither construction geometry nor tied to the part, only the zone
+    // has a use for the line.
+    let tie = "=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP(";
+    let old = "=CONSTRUCTIVE_GEOMETRY_REPRESENTATION(";
+    for one in [tie, old] {
+        assert_eq!(file.text.matches(one).count(), 1, "{one}");
+    }
+    let lines = file.text.split_inclusive('\n');
+    let one: String = lines.filter(|l| !l.contains(tie)).collect();
+    let one = one.replace(old, "=SHAPE_REPRESENTATION(");
+    let (data, end) = one.rsplit_once("ENDSEC;").unwrap();
+    let more =
+        format!("#900000=TOLERANCE_ZONE('',$,#{shape},.F.,(#{tolerance}),#{form});\nENDSEC;{end}");
+    for text in [one.clone(), format!("{data}{more}")] {
+        let ex = parse(&text).unwrap().exchange;
+        let read = read_pmi(&ex);
+        let planes = &read.parts[0].pmi.tolerances[0].affected_planes;
+        assert!(matches!(planes[..], [AffectedPlane::Line { .. }]));
+        let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+        let warnings = &imp.read.report.warnings;
+        let unused = |w: &ImportWarning| matches!(w, ImportWarning::Unused { .. });
+        assert!(!warnings.iter().any(unused), "{warnings:?}");
+    }
 }
 
 #[test]

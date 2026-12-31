@@ -158,30 +158,26 @@ impl Reader<'_> {
         1 + modifiers + letters.len() / MAX_TEXT
     }
 
-    /// `measure` checks the typed value against its unit. Those two suffice for a
-    /// plain length. An explicit length or angle type must agree with them.
+    /// A size of an area. [`Self::measure`] checks the typed value against its unit, and those two say
+    /// what it is. An entity that names a kind of measure too has to name that one.
     fn area_size(&self, p: &Param) -> Option<UnitSize> {
         let id = p.as_ref_id()?;
-        let e = self.find(id)?;
-        let plain = !e.is_complex()
-            && matches!(
-                e.name(),
-                "MEASURE_WITH_UNIT" | "MEASURE_REPRESENTATION_ITEM"
-            );
-        let length = plain
-            || e.has("LENGTH_MEASURE_WITH_UNIT")
-            || e.has("POSITIVE_LENGTH_MEASURE_WITH_UNIT");
-        let angle = e.has("PLANE_ANGLE_MEASURE_WITH_UNIT")
-            || e.has("POSITIVE_PLANE_ANGLE_MEASURE_WITH_UNIT");
         let (v, _, angular) = self.measure(id).ok()?;
-        if !v.is_finite() || v <= 0.0 {
+        let agrees = |name: &str| match name.strip_suffix("_MEASURE_WITH_UNIT") {
+            Some("LENGTH" | "POSITIVE_LENGTH") => !angular,
+            Some("PLANE_ANGLE" | "POSITIVE_PLANE_ANGLE") => angular,
+            Some(_) => false,
+            None => true,
+        };
+        let names = self.find(id)?.records().iter().map(|r| r.name.as_str());
+        if !names.into_iter().all(agrees) || !v.is_finite() || v <= 0.0 {
             return None;
         }
-        match (length, angle, angular) {
-            (true, false, false) => Some(UnitSize::Length(v)),
-            (false, true, true) => Some(UnitSize::Angle(v)),
-            _ => None,
-        }
+        Some(if angular {
+            UnitSize::Angle(v)
+        } else {
+            UnitSize::Length(v)
+        })
     }
 
     /// The unit the value of the tolerance `e` holds for; none for no unit, and for one that

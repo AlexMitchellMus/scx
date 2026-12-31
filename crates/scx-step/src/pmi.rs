@@ -933,8 +933,7 @@ pub(crate) fn plane_lines(ex: &Exchange) -> BTreeSet<u64> {
         return BTreeSet::new();
     }
     let r = Reader::new(ex);
-    let zones = r.zones.values().filter_map(|zones| zones.last().copied());
-    let zones: BTreeSet<u64> = zones.collect();
+    let zones: BTreeSet<u64> = r.zones.keys().filter_map(|&id| r.held_zone(id)).collect();
     let mut units = held_zone::ContextUnits::new();
     let planes = zones.into_iter();
     let planes = planes.flat_map(|zone| r.affected_planes(zone, &mut units));

@@ -1230,6 +1230,9 @@ shape tolerance schema (ISO 10303-47, WG12 N10087 and N11259).
 requires two sizes for a rectangle, a cylindrical area or a spherical area (WR1). The reader
 checks the measure types, their values and their units. A rectangle has two lengths, a
 cylindrical area a length and a plane angle, and a spherical area two plane angles (WR2–WR4).
+A measure that names no kind of its own (a plain `MEASURE_WITH_UNIT`, a representation item) is
+what its value and its unit say; one that names another kind than its value is refused. A circle
+and a square have no second size: `$`, `*` or nothing at all.
 Lengths are in mm and angles in radians. A spherical area needs an oriented zone that names
 this tolerance and has its own datum system (WR5). A directed zone does not qualify.
 
