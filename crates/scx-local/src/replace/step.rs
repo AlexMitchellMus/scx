@@ -177,7 +177,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::{
-    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, LoopRecord, Origin,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, LoopRecord, Origin,
     UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, CurveError, Ellipse, Line};
@@ -866,6 +866,79 @@ fn ring_support(
     Some((t.frame().origin() + z * (t.minor().mm() * h.signum()), z))
 }
 
+/// The edges at a vertex ([`star`]).
+#[derive(Debug, Default)]
+struct Star {
+    /// Those between two faces: at most [`Self::MOST`].
+    rest: Vec<EdgeId>,
+    /// Each face's own (all its fins on one face, a cylinder's seam): at most two.
+    own: Vec<EdgeId>,
+    /// The poles (collapsed edges): the first two.
+    poles: Vec<EdgeId>,
+}
+
+impl Star {
+    /// One more edge between two faces than an end of a step has beside the step's own.
+    const MOST: usize = 4;
+}
+
+/// The edges of `body` at `v` other than `but`, read until there are too many for the end of a
+/// step. `pay` is told 1 before each edge is looked at, a pole too, and 1 before each of its fins.
+///
+/// # Errors
+///
+/// The one `pay` gives, which ends the read; [`LocalDefect`] where `v` is not in the body.
+fn star(
+    body: &Brep,
+    but: EdgeId,
+    v: VertexId,
+    mut pay: impl FnMut(usize) -> Result<(), LocalError>,
+) -> Result<Star, LocalError> {
+    let mut at = Star::default();
+    for x in body.vertex(v).ok_or_else(|| absent(v.into()))?.edges() {
+        pay(1)?;
+        let id = x.id();
+        if id == but || at.rest.contains(&id) || at.own.contains(&id) {
+            continue;
+        }
+        if matches!(x.geometry().shape, EdgeShape::Collapsed) {
+            if at.poles.len() < 2 && !at.poles.contains(&id) {
+                at.poles.push(id);
+            }
+            continue;
+        }
+        let mut first = None;
+        let mut alone = false;
+        for fin in x.fins() {
+            pay(1)?;
+            alone = *first.get_or_insert(fin.face) == fin.face;
+            if !alone {
+                break;
+            }
+        }
+        let (into, most) = if alone {
+            (&mut at.own, 2)
+        } else {
+            (&mut at.rest, Star::MOST)
+        };
+        into.push(id);
+        if into.len() == most {
+            break;
+        }
+    }
+    Ok(at)
+}
+
+/// The corner of a shell's flat opening that a patch meets in one point ([`Work::point_corner`]).
+struct PointCorner {
+    /// The mitre there.
+    end: ArcEnd,
+    /// The faces of the step, the opening first.
+    faces: [FaceId; 2],
+    /// The patch's pole at the point, if it has one.
+    pole: Option<EdgeId>,
+}
+
 impl Work<'_, '_> {
     /// The steps among the changed edges (module docs).
     pub(super) fn steps(&mut self, changed: &BTreeSet<EdgeId>) -> Result<Vec<Step>, LocalError> {
@@ -907,17 +980,21 @@ impl Work<'_, '_> {
                     break;
                 }
             }
-            // Beside a shell's flat opening the opening keeps the edge.
+            // Beside a shell's flat opening the opening keeps the edge. What is found at an end is
+            // the end's below.
+            let mut asked: BTreeMap<VertexId, Option<PointCorner>> = BTreeMap::new();
             for &v in &ends {
                 if shared {
                     break;
                 }
-                if let Some((_, [g, _])) = self.point_corner(e, v, st.faces)? {
+                let corner = self.point_corner(e, v, st.faces)?;
+                if let Some(c) = &corner {
                     shared = true;
-                    if g == st.faces[1] {
+                    if c.faces[0] == st.faces[1] {
                         st = st.swapped();
                     }
                 }
+                asked.insert(v, corner);
             }
             if !shared
                 && self.at_corner(e, ends, st.faces)?
@@ -930,7 +1007,16 @@ impl Work<'_, '_> {
             };
             let mut found = Vec::with_capacity(2);
             for &v in &ends {
-                match self.step_end(e, v, st.faces, st.planes, wall, st.at)? {
+                let corner = match asked.remove(&v) {
+                    Some(known) => known,
+                    None => self.point_corner(e, v, st.faces)?,
+                };
+                let end = match corner {
+                    Some(c) if c.faces[0] != st.faces[0] => None,
+                    Some(c) => self.point_end(v, &c, st.planes, wall, st.at)?,
+                    None => self.step_end(e, v, st.faces, st.planes, wall, st.at)?,
+                };
+                match end {
                     Some(end) => found.push(end),
                     None => break,
                 }
@@ -1872,12 +1958,6 @@ impl Work<'_, '_> {
         if own.is_none()
             && let [x, y, z] = others[..]
         {
-            if let Some((corner, [g, _])) = self.point_corner(e, v, faces)? {
-                if g != faces[0] {
-                    return Ok(None);
-                }
-                return self.point_end(v, &corner, planes, wall, at);
-            }
             return self.four_edge_end(v, [x, y, z], faces, planes, wall, at);
         }
         if let [x] = others[..] {
@@ -2037,27 +2117,10 @@ impl Work<'_, '_> {
     }
 
     /// The edges at `v` other than `e`: those between two faces, and each face's own edges
-    /// there (all its fins on one face, a cylinder's seam); poles (collapsed edges) left out.
+    /// there (all its fins on one face, a cylinder's seam); poles (collapsed edges) left out. No
+    /// more than [`star`] reads: four of the first, or two of the second, are no end of a step.
     fn at_vertex(&self, e: EdgeId, v: VertexId) -> Result<(Vec<EdgeId>, Vec<EdgeId>), LocalError> {
-        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let mut rest = Vec::new();
-        let mut own = Vec::new();
-        for x in vx.edges() {
-            let id = x.id();
-            if id == e
-                || rest.contains(&id)
-                || own.contains(&id)
-                || matches!(x.geometry().shape, EdgeShape::Collapsed)
-            {
-                continue;
-            }
-            let fs: BTreeSet<FaceId> = x.fins().map(|f| f.face).collect();
-            if fs.len() == 1 {
-                own.push(id);
-            } else {
-                rest.push(id);
-            }
-        }
+        let Star { rest, own, .. } = star(self.body, e, v, |_| Ok(()))?;
         Ok((rest, own))
     }
 
@@ -2249,9 +2312,7 @@ impl Work<'_, '_> {
                 read
             } else {
                 let face = body.face(open).ok_or_else(|| absent(open.into()))?;
-                let tol = self.tol;
-                let paid = |n: u64| self.pay(usize::try_from(n).unwrap_or(usize::MAX));
-                let read = match crate::loops::flat_face_by(face, tol, paid)? {
+                let read = match self.flat_opening(open)? {
                     Some((at, normal)) => {
                         (self.tilt(face, normal)?).map(|tilt| Flat { at, normal, tilt })
                     }
@@ -2472,7 +2533,7 @@ impl Work<'_, '_> {
     /// face's own edge besides); its corners are the old end carried along the normal onto each
     /// new surface ([`RevArc::corners`]).
     /// `None` for any other end, or ends wanting the faces in different orders.
-    fn rev_arc_step(&self, e: EdgeId) -> Result<Option<Step>, LocalError> {
+    fn rev_arc_step(&mut self, e: EdgeId) -> Result<Option<Step>, LocalError> {
         let body = self.body;
         let Some(ca) = self.rev_arc(e)? else {
             return Ok(None);
@@ -2490,7 +2551,12 @@ impl Work<'_, '_> {
         let mut shapes = Vec::with_capacity(2);
         let mut order: Option<[FaceId; 2]> = None;
         for &v in &ends {
-            let (rest, own) = self.at_vertex(e, v)?;
+            let slid = self.moves.slid.contains_key(&e);
+            let Star { rest, own, poles } = if slid {
+                star(body, e, v, |n| self.pay(n))?
+            } else {
+                star(body, e, v, |_| Ok(()))?
+            };
             let (shape, want) = match (&rest[..], &own[..]) {
                 ([x], []) => {
                     if faces_of(*x) != pair || self.across(*x)?.is_none() {
@@ -2552,11 +2618,12 @@ impl Work<'_, '_> {
                         })
                     }) =>
                 {
-                    let Some(found) =
-                        self.ball_corner(rest, ca.faces, self.moves.slid.contains_key(&e))?
-                    else {
+                    let Some(found) = self.ball_corner(rest, ca.faces, slid)? else {
                         return Ok(None);
                     };
+                    if slid && !self.patch_pole(&poles, &found.0) {
+                        return Ok(None);
+                    }
                     found
                 }
                 _ => return Ok(None),
@@ -2708,19 +2775,41 @@ impl Work<'_, '_> {
         e: EdgeId,
         v: VertexId,
         faces: [FaceId; 2],
-    ) -> Result<Option<(ArcEnd, [FaceId; 2])>, LocalError> {
+    ) -> Result<Option<PointCorner>, LocalError> {
         if !faces.iter().any(|f| self.open.contains(f)) {
             return Ok(None);
         }
-        let (rest, own) = self.at_vertex(e, v)?;
-        self.pay(1 + rest.len() + own.len())?;
-        if rest.len() != 3 || !own.is_empty() {
+        let Star { rest, own, poles } = star(self.body, e, v, |n| self.pay(n))?;
+        if rest.len() != 3 || !own.is_empty() || !self.moves_in(e, faces)? {
             return Ok(None);
         }
-        if !self.moves_in(e, faces)? {
+        let Some((end, faces)) = self.ball_corner(&rest, faces, true)? else {
             return Ok(None);
+        };
+        Ok(self.patch_pole(&poles, &end).then(|| PointCorner {
+            end,
+            faces,
+            pole: poles.first().copied(),
+        }))
+    }
+
+    /// Whether the poles at the mitre `end`'s vertex are none, or one that only the patch between
+    /// its two edges to the new vertex has: that one goes there with them.
+    fn patch_pole(&self, poles: &[EdgeId], end: &ArcEnd) -> bool {
+        let &ArcEnd::Mitre { y, own, .. } = end else {
+            return false;
+        };
+        let on = |x: EdgeId, f: FaceId| {
+            (self.body.edge(x)).is_some_and(|x| x.fins().any(|fin| fin.face == f))
+        };
+        match poles {
+            [] => true,
+            [pole] => self.body.edge(*pole).is_some_and(|p| {
+                p.fins()
+                    .all(|fin| on(y, fin.face) && own.is_some_and(|x| on(x, fin.face)))
+            }),
+            _ => false,
         }
-        self.ball_corner(&rest, faces, true)
     }
 
     /// Whether `e` lies between a shell's flat opening, which stays, and a wall that moves into the
@@ -2732,25 +2821,63 @@ impl Work<'_, '_> {
         } else {
             [faces[1], faces[0]]
         };
-        let (Some(&by), Some(on)) = (
-            self.moves.along.get(&wall),
-            (body.edge(e)).and_then(|x| x.uses().find(|u| u.face().id() == wall)),
-        ) else {
+        let Some(&by) = self.moves.along.get(&wall) else {
+            return Ok(false);
+        };
+        let Some((_, z)) = self.flat_opening(open)? else {
+            return Ok(false);
+        };
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        self.pay_look(wall)?;
+        // Only the wall's own use is looked for: the opening may have many more.
+        let mut fins = edge.fins().map(|fin| fin.face);
+        let on = match (fins.next(), fins.next(), fins.next()) {
+            (Some(a), Some(b), None) if a == wall && b == open => edge.uses().next(),
+            (Some(a), Some(b), None) if a == open && b == wall => edge.uses().next_back(),
+            _ => None,
+        };
+        let Some(on) = on else {
             return Ok(false);
         };
         let UseGeom::Pcurve { curve, interval } = on.geom() else {
             return Ok(false);
         };
         let uv = curve.point(interval.min());
-        let Some(out) = on.face().surface().normal(uv, [Approach::Above; 2]) else {
-            return Ok(false);
-        };
-        let face = body.face(open).ok_or_else(|| absent(open.into()))?;
+        let out = on.face().surface().normal(uv, [Approach::Above; 2]);
+        Ok(out.is_some_and(|out| by * out.dot(z) < 0.0))
+    }
+
+    /// The plane of the shell's opening `open`, its normal out of the material; `None` where it is
+    /// not flat. Read once.
+    fn flat_opening(&mut self, open: FaceId) -> Result<Option<(Point3, Vec3)>, LocalError> {
+        self.pay(1)?;
+        if let Some(&read) = self.moves.flats.get(&open) {
+            return Ok(read);
+        }
+        let face = self.body.face(open).ok_or_else(|| absent(open.into()))?;
         let tol = self.tol;
         let paid = |n: u64| self.pay(usize::try_from(n).unwrap_or(usize::MAX));
-        // (the flat's normal points away from the material)
-        let flat = crate::loops::flat_face_by(face, tol, paid)?;
-        Ok(flat.is_some_and(|(_, z)| by * out.dot(z).signum() < 0.0))
+        let read = crate::loops::flat_face_by(face, tol, paid)?;
+        self.moves.flats.insert(open, read);
+        Ok(read)
+    }
+
+    /// Pays for finding the use of one edge in `face`: all its uses the first time, as a large
+    /// face's are then set out by edge, and no more than are walked one by one after that.
+    fn pay_look(&mut self, face: FaceId) -> Result<(), LocalError> {
+        const WALKED: usize = 65;
+        if let Some(&uses) = self.moves.looked.get(&face) {
+            return self.pay(uses.min(WALKED));
+        }
+        let body = self.body;
+        let mut uses = 0;
+        for lp in body.face(face).ok_or_else(|| absent(face.into()))?.loops() {
+            let n = lp.uses().len();
+            self.pay(1 + n)?;
+            uses += n;
+        }
+        self.moves.looked.insert(face, uses);
+        Ok(())
     }
 
     /// The end `v` of a straight step at such a corner: both walls stand on the opening and meet
@@ -2758,12 +2885,12 @@ impl Work<'_, '_> {
     fn point_end(
         &self,
         v: VertexId,
-        corner: &ArcEnd,
+        corner: &PointCorner,
         [p0, p1]: [(Point3, Vec3); 2],
         wall: Wall,
         at: [Point3; 2],
     ) -> Result<Option<End>, LocalError> {
-        let &ArcEnd::Mitre { x, y, h, own, .. } = corner else {
+        let ArcEnd::Mitre { x, y, h, own, .. } = corner.end else {
             return Ok(None);
         };
         let old = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
@@ -2783,7 +2910,7 @@ impl Work<'_, '_> {
             second: y,
             between: [x, y],
             lowered: own,
-            pole: self.pole_at(v)?,
+            pole: corner.pole,
             mitre: Some(x),
             high,
             low,
@@ -3842,6 +3969,54 @@ mod tests {
     use super::*;
 
     const TOL: f64 = 1e-5;
+
+    /// A corner is read no further than an end of a step can go, however many edges meet there, and
+    /// each edge and fin is paid before it is read: a grant one short, or a stop on the way, ends
+    /// the read there and gives no answer.
+    #[test]
+    fn a_crowded_corner_is_paid_as_it_is_read() {
+        for n in [3_usize, 4, 64, 256] {
+            let mut points = vec![Point3::new(0.0, 0.0, 10.0)];
+            let mut rings = vec![(1..=n).rev().collect::<Vec<_>>()];
+            for i in 0..n {
+                let a = core::f64::consts::TAU * i as f64 / n as f64;
+                let (s, c) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+                points.push(Point3::new(20.0 * c, 20.0 * s, 0.0));
+                rings.push(vec![1 + i, 1 + (i + 1) % n, 0]);
+            }
+            let doc = scx_brep::Document::default();
+            let mut cx = scx_brep::op::PlainCx::new();
+            let body = scx_make::polyhedron(&points, &rings, &mut cx.cx(&doc))
+                .unwrap()
+                .body;
+            let tip = (body.vertices())
+                .find(|v| v.point().z > 9.0)
+                .map(scx_brep::Vertex::id)
+                .unwrap();
+            let e = body.vertex(tip).unwrap().edges().next().unwrap().id();
+            let read = |grant: usize, end: LocalError| {
+                let mut paid = 0;
+                let at = star(&body, e, tip, |k| {
+                    paid += k;
+                    if paid > grant {
+                        Err(end.clone())
+                    } else {
+                        Ok(())
+                    }
+                });
+                (at.map(|at| (at.rest.len(), at.own.len())), paid)
+            };
+            let (at, whole) = read(usize::MAX, LocalError::Stopped);
+            assert_eq!(at, Ok(((n - 1).min(Star::MOST), 0)), "{n}");
+            // the step's own edge, and at most four more with two fins each
+            assert_eq!(whole, 1 + 3 * (n - 1).min(Star::MOST), "{n}");
+            assert_eq!(read(whole, LocalError::Stopped).1, whole);
+            for grant in 0..whole {
+                let (at, paid) = read(grant, LocalError::Stopped);
+                assert_eq!((at, paid), (Err(LocalError::Stopped), grant + 1), "{n}");
+            }
+        }
+    }
 
     /// A circle of 12 and two ellipses, each run both ways, about `o` in a frame turned `turn` in
     /// the world's XY plane.

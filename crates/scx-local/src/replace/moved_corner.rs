@@ -130,6 +130,11 @@ pub(crate) struct Moves {
     pub(super) flanks: BTreeMap<usize, (Surface, Option<Arc<Flank>>)>,
     /// The rails where a wall runs smoothly into a shell's flat opening ([`super::step`]).
     pub(super) slid: BTreeMap<EdgeId, super::step::RevArc>,
+    /// The plane of each of a shell's openings, its normal out of the material, once read; `None`
+    /// for one that is not flat.
+    pub(super) flats: BTreeMap<FaceId, Option<(Point3, Vec3)>>,
+    /// How many uses each wall has whose uses were looked through once.
+    pub(super) looked: BTreeMap<FaceId, usize>,
     /// Where the moves point each corner, read once.
     pointed: BTreeMap<(VertexId, [FaceId; 3]), Option<Point3>>,
 }
@@ -141,6 +146,8 @@ impl Moves {
             along,
             flanks: BTreeMap::new(),
             slid: BTreeMap::new(),
+            flats: BTreeMap::new(),
+            looked: BTreeMap::new(),
             places: BTreeMap::new(),
             pointed: BTreeMap::new(),
         }
