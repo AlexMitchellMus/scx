@@ -1329,8 +1329,10 @@ fn a_void_listed_twice_counts_once() {
     }
 }
 
-/// By the numbers of 0.8.0 a void that is left out keeps its places, listed again or in another void: its
-/// numbers name no face, and those after it name theirs. The body is the one read by the file's numbers.
+/// By the numbers of 0.8.0 a void that is left out keeps its places, written twice or in another void: its
+/// numbers name no face, and those after it name theirs. A void whose own faces are listed twice makes no
+/// solid by those rules, and the faces of the sheet, each once, have the numbers. The body is the one read by
+/// the file's numbers.
 #[test]
 fn a_void_left_out_keeps_its_numbers_of_0_8() {
     let (outer, a, b) = (cube(0.0, 10.0), cube(2.0, 5.0), cube(6.0, 8.0));
@@ -1340,8 +1342,13 @@ fn a_void_left_out_keeps_its_numbers_of_0_8() {
     let pair = format!("({},{}))", shell(1), shell(2));
     assert_eq!(two.matches(&pair).count(), 1);
     let again = format!("({},{},{}))", shell(1), shell(1), shell(2));
-    let three = voids_file((&outer, false), &[(&a, true), (&within, true), (&b, true)]);
-    for text in [two.replace(&pair, &again), three] {
+    let three =
+        |second: &Brep| voids_file((&outer, false), &[(&a, true), (second, true), (&b, true)]);
+    for (text, gone) in [
+        (two.replace(&pair, &again), 0),
+        (three(&a), 6),
+        (three(&within), 6),
+    ] {
         let opts = ReadOptions::default();
         let now = imported(&text, &opts).built.remove(0);
         let old = imported(&text, &opts.numbering_by(Numbering::V0_8))
@@ -1349,14 +1356,15 @@ fn a_void_left_out_keeps_its_numbers_of_0_8() {
             .remove(0);
         assert_eq!(format!("{:?}", now.body), format!("{:?}", old.body));
         assert_eq!((&now.notes, old.body.faces().len()), (&old.notes, 18));
-        for n in 0..24 {
-            let want = match n {
-                12..18 => OldFace::Unresolved(Unresolved::LeftOut),
-                _ => OldFace::Face(old.faces[if n < 12 { n } else { n - 6 }].1),
+        for n in 0..18 + gone {
+            let want = if (12..12 + gone).contains(&n) {
+                OldFace::Unresolved(Unresolved::LeftOut)
+            } else {
+                OldFace::Face(old.faces[if n < 12 { n } else { n - gone }].1)
             };
             assert_eq!(old.face_of_0_8(n), Some(want), "{n} {:?}", old.notes);
         }
-        assert_eq!(old.face_of_0_8(24), Some(OldFace::None));
+        assert_eq!(old.face_of_0_8(18 + gone), Some(OldFace::None));
     }
 }
 

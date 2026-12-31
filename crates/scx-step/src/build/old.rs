@@ -714,6 +714,7 @@ mod tests {
     /// things in the module's documentation are to be done for its rule.
     fn since(note: &Note) -> Since {
         match note {
+            // A void listed again with faces of its own is `Unused`, as one in another void is.
             Note::WideGap { .. } | Note::RepeatedVoidLeftOut { .. } => Since::Again,
             Note::OutsideVoidLeftOut { .. } | Note::VoidInVoidLeftOut { .. } => Since::Unused,
             Note::VoidNotInside { .. }

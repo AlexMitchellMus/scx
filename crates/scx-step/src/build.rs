@@ -265,8 +265,8 @@ fn exterior(
 /// The voids of `body` that list the faces of one before them: the same shell named twice, or its
 /// faces in two shells. Each with that one, by their places among the shells, and whether it has a
 /// face the other way round than that one has. The copies of a void that has faces of its own are
-/// told by their geometry where the body is assembled. By the rules of 0.8.0 there are none: it kept
-/// both.
+/// told by their geometry where the body is assembled. By the rules of 0.8.0 there are none:
+/// the same faces in two shells make no solid there, and the body is the sheet of its faces, each once.
 fn repeated_voids(
     body: &ImportedBody,
     work: &mut Budget,
