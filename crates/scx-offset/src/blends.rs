@@ -3963,6 +3963,7 @@ mod relied;
 mod resting;
 mod turn;
 pub(crate) use aside::Aside;
+pub(crate) use hanging::none_left as no_foot_left;
 pub(crate) use mitre::Neighbour;
 pub(crate) use parted::read_in_s;
 pub(crate) use relied::Relied;
