@@ -744,6 +744,72 @@ fn a_far_point_on_a_coordinate_axis_costs_no_digits() {
     }
 }
 
+/// So it is on a tilted axis, about which a point 1e12 out moved the helix by 2e-4, and for the
+/// frames it is swept on.
+#[test]
+fn a_far_point_on_a_tilted_axis_costs_no_digits() {
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let helix = |along: f64, scale: f64| PathSeg::Helix {
+        a: Point3::new(5.0, 0.0, 0.1),
+        centre: Point3::ORIGIN + axis * along,
+        axis: axis * scale,
+        angle: TAU,
+        rise: 1.0,
+    };
+    let placed = |seg: PathSeg| {
+        let path = PointPath {
+            pieces: vec![PathPiece::Segs(vec![seg])],
+        };
+        match path.pieces().unwrap()[..] {
+            [Piece::Helix { centre, .. }] => centre,
+            _ => panic!("no helix"),
+        }
+    };
+    let near = helix(0.0, 1.0);
+    for along in [-1e12, 1.0, 1e6, 1e12] {
+        // powers of two, which leave the axis exactly parallel
+        for scale in [0.125, 1.0, scx_num::fmath::powi(2.0, 400)] {
+            let far = helix(along, scale);
+            for f in [0.0, 0.25, 0.5, 1.0] {
+                let ((p, t), (q, u)) = (near.along(f).unwrap(), far.along(f).unwrap());
+                close(q, p, 1e-12, "far axis point");
+                assert!((t - u).length() < 1e-12, "{t:?} {u:?}");
+            }
+            close(placed(far), placed(near), 1e-12, "the piece's axis");
+        }
+    }
+}
+
+/// The radius the chords are held to does not depend on where on the axis its point lies either: the
+/// tolerance at which the most chords there are just suffice is the same.
+#[test]
+fn a_far_axis_point_leaves_the_chord_tolerance() {
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let helix = |along: f64| PathSeg::Helix {
+        a: Point3::new(5.0, 0.0, 0.1),
+        centre: Point3::ORIGIN + axis * along,
+        axis,
+        angle: 100.0 * TAU,
+        rise: 1.0,
+    };
+    let near = helix(0.0);
+    let (mut short, mut enough) = (1e-3, 1.0);
+    assert!(!near.chords_within(short) && near.chords_within(enough));
+    for _ in 0..60 {
+        let tol = 0.5 * (short + enough);
+        if near.chords_within(tol) {
+            enough = tol;
+        } else {
+            short = tol;
+        }
+    }
+    for along in [-1e12, 1e6, 1e12] {
+        let far = helix(along);
+        assert!(!far.chords_within(short * (1.0 - 1e-9)), "{along}");
+        assert!(far.chords_within(enough * (1.0 + 1e-9)), "{along}");
+    }
+}
+
 /// The chord limit is explicit: 100 turns of radius 5 at 0.01 ask 4967 chords, past
 /// `MAX_TURN_CHORDS`, which `chords_within` reports; two turns keep the tolerance.
 #[test]

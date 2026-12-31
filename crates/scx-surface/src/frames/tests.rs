@@ -6,7 +6,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
-use super::{Path, Piece, Stop, frames};
+use super::{Path, Piece, Stop, frames, radial_from_axis};
 
 const CENTRE: Point3 = Point3::new(10.0, -20.0, 30.0);
 
@@ -111,4 +111,21 @@ fn a_piece_ends_where_the_path_places_its_station() {
         assert!(near(at[0].at, piece.start()), "{piece:?}");
         assert!(near(at[1].at, piece.end()), "{piece:?}");
     }
+}
+
+/// The radial does not depend on where along the axis its point lies, nor on the axis' length, and
+/// is square to the axis.
+#[test]
+fn a_radial_is_read_from_any_point_of_the_axis() {
+    let (axis, start) = (Vec3::new(1.0, 2.0, 2.0), Point3::new(5.0, 0.0, 0.1));
+    // start - axis (start . axis) / 9
+    let want = Vec3::new(5.0 - 5.2 / 9.0, -10.4 / 9.0, 0.1 - 10.4 / 9.0);
+    for along in [0.0, 3.0, -1e6, 1e12, -1e15] {
+        for scale in [1.0, 0.25, 1e-3, 1e200] {
+            let r = radial_from_axis(Point3::ORIGIN + axis * along, axis * scale, start);
+            assert!((r - want).length() < 1e-14, "{along} {scale}: {r:?}");
+        }
+    }
+    let up = radial_from_axis(Point3::new(1.0, 2.0, -1e12), Vec3::Z, start);
+    assert_eq!(up, Vec3::new(4.0, -2.0, 0.0));
 }

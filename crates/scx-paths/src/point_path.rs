@@ -30,7 +30,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames};
+use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames, radial_from_axis};
 use scx_surface::{Inversion, Plane, Surface, SurfaceError};
 
 use crate::error::Caused;
@@ -186,7 +186,9 @@ impl PointPath {
                                 angle,
                                 rise,
                             } => Piece::Helix {
-                                centre,
+                                // the point of the axis beside the start: the piece's axis is a unit
+                                // vector, whose rounding a point far along it would take with it
+                                centre: a - radial_from_axis(centre, axis, a),
                                 axis: (axis * angle.signum())
                                     .normalized()
                                     .ok_or(PathCause::Interval)?,
@@ -252,8 +254,7 @@ fn end_of(p: &Piece) -> Point3 {
                 0.0
             };
             let n = axis.as_vec();
-            let d = start - centre;
-            let radial = d - n * n.dot(d);
+            let radial = radial_from_axis(centre, n, start);
             let foot = start - radial;
             let (s, c) = scx_num::fmath::sin_cos(angle);
             foot + radial * c + n.cross(radial) * s + n * (rise * angle)
