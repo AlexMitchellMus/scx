@@ -285,11 +285,17 @@ pub enum ImportWarning {
         bodies: usize,
     },
     /// A `SHELL_BASED_SURFACE_MODEL` lists open shells beside several it calls closed, or closed
-    /// ones that touch along edges they share, so each shell is read as a body of its own. Whether
-    /// one of the closed ones lies in another was not looked at, nor whether one is another's
-    /// hollow, whichever way their faces point: the bodies may hold the same space twice. Once
-    /// for each such model. The shapes of composite layers that
-    /// [`composite::read`](crate::composite::read) gives have no such warning of their own.
+    /// ones that touch along edges they share, so each shell is a body of its own. The bodies may
+    /// hold the same space twice: one may lie in another, or cross it. Once for each such model.
+    ///
+    /// Beside open shells nothing is looked at, neither whether one of the closed ones lies in
+    /// another nor whether it is that one's hollow, whichever way their faces point. Among closed
+    /// shells that touch, one that lies in another and is written the other way round is looked
+    /// for: it is that one's hollow, and the two are kept as one body
+    /// ([`build_bodies`](crate::build_bodies)). One that faces the same way is not told of.
+    ///
+    /// The shapes of composite layers that [`composite::read`](crate::composite::read) gives have
+    /// no such warning of their own.
     ClosedShellsApart {
         /// The model (entity id).
         model: u64,
@@ -297,9 +303,10 @@ pub enum ImportWarning {
         shells: usize,
     },
     /// A shell of a model that [`ClosedShellsApart`](Self::ClosedShellsApart) names could not be
-    /// made a body and is left out; the model's other shells are not. Why is in
-    /// [`Import::unbuilt`](crate::Import::unbuilt) (or that of the layers or the construction),
-    /// under the model.
+    /// made a body and is left out. The model's other shells are read without it, so what it says
+    /// of them is lost: one of them may be its hollow, and is then a solid here. Why it was left out
+    /// is in [`Import::unbuilt`](crate::Import::unbuilt) (or that of the layers or the
+    /// construction), under the model.
     ShellLeftOut {
         /// The model (entity id).
         model: u64,
@@ -585,11 +592,11 @@ impl core::fmt::Display for ImportWarning {
             ),
             Self::ClosedShellsApart { model, shells } => write!(
                 f,
-                "surface model #{model} has open shells too, or closed ones that share edges, so its {shells} closed shells are bodies of their own: whether one lies in another was not looked at"
+                "surface model #{model} has open shells too, or closed ones that share edges, so its {shells} closed shells are bodies of their own and may hold the same space twice: one that lies in another is not named"
             ),
             Self::ShellLeftOut { model, shell } => write!(
                 f,
-                "shell #{shell} of surface model #{model} could not be read as a body and is left out; the model's other shells do not depend on it"
+                "shell #{shell} of surface model #{model} could not be read as a body and is left out; the model's other shells are read without it, and one of them may be its hollow"
             ),
             Self::ConstructionLeftOut { limit } => write!(
                 f,

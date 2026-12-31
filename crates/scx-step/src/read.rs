@@ -80,8 +80,10 @@ pub struct ReadOptions {
 pub enum ClosedModels {
     /// The solid each shell encloses, less the shells in it that face inward: its hollows
     /// ([`Note::ClosedShellWithin`](crate::Note::ClosedShellWithin) names one in it that does not
-    /// tell). In a model with open shells too, or whose shells share edges, each is a solid of
-    /// its own ([`ImportWarning::ClosedShellsApart`]). The default.
+    /// tell). In a model with open shells too each is a solid of its own, and so it is where all
+    /// of them are tied together by edges they share, as [`import`](crate::import) and
+    /// [`build_bodies`](crate::build_bodies) make them ([`ImportWarning::ClosedShellsApart`]).
+    /// The default.
     #[default]
     Solids,
     /// The surface: each shell bounds a region that holds no material. A model with open
@@ -191,6 +193,10 @@ pub struct ImportedBody {
     /// Its number among the file's bodies, from 0, those of the layers of composite parts and of
     /// construction geometry counted with the others: its place in [`Imported::bodies`] when these were bodies too. What was
     /// saved by such a place is found by it ([`Imported::numbered`]).
+    ///
+    /// Closed shells of one surface model that touch are one body for [`read`](crate::read), and
+    /// for [`import`](crate::import) a body each ([`build_bodies`](crate::build_bodies)): the
+    /// first keeps the number, and each of the others has one past those of all bodies read.
     pub number: usize,
     /// Its name.
     pub name: String,
@@ -441,7 +447,7 @@ pub(crate) fn read_with(
         };
         match context.and_then(|context| Ok((context, planned?))) {
             Ok((context, p)) => {
-                let pieces = skeleton::pieces(ex, p);
+                let pieces = skeleton::pieces(p);
                 if pieces.len() > 1 {
                     let closed =
                         |(_, s): &&(SolidOrSheet, Vec<ShellPlan>)| s.iter().all(|s| s.closed);

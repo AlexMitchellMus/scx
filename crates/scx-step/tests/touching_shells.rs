@@ -19,7 +19,10 @@ use scx_check::{Class, Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Stop;
 use scx_num::fmath;
-use scx_step::{ClosedModels, Import, ImportWarning, Note, ReadOptions, import};
+use scx_step::{
+    BuildError, Built, ClosedModels, Executor, Import, ImportWarning, ImportedBody, Note,
+    ReadOptions, Waits, build_bodies, build_body, import, import_with_executor,
+};
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -36,6 +39,8 @@ struct File {
     shells: Vec<usize>,
     /// Whether each shell writes circles of its own, so that shells share only straight edges.
     own_circles: bool,
+    /// The shells of a second model.
+    beside: Vec<usize>,
 }
 
 fn key(p: [f64; 3]) -> [i64; 3] {
@@ -241,6 +246,33 @@ impl File {
         self.shell(&faces);
     }
 
+    /// Writes shell `k` inside out: each of its faces against its loops and its surface.
+    fn turn(&mut self, k: usize) {
+        let ids = |text: &str| -> Vec<usize> {
+            let refs = text.split('#').skip(1);
+            let digits = |r: &str| {
+                r.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            };
+            refs.map(|r| digits(r).parse().unwrap()).collect()
+        };
+        for face in ids(&self.data[self.shells[k] - 100]) {
+            let text = self.data[face - 100].clone();
+            let of = ids(&text);
+            let (surface, bounds) = of.split_last().unwrap();
+            for &b in bounds {
+                let was = &self.data[b - 100];
+                assert!(was.ends_with(",.T.)"));
+                self.data[b - 100] = was.replace(",.T.)", ",.F.)");
+            }
+            let same = text.ends_with(",.T.)");
+            let sense = if same { "F" } else { "T" };
+            self.data[face - 100] =
+                format!("ADVANCED_FACE('',{},#{surface},.{sense}.)", list(bounds));
+        }
+    }
+
     fn text(&self) -> String {
         let mut out = String::from(
             "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
@@ -253,7 +285,13 @@ impl File {
              GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3))REPRESENTATION_CONTEXT('',''));\n",
         );
         out += &format!("#6=SHELL_BASED_SURFACE_MODEL('',{});\n", list(&self.shells));
-        out += "#7=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#6),#5);\n";
+        let mut models = vec![6];
+        if !self.beside.is_empty() {
+            models.push(8);
+            out += &format!("#8=SHELL_BASED_SURFACE_MODEL('',{});\n", list(&self.beside));
+        }
+        let models = list(&models);
+        out += &format!("#7=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',{models},#5);\n");
         for (k, e) in self.data.iter().enumerate() {
             out += &format!("#{}={e};\n", k + 100);
         }
@@ -478,17 +516,230 @@ fn two_boxes_that_share_the_face_between_them() {
     solids(f, &[(240.0, 6), (72.0, 6)], &[]);
 }
 
-/// What it can get wrong: a hollow whose skin touches the solid's along an edge they share, here a
-/// tetrahedron on an upright edge of a box. No body of both was made before either. It comes in as
-/// a solid of its own, `|(3, 1) x (1, 3)| 10 / 6 = 40 / 3`, beside the whole box, and the
-/// import says both: that the shells were split, and that this one was turned.
+/// That `why` is an edge that more than two faces use.
+fn non_manifold(why: &BuildError) -> bool {
+    let waits = Waits::NonManifold;
+    matches!(why, BuildError::Pending { waits: w, .. } if *w == waits)
+}
+
+/// A hollow whose skin touches the solid's along an edge they share, here a tetrahedron on an
+/// upright edge of a box: no body of both can be made, and the two are no solids of their own,
+/// which would hold the hollow's space twice (1000 + 40 / 3 for 1000 - 40 / 3). They stay one body,
+/// refused, and both are named, whichever is listed first and also where the file has the whole
+/// part inside out; the solid beside them that the box shares a side with comes in. With the
+/// surfaces of what is refused asked for, the two come in as one sheet.
 #[test]
-fn a_hollow_that_touches_its_solid_along_an_edge_is_a_turned_solid() {
+fn a_hollow_that_touches_its_solid_along_an_edge_is_refused_with_it() {
+    let tip = [[3.0, 1.0, 5.0], [1.0, 3.0, 5.0]];
+    for inside_out in [false, true] {
+        for reversed in [false, true] {
+            let mut f = File::default();
+            f.boxed([0.0; 3], [10.0; 3], inside_out, 0);
+            f.tetrahedron([[0.0; 3], [0.0, 0.0, 10.0], tip[0], tip[1]], !inside_out);
+            f.boxed([10.0, 0.0, 0.0], [12.0, 10.0, 10.0], inside_out, 0);
+            let mut both: Vec<u64> = f.shells[..2].iter().map(|&s| s as u64).collect();
+            if reversed {
+                f.shells.reverse();
+                both.reverse();
+            }
+            let imp = read(&f, &ReadOptions::default());
+            assert_eq!(imp.unbuilt.len(), 1, "{inside_out} {reversed}");
+            assert!(non_manifold(&imp.unbuilt[0].why));
+            assert_eq!(left_out(&imp), both);
+            assert_eq!(imp.built.len(), 1);
+            let (v, faces) = sound(&imp.built[0].body);
+            assert!((v - 200.0).abs() < 1e-9 * 200.0 && faces == 6, "{v}");
+            let opts = ReadOptions::default().keeping_refused_as_surfaces();
+            let imp = read(&f, &opts);
+            assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+            let sheets = imp.built.iter().filter(|b| b.surfaces.is_some());
+            let faces: Vec<usize> = sheets.map(|b| b.body.faces().len()).collect();
+            assert_eq!(faces, [10], "{inside_out} {reversed}");
+            assert_eq!(imp.built.len(), 2);
+        }
+    }
+}
+
+/// A box with a hollow that touches nothing of it, and a solid in the box that shares an edge with
+/// each: the box less its hollow is one body, and the solid another. The hollow holds 2 * 2 * 2 / 6
+/// and the solid, between the box's upright edge and an edge of the hollow, 10 * 3 * 2 / 6.
+#[test]
+fn a_hollow_tied_to_its_solid_by_another_shell_is_taken_from_it() {
+    let mut f = File::default();
+    f.boxed([0.0; 3], [10.0; 3], false, 0);
+    let (a, b) = ([3.0; 3], [5.0, 3.0, 3.0]);
+    f.tetrahedron([a, b, [3.0, 5.0, 3.0], [3.0, 3.0, 5.0]], true);
+    f.tetrahedron([[0.0; 3], [0.0, 0.0, 10.0], a, b], false);
+    let imp = read(&f, &ReadOptions::default());
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let sizes: Vec<_> = imp.built.iter().map(|b| sound(&b.body)).collect();
+    let want = [(1000.0 - 4.0 / 3.0, 10), (10.0, 4)];
+    assert_eq!(sizes.len(), want.len());
+    for ((v, faces), (volume, count)) in sizes.iter().zip(&want) {
+        assert!((v - volume).abs() < 1e-9 * volume, "{v} vs {volume}");
+        assert_eq!(faces, count);
+    }
+    assert_eq!(apart(&imp), [3]);
+}
+
+/// The volumes of the bodies `built`, which are sound.
+fn volumes<'a>(built: impl IntoIterator<Item = &'a Built>) -> Vec<f64> {
+    built.into_iter().map(|b| sound(&b.body).0).collect()
+}
+
+/// `read` gives the model as one body, and `build_body` refuses it as it is: a caller that builds
+/// body by body never has a hollow as a solid. `build_bodies` gives what `import` does, and each
+/// body `import` lists is, built alone, the one it gives.
+#[test]
+fn building_body_by_body_gives_the_bodies_of_the_import() {
+    let opts = ReadOptions::default();
+    let c = [[0.0; 3], [0.0, 0.0, 10.0], [3.0, 1.0, 5.0], [1.0, 3.0, 5.0]];
+    for hollow in [false, true] {
+        let mut f = File::default();
+        f.boxed([0.0; 3], [10.0; 3], false, 0);
+        f.boxed([10.0, 0.0, 0.0], [12.0, 10.0, 10.0], false, 0);
+        if hollow {
+            f.tetrahedron(c, true);
+        }
+        let ex = scx_p21::parse(&f.text()).unwrap().exchange;
+        let plan = scx_step::read(&ex, &opts).unwrap();
+        assert_eq!(plan.bodies.len(), 1);
+        assert_eq!(plan.bodies[0].shells.len(), f.shells.len());
+        let one = run(|cx| build_body(&ex, &plan.bodies[0], &opts, cx));
+        assert!(non_manifold(&one.unwrap_err()), "{hollow}");
+
+        let whole = read(&f, &opts);
+        let want = if hollow {
+            vec![200.0]
+        } else {
+            vec![1000.0, 200.0]
+        };
+        let made = run(|cx| build_bodies(&ex, &plan.bodies[0], &opts, cx));
+        let built = made
+            .bodies
+            .iter()
+            .filter_map(|(_, made)| made.as_ref().ok());
+        for got in [volumes(built), volumes(&whole.built)] {
+            assert_eq!(got.len(), want.len());
+            for (v, volume) in got.iter().zip(&want) {
+                assert!((v - volume).abs() < 1e-9 * volume, "{v} vs {volume}");
+            }
+        }
+        assert_eq!(made.bodies.len(), 2);
+        let of = |w: &ImportWarning| matches!(w, ImportWarning::ShellLeftOut { .. });
+        assert_eq!(
+            made.warnings.iter().filter(|w| of(w)).count(),
+            2 * usize::from(hollow)
+        );
+        let numbers: Vec<usize> = made.bodies.iter().map(|(b, _)| b.number).collect();
+        assert_eq!(numbers, [0, ImportedBody::UNNUMBERED]);
+
+        assert_eq!(whole.read.bodies.len(), 2);
+        for body in &whole.read.bodies {
+            let again = run(|cx| build_body(&ex, body, &opts, cx));
+            match whole.built.iter().find(|b| b.number == body.number) {
+                Some(b) => assert_eq!(sound(&again.unwrap().body), sound(&b.body)),
+                None => assert!(non_manifold(&again.unwrap_err())),
+            }
+        }
+    }
+}
+
+struct Backwards;
+
+impl Executor for Backwards {
+    fn scope(&self, n: usize, run: &(dyn Fn(usize) + Sync)) {
+        (0..n).rev().for_each(run);
+    }
+}
+
+/// Another model after one whose shells touch keeps its number, 1; the second and third shell of the
+/// first have those past it, by their places in the list and not by what is made of them.
+#[test]
+fn a_body_after_touching_shells_keeps_its_number() {
+    let c = [[0.0; 3], [0.0, 0.0, 10.0], [3.0, 1.0, 5.0], [1.0, 3.0, 5.0]];
+    for hollow in [false, true] {
+        let mut f = File::default();
+        f.boxed([0.0; 3], [10.0; 3], false, 0);
+        f.tetrahedron(
+            c.map(|[x, y, z]| if hollow { [x, y, z] } else { [-x, y, z] }),
+            true,
+        );
+        f.boxed([10.0, 0.0, 0.0], [12.0, 10.0, 10.0], false, 0);
+        f.boxed([20.0, 0.0, 0.0], [21.0, 1.0, 1.0], false, 0);
+        f.beside.extend(f.shells.pop());
+        let imp = read(&f, &ReadOptions::default());
+        let got: Vec<_> = imp.built.iter().map(|b| (b.number, b.entity)).collect();
+        let want: &[_] = if hollow {
+            &[(1, 8), (3, 6)]
+        } else {
+            &[(0, 6), (1, 8), (2, 6), (3, 6)]
+        };
+        assert_eq!(got, want);
+        let size = |n: usize| {
+            let b = imp.built.iter().find(|b| b.number == n).unwrap();
+            sound(&b.body).0
+        };
+        assert!((size(1) - 1.0).abs() < 1e-9 && (size(3) - 200.0).abs() < 1e-6);
+        for b in &imp.built {
+            assert_eq!(imp.read.numbered(b.number).unwrap().entity, b.entity);
+        }
+        // built by an executor, the last first: the same
+        let ex = scx_p21::parse(&f.text()).unwrap().exchange;
+        let opts = ReadOptions::default();
+        let other = run(|cx| import_with_executor(&ex, &opts, cx, &Backwards)).unwrap();
+        let numbers = |i: &Import| i.built.iter().map(|b| b.number).collect::<Vec<_>>();
+        assert_eq!(numbers(&other), numbers(&imp));
+        assert_eq!(volumes(&other.built), volumes(&imp.built));
+        assert_eq!(other.read.bodies, imp.read.bodies);
+        assert_eq!(other.read.report.warnings, imp.read.report.warnings);
+        let listed: Vec<usize> = imp.read.bodies.iter().map(|b| b.number).collect();
+        let want: &[usize] = if hollow { &[0, 1, 3] } else { &[0, 1, 2, 3] };
+        assert_eq!(listed, want);
+    }
+}
+
+/// A solid that lies in another and faces the same way is a solid as read, as in a model whose
+/// shells share nothing: the import says that nobody took one from the other.
+#[test]
+fn a_solid_in_another_that_shares_an_edge_is_a_solid() {
     let mut f = File::default();
     f.boxed([0.0; 3], [10.0; 3], false, 0);
     let tip = [[3.0, 1.0, 5.0], [1.0, 3.0, 5.0]];
-    f.tetrahedron([[0.0; 3], [0.0, 0.0, 10.0], tip[0], tip[1]], true);
-    solids(f, &[(1000.0, 6), (40.0 / 3.0, 4)], &[1]);
+    f.tetrahedron([[0.0; 3], [0.0, 0.0, 10.0], tip[0], tip[1]], false);
+    solids(f, &[(1000.0, 6), (40.0 / 3.0, 4)], &[]);
+}
+
+/// Inside out, and with its box in the other's, but not in the other: the rod in a tube, the middle
+/// tube of three, and the middle one of three boxes in a row, all of whose corners the others have.
+#[test]
+fn a_solid_inside_out_in_the_gap_of_another_is_turned() {
+    for k in 0..2 {
+        let mut f = File::default();
+        let r = [0.0, 3.5, 8.5, 12.25];
+        for n in 0..3 {
+            f.ring(r[n], r[n + 1], 2.0);
+        }
+        f.turn(k);
+        let v = |n: usize| PI * (r[n + 1] * r[n + 1] - r[n] * r[n]) * 2.0;
+        solids(f, &[(v(0), 3), (v(1), 4), (v(2), 4)], &[k]);
+    }
+    // the middle one of three boxes in a row, all of whose corners the others have
+    let mut f = File::default();
+    f.boxed([0.0; 3], [3.0, 4.0, 3.0], false, 0);
+    f.boxed([6.0, 0.0, 0.0], [9.0, 4.0, 3.0], false, 0);
+    f.boxed([3.0, 0.0, 0.0], [6.0, 4.0, 3.0], true, 0);
+    solids(f, &[(36.0, 6), (36.0, 6), (36.0, 6)], &[2]);
+}
+
+/// Two boxes with only a corner in common share no edge: one body of two solids, as before.
+#[test]
+fn two_boxes_that_touch_at_a_corner_stay_one_body() {
+    let mut f = File::default();
+    f.boxed([0.0; 3], [5.0; 3], false, 0);
+    f.boxed([5.0; 3], [8.0; 3], false, 0);
+    let imp = read(&f, &ReadOptions::default());
+    assert_eq!((imp.read.bodies.len(), apart(&imp)), (1, vec![]));
 }
 
 /// Shells of two faces on one loop of 100 edges. A body may have four times the uses the file lists

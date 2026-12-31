@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
+use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_p21::error::EntityCause;
 use scx_p21::exchange::InIdOrder;
@@ -12,7 +14,7 @@ use scx_p21::{Exchange, Instance, P21Error, Param};
 
 use crate::build::few_enough_uses;
 use crate::complete::is_new;
-use crate::{ClosedModels, SolidOrSheet};
+use crate::{ClosedModels, ImportedBody, SolidOrSheet};
 
 /// What a shell is to its body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -581,26 +583,16 @@ fn body_at(
 /// Poppy Humanoid's thighs, row PF3095) each closed shell is a body of its own and the open
 /// shells another: one body of all of them where there is one, else each open shell a body of
 /// its own (the pin's `items`, solidcore-step's topology). A model of open shells only, or of
-/// closed shells only, stays one body, but for closed shells that touch along edges they share
-/// ([`touching`], #3237): each of them is a body of its own too. The closed shells come first, in
-/// the file's order, then the open ones. Every piece stays a surface model of [`ShellRole::Model`] shells: which of
+/// closed shells only, stays one body: closed shells that touch come apart where they are built
+/// ([`touching`]). The closed shells come first, in the file's order, then
+/// the open ones. Every piece stays a surface model of [`ShellRole::Model`] shells: which of
 /// them bound material is decided from their edges' uses where each is built (row PF3605: a
 /// `CLOSED_SHELL` whose edges do not close is a sheet, as the pin reads it).
-pub(crate) fn pieces(
-    ex: &Exchange,
-    plan: (SolidOrSheet, Vec<ShellPlan>),
-) -> Vec<(SolidOrSheet, Vec<ShellPlan>)> {
+pub(crate) fn pieces(plan: (SolidOrSheet, Vec<ShellPlan>)) -> Vec<(SolidOrSheet, Vec<ShellPlan>)> {
     let (kind, shells) = plan;
     let model = kind == SolidOrSheet::Sheet && shells.iter().all(|s| s.role == ShellRole::Model);
-    if !model || !shells.iter().any(|s| s.closed) {
+    if !model || shells.iter().all(|s| s.closed) || !shells.iter().any(|s| s.closed) {
         return vec![(kind, shells)];
-    }
-    if shells.iter().all(|s| s.closed) {
-        return if touching(ex, &shells) {
-            shells.into_iter().map(|s| (kind, vec![s])).collect()
-        } else {
-            vec![(kind, shells)]
-        };
     }
     let (closed, open): (Vec<ShellPlan>, Vec<ShellPlan>) =
         shells.into_iter().partition(|s| s.closed);
@@ -613,9 +605,10 @@ pub(crate) fn pieces(
     closed.chain(sheets).collect()
 }
 
-/// Whether the closed shells `shells` of a surface model are solids that touch: there are two or
-/// more, each uses every one of its `EDGE_CURVE`s twice, so it closes without the others, and the
-/// edges that two of them share tie all of them together.
+/// Whether `body` is a surface model of closed shells only that are solids that touch (#3237): there
+/// are two or more, each uses every one of its `EDGE_CURVE`s twice, so it closes without the others,
+/// and the edges that two of them share tie all of them together. The plan has them as one body
+/// still: only a build of all of them can tell a solid from a hollow ([`crate::build_bodies`]).
 ///
 /// One body can't hold them as read: which two of an edge's four uses or more bound one solid is
 /// not told by the edge, only by the shells. A shell that shares no edge may be the hollow of one
@@ -625,25 +618,33 @@ pub(crate) fn pieces(
 /// an edge of it that does read ties it to the others, and it is refused on its own, not with them.
 /// A model with a loop that is no `EDGE_LOOP` stays one body. So does one that lists the same faces
 /// as two shells, which would be one solid twice, and one with so many uses that no body is made
-/// of it ([`few_enough_uses`]), which is asked before the loops are walked.
-fn touching(ex: &Exchange, shells: &[ShellPlan]) -> bool {
-    if shells.len() < 2 || !few_enough_uses(ex, shells.iter().flat_map(|s| &s.faces)) {
+/// of it ([`few_enough_uses`]), which is asked before the loops are walked. After a `stop` nothing
+/// is built, and the answer is no.
+pub(crate) fn touching(ex: &Exchange, body: &ImportedBody, stop: &Stop) -> bool {
+    let shells = &body.shells;
+    let of_model = |s: &ShellPlan| s.closed && s.role == ShellRole::Model;
+    if body.kind != SolidOrSheet::Sheet || shells.len() < 2 || !shells.iter().all(of_model) {
+        return false;
+    }
+    if !few_enough_uses(ex, shells.iter().flat_map(|s| &s.faces)) {
         return false;
     }
     let mut met: BTreeSet<BTreeSet<u64>> = BTreeSet::new();
     if !(shells.iter()).all(|s| met.insert(s.faces.iter().map(|f| f.entity).collect())) {
         return false;
     }
-    // each edge's first shell, and of each shell one it is tied to, itself where it is the first
-    // of its group
+    // each edge's first shell, and the shells tied together
     let mut first: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut tied: Vec<usize> = (0..shells.len()).collect();
+    let mut tied = Sets::default();
     let mut groups = shells.len();
     let mut closes = false;
     for (k, shell) in shells.iter().enumerate() {
         let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
         let mut whole = true;
         for face in &shell.faces {
+            if stop.is_set() {
+                return false;
+            }
             let Some(read) = edges_of(ex, face.entity, &mut uses) else {
                 return false;
             };
@@ -655,30 +656,10 @@ fn touching(ex: &Exchange, shells: &[ShellPlan]) -> bool {
         closes |= whole;
         for e in uses.into_keys() {
             let other = *first.entry(e).or_insert(k);
-            let (a, b) = (group(&mut tied, other), group(&mut tied, k));
-            if a != b
-                && let Some(of_b) = tied.get_mut(b)
-            {
-                *of_b = a;
-                groups -= 1;
-            }
+            groups -= usize::from(tied.join(other, k));
         }
     }
     closes && groups == 1
-}
-
-/// The first shell of the group of shell `k` in `tied`, the way there halved for the next.
-fn group(tied: &mut [usize], mut k: usize) -> usize {
-    while let Some(&up) = tied.get(k)
-        && up != k
-    {
-        let above = tied.get(up).copied().unwrap_or(up);
-        if let Some(of_k) = tied.get_mut(k) {
-            *of_k = above;
-        }
-        k = above;
-    }
-    k
 }
 
 /// Counts in `uses` each use of an `EDGE_CURVE` in the loops of the face `#id`, and gives whether
