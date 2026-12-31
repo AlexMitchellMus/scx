@@ -180989,3 +180989,13 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 **Pin.** Builds it.
 
 **Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## PF13179 as built (12-31), issue #3895: the rim of a wholly smooth opening is written, not cut
+
+- **Was.** A box with leaning sides, its foot rounded all round, shelled open at the foot: the cavity's outline on the opening is the body's own, so the shell went to the Boolean, which traces the blends against the cavity's. With exact proofs that took a minute and more, or was refused.
+- **Now.** Where the cavity left the opening's one loop as it was, to the bit (`same_loop`), the opening's face goes and the cavity's walls end on the body's own edges (`Rim::Whole`). For that the offset keeps the straight edges of such a loop as they are too (`opening_rails`, `stays_whole`), and what the offset made is named by its changes, as after the Boolean (`offset_origins`).
+- **Chosen up front, from the faces** (`beside_a_net`): only beside a blend or a spline. Between planes, cylinders and tori the Boolean has closed forms and is quicker, so an upright box goes there as before.
+- **Times** (a loaded machine, the shell alone; 60 x 40 x 20, uprights 5, foot 2, wall 0.5). Exact proofs, leaning 2 or -2 degrees: 3.0 and 3.1 s; foot 4: 3.6 s; the spline copy: 33 s. Sampled, against the Boolean on the same base: upright 0.09 to 0.10 s on both, leaning about the same.
+- **Slow-down.** The spline copy of an upright box also goes this way, as its corner tori are nets: 0.29 to 0.37 s for 0.22 to 0.29 s.
+- **Not covered.** A hole through the opening keeps the shell on the cut, so leaning sides with exact proofs are still slow there.
+- Tests: `rounded_foot_open`. sampled: none new. retries: none.
