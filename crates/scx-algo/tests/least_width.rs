@@ -637,3 +637,26 @@ fn no_budget_names_a_width_that_no_planes_have() {
         assert!(whole);
     }
 }
+
+#[test]
+fn neither_the_order_nor_the_sign_of_a_zero_picks_among_ways_as_narrow() {
+    // on a grid many ways tie, so a choice by the first one met would show here
+    let mut seed = 22;
+    for round in 0..200 {
+        let mut at = || (1.5 * (random(&mut seed) + 1.0)).floor();
+        let points: Vec<Point3> = (0..4 + round % 5).map(|_| p(at(), at(), at())).collect();
+        if !free_truth(&points).is_finite() {
+            continue;
+        }
+        let mut turned: Vec<Point3> = points.iter().rev().copied().collect();
+        turned.rotate_left(round % points.len());
+        let signed = |x: f64| if x == 0.0 { -0.0 } else { x };
+        for q in turned.iter_mut().step_by(2) {
+            *q = p(signed(q.x), signed(q.y), signed(q.z));
+        }
+        let way = unit(0.2, 0.5, -0.8);
+        for facing in [Facing::Any, Facing::About(unit(0.3, -0.7, 0.2))] {
+            assert_eq!(ask(&points, way, facing), ask(&turned, way, facing));
+        }
+    }
+}
