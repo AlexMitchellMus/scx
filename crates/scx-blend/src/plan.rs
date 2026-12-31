@@ -9137,9 +9137,12 @@ fn past_tangent_seam(
         return Ok(Retried::clean(false));
     }
     let approx = body.resolution().approx();
-    let Some((curve, interval)) = crate::runout::seam_continued(curve, *interval, approx.mm())
-    else {
-        return Ok(Retried::clean(false));
+    let seam = crate::runout::seam_continued(curve, *interval, approx.mm(), budget, stop);
+    let (curve, interval) = match seam {
+        Ok(Some(seam)) => seam,
+        Err(crate::runout::Missed::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(crate::runout::Missed::Stopped) => return Err(PlanError::Stopped),
+        Ok(None) | Err(_) => return Ok(Retried::clean(false)),
     };
     let (curve, interval) = (curve.as_ref(), &interval);
     let periodic = !matches!(curve, Curve::Line(_));
