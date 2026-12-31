@@ -180469,3 +180469,8 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
 - **Still refused:** some pockets whose side leaves a skin of 4e-6 on the flat side, and some turned walls and walls with their seam elsewhere.
 - sampled: none new. retries: none. slow-downs: a wall with a range reads its heights over the stretches at the range's ends and over the near stretches beside it.
 - Tests: `strip_run_on.rs` (volumes by hand), `parallel/tests.rs`.
+
+## PF13005 as built (12-31): a boost line shifted past the largest number (PR #3655)
+
+- `Curve2::reparametrized` gives `None` where the shift overflows, as it does for the other kinds, not a curve with an infinite coefficient. Only a shift near 1e308 reaches it.
+- sampled: none. retries: none. splits: none. slow-downs: none.
