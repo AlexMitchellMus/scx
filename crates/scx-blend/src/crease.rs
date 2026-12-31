@@ -10566,13 +10566,13 @@ fn touched_walls(
     Ok(out)
 }
 
-/// The walls of the openings in the faces `r` stands on that its strip runs over, where `r` goes round a whole
-/// circle (row `PF13327`: a ball with two flats whose rims pass close by, the one rounded on to the other
+/// The walls of the openings in the faces `r` stands on that its strip runs over, where `r` turns about
+/// an axis (row `PF13327`: a ball with two flats whose rims pass close by, the one rounded on to the other
 /// over a small hole). Where the ball is off one face the plan says that alone, so [`openings`] has no
 /// leave to read the hole in the other face from, and the wall was taken for a feature the round strays into.
 ///
 /// A wall counts where it stands at a sharp convex edge of the face, and the edge comes into the strip
-/// between the rounded edge and the rail by more than `zone` ([`Strip`]): the wall goes down from there
+/// between the rounded edge and the rail by more than `zone`, between the edge's own ends ([`Strip`]): the wall goes down from there
 /// into what the round takes. A boss's wall, at a concave edge, does not count. With such a wall go the
 /// faces it meets at sharp concave edges, and those they meet so: the floor of a pocket so shallow that
 /// the round takes some of it.
@@ -10591,7 +10591,7 @@ fn opened_walls(
     cx: &Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, InsertError> {
     let mut out = BTreeSet::new();
-    let Some(t) = r.turned.filter(|t| t.whole) else {
+    let Some(t) = r.turned else {
         return Ok(out);
     };
     let size = r.feet[0].length().max(r.feet[1].length());
@@ -10675,8 +10675,9 @@ fn bend_read(
 /// The strip of a face between a rounded circle and the round's rail on it, both about one axis: told by
 /// the distance from the axis on a flat square to it, and by the height along it on a wall round it.
 struct Strip {
-    centre: Point3,
-    axis: Vec3,
+    turn: Turned,
+    /// The way from the axis to the rounded edge's start.
+    from: Vec3,
     /// The face is a flat square to the axis.
     flat: bool,
     /// The rail's own distance or height, and the way from it to the rounded edge.
@@ -10693,8 +10694,8 @@ impl Strip {
     /// The strip from `start` on the edge to its foot; `None` where it is no wider than `zone`.
     fn of(t: &Turned, start: Point3, foot: Vec3, zone: f64) -> Option<Self> {
         let mut strip = Self {
-            centre: t.centre,
-            axis: t.axis,
+            turn: *t,
+            from: start - t.centre,
             flat: foot.dot(t.axis).abs() <= zone,
             rail: 0.0,
             way: 1.0,
@@ -10706,13 +10707,20 @@ impl Strip {
     }
 
     fn place(&self, p: Point3) -> f64 {
-        let w = p - self.centre;
-        let up = w.dot(self.axis);
+        let (w, axis) = (p - self.turn.centre, self.turn.axis);
+        let up = w.dot(axis);
         if self.flat {
-            (w - self.axis * up).length()
+            (w - axis * up).length()
         } else {
             up
         }
+    }
+
+    /// Whether `p` lies between the half planes through the axis and the rounded edge's ends.
+    fn beside(&self, p: Point3) -> bool {
+        let (w, axis) = (p - self.turn.centre, self.turn.axis);
+        let angle = fmath::atan2(axis.dot(self.from.cross(w)), self.from.dot(w));
+        self.turn.whole || angle.rem_euclid(core::f64::consts::TAU) <= self.turn.sweep
     }
 
     /// Whether a place of `curve` is found past the rail, towards the rounded edge, by more than `zone`.
@@ -10727,7 +10735,12 @@ impl Strip {
         let mut deep = |t: f64| -> Result<f64, InsertError> {
             stop.check()?;
             budget.charge(1)?;
-            Ok((self.place(curve.point(t)) - self.rail) * self.way)
+            let p = curve.point(t);
+            Ok(if self.beside(p) {
+                (self.place(p) - self.rail) * self.way
+            } else {
+                f64::NEG_INFINITY
+            })
         };
         let step = over.length() / f64::from(Self::STATIONS);
         let mut best = (over.min(), f64::NEG_INFINITY);
@@ -16567,8 +16580,14 @@ mod tests {
         let mut scratch = Scratch::new();
         let cx = Cx::new(&doc, &settings, &mut scratch, &set, &NoTrace);
         let strip = Strip {
-            centre: Point3::ORIGIN,
-            axis: Vec3::Z,
+            turn: Turned {
+                centre: Point3::ORIGIN,
+                axis: Vec3::Z,
+                radius: 15.0,
+                sweep: core::f64::consts::TAU,
+                whole: true,
+            },
+            from: Vec3::X * 15.0,
             flat: true,
             rail: 14.5,
             way: 1.0,

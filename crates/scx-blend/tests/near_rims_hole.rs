@@ -137,7 +137,7 @@ fn tool(what: Cut, turn: f64) -> Brep {
 /// The first flat's rim, all its pieces.
 fn rim(body: &Brep) -> Vec<EdgeId> {
     let far = (BIG * BIG - TOP * TOP).sqrt();
-    let on = |p: Point3| (p.z - TOP).abs() < 1e-6 && (p.x.hypot(p.y) - far).abs() < 1e-6;
+    let on = |p: Point3| (p.z - TOP).abs() < 1e-6 && (fmath::hypot(p.x, p.y) - far).abs() < 1e-6;
     body.edges()
         .filter(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => [0.0, 0.3, 0.7, 1.0]
@@ -247,7 +247,7 @@ fn the_spline_copy_of_the_part_gives_the_same_volume() {
 #[test]
 fn a_blend_and_the_cuts_it_crosses_give_one_body_in_either_order() {
     for (what, cuts, how) in [
-        ("30 degrees round", vec![(SHALLOW, 0.5236)], round(2.4)),
+        ("30 degrees round", vec![(SHALLOW, 0.52)], round(2.4)),
         ("a pocket", vec![(Cut::Pocket, 0.0)], round(2.4)),
         ("a slot", vec![(Cut::Slot, 0.0)], round(2.4)),
         (
