@@ -38,7 +38,7 @@ use scx_brep::{
     ShellRecord, SplitError, TableFull, UseGeom, VertexId, VertexRecord,
 };
 use scx_check::CheckError;
-use scx_curve::{Circle, Curve, Curve2, Line, ParamShift};
+use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -472,8 +472,8 @@ pub fn offset_sheets(
 /// two walls that lean together, moved far enough, are refused under [`SheetCorners::Extended`]. Each
 /// face takes a distance of its own, zero and below zero included.
 ///
-/// Under [`SheetCorners::Extended`] a face on a spline that is a plane, cylinder, cone or sphere is moved
-/// as that surface, where the document lets geometry be promoted. Every edge two asked faces share is one
+/// Under [`SheetCorners::Extended`] a face on a spline that is a plane, cylinder or cone is moved as
+/// that surface, where the document lets geometry be promoted. Every edge two asked faces share is one
 /// edge of the result, smooth ones too, or the call is refused: no sheet comes back half joined.
 ///
 /// # Errors
@@ -1458,8 +1458,9 @@ fn similar_image(
         _ => return Err(refuse()),
     };
     match curve.transformed(&map) {
-        // The image keeps the parameter: every point goes to its own image.
-        Ok((image, shift)) if shift == ParamShift::NONE => Ok(image),
+        // The image keeps the parameter: every point goes to its own image. An ellipse that keeps its
+        // axes is told a turn of the rounding of its frame, or none, by where its frame lies.
+        Ok((image, shift)) if shift.stretch() == 1.0 && shift.by().abs() <= IMAGE => Ok(image),
         _ => Err(refuse()),
     }
 }

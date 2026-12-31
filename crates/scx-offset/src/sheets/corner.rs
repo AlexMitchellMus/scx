@@ -14,7 +14,8 @@
 //!
 //! A closed rim is one edge on each, begun where a seam lies on one and somewhere else on the other: it
 //! is begun anew, or cut, so that both begin at one place (`closed_cuts`). A face on a spline that is
-//! a plane, cylinder, cone or sphere is read as that surface first, so a copy is joined as what it copies.
+//! a plane, cylinder or cone is read as that surface first, so a copy is joined as what it copies. A ball cut
+//! flat isn't read so from its copy yet, and is refused by its edge there.
 //! A wall that is no such surface isn't joined to a flat face yet, nor at more than one edge.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,8 +129,8 @@ pub(super) struct Meetings {
     pub(super) halves: Vec<Seam>,
 }
 
-/// `body` as its faces are read to be joined: one on a net that is a plane, cylinder, cone or sphere is
-/// that surface, every id kept, so that a spline copy is joined as the face it copies. `None` where it
+/// `body` as its faces are read to be joined: one on a net that is read as a plane, cylinder, cone or
+/// sphere is that surface, every id kept, so that a spline copy is joined as the face it copies. `None` where it
 /// stays as given: nothing is to be joined, no net is such a surface, or geometry isn't to be promoted.
 pub(super) fn read_as(
     body: &Brep,

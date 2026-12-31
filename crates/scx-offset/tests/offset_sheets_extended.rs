@@ -771,6 +771,55 @@ fn a_slanted_cuts_rim_is_joined_wherever_the_bars_seam_lies() {
     }
 }
 
+/// A plate 80 by 80 by 30 with a hole of radius 6 through it at a slant of one in two: the hole's wall and
+/// the top. Both rims are ellipses, and the far one is moved without the plate's bottom. Moved by `d` the
+/// hole is `6 - d` wide and the wall runs `30 + d` up, wherever the drill's seam lay.
+#[test]
+fn a_slanted_holes_wall_and_mouth_meet_wherever_its_seam_lies() {
+    let doc = Document::default();
+    let slant = 1.25_f64.sqrt();
+    let square = [[-40.0, -40.0], [40.0, -40.0], [40.0, 40.0], [-40.0, 40.0]];
+    let (block, _, _, _) = prism(&square, 30.0);
+    for turn in [0.0, 0.6131, 1.9] {
+        let (s, c) = fmath::sin_cos(turn);
+        let axis = Vec3::new(0.5, 0.0, 1.0);
+        let side = Vec3::new(0.0, 1.0, 0.0);
+        let x = side * c + axis.cross(side) * (s / slant);
+        let bore = Frame::new(Point3::new(-10.0, 0.0, -20.0), axis, x).unwrap();
+        let drill =
+            scx_make::cylinder(&bore, mm(6.0), mm(90.0), &mut PlainCx::new().cx(&doc)).unwrap();
+        let body = scx_boolean::boolean(
+            &block,
+            &drill.body,
+            scx_boolean::BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let find = |want: &dyn Fn(&Surface) -> bool| {
+            body.faces().find(|f| want(f.surface())).unwrap().id()
+        };
+        let wall = find(&|s| matches!(s, Surface::Cylinder(_)));
+        let mouth = find(
+            &|s| matches!(s, Surface::Plane(p) if p.frame().origin().z > 29.0 && p.frame().z().as_vec().z.abs() > 0.9),
+        );
+        for (how, b) in as_made_and_as_splines(&body) {
+            for d in [1.0, -1.0] {
+                let r = 6.0 - d;
+                let want = 6400.0 - PI * r * r * slant + 2.0 * PI * r * (30.0 + d) * slant;
+                let made = moved(&b, &[wall, mouth], d)
+                    .unwrap_or_else(|e| panic!("{how} {turn} {d}: {e}"));
+                check(
+                    &format!("{how} turned {turn} by {d}"),
+                    &made,
+                    want,
+                    [2, 7, 6],
+                );
+            }
+        }
+    }
+}
+
 /// A cone's side of radius 20 to 10 over 20 with both its flats, and a ball of 10 cut flat at 4, moved
 /// by `d`.
 #[test]
