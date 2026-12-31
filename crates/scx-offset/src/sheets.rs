@@ -31,12 +31,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
-use scx_brep::op::{Cx, Done, Outcome};
+use scx_brep::op::{Cx, Done, Outcome, note_owed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
     FaceRecord, FinishCause, Given, LoopRecord, Operand, Origin, PcurveWriteError, RegionId,
-    ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
+    ShellRecord, SplitError, TableFull, UseGeom, VertexId, VertexRecord,
 };
+use scx_check::CheckError;
 use scx_curve::{Circle, Curve, Curve2, Line, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -61,9 +62,11 @@ use crate::faces::{FaceOffset, surfaces_with};
 use crate::surface::{Apex, Route};
 
 mod apex_rim;
+mod corner;
 mod rail;
 
 use apex_rim::{Rim, RimEdge};
+pub use corner::{NotJoined, SheetCorners};
 pub use rail::Rail;
 
 /// How closely a curve must keep to the structure the image proof needs (parallel to the
@@ -193,6 +196,27 @@ pub enum OffsetSheetsError {
         /// The two parameters on its offset surface that meet.
         at: [[f64; 2]; 2],
     },
+    /// Under [`SheetCorners::Extended`], two faces that share the sharp edge `edge` of the body
+    /// can't be brought to meet there.
+    Corner {
+        /// The body's edge.
+        edge: EdgeId,
+        /// The two faces.
+        faces: [FaceId; 2],
+        /// Why.
+        why: Box<NotJoined>,
+    },
+    /// Under [`SheetCorners::Extended`], two moved faces pass through each other, or it couldn't be
+    /// decided whether they do. The sheet would run through itself; each face moved on its own
+    /// ([`SheetCorners::Apart`]) still builds.
+    FacesCross {
+        /// The two faces of the body.
+        faces: [FaceId; 2],
+        /// A point where they cross; `None` where it couldn't be decided.
+        at: Option<Point3>,
+    },
+    /// The look for crossing faces did not finish: the budget ran out, or the caller stopped it.
+    Check(CheckError),
     /// The stitch refused or could not finish.
     Stitch(Box<StitchError>),
     /// The sheet's draft did not finish, a table ran out of ids, or the stitch lost a face:
@@ -206,6 +230,8 @@ pub enum OffsetSheetsError {
 pub enum DefectCause {
     /// A sheet's draft did not finish.
     Finish(FinishCause),
+    /// An edge two sheets share a part of could not be cut there.
+    Cut(SplitError),
     /// A table ran out of ids.
     Full,
     /// A source record is missing an entity it names.
@@ -225,7 +251,8 @@ impl OffsetSheetsError {
             Self::NoFaces
             | Self::NotAim { .. }
             | Self::Pcurves { .. }
-            | Self::SidesCross { .. } => ErrorKind::Refused,
+            | Self::SidesCross { .. }
+            | Self::FacesCross { at: Some(_), .. } => ErrorKind::Refused,
             Self::Faces(e) => e.kind(),
             Self::Edge {
                 why: EdgeImage::Rail(Rail::Fit(FitError::Exhausted(_))),
@@ -235,7 +262,11 @@ impl OffsetSheetsError {
                 why: EdgeImage::Rail(Rail::Fit(FitError::Stopped(_))),
                 ..
             } => ErrorKind::Cancelled,
-            Self::NeedsEdgeCurves { .. } | Self::Edge { .. } => ErrorKind::Unsupported,
+            Self::NeedsEdgeCurves { .. }
+            | Self::Edge { .. }
+            | Self::FacesCross { at: None, .. } => ErrorKind::Unsupported,
+            Self::Corner { why, .. } => why.kind(),
+            Self::Check(e) => e.kind(),
             Self::Stitch(e) => stitch_kind(e),
             Self::Defect(_) => ErrorKind::Defect,
         }
@@ -252,6 +283,9 @@ impl OffsetSheetsError {
             Self::Edge { .. } => "offset_sheets_edge_image",
             Self::Pcurves { .. } => "offset_sheets_pcurves",
             Self::SidesCross { .. } => "offset_sheets_sides_cross",
+            Self::Corner { .. } => "offset_sheets_corner",
+            Self::FacesCross { .. } => "offset_sheets_faces_cross",
+            Self::Check(_) => "offset_sheets_check",
             Self::Stitch(_) => "offset_sheets_stitch",
             Self::Defect(_) => "offset_sheets_defect",
         }
@@ -272,6 +306,7 @@ impl fmt::Display for DefectCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Finish(c) => write!(f, "a sheet's draft did not finish: {c}"),
+            Self::Cut(c) => write!(f, "an edge could not be cut where the other ends: {c}"),
             Self::Full => f.write_str("a table ran out of ids"),
             Self::Absent => f.write_str("a source record is missing an entity it names"),
             Self::FaceLost { .. } => f.write_str("a result face of the stitch is lost for a sheet"),
@@ -330,6 +365,29 @@ impl fmt::Display for OffsetSheetsError {
                 "the two sides of a face's seam cross each other when it is moved, farther \
                  apart than the tolerance joins",
             ),
+            Self::Corner { edge, faces, why } => write!(
+                f,
+                "the offsets of faces {} and {} can't be made to meet at edge {}: {why}",
+                faces[0].index(),
+                faces[1].index(),
+                edge.index()
+            ),
+            Self::FacesCross { faces: [a, b], at } => {
+                let (a, b) = (a.index(), b.index());
+                match at {
+                    Some(p) => write!(
+                        f,
+                        "the offsets of faces {a} and {b} pass through each other at ({}, {}, {})",
+                        p.x, p.y, p.z
+                    ),
+                    None => write!(
+                        f,
+                        "whether the offsets of faces {a} and {b} pass through each other could \
+                         not be decided"
+                    ),
+                }
+            }
+            Self::Check(e) => write!(f, "the look for offsets that cross did not finish: {e}"),
             Self::Stitch(_) => f.write_str("the offset faces could not be stitched"),
             Self::Defect(c) => write!(f, "offset_sheets defect: {c}"),
         }
@@ -341,6 +399,8 @@ impl std::error::Error for OffsetSheetsError {
         match self {
             Self::Faces(e) => Some(e),
             Self::Pcurves { cause, .. } => Some(cause),
+            Self::Corner { why, .. } => Some(&**why),
+            Self::Check(e) => Some(e),
             Self::Stitch(e) => Some(&**e),
             _ => None,
         }
@@ -401,6 +461,29 @@ pub fn offset_sheets(
     aim: f64,
     cx: &mut Cx<'_>,
 ) -> Result<OffsetSheets, OffsetSheetsError> {
+    offset_sheets_with(body, asks, SheetCorners::Apart, aim, cx)
+}
+
+/// [`offset_sheets`], with what becomes of the sharp edges two asked faces share: left open, or
+/// the two offsets brought to meet there ([`SheetCorners`]).
+///
+/// Only faces that share an edge are brought to meet. Others aren't cut where their offsets cross:
+/// two walls that lean together, moved far enough, are refused under [`SheetCorners::Extended`]. Each
+/// face takes a distance of its own, zero and below zero included.
+///
+/// # Errors
+///
+/// As [`offset_sheets`], and [`OffsetSheetsError::Corner`] for a sharp edge the two offsets can't
+/// be brought to meet at, [`OffsetSheetsError::FacesCross`] for two offsets that pass through each
+/// other or that can't be told apart, [`OffsetSheetsError::Check`] where the look for those did not
+/// finish. A pair the check takes without a proof is noted as owed on the result.
+pub fn offset_sheets_with(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    corners: SheetCorners,
+    aim: f64,
+    cx: &mut Cx<'_>,
+) -> Result<OffsetSheets, OffsetSheetsError> {
     if asks.is_empty() {
         return Err(OffsetSheetsError::NoFaces);
     }
@@ -432,6 +515,12 @@ pub fn offset_sheets(
         sheets.push(written.sheet);
         sheet_faces.push((written.face, written.caps));
     }
+    let met = match corners {
+        SheetCorners::Apart => Vec::new(),
+        SheetCorners::Extended => {
+            corner::meet(body, &mut sheets, &made, &mut images, sew.mm(), cx)?
+        }
+    };
     // The images of one edge on the faces it joined, and nothing else, are sewn: a moved edge
     // or corner that comes to lie on another face's is an accident of the distance (#33587).
     let mut seams = Vec::new();
@@ -469,6 +558,16 @@ pub fn offset_sheets(
         faces.push(SheetFace { offset, face, caps });
     }
     let mut done = stitched.done;
+    if corners == SheetCorners::Extended {
+        corner::all_joined(&met, &faces, &done.body, sew.mm())?;
+        let mark = cx.scratch.owed_mark();
+        for owed in corner::none_cross(&faces, &done.body, cx)? {
+            cx.scratch.owe(owed, None);
+        }
+        if let Some(said) = note_owed(&mut done.body, cx.scratch, mark) {
+            done.report.warnings.extend(said);
+        }
+    }
     done.rest_on_poles_of(body, asks.iter().map(|a| a.0));
     Ok(OffsetSheets {
         done,
@@ -1453,7 +1552,7 @@ impl scx_brep::Located for DefectCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Finish(c0) => c0.loci(),
-            Self::Full | Self::Absent | Self::FaceLost { .. } => Vec::new(),
+            Self::Cut(_) | Self::Full | Self::Absent | Self::FaceLost { .. } => Vec::new(),
         }
     }
 }
@@ -1465,9 +1564,17 @@ impl scx_brep::Located for OffsetSheetsError {
             Self::NeedsEdgeCurves { face, .. } | Self::SidesCross { face, .. } => face.loci(),
             Self::Edge { face, edge, .. } => [face.loci(), edge.loci()].concat(),
             Self::Pcurves { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Corner { edge, faces, why } => {
+                [edge.loci(), faces[0].loci(), faces[1].loci(), why.loci()].concat()
+            }
+            Self::FacesCross { faces, at } => {
+                let mut on = [faces[0].loci(), faces[1].loci()].concat();
+                on.extend(at.iter().flat_map(scx_brep::Located::loci));
+                on
+            }
             Self::Stitch(c0) => c0.loci(),
             Self::Defect(c0) => c0.loci(),
-            Self::NoFaces | Self::NotAim { .. } => Vec::new(),
+            Self::NoFaces | Self::NotAim { .. } | Self::Check(_) => Vec::new(),
         }
     }
 }
