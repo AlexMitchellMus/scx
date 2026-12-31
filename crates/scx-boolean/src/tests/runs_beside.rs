@@ -7,20 +7,30 @@
 //! `a` is a wedge 10 long that rises 1 in 100 from its tip, standing on `b`'s flat top: in its
 //! front wall the bottom edge lies on the top and the rising edge leaves it.
 
+use std::sync::Arc;
+
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{Span as Heights, extrude};
 
 use super::{cuboid, pt};
 use crate::BooleanError;
-use crate::contact::{Contact, Found, Member, On, Scanned, Span, drop_runs, runs_beside_an_edge};
+use crate::contact::{
+    Contact, Found, Member, On, Scanned, Span, drop_runs, runs_beside_an_edge,
+    runs_grazing_from_a_vertex,
+};
 use crate::geom::{Operands, Side};
+use crate::round_start::{Strip, off_past_an_eighth, starts_off_level, stays_beside};
 
 const RISE: f64 = 0.01;
 
@@ -368,4 +378,247 @@ fn a_run_longer_than_its_neighbours_stays() {
     let spans = [w.span(w.flat, 0.5 * x), w.span(w.rising, x)];
     let hits = [w.hit(w.flat, 0.5 * x, false), w.hit(w.rising, x, false)];
     assert_eq!(w.gone(&spans, &hits), [w.flat]);
+}
+
+/// The rising edge leaves the top from the tip as slowly as an edge between two rounds may (issue
+/// 3647), but the wall beside it stands square to the top and crosses it: the run is no mere touch
+/// and stays, with a contact of the tip itself on the top or without.
+#[test]
+fn a_run_of_an_edge_whose_face_crosses_the_other_stays() {
+    let w = bodies();
+    let x = w.inner();
+    let mut tip = w.hit(w.rising, 0.0, false);
+    let rising = w.a.edge(w.rising).unwrap();
+    let on_tip = |v: &scx_brep::Vertex<'_>| v.point().distance(tip.members[0].point) < 1e-9;
+    let v = [rising.start(), rising.end()]
+        .into_iter()
+        .find(on_tip)
+        .unwrap();
+    tip.members[0].on = On::Vertex(v.id());
+    for contacts in [
+        vec![w.hit(w.rising, x, false)],
+        vec![w.hit(w.rising, x, false), tip],
+    ] {
+        let found = Found {
+            contacts,
+            spans: vec![w.span(w.rising, x)],
+            ..Found::default()
+        };
+        let mut budget = Budget::unlimited();
+        let gone = runs_grazing_from_a_vertex(w.ops(), &found, &mut budget, &Stop::new());
+        assert!(gone.unwrap().is_empty());
+    }
+}
+
+/// Whether `c`'s run between two parameters, read within 5e-6 of `plane`, leaves it at its start with no
+/// level stretch: the edge's own part of the rule, on the edge's own curve.
+fn leaves(c: &Curve, plane: &Plane, [from, to]: [f64; 2]) -> bool {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let off = 5e-6 / 16_777_216.0;
+    let Some(start) = off_past_an_eighth(c, [from, to], plane, off, &mut budget, &stop).unwrap()
+    else {
+        return false;
+    };
+    let run = [from, start.near, to];
+    let up = plane.frame().z();
+    starts_off_level(c, run, up, start.above, &mut budget, &stop).unwrap()
+}
+
+fn spline(knots: Vec<f64>, degree: usize, poles: Vec<[f64; 3]>) -> Curve {
+    let knots = KnotVector::new(degree, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()))
+}
+
+/// An edge that bends off the plane from its first point leaves it at once, whether by the second power
+/// of the way, the third, the fifth or the sixth, and from either end. One that lies in the plane for
+/// half its length and bends off then does not, nor an arc in the plane, whichever way that stands, nor
+/// one that dips through the plane.
+#[test]
+fn an_edge_leaves_a_plane_at_once_or_lies_in_it_first() {
+    let up = Vec3::new(0.3, -0.2, 0.9).normalized().unwrap().as_vec();
+    let along = up.cross(Vec3::Y).normalized().unwrap().as_vec();
+    let side = up.cross(along);
+    let o = Point3::new(40.0, -7.0, 3.0);
+    let plane = Plane::new(Frame::new(o, up, along).unwrap());
+    // a spline whose poles stand evenly along, with the heights given and bent to the side
+    let both = |inner: &[f64], heights: &[f64]| {
+        let degree = heights.len() - inner.len() - 1;
+        let poles = heights.iter().zip(0_u8..);
+        let points = poles
+            .map(|(&h, i)| {
+                let i = f64::from(i);
+                (o + along * i + side * (0.1 * i * i) + up * h).to_array()
+            })
+            .collect();
+        let knots = [&vec![0.0; degree + 1], inner, &vec![1.0; degree + 1]].concat();
+        let c = spline(knots, degree, points);
+        [[0.0, 1.0], [1.0, 0.0]].map(|over| leaves(&c, &plane, over))
+    };
+    assert_eq!(both(&[], &[0.0, 0.0, 5e-6]), [true, false]);
+    assert_eq!(both(&[], &[0.0, 0.0, 0.0, 5e-6]), [true, false]);
+    assert_eq!(both(&[], &[-5e-6, 0.0, 0.0, 0.0]), [false, true]);
+    let six = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5e-6];
+    assert_eq!(both(&[], &six[1..]), [true, false]);
+    assert_eq!(both(&[], &six), [true, false]);
+    assert_eq!(both(&[0.5], &[0.0, 0.0, 0.0, 0.0, 5e-6]), [false; 2]);
+    assert_eq!(both(&[], &[0.0; 4]), [false; 2]);
+    assert_eq!(both(&[], &[0.0, 0.0, -5e-6, 5e-6]), [false; 2]);
+}
+
+/// A cubic of two pieces, level for exactly 0.09 mm and leaving the plane from there: a real line in the
+/// plane, wherever the knot between them stands in the parameter, on either side of the plane and from
+/// either end. The last tenth of the run is off the plane by 4e-6.
+#[test]
+fn a_level_start_is_a_line_in_the_plane_wherever_its_knot_stands() {
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+    let third = 0.01 / 3.0;
+    let along = [
+        0.0,
+        0.03,
+        0.06,
+        0.09,
+        0.09 + third,
+        0.09 + 2.0 * third,
+        0.1,
+        0.11,
+        0.12,
+        0.13,
+    ];
+    let heights = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 16.0, 28.0, 40.0];
+    for k in [0.9, 0.5, 1.0 / 16.0, 1.0 / 256.0] {
+        for sign in [1.0, -1.0] {
+            let mut poles: Vec<_> = (along.iter().zip(heights))
+                .map(|(&x, z)| [x, 0.0, sign * 1e-6 * z])
+                .collect();
+            let knots = [vec![0.0; 4], vec![k; 3], vec![1.0; 3], vec![2.0; 4]].concat();
+            let ahead = spline(knots.clone(), 3, poles.clone());
+            assert!(!leaves(&ahead, &plane, [0.0, 1.0]), "{k}, {sign}");
+            poles.reverse();
+            let back = knots.iter().rev().map(|t| 1.0 - t).collect();
+            let back = spline(back, 3, poles);
+            assert!(!leaves(&back, &plane, [1.0, 0.0]), "{k}, {sign}, back");
+        }
+    }
+}
+
+/// The graph `z = 5e-6 (x / 0.1)^3 + bend y^2` over the xy plane touches it at the origin alone where it
+/// bends up beside the edge over the x axis, and crosses it along two branches from the origin where it
+/// bends down: the edge and both its normals at the origin are the same. Level across, it stays with
+/// the edge.
+#[test]
+fn a_face_that_crosses_the_plane_beside_its_edge_does_not_stay_with_it() {
+    let [knots_u, knots_v] =
+        [3, 2].map(|d| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat()).unwrap());
+    // y = v / 2, z = bend y^2: control heights 0, 0, bend / 4
+    let graph = |bend: f64| {
+        let rows = [0.0, 0.0, 0.0, 5e-6]
+            .iter()
+            .zip([0.0, 0.1 / 3.0, 0.2 / 3.0, 0.1]);
+        let poles = rows
+            .flat_map(|(z, x)| [[x, 0.0, *z], [x, 0.25, *z], [x, 0.5, z + 0.25 * bend]])
+            .collect();
+        let net = Net::new(4, 3, poles).unwrap();
+        let s = NurbsSurface::new(knots_u.clone(), knots_v.clone(), net, None).unwrap();
+        Surface::Nurbs(Arc::new(s))
+    };
+    let edge = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let stays = |bend: f64, side: f64| {
+        let strip = Strip {
+            run: [0.0, 1.0],
+            width: 0.1,
+            up: Vec3::Z * side,
+            most: 5e-6 / 16_777_216.0,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        stays_beside(&graph(bend), &edge, &strip, &mut budget, &stop).unwrap()
+    };
+    assert!(stays(1.0, 1.0));
+    assert!(stays(0.0, 1.0));
+    assert!(!stays(-1.0, 1.0));
+    assert!(!stays(-1e-3, 1.0));
+    assert!(stays(-1.0, -1.0));
+}
+
+/// A comb whose front wall stands on the plane at `teeth` tips, every side of a tooth rising 1 in 1000
+/// from its tip: a start within reach of the plane for each. What is asked of one start is charged and
+/// doesn't grow with the wall its edge is in, and the budget and the stop end the walk.
+#[test]
+fn the_work_of_a_grazing_start_does_not_grow_with_its_face() {
+    let doc = Document::default();
+    let plate = bodies();
+    let asked = |teeth: u32, mut budget: Budget, stop: &Stop| {
+        let p = |i: u32| {
+            let z = if i.is_multiple_of(2) { 0.0 } else { 1e-3 };
+            Point2::new(f64::from(i), z)
+        };
+        let last = 2 * teeth;
+        let mut around: Vec<_> = (0..=last).map(p).collect();
+        around.push(Point2::new(f64::from(last), 5.0));
+        around.push(Point2::new(0.0, 5.0));
+        let next = around.iter().cycle().skip(1);
+        let sides = (around.iter().zip(next))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let span = Heights::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let comb = extrude(&region, &frame, span, &doc).unwrap().body;
+        let spans: Vec<_> = comb
+            .edges()
+            .filter_map(|e| {
+                let ends = [e.start().point(), e.end().point()];
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                let rises = ends.iter().all(|q| q.y == 0.0) && ends[0].x != ends[1].x;
+                let t = if ends[0].z == 0.0 && ends[1].z == 1e-3 {
+                    [
+                        interval.min(),
+                        0.996 * interval.min() + 0.004 * interval.max(),
+                    ]
+                } else if ends[1].z == 0.0 && ends[0].z == 1e-3 {
+                    [
+                        interval.max(),
+                        0.996 * interval.max() + 0.004 * interval.min(),
+                    ]
+                } else {
+                    return None;
+                };
+                assert!((curve.point(t[1]).z - 4e-6).abs() < 1e-9);
+                rises.then(|| Span {
+                    side: Side::A,
+                    edge: e.id(),
+                    face: plate.top,
+                    t: Extent1d::spanning(t[0], t[1]).unwrap(),
+                    ranged: false,
+                    read: plate.reach,
+                    stub: plate.reach,
+                    bridged: None,
+                })
+            })
+            .collect();
+        assert_eq!(spans.len(), last as usize);
+        let found = Found {
+            spans,
+            ..Found::default()
+        };
+        let ops = Operands {
+            a: &comb,
+            b: &plate.b,
+        };
+        runs_grazing_from_a_vertex(ops, &found, &mut budget, stop).map(|gone| {
+            assert!(gone.is_empty());
+            budget.used()
+        })
+    };
+    let go = Stop::new();
+    let few = asked(8, Budget::unlimited(), &go).unwrap();
+    let many = asked(256, Budget::unlimited(), &go).unwrap();
+    // two units a start, for the uses of its edge's two fins
+    assert_eq!((few, many), (32, 1024));
+    assert!(asked(256, Budget::new(many - 1), &go).is_err());
+    let stop = Stop::new();
+    stop.set();
+    let stopped = asked(8, Budget::unlimited(), &stop);
+    assert!(matches!(stopped, Err(BooleanError::Cancelled)));
 }

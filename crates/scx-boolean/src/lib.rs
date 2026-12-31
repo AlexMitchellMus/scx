@@ -116,6 +116,7 @@ mod returning;
 mod rim_crossings;
 mod rim_section;
 mod rim_touch;
+mod round_start;
 mod sampled;
 mod seam_strip;
 mod section;
