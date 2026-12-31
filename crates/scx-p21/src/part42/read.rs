@@ -1164,7 +1164,8 @@ impl<'a> Reader<'a> {
     /// those a surface curve lists beside its curve in space), and one for every
     /// [`ITEMS_A_UNIT`] items of their lists. Each is charged by the length of the list as it is
     /// written, before its first item is read, whether or not they turn out to be right. `stop` is
-    /// asked before each of them and on the way through. What was read before costs nothing.
+    /// asked first, before each of them and on the way through. What was read before costs nothing,
+    /// but a set stop ends the request for it too.
     ///
     /// # Errors
     ///
@@ -1176,6 +1177,7 @@ impl<'a> Reader<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> core::result::Result<Result<Arc<Curve>>, Ended> {
+        stop.check().map_err(Ended::Stopped)?;
         let mut work = Work {
             by: Some((budget, stop)),
             ..Work::free()
@@ -1442,6 +1444,10 @@ impl<'a> Reader<'a> {
                 let items = items.filter(|l| l.len() <= 2).unwrap_or(&own);
                 let mut associated = Vec::new();
                 for item in items {
+                    // The items after the one that ended the work were not reached.
+                    if work.ended.is_some() {
+                        break;
+                    }
                     associated.push(if let Some(r) = item.as_ref_id() {
                         self.associated(r, depth + 1, work)
                     } else {

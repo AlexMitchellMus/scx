@@ -551,6 +551,52 @@ fn a_paid_read_of_a_wrong_list_costs_its_length() {
     assert_eq!(budget.used(), 2);
 }
 
+/// A set stop ends the request for a curve that is known, right or wrong, as it does the first one,
+/// and what is known stays so.
+#[test]
+fn a_set_stop_ends_a_request_for_what_is_known_too() {
+    let ex = file("");
+    let (go, stop) = (Stop::new(), Stop::new());
+    stop.set();
+    for (id, reads) in [(6, true), (7, false)] {
+        let mut reader = Reader::new(&ex, MM);
+        let mut budget = Budget::unlimited();
+        let cold = reader.curve_paid(id, &mut budget, &stop);
+        assert!(matches!(cold, Err(Ended::Stopped(_))), "{id}");
+        assert_eq!(budget.used(), 0, "{id}");
+        let first = reader.curve_paid(id, &mut budget, &go).unwrap();
+        assert_eq!(first.is_ok(), reads, "{id}");
+        let took = budget.used();
+        let warm = reader.curve_paid(id, &mut budget, &stop);
+        assert!(matches!(warm, Err(Ended::Stopped(_))), "{id}");
+        let again = reader.curve_paid(id, &mut Budget::new(0), &go).unwrap();
+        assert_eq!(again, first, "{id}");
+        assert_eq!(budget.used(), took, "{id}");
+    }
+}
+
+/// Where the budget ends at one item of a surface curve's list, the items after it were not
+/// reached: none is named as unread, be it one that would read or one that is no reference. With
+/// enough, the second is.
+#[test]
+fn a_spent_read_names_no_item_it_did_not_reach() {
+    for (items, unread) in [("#5,$", vec![10]), ("#5,#5", vec![])] {
+        let ex = file(&format!("#10=SURFACE_CURVE('',#6,({items}),.CURVE_3D.);"));
+        let want = Reader::new(&ex, MM).curve(10).unwrap();
+        let go = Stop::new();
+        for limit in [1, 2] {
+            let mut reader = Reader::new(&ex, MM);
+            let ended = reader.curve_paid(10, &mut Budget::new(limit), &go);
+            assert!(matches!(ended, Err(Ended::Exhausted(_))), "{items} {limit}");
+            assert!(reader.unread_associated().is_empty(), "{items} {limit}");
+            let again = reader.curve_paid(10, &mut Budget::new(3), &go);
+            assert_eq!(again.unwrap().unwrap(), want, "{items} {limit}");
+            let named: Vec<u64> = reader.unread_associated().into_iter().collect();
+            assert_eq!(named, unread, "{items} {limit}");
+        }
+    }
+}
+
 /// A stop set while a list is walked ends the walk within [`ITEMS_A_UNIT`] items, and every step
 /// after it.
 #[test]
