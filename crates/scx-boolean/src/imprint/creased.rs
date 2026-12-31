@@ -11,12 +11,15 @@
 //!
 //! The crease is the one at the vertex's own foot in the chart. Another part of the net may pass
 //! the same place in space (a wall that comes back to the resolution of itself): its lines are not
-//! asked. So the lines are found by walking the knots from the foot, either way along either
+//! asked. Nor does a net go on past its end where the other end is not there: far out one is told closed
+//! by the rounding of its coordinates though its ends stand apart by more than the resolution, so both ends'
+//! places are read at the vertex. So the lines are found by walking the knots from the foot, either way along either
 //! parameter, as far as the surface stays at the vertex, on past the end of a net that closes.
 //! Where more than one crease is met so, or a line is as near as that but the way to it is not
 //! shown to be short, no one crease is the vertex's, and the order in uv holds.
 
 use scx_num::extent2d::Extent2d;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
@@ -81,6 +84,12 @@ impl Stand {
             ParamAxis::U => self.at.x,
             ParamAxis::V => self.at.y,
         }
+    }
+
+    /// The zone and the rounding of two copies of a place here.
+    fn reach(&self) -> f64 {
+        let size = self.p.x.abs().max(self.p.y.abs()).max(self.p.z.abs());
+        self.zone + rounding_of_copies(size).mm()
     }
 
     /// The foot moved to `k` along `axis`.
@@ -183,6 +192,39 @@ impl<'a> Creases<'a> {
         })
     }
 
+    /// The way across the cut of a net that closes along `axis`, beside the vertex: [`Way::Off`] where its two
+    /// ends stand apart there by more than the vertex reaches, [`Way::Unknown`] where they do not but either is
+    /// off the vertex, or has no place.
+    fn across(
+        net: &NurbsSurface<3>,
+        of: &Stand,
+        axis: ParamAxis,
+        pay: &mut Pay<'_>,
+    ) -> Result<Way, BooleanError> {
+        let (lo, hi) = net.knot_vector(axis).ends();
+        let mut place = |k: f64, side: Approach| -> Result<Option<Point3>, BooleanError> {
+            pay(1)?;
+            let at = of.moved(axis, k);
+            let sides = match axis {
+                ParamAxis::U => [side, Approach::Above],
+                ParamAxis::V => [Approach::Above, side],
+            };
+            Ok(net.point([at.x, at.y], sides).ok().map(Point3::from_array))
+        };
+        let ends = (place(lo, Approach::Above)?, place(hi, Approach::Below)?);
+        let (Some(a), Some(b)) = ends else {
+            return Ok(Way::Unknown);
+        };
+        let reach = of.reach();
+        Ok(if a.distance(b) > reach {
+            Way::Off
+        } else if a.distance(of.p) <= reach && b.distance(of.p) <= reach {
+            Way::Short
+        } else {
+            Way::Unknown
+        })
+    }
+
     /// Adds to `met` the creases met from the foot along `axis`, towards the greater parameters
     /// where `up`, till the surface leaves the vertex, the net ends or the way is round.
     // perf: added work (PF12978): four of these a vertex of a traced face on a net, each one
@@ -234,11 +276,18 @@ impl<'a> Creases<'a> {
                 sure &= way == Way::Short;
                 from = k;
                 let end = k == lo || k == hi;
-                let cut = if end {
+                let mut cut = if end {
                     self.cut(net, axis, pay)?
                 } else {
                     Cut::Smooth
                 };
+                if end && cut != Cut::Open {
+                    match Self::across(net, of, axis, pay)? {
+                        Way::Off => cut = Cut::Open,
+                        Way::Unknown => sure = false,
+                        Way::Short => {}
+                    }
+                }
                 if (end && cut == Cut::Creased) || (!end && times >= knots.degree()) {
                     let line = if end { hi } else { k };
                     if sure {
@@ -509,6 +558,42 @@ mod tests {
             }
             assert!(first.x.abs() > 0.7 && first.y.abs() > 0.7, "{first:?}");
         }
+    }
+
+    /// A wall whose ends stand apart by more than the resolution is open, a hundred metres out too, where the
+    /// rounding of its coordinates has it closed: its ends are no crease, from them or beside them. Closed, or
+    /// open by less than the resolution, the corner is seen from either end. Where the other end is off the
+    /// vertex though the two ends are not apart, it is not told.
+    #[test]
+    fn the_ends_of_a_wall_a_step_apart_are_no_crease() {
+        for far in [0.0, 1e5] {
+            let line = |g: f64| {
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, g]]
+                    .map(|[x, y]| [far + x, y])
+            };
+            for g in [2e-5, 1.1e-4] {
+                for s in [wall(&line(g)), wall(&back(&line(g)))] {
+                    for u in [0.0, 3e-6, 4.0 - 3e-6, 4.0] {
+                        assert_eq!(at(&s, u), Seen::Smooth, "{far} {g:e} at {u}");
+                    }
+                }
+            }
+            for s in [wall(&line(0.0)), wall(&back(&line(0.0)))] {
+                for u in [0.0, 3e-6, 4.0 - 3e-6, 4.0] {
+                    let n = along(&s, u);
+                    for side in [0.5, 3.5] {
+                        let d = normal(&s, side).dot(n);
+                        assert!((d - 0.5_f64.sqrt()).abs() < 1e-9, "{far} at {u}: {d}");
+                    }
+                }
+            }
+        }
+        let line = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 9e-6]];
+        let near = wall(&line.map(|[x, y]| [1e5 + x, y]));
+        for u in [0.0, 4.0] {
+            assert!(matches!(at(&near, u), Seen::Along(_)), "at {u}");
+        }
+        assert_eq!(at(&near, 4.0 - 4e-6), Seen::Untold);
     }
 
     /// Two corners with less than the resolution of wall between them: neither is the vertex's alone,
