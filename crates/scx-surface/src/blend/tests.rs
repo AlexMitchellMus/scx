@@ -1546,3 +1546,104 @@ fn radius_band_holds_between_stations_and_stops_before_a_spine_knot() {
         assert!(branch.radius_band_over(ts, seed, radii).is_none());
     }
 }
+
+/// A ball rolling round a post that stands on a floor, along a curved spine: its centre runs on a
+/// circle, and both feet are known at every station and radius. The seam of the post is turned to
+/// several places, and either wall may come first. A seam under the ball gives no band.
+#[test]
+fn radius_band_follows_a_ball_round_a_post() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let (post, size) = (7.5_f64, 1.3_f64);
+    let at = |angle: f64| Vec3::new(fmath::cos(angle), fmath::sin(angle), 0.0);
+    let (from, to) = (0.4_f64, 1.5_f64);
+    let half = fmath::cos((to - from) / 2.0);
+    let ends = [at(from), at((from + to) / 2.0) * (1.0 / half), at(to)];
+    let arc = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        ends.map(|e| [post * e.x, post * e.y, 0.0]).to_vec(),
+        Some(vec![1.0, half, 1.0]),
+    )
+    .unwrap();
+    let spine = Curve::Nurbs(Arc::new(arc));
+    let guide = rail(Point2::ORIGIN, Vec2::new(1.0, 0.0));
+    let floor = plane(Point3::ORIGIN, Vec3::Z);
+    let on_the_run = f64::midpoint(from, to);
+    for seam in [0.0, 0.613, on_the_run, 2.0] {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, at(seam)).unwrap();
+        let wall = Cylinder::new(frame, mm(post), Sense::Forward).unwrap();
+        // The outward direction, the ball's centre and its feet on the floor and on the post.
+        let exact = |t: f64, r: f64| {
+            let p = spine.point(t) - Point3::ORIGIN;
+            let out = p * (1.0 / p.length());
+            let on_floor = Point3::ORIGIN + out * (post + r);
+            let up = Vec3::Z * r;
+            (on_floor + up, on_floor, Point3::ORIGIN + out * post + up)
+        };
+        let mid = exact(0.5, size);
+        let foot = wall.invert(mid.2, None).into_foot().at;
+        for floor_first in [true, false] {
+            let mut walls = [
+                Support::new(Arc::new(floor.clone()), Side::Front, guide.clone()),
+                Support::new(Arc::new(wall.into()), Side::Front, guide.clone()),
+            ];
+            let mut seed = [Point2::new(mid.1.x, mid.1.y), foot];
+            if !floor_first {
+                walls.reverse();
+                seed.reverse();
+            }
+            let blend = |r| {
+                let size = Size::Constant(mm(r));
+                Blend::new(walls.clone(), spine.clone(), size, Section::Circle).unwrap()
+            };
+            let feet = |t, r| {
+                let (_, a, b) = exact(t, r);
+                if floor_first { [a, b] } else { [b, a] }
+            };
+            let b = blend(size);
+            let band = b.radius_band_over(Ivl::new(0.49, 0.51), seed, Ivl::new(1.295, 1.305));
+            if seam == on_the_run {
+                assert!(band.is_none());
+                continue;
+            }
+            let band = band.unwrap();
+            let radii = [1.295, 1.2987, 1.3, 1.305];
+            for t in [0.49, 0.4931, 0.5, 0.51] {
+                for r in radii {
+                    let s = band.at_parameter(t, mm(r)).unwrap();
+                    assert!(s.bound() < 1e-9, "{}", s.bound());
+                    let near = s.bound() + 1e-14 * post;
+                    assert!(s.centre().distance(exact(t, r).0) <= near);
+                    for (p, q) in s.feet().iter().zip(feet(t, r)) {
+                        assert!(p.distance(q) <= near);
+                    }
+                }
+            }
+            let knots = band.rail_knots().unwrap();
+            let sub = Ivl::new(0.493, 0.507);
+            for r in radii {
+                let of = blend(r);
+                let shared = knots.span(sub, mm(r)).unwrap();
+                let fresh = [sub.lo, sub.hi].map(|t| {
+                    let s = of.station_from(t, seed).unwrap();
+                    of.rail_knot(&s, Approach::Above).unwrap()
+                });
+                let fresh = of.rail_span(&fresh[0], &fresh[1]).unwrap();
+                for span in [&shared, &fresh] {
+                    for k in 0..=16 {
+                        let f = f64::from(k) / 16.0;
+                        let t = sub.lo + (sub.hi - sub.lo) * f;
+                        for (i, [a, b, c, d]) in span.controls().into_iter().enumerate() {
+                            let lerp = |p: Point2, q: Point2| p + (q - p) * f;
+                            let p = lerp(lerp(a, b), lerp(b, c));
+                            let q = lerp(lerp(b, c), lerp(c, d));
+                            let got = of.supports()[i].surface().point(lerp(p, q));
+                            let bound = span.bound()[i];
+                            assert!(bound < 1e-4, "{bound}");
+                            assert!(got.distance(feet(t, r)[i]) <= bound + 1e-14 * post);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
