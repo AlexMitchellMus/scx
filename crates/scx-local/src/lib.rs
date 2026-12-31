@@ -49,6 +49,7 @@
 
 mod beyond;
 pub mod blend;
+mod closed_sheet;
 mod closing;
 mod corner_stop;
 mod crevice;
@@ -100,6 +101,7 @@ mod web_tip;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
+pub use closed_sheet::with_sheet_filled;
 pub use closing::{Closing, ClosingError, WhyOpen, closing_faces};
 pub use crevice::{Halted, part_loops, split_lobes};
 pub use crossing::{
