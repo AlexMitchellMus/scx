@@ -9,8 +9,10 @@
 //! its side beside it.
 //!
 //! Decided up front, from the body alone: a torus or a cone from a plane that stays to the wall of a
-//! cylinder standing on it, which one of the carried rounds ends on, and nothing cuts but that
-//! corner: beside the foot are only its two faces, the carried rounds and theirs.
+//! cylinder standing on it, which one of the carried rounds ends on or comes to lie under, or a side that
+//! moves beside it does (row `PF13159`), and nothing cuts but that corner: beside the foot are only its
+//! two faces, the carried rounds and theirs. Where the corner comes to rest is read off its moved sides
+//! ([`Corner`]), so a foot it stays clear of is left alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,8 +36,9 @@ use crate::thin::outward_plane;
 ///
 /// A read that ran out of budget or was stopped ([`OffsetError::spent`]): it says nothing of the foot.
 ///
-/// **Cost.** A walk of the edges of each carried round and of each face beside one, and one reading
-/// of the chain for each torus among these that has the shape of a foot: all on one balance.
+/// **Cost.** A walk of the edges of each carried round, of each face beside one and of each cone beside the
+/// flats it ends on, and one reading of the chain for each torus among these that has the shape of a foot: all
+/// on one balance.
 pub(super) fn feet(
     body: &Brep,
     carried: &[Carried],
