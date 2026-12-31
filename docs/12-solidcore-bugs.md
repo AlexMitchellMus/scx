@@ -72,6 +72,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rejoined-bore-rims-left-in-pieces`](#rejoined-bore-rims-left-in-pieces): a block cut at a partition across a bore and united again keeps four vertices on the bore's rims, at every place, and one pick on a rim blends a piece of it.
 - [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
 - [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate or united with it, is refused `NotSolid` with the ring given first and its seam on the plate; the plate first builds.
+- [`thin-cap-of-a-ring-left-on`](#thin-cap-of-a-ring-left-on): a slab leaning a little over a ring torus and reaching a hair into its top takes nothing off where the cap lies across from the ring's seam.
 - [`ring-touching-plate-union-fails-its-check-by-the-seam`](#ring-touching-plate-union-fails-its-check-by-the-seam): a ring torus resting on a plate, united, fails solidcore's own solid check where the ring's seam lies on the plate, and passes it where the seam lies over a slot or past the plate's end.
 - [`pin-end-by-wing-order`](#pin-end-by-wing-order): a round between two wings, one's underside an arc and then a plane, is right with the wings one way round and up to 0.1 mm³ too large the other way.
 - [`pin-upright-round-over-a-groove-floor`](#pin-upright-round-over-a-groove-floor): a round down an upright that stands along a hollow groove floor's flat start runs on to the floor carried back under the upright, so material stands under it.
@@ -436,7 +437,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`slim-ellipse-called-too-sharp`](#slim-ellipse-called-too-sharp): an exact ellipse a hundred times longer than wide fails the curve check; scx reads its radius against the resolution.
 
-- [`round-at-a-slight-bend-runs-to-the-next-face`](#round-at-a-slight-bend-runs-to-the-next-face): a round or chamfer that ends where its edge bends by 2 to 10 degrees runs on to the face past the bend.
 - [`wire-point-that-never-moved-fails-what-is-measured-from-it`](#wire-point-that-never-moved-fails-what-is-measured-from-it): in a sketch in space, a wrong length between two points fixed where they stand also fails everything measured from them.
 
 - [`no-round-join`](#no-round-join): offset walls come back sharp.
@@ -869,6 +869,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Pin c72e97cac7 (solidcore#34984 since): on the whole plate the band is kept and the cut builds in both orders; the union, ring first, builds at 5e-6 and fails with `Status(1001)` at 1e-6. Over the slot and past the end nothing changed: `NotSolid` as above.
 - scx (row PF7624): builds the unions wherever the seam lies, one answer in both orders: `a_ring_over_a_slot_or_an_end_is_united_wherever_its_seam_is`.
 - Row: none (scx right). Seen: pins 784a872481, bce254529d, c72e97cac7.
+
+### `thin-cap-of-a-ring-left-on`
+
+**A slab that leans by half a degree over a ring torus and reaches 0.001 or less into its top takes nothing off where the cap lies across from the ring's seam. What the two share is empty. With the cap over the seam, or the seam turned by 1 rad, the cap comes off.**
+
+- Input: the torus of radii 12 and 3.5 about z, its seam on +x; a slab 80 x 80 x 10 whose lower face leans by 0.01 rad about y and reaches 0.001 into the ring's top, on the +x side or on the -x side.
+- Truth, by an integral over the angle round the axis of the tube circle's segment past the plane: the cap is 0.00020425677, the ring without it 2901.6634896635.
+- solidcore (f6b321b9ce, since its #43947): on the -x side, across from the seam, the cut leaves the whole ring, 2901.6636939203, and the common part is empty. On the +x side both are right. The same at a depth of 0.0001, and on a ring of radii 20 and 4. Of 128 answers at leans from 0 to 0.01 rad and depths from 0.0001 to 0.1, 14 are off.
+- scx: right within 0.2 % of the cap in the 124 that gave an answer; in the other 4 the full check runs for minutes.
+- Evidence: scx-boolean `tests/sc_repin_c45_booleans.rs` `a_slab_takes_a_thin_cap_off_a_torus`.
+- Seen: pin f6b321b9ce.
 
 ### `ring-touching-plate-union-fails-its-check-by-the-seam`
 
@@ -1390,6 +1401,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - A pocket's chamfer past the plate's side (row `PF7241`, SolidCraft #32012, 12-23): a 40 x 30 x 10 plate with a ball's pocket of radius 5 in its top, 6 from the side, the rim chamfered 2. Truth (D59), the cone from 7 on the top to the foot 0.4 rad round the ball, cut off at the side, less the ball's cap: 62.128810801 taken, by discs over the depth and by the meridian section over the angle, equal to 1e-12. With the foot a straight 2 from the edge the same integrals give 62.454944261, what SolidCraft's test expects of solidcore. scx takes the first (`crates/scx-blend/tests/sc_d3_ball_rims.rs`).
 - The upright inside a hollowed quarter cylinder (the pin's own test for #35872, solidcraft#35737, row `PF7424`): the quarter of radius 30 hollowed 2 with its end on y = 0 open, the wall's upright edge at (28, 0) chamfered 0.5 over its 23.5. Truth (D59, the foot 0.5 round the wall, closed form) takes 2.928601465220; the pin (0711cd35e3) takes 2.928640141197, its foot 0.5 straight across, which its test asserts. scx 2.928601465218. Evidence: `crates/scx-blend/tests/pin_c28_arc_ends.rs`.
 - The mouth of a slot in a post (row `PF8166`, 12-24, case lab `post_slot_mouth`, point `slot_mouth_chamfer`): a post of radius 10 and height 20 less a slot 6 wide from its axis outwards, floor at 14, its six mouth edges chamfered `d`, all mitred. Truth (D59, the uprights' feet `d / 10` rad round the wall), integrated over the height from the solid's own sections: 5906.796534 at 1, 5839.160628 at 2, 5819.897066 at 2.2, 5723.094505 at 3. The pin's 5906.793985, 5839.117633, 5819.833548 and 5722.867954 are the same integral with the feet the straight `d` from the edge, to 1e-6. scx takes the first (`crates/scx-blend/tests/slot_mouth_chamfer.rs`).
+- Past a short round face (solidcore#45330, repin c45, 12-31): a plate 7 thick, its outline a wall up x = 0 from y = -9 to 1.989975, there an arc of radius 3.6 about (3, 0), 1.4 long, then an arc of radius 24 that goes on from it smoothly down to y = -9 at x = 37.124414; the edge between wall and short arc chamfered 3.08 and 4.2, both past the short arc. Truth (D59, each foot the asked length along its faces, closed form) 3313.149895015 and 3287.349801064. The pin before (1cc827a823) cut far too deep, 3180.033476272 and 2852.152336130; the new one (f6b321b9ce) carries the chord's flat on to the large arc, 3305.720011789 and 3256.130133173, which is the closed form of that rule. scx has the first two. On 32 such chamfers on three plates the two rules part by 0.005 to 117 mm3.
 - Rows: `PF5783`, `PF2094`, `PF6244`, `PF6515`, `PF7241`, `PF7424`, `PF8166`, `PF11521`.
 - A chamfer beside a corner's round that ends on a cut (row `PF8623`, 12-25, case lab `angled_corner_block` point `side_chamfer_2_cut_chamfer_6`): the two breakout edges, between a bore of radius 9 and a round of radius 15, chamfered 2, the bore's rim then rounded 1. With each foot 2 along its face's section 71243.5898, with the straight distance 2 71243.4654: the height over the plan integrated without a kernel, the chamfer run on past its ends. scx builds 71243.589699, solidcore (d917cbe37f) 71243.465151, each its own law.
 - The flats beside a bore's mouth (row `PF11521`, 12-29, case lab `angled_corner_block` point `rim_chamfer_past_next_edge`): a bore of radius 9 through a block's edge, the cut above it chamfered 7.5, the two upright edges where the bore leaves the block chamfered 5, then the bore's rim chamfered 2.9 together with the top edges of those two flats. The height over the plan integrated without a kernel: the block before the last step 70920.267615 with each upright's foot 5 along the bore, 70917.159243 with it 5 straight across, which is solidcore's body (97225bb2a3). At 2.9 the truth is 70873.448644; solidcore builds 70870.274868, 3.17 less, and its check passes.
@@ -4182,16 +4194,6 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 Neither answer is wrong, or the two were not asked the same thing.
 
-### `round-at-a-slight-bend-runs-to-the-next-face`
-
-**A round or chamfer of one edge that ends where its edge bends by more than 2 and less than 10 degrees: solidcore ends it on the face past the bend, scx square to the picked edge.**
-
-- Input: a bar 5 deep and 4 high whose front goes back 8 long at 5 degrees at both ends of a straight middle of 50; the middle's top edge rounded 2.
-- By hand: 1341.0092701 less 42.9203673 with square ends, 1298.0889028; less 34.1539433 with the ends on the faces past the bends, 1306.8553268.
-- solidcore (1cc827a823, recorded): 1306.8553268 since its #43574. Before it ended square too.
-- scx: 1298.0889028. A blend stops square at the end of the picked edge (Brett, D166); an end style by name is row PF12988.
-- Evidence: scx-difftest `t_fillets.rs` `TRUTHS`, case `43530-round-ending-at-a-slight-bend`.
-
 ### `wire-point-that-never-moved-fails-what-is-measured-from-it`
 
 **In a sketch in space, a wrong length between two points that are fixed where they stand also fails everything measured from them.**
@@ -5871,6 +5873,8 @@ Found by us or held by our tests, and fixed at or before the current pin. Kept s
 | A round or chamfer of an upright inside corner left a ledge where the top beside it starts to rise within the blend (a bar 50 x 10 x 10 from x = -20, its top rising at 45 degrees from x = 1, a block 20 x 20 x 10 at its side up to x = 0, the inside corner between them chamfered 5: 13330; truth 13340.666667, built now) | #41954, checked at 1cc827a823 beside ad0b97bd24 on 18 bodies, all 18 wrong before and right now | scx has the same fault without a message (PF12983) |
 | A round of radius `R` past a corner of its two walls rounded `r < R` was closed there by an interpolated patch that is no ball's, up to 0.019 mm inside the ball where the walls turn 90 degrees (block 40 x 20 x 20, uprights rounded 2, top loop 5: 15341.179788; truth 15341.557264847, built now; the pocket's floor 4 and 5 over 2: 14139.827006997 and 14204.752302347, built now) | #42251, checked at 1cc827a823 beside ad0b97bd24 on those three | scx had them right since PF7558: scx-blend `tests/tight_ball.rs`; research 88, "PF7558 as built" |
 | A sweep along a path with a short piece between two opposite turns lost material beside the short piece where the profile reaches further to the side than the piece is long | #43875, read; the pins were not run on it | scx has the same fault without a message, on 16 of 60 paths against the area between the path and the moved line (PF13011) |
+| A chamfer beside a short round face, wider than that face is long, cut far too deep (a plate 7 thick with an arc 1.4 long at the edge, chamfer 4.2: 2852.152336; 3256.130133 by its own rule, built now) | #45330, checked at f6b321b9ce beside 1cc827a823 on 32 chamfers | scx measures along the faces, 3287.349801: [`chamfer-section-chord-setback`](#chamfer-section-chord-setback) |
+| A turned wall beside a groove, moved out by less than the groove is deep, was built without its crest; it is refused now | #45175, read; the pins were not run on it | scx is right up to the groove's depth and loses the crest past it without a message (PF13422) |
 
 The fixes were checked only as being in the pin's history. Our own reproductions of the `issues-as-filed` ones have not been run again.
 
