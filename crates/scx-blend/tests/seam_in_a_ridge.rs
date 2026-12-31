@@ -12,15 +12,21 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use std::collections::BTreeSet;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId};
+use scx_brep::{
+    Brep, Document, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, LoopRecord,
+    Shell, ShellId, UseGeom, VertexId, VertexRecord, Voids,
+};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::Turn;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -492,6 +498,231 @@ fn rounds_that_cross_beside_their_rails_are_found() {
                     assert!(want > 1e-5 || list.is_empty(), "{case}: {list:?}");
                     assert!(want < 1e-3 || !list.is_empty(), "{case}: {open:?}");
                 }
+            }
+        }
+    }
+}
+
+/// The point the two rounds of [`deep`] share where the first is `s` wide, and the ways from the rails into
+/// the two rounds there, in plan.
+fn met(d: f64, r: [f64; 2], s: f64) -> (Point3, [Vec3; 2]) {
+    let h = r[0] - (r[0] * r[0] - s * s).sqrt();
+    let wide = |r: f64| (h * (2.0 * r - h)).sqrt();
+    let (a, b) = (DISC - r[0] + wide(r[0]), BORE + r[1] - wide(r[1]));
+    let x = (d * d + a * a - b * b) / (2.0 * d);
+    let y = (a * a - x * x).sqrt();
+    let ways = [
+        Vec3::new(x / a, y / a, 0.0),
+        Vec3::new((d - x) / b, -y / b, 0.0),
+    ];
+    (Point3::new(x, y, HIGH - h), ways)
+}
+
+/// The point of the round `k` over or under `p`.
+fn onto(d: f64, r: [f64; 2], k: usize, p: Point3) -> Point3 {
+    let x = [0.0, d][k];
+    let out = Point2::new(p.x - x, p.y).distance(Point2::ORIGIN);
+    let wide = [out - (DISC - r[0]), BORE + r[1] - out][k];
+    Point3::new(p.x, p.y, HIGH - r[k] + (r[k] * r[k] - wide * wide).sqrt())
+}
+
+/// The round faces alone of `parts`, in `order`, with a three-sided window cut in each. One side of both
+/// windows is one edge, along the curve the rounds cross in from the width `from` to `to`; each window
+/// lies on its own round's far side of that curve.
+fn windowed(
+    parts: &[(FaceId, Brep); 2],
+    order: [usize; 2],
+    d: f64,
+    r: [f64; 2],
+    [from, to]: [f64; 2],
+) -> (Brep, [FaceId; 2]) {
+    let doc = Document::default();
+    let mut both = Draft::new();
+    let pair = order.map(|k| {
+        let (face, part) = &parts[k];
+        both.append(part).unwrap().face(*face).unwrap()
+    });
+    let rest: BTreeSet<FaceId> = (both.faces().map(Face::id))
+        .filter(|f| !pair.contains(f))
+        .collect();
+    let none = BTreeSet::new();
+    both.remove_faces(&rest, &none, &BTreeSet::new(), Voids::Joined)
+        .unwrap();
+    let ([p, q], ways) = (
+        [from, to].map(|s| met(d, r, s).0),
+        met(d, r, 0.5 * (from + to)).1,
+    );
+    let point = |both: &mut Draft, p: Point3| both.add_vertex(VertexRecord::new(p)).unwrap();
+    let side = |both: &mut Draft, [(a, p), (b, q)]: [(VertexId, Point3); 2]| {
+        let curve = Curve::Line(Line::new(p, q - p).unwrap());
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        both.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, [a, b]))
+            .unwrap()
+    };
+    let ends = [p, q].map(|p| (point(&mut both, p), p));
+    let shared = side(&mut both, ends);
+    let along = Vec3::new(q.x - p.x, q.y - p.y, 0.0);
+    let across = along.cross(Vec3::Z) * 0.5;
+    for (face, k) in pair.into_iter().zip(order) {
+        let across = across * across.dot(ways[k]).signum();
+        let tip = onto(d, r, k, p + along * 0.5 + across);
+        let tip = (point(&mut both, tip), tip);
+        let sides = [
+            (shared, ends[0].1, ends[1].1),
+            (side(&mut both, [ends[1], tip]), ends[1].1, tip.1),
+            (side(&mut both, [tip, ends[0]]), tip.1, ends[0].1),
+        ];
+        both.edit_face(face, |face| {
+            // The outline's box and which way it runs in the parameters.
+            let mut outline = Vec::new();
+            for u in &face.loops[0].uses {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("a ring's round has no point for a side");
+                };
+                let mut run = [0.0, 0.25, 0.5, 0.75]
+                    .map(|t| curve.point(interval.min() + t * (interval.max() - interval.min())));
+                if u.sense == Sense::Reversed {
+                    run = [1.0, 0.75, 0.5, 0.25].map(|t| {
+                        curve.point(interval.min() + t * (interval.max() - interval.min()))
+                    });
+                }
+                outline.extend(run);
+            }
+            let turn = |p: &[Point2]| -> f64 {
+                (0..p.len())
+                    .map(|n| {
+                        let (a, b) = (p[n], p[(n + 1) % p.len()]);
+                        a.x * b.y - a.y * b.x
+                    })
+                    .sum()
+            };
+            let ends_of = |of: fn(&Point2) -> f64| {
+                (outline.iter().map(of))
+                    .fold([f64::MAX, f64::MIN], |[l, h], c| [l.min(c), h.max(c)])
+            };
+            let (us, vs) = (ends_of(|p| p.x), ends_of(|p| p.y));
+            let surface = face.surface.clone();
+            let at = |p: Point3| {
+                let Surface::Torus(t) = &surface else {
+                    panic!("a round");
+                };
+                let q = t.invert(p, None).foot().at;
+                let into = |c: f64, [lo, hi]: [f64; 2]| {
+                    [c, c - 2.0 * PI, c + 2.0 * PI]
+                        .into_iter()
+                        .find(|c| lo <= *c && *c <= hi)
+                        .unwrap()
+                };
+                Point2::new(into(q.x, us), into(q.y, vs))
+            };
+            let corners = sides.map(|(_, a, _)| at(a));
+            let mut uses: Vec<EdgeUse> = sides
+                .iter()
+                .map(|&(edge, a, b)| {
+                    let (a, b) = (at(a), at(b));
+                    let geom = UseGeom::Pcurve {
+                        curve: Curve2::Line(Line2::new(a, b - a).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    };
+                    EdgeUse::new(edge, Sense::Forward, geom)
+                })
+                .collect();
+            if (turn(&corners) > 0.0) == (turn(&outline) > 0.0) {
+                uses.reverse();
+                for u in &mut uses {
+                    u.sense = Sense::Reversed;
+                }
+            }
+            face.loops.push(LoopRecord::new(uses));
+        })
+        .unwrap();
+    }
+    // One edge holds the two sheets together, so they are one shell with nothing but the outside about it.
+    let one = both.face_mut(pair[0]).unwrap().sides[0];
+    for face in pair {
+        both.edit_face(face, |face| face.sides = [one; 2]).unwrap();
+    }
+    let others: Vec<ShellId> = (both.shells().map(Shell::id))
+        .filter(|&s| s != one)
+        .collect();
+    for shell in others {
+        both.remove_shell(shell);
+    }
+    let (body, _) = both.finish(&doc).map_err(|e| e.cause).unwrap();
+    (body, pair)
+}
+
+/// The same rounds with an edge they share: a window in each has one side on the curve they cross in, from
+/// half way to nine tenths of the way to the disc's end. From the crossing of the rails to that edge they
+/// run through each other as before, so the edge excuses nothing: no such pair is clean, in either order, the
+/// bore's seam near and far, and 1e-4 and 3e-4 mm deep each is found. One of the eight 1e-3 mm deep is left
+/// undecided, a place near the rails' crossing the intersector doesn't settle.
+#[test]
+fn rounds_that_cross_beside_an_edge_they_share_are_found() {
+    let (d, r) = (9.4, [0.5; 2]);
+    let [u, v] = crossing(d, r);
+    // How wide the first round is where the disc's end, `past` along its rail, cuts the curve.
+    let end = |past: f64| {
+        let start = crossing(d, r)[0].to_radians() - past / (DISC - r[0]);
+        let (mut lo, mut hi) = (0.0, 4.0 * past);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            let (p, _) = met(d, r, mid);
+            if fmath::atan2(p.y, p.x) > start {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    // The most, over the curve before the edge, of the least of the distances from the rails and the edge.
+    let truth = |past: f64| {
+        let from = 0.5 * end(past);
+        let (p, _) = met(d, r, from);
+        (1..2000)
+            .map(|n| {
+                let (q, _) = met(d, r, from * f64::from(n) / 2000.0);
+                let far = |x: f64, y: f64| Point2::new(x, y).distance(Point2::ORIGIN);
+                let wide = far(q.x, q.y) - (DISC - r[0]);
+                wide.min(BORE + r[1] - far(q.x - d, q.y)).min(q.distance(p))
+            })
+            .fold(0.0, f64::max)
+    };
+    let slope = truth(1e-3) / 1e-3;
+    for want in [1.1e-5, 2e-5, 5e-5, 1e-4, 3e-4, 1e-3] {
+        let past = want / slope;
+        let deep = truth(past);
+        assert!((deep - want).abs() < 0.01 * want, "{want}: {deep}");
+        let turn = Turn::Partial { from: 0.0, to: 0.4 };
+        let from = u - (past / (DISC - r[0])).to_degrees();
+        let disc = ring_over(0.0, DISC, r[0], true, from, turn);
+        let along = [0.5, 0.9].map(|t| t * end(past));
+        // The shared edge is on both rounds within the resolution.
+        let ([p, q], (m, _)) = (
+            along.map(|s| met(d, r, s).0),
+            met(d, r, 0.5 * (along[0] + along[1])),
+        );
+        assert!((p + (q - p) * 0.5).distance(m) < 8e-6);
+        for seam in [v + 90.0, v - 90.0, v - 0.05, v + 0.05] {
+            let bore = ring(d, BORE, r[1], false, seam);
+            let parts = [disc.clone(), bore].map(|b| (round(&b), b));
+            for order in [[0, 1], [1, 0]] {
+                let (body, pair) = windowed(&parts, order, d, r, along);
+                let case = format!("{want:e} deep, seam {seam}, {order:?}");
+                let has = |e: &Edge<'_>, f: FaceId| e.fins().any(|fin| fin.face == f);
+                let both = body.edges().filter(|e| pair.iter().all(|&f| has(e, f)));
+                assert_eq!(both.count(), 1, "{case}: the edge they share");
+                let (list, open) = scx_check::faces_cross_pairs(
+                    &body,
+                    &[(pair[0], pair[1])],
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert!(!(list.is_empty() && open.is_empty()), "{case}: clean");
+                let sure = (1e-4..1e-3).contains(&want);
+                assert!(!sure || !list.is_empty(), "{case}: {open:?}");
             }
         }
     }
