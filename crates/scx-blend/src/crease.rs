@@ -213,6 +213,7 @@ use crate::flat::{Flats, Halt, line_of};
 use crate::floor_section::CarriedOn;
 use crate::foot::{near_edge, off_faces};
 use crate::foot_on_foot::{Beside, Paced};
+use crate::opposite::pay;
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
 use crate::past_wall::Meets;
@@ -228,6 +229,7 @@ use crate::{
 
 mod nets;
 mod over_edge;
+pub(crate) mod over_ends;
 mod over_round;
 mod own_seam;
 mod passed;
@@ -995,8 +997,9 @@ struct Ready {
     tips: Vec<Tip>,
     /// Each end of a round with the one it shares its section with ([`sides::pairs`]).
     pairs: BTreeMap<sides::End, sides::End>,
-    /// The rounds whose region runs on past an end on several faces, with that end (row PF13001).
-    several_of: BTreeMap<usize, VertexId>,
+    /// The rounds whose region runs on past an end on several faces, with where it may stand there
+    /// ([`over_ends`]).
+    several_of: BTreeMap<usize, Vec<over_ends::Reach>>,
 }
 
 impl Ready {
@@ -2801,8 +2804,9 @@ struct Cuts {
     near: Option<usize>,
     /// Where a concave round runs on smoothly into the next ([`sides::plain_joins`]).
     joins: BTreeSet<VertexId>,
-    /// The rounds whose region runs on past an end on several faces, with that end (row PF13001).
-    several_of: BTreeMap<usize, VertexId>,
+    /// The rounds whose region runs on past an end on several faces, with where it may stand there
+    /// ([`over_ends`]).
+    several_of: BTreeMap<usize, Vec<over_ends::Reach>>,
 }
 
 /// Whether `planned` is a chamfer of one open straight edge and `face`, which its section
@@ -3572,7 +3576,7 @@ fn cut_rounds(
     // each round's end cuts
     let mut ends_of: Vec<[Option<Cut>; 2]> = Vec::with_capacity(rounds.len());
     let mut net_ends: Vec<NetEnd> = Vec::new();
-    let mut several_of = BTreeMap::new();
+    let mut several_of: BTreeMap<usize, Vec<over_ends::Reach>> = BTreeMap::new();
     for (i, r) in rounds.iter().enumerate() {
         let mut cuts = [None; 2];
         // a whole circle's region is its section turned a whole turn: no ends to cut
@@ -3630,7 +3634,7 @@ fn cut_rounds(
                     // past them and the Boolean cuts it where it meets each. What it then
                     // changes farther off is refused after it ([`ran_past`])
                     // perf: PF13001: only where such an end is refused as crowded: the convexity
-                    // of the edges at it
+                    // of the edges at it, and a proof over the faces there ([`over_ends`])
                     Err(NoCut::Why(RollWhy::Crowded { vertex }))
                         if vertex == v
                             && !fill
@@ -3638,15 +3642,36 @@ fn cut_rounds(
                             && r.turned.is_none()
                             && plan.corner(v).map(crate::Corner::kind)
                                 == Some(CornerKind::End(EndKind::OnEndFace))
-                            && let Some(g) = faces_ended_on(body, r.edge, v)
-                            && convex_edges_at(body, v, r, &[], budget, cx)? =>
+                            && let Some(star) =
+                                over_ends::star(body, r.edge, v, budget, cx.stop)?
+                            && star.ends.len() > 1
+                            && over_ends::convex_end(
+                                body,
+                                v,
+                                &star.edges,
+                                r.feet[0].length().max(r.feet[1].length()),
+                                budget,
+                                cx,
+                            )? =>
                     {
-                        let at = body.vertex(v).map(scx_brep::Vertex::point);
-                        let on = at.map(|at| run_on(r, body, v, at, g));
-                        several_of.insert(i, v);
-                        break on
-                            .unwrap_or(Err(RollWhy::Crowded { vertex: v }))
-                            .map_err(refuse)?;
+                        let crowded = RollWhy::Crowded { vertex: v };
+                        let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+                            return Err(refuse(crowded));
+                        };
+                        let (d, feet, _) = at_end(r, v);
+                        let middle = r.ends.map(|w| body.vertex(w).map(scx_brep::Vertex::point));
+                        let [Some(a), Some(b)] = middle else {
+                            return Err(refuse(crowded));
+                        };
+                        let place = (v, at, a.midpoint(b));
+                        let Some(reach) = over_ends::Reach::new(body, place, -d, feet, tol) else {
+                            return Err(refuse(crowded));
+                        };
+                        if let Some(face) = reach.leaning(body, star.ends, budget, cx.stop)? {
+                            return Err(refuse(RollWhy::Leans { face }));
+                        }
+                        several_of.entry(i).or_default().push(reach);
+                        break run_on(r, body, v, at, star.first).map_err(refuse)?;
                     }
                     Err(NoCut::Why(why)) => return Err(refuse(why)),
                 }
@@ -3703,9 +3728,13 @@ fn cut_rounds(
             // through itself, clear of the body there however the faces at v bend
             // (a rail past the far end of a side edge, row PF4948: only that edge may be
             // concave, [`convex_but_sides`])
+            // an end on several faces was asked for more than that where it was run past
+            let several =
+                (several_of.get(&i).and_then(|x| x.last())).is_some_and(|x| x.vertex == v);
             if let Some(g) = cut.past
                 && (beyond
                     || !(cut.touches
+                        || several
                         || convex_edges_at(body, v, r, &[], budget, cx)?
                         || convex_but_sides(body, v, r, budget, cx)?
                         || turned_short_run_on(body, r, v, g, budget, cx)?))
@@ -4766,17 +4795,39 @@ fn taken(
             }
             // a run-on that changed a face farther off answers the refusal it had before
             let ran = pasts.map(|p| p.map(|(g, _)| g));
-            if let Some(v) = ran_on
-                && ran_past(body, step, plan, r, &ran, &cut, &others).is_some()
-            {
-                return Err(refuse(RollWhy::Cap { vertex: v }));
+            let several = several_of.get(&i).map_or(&[][..], Vec::as_slice);
+            if let Some(v) = ran_on {
+                let ok = if several.is_empty() {
+                    past_ok(body, plan, r, &ran)
+                } else {
+                    let ends = (r.chain, r.faces, r.ends);
+                    past_ok_of(body, plan, ends, &ran, |n| pay(budget, cx.stop, n))?
+                };
+                if ok.is_some_and(|mut ok| {
+                    ok.extend(&others);
+                    changed_off(body, step, &ok, &cut).is_some()
+                }) {
+                    return Err(refuse(RollWhy::Cap { vertex: v }));
+                }
+            }
+            // a face across one of theirs that it cut too is asked what those at the end were
+            if !several.is_empty() {
+                let (of, own) = ((r.chain, r.edge), (r.faces, r.ends));
+                let mut known = over_ends::known(body, plan, of, own, budget, cx.stop)?;
+                known.extend(&others);
+                for reach in several {
+                    let off = reach.strayed(body, step.1, &known, &cut, budget, cx.stop)?;
+                    if let Some(face) = off {
+                        return Err(refuse(RollWhy::Leans { face }));
+                    }
+                }
             }
             // nor may a region run on past several faces use up a face of its edge: then no rail
             // of the blend is left there (row PF13001; a chamfer longer than a bar's rounded top)
-            if let Some(&vertex) = several_of.get(&i)
-                && used_up(step, &done, &r.faces)
+            if let Some(end) = several.first()
+                && used_up(step, &done, &r.faces, |n| pay(budget, cx.stop, n))?
             {
-                return Err(refuse(RollWhy::Crowded { vertex }));
+                return Err(refuse(RollWhy::Crowded { vertex: end.vertex }));
             }
             // nor may it take a piece of the edge past the end that nobody picked, though that piece
             // lies on the edge's own faces (rows PF12205, PF12131)
@@ -7232,12 +7283,12 @@ pub(crate) fn mitre_off(
         if c.kind() != CornerKind::Turn {
             continue;
         }
-        crate::opposite::pay(budget, cx.stop, 1)?;
+        pay(budget, cx.stop, 1)?;
         if chain_of.is_none() {
             let mut of = BTreeMap::new();
             for (k, p) in plan.chains().iter().enumerate() {
                 for l in p.chain().links() {
-                    crate::opposite::pay(budget, cx.stop, 1)?;
+                    pay(budget, cx.stop, 1)?;
                     for e in l.pieces().iter() {
                         of.entry(e).or_insert(k);
                     }
@@ -7308,18 +7359,6 @@ pub(crate) fn mitre_off(
         }
     }
     Ok(None)
-}
-
-/// The first of the faces `edge` ends on at `v`, where they are more than one.
-pub(crate) fn faces_ended_on(body: &Brep, edge: EdgeId, v: VertexId) -> Option<FaceId> {
-    let own: Vec<FaceId> = body.edge(edge)?.fins().map(|f| f.face).collect();
-    let x = body.vertex(v)?;
-    let mut ends = x
-        .edges()
-        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-        .filter(|f| !own.contains(f));
-    let first = ends.next()?;
-    ends.any(|f| f != first).then_some(first)
 }
 
 /// The plane cutting `r`'s region at its end vertex `v` (module docs), `ahead` where it ends
@@ -10801,18 +10840,30 @@ fn past_ok(
     r: &Round,
     pasts: &[Option<FaceId>; 2],
 ) -> Option<Vec<FaceId>> {
-    past_ok_of(body, plan, (r.chain, r.faces, r.ends), pasts)
+    let read = past_ok_of(body, plan, (r.chain, r.faces, r.ends), pasts, |_| {
+        Ok::<_, core::convert::Infallible>(())
+    });
+    match read {
+        Ok(ok) => ok,
+        Err(never) => match never {},
+    }
 }
 
 /// [`past_ok`] of the blend of `chain` on `faces`, its edge's ends `ends`.
-fn past_ok_of(
+///
+/// # Errors
+///
+/// `pay`'s, which is asked for each edge at the ends, each overflow of the plan and each edge round a
+/// face listed, before it is read.
+fn past_ok_of<E>(
     body: &Brep,
     plan: &Plan,
     (chain, faces, ends): (usize, [FaceId; 2], [VertexId; 2]),
     pasts: &[Option<FaceId>; 2],
-) -> Option<Vec<FaceId>> {
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Vec<FaceId>>, E> {
     if pasts.iter().all(Option::is_none) {
-        return None;
+        return Ok(None);
     }
     let faces_of = |e: EdgeId| -> Vec<FaceId> {
         body.edge(e)
@@ -10822,10 +10873,12 @@ fn past_ok_of(
     for v in ends {
         if let Some(x) = body.vertex(v) {
             for e in x.edges() {
+                pay(1)?;
                 ok.extend(faces_of(e.id()));
             }
         }
     }
+    pay(2 * plan.overflows().len())?;
     let onto = plan.overflows().iter().filter_map(|o| match o {
         Overflow::Leaves {
             chain: c, leave, ..
@@ -10844,15 +10897,18 @@ fn past_ok_of(
         ok.push(g);
         if let Some(face) = body.face(g) {
             for u in face.uses() {
+                pay(1)?;
                 ok.extend(faces_of(u.record().edge));
             }
         }
     }
-    Some(ok)
+    Ok(Some(ok))
 }
 
 /// Whether the region of `chain`'s blend of `edge`, run on past the ends `over` (each with the first
-/// of its faces), changed a face farther off ([`ran_past`]'s reading) in the step `done` from `at`.
+/// of its faces and where the region may stand there), changed a face farther off ([`ran_past`]'s
+/// reading) in the step `done` from `at`, or one not proved clear of its section
+/// ([`over_ends::Reach::strayed`]).
 ///
 /// # Errors
 ///
@@ -10863,7 +10919,7 @@ pub(crate) fn strays_past(
     body: &Brep,
     (at, so_far): (&Brep, Option<&Changes>),
     (plan, chain, asks): (&Plan, usize, &[BlendAsk]),
-    (edge, over): (EdgeId, &[(VertexId, FaceId)]),
+    (edge, over): (EdgeId, &[(FaceId, over_ends::Reach)]),
     done: &Done<NoItems>,
     tol: f64,
     budget: &mut Budget,
@@ -10872,22 +10928,28 @@ pub(crate) fn strays_past(
     let Some(e) = body.edge(edge) else {
         return Ok(true);
     };
-    let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-    let &[a, b] = faces.as_slice() else {
+    let mut fins = e.fins();
+    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
         return Ok(true);
     };
-    let mut pay = || {
-        stop.check().map_err(|_| InsertError::Stopped)?;
-        budget.charge(1).map_err(InsertError::Exhausted)
-    };
-    let [v0, v1] = e.ends();
-    let first = |v: VertexId| over.iter().find(|(x, _)| *x == v).map(|(_, f)| *f);
-    let pasts = [first(v0), first(v1)];
-    let ok = past_ok_of(body, plan, (chain, [a, b], [v0, v1]), &pasts).unwrap_or_default();
-    let cut = without_rewritten(at, &done.body, &done.changes, &mut pay)?;
-    if changed_off(body, (at, so_far), &ok, &cut).is_some() || used_up((at, so_far), done, &[a, b])
+    let own = [a.face, b.face];
+    let ends = e.ends();
+    let pasts = ends.map(|v| over.iter().find(|(_, r)| r.vertex == v).map(|(f, _)| *f));
+    let ok = past_ok_of(body, plan, (chain, own, ends), &pasts, |n| {
+        pay(budget, stop, n)
+    })?
+    .unwrap_or_default();
+    let cut = without_rewritten(at, &done.body, &done.changes, &mut || pay(budget, stop, 1))?;
+    if changed_off(body, (at, so_far), &ok, &cut).is_some()
+        || used_up((at, so_far), done, &own, |n| pay(budget, stop, n))?
     {
         return Ok(true);
+    }
+    let known = over_ends::known(body, plan, (chain, edge), (own, ends), budget, stop)?;
+    for (_, reach) in over {
+        if (reach.strayed(body, so_far, &known, &cut, budget, stop)?).is_some() {
+            return Ok(true);
+        }
     }
     let points = [e.start().point(), e.end().point()];
     let ways = [points[0] - points[1], points[1] - points[0]];
@@ -10899,11 +10961,12 @@ pub(crate) fn strays_past(
     }
     let mut picked = BTreeSet::new();
     for &e in asks.iter().flat_map(|a| &a.edges) {
-        pay()?;
+        pay(budget, stop, 1)?;
         picked.insert(e);
     }
     let before = so_far.map(|c| &c.edges);
-    match unpicked_past(body, (at, before, &done.body), &picked, &ends, tol, pay)? {
+    let paid = || pay(budget, stop, 1);
+    match unpicked_past(body, (at, before, &done.body), &picked, &ends, tol, paid)? {
         Some((unpicked, wall)) => Err(InsertError::RunsIntoUnpicked {
             edge,
             unpicked,
@@ -10915,12 +10978,33 @@ pub(crate) fn strays_past(
 
 /// Whether the step `done` from `step` left nothing of one of `faces`, faces of the body the steps
 /// began with, of which something was there before it.
-fn used_up(step: (&Brep, Option<&Changes>), done: &Done<NoItems>, faces: &[FaceId]) -> bool {
-    faces.iter().any(|f| {
+///
+/// # Errors
+///
+/// `pay`'s, which is asked before each look at the changes for as many faces as they name.
+fn used_up(
+    step: (&Brep, Option<&Changes>),
+    done: &Done<NoItems>,
+    faces: &[FaceId],
+    mut pay: impl FnMut(usize) -> Result<(), InsertError>,
+) -> Result<bool, InsertError> {
+    let named = |c: &Changes| {
+        let f = &c.faces;
+        1 + f.removed.len() + f.merged.len() + f.split.len() + f.created.len()
+    };
+    for f in faces {
+        pay(step.1.map_or(1, named))?;
         let before = now_in(step, *f);
-        !before.is_empty()
-            && (before.iter()).all(|p| now_in((&done.body, Some(&done.changes)), *p).is_empty())
-    })
+        let mut left = before.is_empty();
+        for p in before {
+            pay(named(&done.changes))?;
+            left |= !now_in((&done.body, Some(&done.changes)), p).is_empty();
+        }
+        if !left {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The first face a step changed (`changes`: replaced, split or removed) that came from a
@@ -11207,37 +11291,13 @@ fn convex_edges_at(
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let size = r.feet[0].length().max(r.feet[1].length());
-    convex_at(body, v, (r.edge, but), size, budget, cx)
-}
-
-/// [`convex_edges_at`] of the end at `v` of a blend `size` wide on `edge`.
-pub(crate) fn convex_end(
-    body: &Brep,
-    v: VertexId,
-    edge: EdgeId,
-    size: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
-    convex_at(body, v, (edge, &[]), size, budget, cx)
-}
-
-/// [`convex_edges_at`]'s reading, of every edge at `v` but `edge` and `but`.
-fn convex_at(
-    body: &Brep,
-    v: VertexId,
-    (edge, but): (EdgeId, &[EdgeId]),
-    size: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
     let Some(x) = body.vertex(v) else {
         return Ok(false);
     };
     let mut es: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
     es.sort_unstable();
     es.dedup();
-    for e in es.into_iter().filter(|e| *e != edge && !but.contains(e)) {
+    for e in es.into_iter().filter(|e| *e != r.edge && !but.contains(e)) {
         budget.charge(1)?;
         match crate::plan::character(body, e, size, budget, cx.stop) {
             Ok(crate::plan::Character::Sharp(Bend::Convex)) => {}
@@ -11340,7 +11400,19 @@ fn bulges_not(
     let Some(EdgeShape::Curve { interval, .. }) = body.edge(e).map(scx_brep::Edge::shape) else {
         return Ok(false);
     };
-    let rd = match read(body, e, interval.mid(), budget, cx.stop) {
+    bulges_not_at(body, e, interval.mid(), size, budget, cx)
+}
+
+/// [`bulges_not`] at the edge's parameter `t`.
+fn bulges_not_at(
+    body: &Brep,
+    e: EdgeId,
+    t: f64,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let rd = match read(body, e, t, budget, cx.stop) {
         Ok(rd) => rd,
         Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),

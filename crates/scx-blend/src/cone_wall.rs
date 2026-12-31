@@ -88,6 +88,7 @@ use scx_surface::{Closed, Cone, Plane, Surface};
 
 use crate::carry_on::{stopped, stops};
 use crate::crease::ceiling;
+use crate::crease::over_ends::{self, Reach, Star};
 use crate::crease_trim::{Creased, Cut, end_plane};
 use crate::geom::Off;
 use crate::on_edge::EndCut;
@@ -121,8 +122,9 @@ struct Tool {
     turns: Vec<Mitred>,
     /// The faces of `body` on the mitres nothing may be left of ([`Alike::Taken`]).
     met: Vec<FaceId>,
-    /// The ends it runs on past, their faces more than one, each with the first of them.
-    over: Vec<(VertexId, FaceId)>,
+    /// The ends it runs on past, their faces more than one, each with the first of them and where `W`
+    /// may stand there.
+    over: Vec<(FaceId, Reach)>,
     /// What a held chamfer's sampled rails owe, and how far they are off (row `PF1992`).
     sampled: Option<(Basis, f64)>,
 }
@@ -632,16 +634,19 @@ fn tool(
             // round at each face
             None if planned.bend() == Bend::Convex => {
                 let size = ask.size.scale().mm();
-                match crate::crease::faces_ended_on(body, edge, v) {
-                    Some(face) if crate::crease::convex_end(body, v, edge, size, budget, cx)? => {
+                match over_ends::star(body, edge, v, budget, cx.stop)? {
+                    Some(star)
+                        if star.ends.len() > 1
+                            && over_ends::convex_end(body, v, &star.edges, size, budget, cx)? =>
+                    {
                         let within = if way < 0.0 { lo } else { hi };
                         let cap = past_body(body, &spine, (t, way, within), size);
                         if let Some((to, _)) = cap {
-                            let vertex = v;
                             over.push(Over {
-                                vertex,
-                                face,
+                                vertex: v,
+                                star,
                                 way,
+                                from: t,
                                 to,
                             });
                         }
@@ -824,8 +829,10 @@ fn tool(
         };
         end_cuts.push((cut, (spine.point(cap), out.as_vec())));
     }
-    // where `W` runs on past several faces its cap is proved past the body
-    for o in &over {
+    // where `W` runs on past several faces its cap is proved past the body, and those faces to stand
+    // clear of its section on the way there
+    let mut passed = Vec::with_capacity(over.len());
+    for o in over {
         let (Some(out), Some(held)) = (spine.tangent_dir(o.to, Approach::Above), w.bounding_box())
         else {
             return Ok(None);
@@ -846,6 +853,17 @@ fn tool(
         {
             return Ok(None);
         }
+        let rails = [r0.curve(), r1.curve()];
+        let middle = spine.point(0.5 * (ts + te));
+        let Some(reach) = o.reach(body, &spine, rails, middle, tol, budget, cx.stop)? else {
+            return Ok(None);
+        };
+        // the crease trim's own refusal of such an end names the face
+        let faces = o.star.ends.iter().copied();
+        if (reach.leaning(body, faces, budget, cx.stop)?).is_some() {
+            return Ok(None);
+        }
+        passed.push((o.star.first, reach));
     }
     // the rails' distances from the supports the body has: each continuation's and each rail's
     // own share the tolerance with the ends', the rails' as they are read. The edges state all that
@@ -941,7 +959,7 @@ fn tool(
         run: tips[1] - tips[0],
         turns,
         met,
-        over: over.iter().map(|o| (o.vertex, o.face)).collect(),
+        over: passed,
         sampled,
     }))
 }
@@ -1536,11 +1554,53 @@ fn past_end(spine: &Curve, end: &End) -> Option<(f64, Cut)> {
 /// An end of the edge that `W` runs on past ([`past_body`]).
 struct Over {
     vertex: VertexId,
-    /// The first of the faces the edge ends on there.
-    face: FaceId,
+    /// The faces the edge ends on there, and the other edges.
+    star: Star,
     way: f64,
-    /// The cap's station.
+    /// The end's station, and the cap's.
+    from: f64,
     to: f64,
+}
+
+impl Over {
+    /// Where `W` may stand past the end: its section there runs straight on, the spine and both `rails`
+    /// lines within `tol` as far as the cap. `None` where they are not, or run apart by more than that.
+    #[allow(clippy::too_many_arguments)]
+    fn reach(
+        &self,
+        body: &Brep,
+        spine: &Curve,
+        rails: [&Curve; 2],
+        middle: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Reach>, InsertError> {
+        let Some(over) = Extent1d::new(self.from.min(self.to), self.from.max(self.to)) else {
+            return Ok(None);
+        };
+        for c in [spine, rails[0], rails[1]] {
+            let line = c.line_within_paid(over, tol, || crate::opposite::pay(budget, stop, 1))?;
+            if line.is_none() {
+                return Ok(None);
+            }
+        }
+        let [at, end] = [self.from, self.to].map(|t| spine.point(t));
+        let Some(out) = (end - at).normalized() else {
+            return Ok(None);
+        };
+        let out = out.as_vec();
+        let feet = |t: f64| rails.map(|c| c.point(t) - spine.point(t));
+        let square = |v: Vec3| v - out * v.dot(out);
+        let straight = (feet(self.from).iter().zip(feet(self.to)))
+            .all(|(a, b)| square(*a - b).length() <= tol);
+        if !straight {
+            return Ok(None);
+        }
+        let place = (self.vertex, at, middle);
+        // the lines, and the rails', are each within `tol`
+        Ok(Reach::new(body, place, out, feet(self.from), 3.0 * tol))
+    }
 }
 
 /// How far past the body [`past_body`] sets its cap, in sizes of the blend: a choice, proved by

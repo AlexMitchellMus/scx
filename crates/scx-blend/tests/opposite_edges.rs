@@ -343,6 +343,6 @@ fn each_face_made_names_its_pick_in_either_order_of_picks() {
     );
     // each round runs on past the corner's five edges and is cut at each face there (row PF13001):
     // over its section, what stands inside all the body's planes adds up to 0.012313 and 0.535267 of
-    // 7251.712376, the little both take counted twice. A flat cap at the corner left 0.0035 on
-    is("five", &volume.unwrap(), 13, 7251.164796, 1e-4);
+    // 7251.712376, and 0.000067 of that both take. A flat cap at the corner left 0.0035 on
+    is("five", &volume.unwrap(), 13, 7_251.164_862, 2e-6);
 }

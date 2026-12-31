@@ -7411,6 +7411,28 @@ fn character_by(
     bend_of_sides(body, e, side).map(Character::Sharp)
 }
 
+/// [`character`] of `e` at its parameter `t`, not its middle: where it ends, say.
+///
+/// # Errors
+///
+/// As [`character`].
+pub(crate) fn character_at(
+    body: &Brep,
+    e: EdgeId,
+    t: f64,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Character, PlanError> {
+    let read =
+        read(body, e, t, budget, stop).and_then(|r| crate::chain::decide_sides(body, e, &r, size));
+    match read {
+        Ok((side, _)) => bend_of_sides(body, e, side).map(Character::Sharp),
+        Err(TraceError::Smooth { .. }) => Ok(Character::Smooth),
+        Err(cause) => Err(plan_read(e, cause)),
+    }
+}
+
 /// Whether `e` is convex at all 17 readings along it ([`crate::chain::sides_along`], which proves
 /// nothing between them): `false` for an edge read concave, or tangent, at one of them.
 ///

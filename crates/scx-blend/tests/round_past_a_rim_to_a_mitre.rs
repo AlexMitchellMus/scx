@@ -14,7 +14,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -24,7 +24,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
@@ -313,5 +315,134 @@ fn a_round_past_a_holes_rim_does_not_cut_a_post_over_its_end() {
             matches!(refused, InsertError::TooLarge { .. }),
             "{refused:?}"
         );
+    }
+}
+
+/// A loft 12 high, one corner of whose outline is at the origin of both ends: the side y = 0 comes to it,
+/// and the wall that goes on from there runs out to (6, 1) at z = 0 and to (6, `h`) at z = 12, straight, or
+/// bent so that the two meet smoothly. At the end `top` or the bottom the corner is cut by two bevels
+/// that lean `0.6 x` and `0.9 x + 0.5 y` into it.
+fn twisted(h: f64, smooth: bool, top: bool) -> Brep {
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let section = |z: f64, h: f64| {
+        let p = [[-6.0, -8.0], [6.0, -8.0], [6.0, h], [0.0, 0.0], [-6.0, 0.0]]
+            .map(|[x, y]| Point2::new(x, y));
+        let side = |k: usize| {
+            let (a, b) = (p[k], p[(k + 1) % 5]);
+            if k != 2 || !smooth {
+                return Segment::line(a, b);
+            }
+            // the circle through both that is level at the origin
+            let r = (36.0 + h * h) / (2.0 * h);
+            let turn = 2.0 * scx_num::fmath::atan2(h.abs(), 6.0);
+            let (from, sweep) = if h > 0.0 {
+                (turn - core::f64::consts::FRAC_PI_2, -turn)
+            } else {
+                (core::f64::consts::FRAC_PI_2 - turn, turn)
+            };
+            crate::sc::arc([0.0, r], r.abs(), from, sweep)
+        };
+        let at = Frame::new(Point3::new(0.0, 0.0, z), UP, X).unwrap();
+        scx_make::loft::Section::new(at, (0..5).map(side).collect())
+    };
+    let sections = [section(0.0, 1.0), section(12.0, h)];
+    let how = scx_make::loft::Loft::new();
+    let made = scx_make::loft::loft(&sections, &how, &mut own.cx(&doc));
+    let mut b = made.unwrap().body;
+    let (z, way) = if top { (12.0, 1.0) } else { (0.0, -1.0) };
+    for [p, q] in [[0.6, 0.0], [0.9, 0.5]] {
+        let n = Vec3::new(p, q, way);
+        let n = n * (1.0 / n.length());
+        let x = Vec3::new(way, 0.0, -p);
+        let x = x * (1.0 / x.length());
+        let at = Point3::new(0.0, 0.0, z) - (x + n.cross(x)) * 30.0;
+        b = less(&b, &block(at, n, x, [60.0, 60.0, 40.0]));
+    }
+    b
+}
+
+/// The edge of the side y = 0 at the bottom, whose end is concave: the wall there runs on out past the
+/// side, though in the middle of the edge between them it falls back. The blend ends flat at the
+/// corner. Run on past it, it cut a groove along under the wall: 0.2 to 6 more of a round or bevel 1 to 5 wide.
+#[test]
+fn a_blend_ends_flat_where_the_wall_past_it_turns_concave_at_the_end() {
+    for (h, smooth) in [(-0.5, false), (-1.5, false), (-3.0, false), (-1.0, true)] {
+        let b = twisted(h, smooth, false);
+        let edge = edges(&b, &[Point3::new(-3.0, 0.0, 0.0)]);
+        for (kind, size) in [(Kind::Round, 1.0), (Kind::Round, 2.0), (Kind::Bevel, 2.0)] {
+            let what = format!("{h} {smooth} {kind:?} {size}");
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let made = blended(&b, asked(edge.clone(), kind, size), proofs, true)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let took = vol(&b) - vol(&made);
+                let want = taken(kind, size, |_, _| 6.0);
+                assert!((took - want).abs() < 1e-4, "{what}: {took}, not {want}");
+                let doc = Document::default();
+                let mut plain = PlainCx::new();
+                let report = scx_check::check(&made, &mut plain.cx(&doc), Scope::Full).unwrap();
+                assert!(report.is_clean(), "{what}: {report:?}");
+            }
+        }
+    }
+}
+
+/// The same edge at the top, where the wall falls back from the side at the end, and farther down comes
+/// out past it: at a depth of 4 (`h` = -0.5) or 6 (the bent wall). A blend that ends above that
+/// is cut at each face, whichever way the edge between them bends in its middle; one that reaches it is
+/// refused, and names the wall.
+#[test]
+fn a_blend_runs_past_a_wall_that_turns_only_where_it_turns_below_the_blend() {
+    for (h, smooth, turns) in [(-0.5, false, 4.0), (-3.0, false, 9.0), (-1.0, true, 6.0)] {
+        let b = twisted(h, smooth, true);
+        let edge = edges(&b, &[Point3::new(-3.0, 0.0, 12.0)]);
+        for (kind, size) in [
+            (Kind::Round, 1.0),
+            (Kind::Round, 3.0),
+            (Kind::Bevel, 3.0),
+            (Kind::Round, 5.0),
+            (Kind::Round, 7.0),
+        ] {
+            let what = format!("{h} {smooth} {kind:?} {size}");
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let made = blended(&b, asked(edge.clone(), kind, size), proofs, true);
+                if size > turns {
+                    let refused = made.map(|m| vol(&b) - vol(&m)).expect_err(&what);
+                    let InsertError::EndFaces { cause, .. } = &refused else {
+                        panic!("{what}: {refused:?}");
+                    };
+                    assert!(
+                        matches!(
+                            **cause,
+                            InsertError::Unrolled {
+                                why: RollWhy::Leans { .. },
+                                ..
+                            }
+                        ),
+                        "{what}: {refused:?}"
+                    );
+                    continue;
+                }
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let took = vol(&b) - vol(&made);
+                if !smooth {
+                    // `u` in from the side and `down` from the top
+                    let want = taken(kind, size, |u, down| {
+                        let out = 1.0 + (h - 1.0) * (12.0 - down) / 12.0;
+                        let wall = 6.0 * u / -out;
+                        6.0 + (down / 0.6).min((down + 0.5 * u) / 0.9).min(wall).min(6.0)
+                    });
+                    assert!((took - want).abs() < 3e-3, "{what}: {took}, not {want}");
+                }
+                assert!(
+                    took > taken(kind, size, |_, _| 6.0) + 0.03,
+                    "{what}: {took}"
+                );
+                let doc = Document::default();
+                let mut plain = PlainCx::new();
+                let report = scx_check::check(&made, &mut plain.cx(&doc), Scope::Full).unwrap();
+                assert!(report.is_clean(), "{what}: {report:?}");
+            }
+        }
     }
 }
