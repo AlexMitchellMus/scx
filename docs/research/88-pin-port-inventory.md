@@ -181160,3 +181160,12 @@ A plate's side moved in until its rounded corner lay under a boss's foot blend, 
 - A foot that a carried round touched before the move keeps the blend's own refusal where it does not go back.
 - sampled: normals read at the middle and the quarters of an edge choose what counts as a foot, a heuristic; no proof rests on them, and one read wrong leaves a foot unasked or refuses a move. retries: none. slow-downs: the look at every move, charged; a second delete and reblend where a foot is reached. Neither timed.
 - Tests: `scx-offset/tests/foot_come_under.rs`.
+
+## PF13293 as built (12-31), issue #4028: a shell is made on the work it tells
+
+- **Was.** A shell of a box with a rounded foot, open at the top, told 4601 units and needed 9156. The crossing search behind an offset's gate gave each pair of faces an even share of what was left, so a costly first pair had to fit into a small part of the limit. A pair with few units left also read poles that one with many did not, and the crease proof had half of what was left: a leaning shell told 344166 and could not be made on it.
+- **Now.** `faces_cross`, `faces_cross_new`, `faces_cross_except` and `faces_cross_lifted` search by `cross::run_pairs_gated`: `Room::Each(PAIR_WORK)`, a fixed most for each pair, nothing chosen by what is left. A budget that runs out ends the search as `Exhausted`, whatever was found before. Under a limit too small, a crossing found early is no longer told: the gate ends out of budget.
+- **Unchanged.** The full check, `faces_cross_since`, `faces_cross_of` and `faces_cross_pairs` keep the even share. A shell that asks pairs named one by one (`Asked::Of`) is not covered by this.
+- **Counted work.** Coming to a pair is now paid for (its loops, uses and poles), so these operations tell a little more: 344166 to 352051 and 1758471 to 1798555 on two leaning shells. What is searched without a limit is the same.
+- **Untold work.** An offset that ran out in its gate did not tell what the join before it had taken: up to 86 units on a leaning pocket, at 85 of its 1514 limits. `join::gated` now notes its budget where it ends out of budget or stopped. A way that is refused for another reason still does not tell all it took.
+- Tests: `the_work_it_tells_is_the_work_it_needs` (eight bodies, two of them spline copies), `a_shell_needs_the_work_it_tells`, `a_short_budget_and_a_stop_come_out_as_themselves`. sampled: none new. retries: none. slow-downs: none known.
