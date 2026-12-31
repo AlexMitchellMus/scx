@@ -181297,3 +181297,15 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
   scx-surface `a_fit_ended_at_its_cap_*` (the grant, one unit short, a stop, an unproven bound).
 - sampled: `Owed::OffsetFit`, as before. retries: `Owed::PinRetry`, the fit at the coarser aim after one that ended at its cap.
   slow-downs: a refusal after both fits takes about twice as long under Sample.
+
+## PF13179 as built (12-31), issue #3895: the rim of a wholly smooth opening is written, not cut
+
+- **Was.** A box with leaning sides, its foot rounded all round, shelled open at the foot: the cavity's outline on the opening is the body's own, so the shell went to the Boolean, which traces the blends against the cavity's. With exact proofs that took a minute and more, or was refused.
+- **Now.** Where the cavity left the opening's one loop as it was, to the bit (`same_loop`), the opening's face goes and the cavity's walls end on the body's own edges (`Rim::Whole`). For that the offset keeps the straight edges of such a loop as they are too (`opening_rails`, `stays_whole`), and what the offset made is named by its changes, as after the Boolean (`offset_origins`).
+- **Chosen up front, from the faces** (`beside_a_net`): only beside a blend or a spline. Between planes, cylinders and tori the Boolean has closed forms and is quicker, so an upright box goes there as before.
+- **Times** (a loaded machine, the shell alone; 60 x 40 x 20, uprights 5, foot 2, wall 0.5). Exact proofs, leaning 2 or -2 degrees: 3.0 and 3.1 s; foot 4: 3.6 s; the spline copy: 33 s. Sampled, against the Boolean on the same base: upright 0.09 to 0.10 s on both, leaning about the same.
+- **Slow-down.** The spline copy of an upright box also goes this way, as its corner tori are nets: 0.29 to 0.37 s for 0.22 to 0.29 s.
+- **Not covered.** A hole through the opening keeps the shell on the cut, so leaning sides with exact proofs are still slow there.
+- **What the choice reads** is paid for first: both loops' uses, the fins of the edges, and a spline edge's poles. A face with several loops is left out by its record. The faces beside the opening come from the fins alone: asking for a fin's use on a face of more than 64 builds a table over all the body's face slots.
+- **Flats that touch at a corner.** Two openings on one plane that share only a corner, or one flat whose loop passes a corner twice, are refused, as the cavity would touch itself along a line. With only one of the two open a solid exists, and the offset refuses it all the same, before the rim is chosen; so it does two openings on planes tilted apart.
+- Tests: `rounded_foot_open`. sampled: none new. retries: none.
