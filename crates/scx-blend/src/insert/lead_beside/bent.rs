@@ -2,7 +2,7 @@
 //! What a chamfer takes of a flat beside an edge that bends, or whose other face does (row
 //! `PF13305`): no point of it further from the edge than the chamfer's foot there, so a piece of a
 //! ring along an arc. Past an end where the flat's next side leans outward the chamfer runs on to
-//! that side; what it takes there is held by the edge's own line or circle carried on. How another
+//! that side; what it takes there is held by the edge's own line or circle carried on. The spline copy of an arc is read as the arc. How another
 //! curve would run on is not read: such an edge is clear only where nothing lies past its ends.
 
 use scx_curve::{Circle, CurveError, Line};
@@ -86,7 +86,7 @@ impl<'a> Band<'a> {
         {
             for on in [false, true] {
                 pay(scx_curve::enclosure_units(curve), budget, stop)?;
-                let past = match Guide::of(own, curve, *interval, on) {
+                let past = match Guide::of(own, curve, *interval, (on, tol), budget, stop)? {
                     Some(guide) => {
                         let picked = (on, ask.edges.as_slice());
                         let edge = (own, curve, *interval);
@@ -205,6 +205,8 @@ struct Guide {
     frame: Frame,
     /// The circle's radius, and whether the face lies outside it.
     round: Option<(f64, bool)>,
+    /// How far on the edge's own curve is known to keep to that line or circle.
+    known: f64,
     /// Whether the edge's own curve runs on so. For another the coordinates are the end's tangent and
     /// normal, and nothing is said of what lies ahead.
     exact: bool,
@@ -240,7 +242,29 @@ enum Seen {
 
 impl Guide {
     /// The edge of `own` at the end that the use runs to for `on`, else at its start.
-    fn of(own: scx_brep::Use<'_>, curve: &Curve, over: Extent1d, on: bool) -> Option<Self> {
+    ///
+    /// The spline copy of an arc is read as its arc, as far on as it is proved to follow it
+    /// ([`copied_arc`]).
+    // perf: the proof that a rational curve is an arc, paid by its pieces
+    fn of(
+        own: scx_brep::Use<'_>,
+        curve: &Curve,
+        over: Extent1d,
+        (on, tol): (bool, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        let copied = copied_arc(curve, over, tol, budget, stop)?;
+        Ok(Self::read(own, curve, over, (on, tol), copied.as_ref()))
+    }
+
+    fn read(
+        own: scx_brep::Use<'_>,
+        curve: &Curve,
+        over: Extent1d,
+        (on, tol): (bool, f64),
+        copied: Option<&(Circle, f64)>,
+    ) -> Option<Self> {
         let with = own.sense() == Sense::Forward;
         let (t, side, out) = if on == with {
             (over.max(), Approach::Below, 1.0)
@@ -259,10 +283,11 @@ impl Guide {
         // the face lies to the left of its use
         let into = n.cross(if on { ahead } else { -ahead });
         let end = curve.point(t);
-        let (exact, circle) = match curve {
-            Curve::Line(_) => (true, None),
-            Curve::Circle(c) => (true, Some(c)),
-            _ => (false, None),
+        let (known, circle) = match (curve, copied) {
+            (Curve::Line(_), _) => (f64::INFINITY, None),
+            (Curve::Circle(c), _) => (f64::INFINITY, Some(c)),
+            (_, Some((c, within))) => (follows(curve, over, t, (c, *within), tol)?, Some(c)),
+            _ => (0.0, None),
         };
         let (frame, round) = if let Some(c) = circle {
             let out = end - c.frame().origin();
@@ -275,7 +300,8 @@ impl Guide {
             local: frame.to_affine().inverse()?,
             frame,
             round,
-            exact,
+            known,
+            exact: known > 0.0,
             ahead,
             into,
         })
@@ -532,8 +558,12 @@ impl Guide {
         }
     }
 
-    /// The edge's line or circle carried on by `past`. `None` for half a turn and more.
+    /// The edge's line or circle carried on by `past`. `None` for half a turn and more, and past where the
+    /// edge's own curve is known to keep to it.
     fn carried_on(&self, past: f64) -> Option<(Curve, Extent1d)> {
+        if past > self.known {
+            return None;
+        }
         let Some((r, _)) = self.round else {
             let line = Line::new(self.frame.origin(), self.ahead).ok()?;
             return Some((Curve::Line(line), Extent1d::new(0.0, past)?));
@@ -545,6 +575,57 @@ impl Guide {
         let circle = Circle::new(self.frame, Length::from_mm(r), Sense::Forward).ok()?;
         Some((Curve::Circle(circle), Extent1d::new(0.0, turn)?))
     }
+}
+
+/// The circle a spline runs along and the distance proved between them, at most a thousandth of the
+/// resolution.
+// perf: the proof of each piece, paid before it is made
+fn copied_arc(
+    curve: &Curve,
+    over: Extent1d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Circle, f64)>, InsertError> {
+    if !matches!(curve, Curve::Nurbs(_)) {
+        return Ok(None);
+    }
+    let found = curve.as_arc_by(over, 1e-3 * tol, &mut |n| pay(n, budget, stop))?;
+    Ok(found.map(|(circle, _, within)| (circle, within)))
+}
+
+/// How far on from its end at `t` the rational quadratic `curve` keeps to `circle`, within a quarter of
+/// `tol`. Over `over` it runs along it within `d`.
+///
+/// Its last piece is one conic `X / w`, and `|X|^2 - r^2 w^2` about the centre a polynomial of degree 4
+/// that is at most `2 r d w^2` over the piece. With the weights `1, c, 1` of an
+/// arc of the turn `a`, `w` is at most 1 over the piece and at least 1 past it, and the parameter runs from
+/// -1 to 1 as `tan(f / 2) / tan(a / 4)`, `f` the angle from the piece's middle. So up to where that is `u`
+/// the distance is at most `T4(u) d`, Chebyshev's bound, and `T4(u)` is at most `8 u^4`.
+fn follows(
+    curve: &Curve,
+    over: Extent1d,
+    t: f64,
+    (circle, d): (&Circle, f64),
+    tol: f64,
+) -> Option<f64> {
+    use scx_num::fmath::{atan, atan2, tan};
+    let Curve::Nurbs(n) = curve else { return None };
+    let knots = n.knots();
+    let from = if t >= over.max() {
+        let k = knots.partition_point(|&k| k < t);
+        knots.get(k.checked_sub(1)?)?.max(over.min())
+    } else {
+        let k = knots.partition_point(|&k| k <= t);
+        knots.get(k)?.min(over.max())
+    };
+    let c = circle.frame().origin();
+    let [a, b] = [from, t].map(|t| curve.point(t) - c);
+    // a piece of a quadratic with positive weights turns by less than half a turn
+    let turn = atan2(a.cross(b).length(), a.dot(b));
+    let u = (0.25 * tol / (8.0 * d.max(1e-12 * tol))).sqrt().sqrt();
+    let far = 2.0 * atan(u * tan(0.25 * turn)) - 0.5 * turn;
+    (far > 0.0).then_some(circle.radius().mm() * far)
 }
 
 /// The use after `u`, the way the boundary is run for `on`.
@@ -834,6 +915,48 @@ mod tests {
         ] {
             let part = half_spline(out, lean);
             assert_eq!(held(&part, equal(1.0), &rail, over), want, "{out} {lean:?}");
+        }
+    }
+
+    /// The spline copy of an arc keeps to its circle as far on as is said, and is proved an arc there.
+    #[test]
+    fn a_copied_arc_carried_on() {
+        let f = Frame::new(
+            Point3::new(3.0, -2.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let circle = Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap();
+        for turn in [0.3, 1.5, 3.0, 5.0] {
+            let over = Extent1d::new(0.2, 0.2 + turn).unwrap();
+            let c = copy(&Curve::Circle(circle.clone()), over);
+            let (mut b, stop) = (Budget::unlimited(), Stop::new());
+            let (on, d) = copied_arc(&c, over, 1e-5, &mut b, &stop).unwrap().unwrap();
+            let Curve::Nurbs(n) = &c else { unreachable!() };
+            let [low, high] = [over.min(), over.max()].map(|t| {
+                let far = follows(&c, over, t, (&on, d), 1e-5).unwrap();
+                assert!(far > 2.0, "{turn} {t}: {far}");
+                far
+            });
+            // the parameter is not the angle: go on until the angle is reached
+            for (end, far, way) in [(over.min(), low, -1.0), (over.max(), high, 1.0)] {
+                let from = c.point(end) - on.frame().origin();
+                for k in 1..200 {
+                    let t = end + way * 0.01 * f64::from(k) * turn.min(1.5);
+                    let more = Extent1d::new(over.min().min(t), over.max().max(t)).unwrap();
+                    // its next pole may have no weight further on
+                    let Ok(long) = n.extended(more) else { break };
+                    let long = Curve::Nurbs(std::sync::Arc::new(long));
+                    let v = long.point(t) - on.frame().origin();
+                    let on_by = scx_num::fmath::atan2(from.cross(v).length(), from.dot(v));
+                    if 10.0 * on_by > far {
+                        break;
+                    }
+                    let off = v.length() - 10.0;
+                    assert!(off.abs() < 2.5e-6, "{turn} {k}: {off:e}");
+                }
+            }
         }
     }
 
