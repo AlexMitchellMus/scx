@@ -19,7 +19,8 @@
 //! - **square walls**: planes square to the face, cylinders whose axis runs along its normal,
 //!   and NURBS surfaces (or extrusions) that are a straight extrusion along it: each row of the
 //!   net, along u or along v, the first row moved by one vector along the normal at the same
-//!   weights, within `1e-9` of the net's size;
+//!   weights, within `1e-9` of the first row's size (half its longest side along the coordinate
+//!   axes, at least 1) and the rounding of the net's coordinates;
 //! - **drafted walls**: planes, and cones whose axis runs along the face's normal, all leaning
 //!   by one angle from square (within `1e-9` radians, at most [`MOST_DRAFT`]).
 //!
@@ -31,6 +32,7 @@
 
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::NurbsSurface;
@@ -47,6 +49,12 @@ pub const MOST_DRAFT: f64 = 85.0 * core::f64::consts::PI / 180.0;
 
 /// The sine of the largest angle a direction may be off square, or off along, and still count.
 const SQUARE_SINE: f64 = 1e-9;
+
+/// How far the rounding of a net's points can move a row off its first row, over the largest
+/// coordinate. A point drawn in a frame, `o + x X + y Y + z Z`, is rounded at three additions,
+/// each by half an epsilon of the largest coordinate at most. Four points make up the departure:
+/// 6 epsilons on each axis, less than 11 over the three.
+const ROUNDING: f64 = 11.0 * f64::EPSILON;
 
 /// How a loft end on a planar face follows the walls beside it ([`walls_draft`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,16 +184,23 @@ fn extruded_along(net: &NurbsSurface<3>, n: Vec3) -> bool {
 }
 
 /// Whether every row of `net` (points and weights) is its first row moved by one vector along
-/// the unit `n`, at the same weights, within `1e-9` of the first row's size (at least 1).
+/// the unit `n`, at the same weights, within `1e-9` of the first row's size (half its
+/// longest side along the coordinate axes, at least 1) and the rounding of the net's coordinates.
 fn rows_moved_along(net: &[Vec<(Vec3, f64)>], n: Vec3) -> bool {
     let Some(first) = net.first() else {
         return false;
     };
-    let size = first
+    let Some(outline) = Extent3d::hull(first.iter().map(|(p, _)| p.to_point())) else {
+        return false;
+    };
+    // Half a side is never more than the largest coordinate at its ends, wherever the net lies.
+    let size = (outline.max_length() / 2.0).max(1.0);
+    let far = net
         .iter()
-        .map(|(p, _)| p.x.abs().max(p.y.abs()).max(p.z.abs()))
-        .fold(1.0_f64, f64::max);
-    let tol = 1e-9 * size;
+        .flatten()
+        .map(|(p, _)| p.max_dimension())
+        .fold(0.0, f64::max);
+    let tol = 1e-9 * size + ROUNDING * far;
     net.iter().skip(1).all(|row| {
         let (Some((a, _)), Some((b, _))) = (row.first(), first.first()) else {
             return false;
@@ -284,6 +299,15 @@ mod tests {
             })
         }
 
+        /// The wall drawn in `frame`.
+        fn placed(&self, frame: &Frame) -> Self {
+            let mut rows = self.clone();
+            for (p, _) in rows.0.iter_mut().flatten() {
+                *p = frame.to_world(Point3::from_array(*p)).to_array();
+            }
+            rows
+        }
+
         /// Whether the wall runs straight along `n`: the same with its rows along u as along v.
         fn straight(&self, n: Vec3) -> bool {
             let rows = self.0.len();
@@ -338,6 +362,34 @@ mod tests {
                 let weighed = |by: f64| wall.with(row, col, |(_, w)| *w += by);
                 assert!(!weighed(1e-9).straight(n), "row {row}, column {col}");
                 assert!(weighed(1e-14).straight(n), "row {row}, column {col}");
+            }
+        }
+    }
+
+    /// A wall is judged by its shape, not by where it lies: only the rounding of the
+    /// coordinates themselves is let through on top.
+    #[test]
+    fn a_net_is_judged_the_same_wherever_it_lies() {
+        let wall = Rows::up(&[0.0, 2.0, 5.0]);
+        let turned = [Vec3::new(0.3, -0.5, 0.81), Vec3::new(1.0, 0.2, 0.0)];
+        for [z, x] in [[Vec3::Z, Vec3::X], [Vec3::Y, Vec3::Z], turned] {
+            for toward in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::new(-0.6, 0.48, 0.64)] {
+                let placed = |rows: &Rows, far: f64| {
+                    let frame = Frame::new(Point3::ORIGIN + toward * far, z, x).unwrap();
+                    rows.placed(&frame).straight(frame.z().as_vec())
+                };
+                for far in [0.0, 1e2, 1e4, 1e6] {
+                    for by in [1e-7, 1e-6, 1e-3] {
+                        for (row, by) in [(1, [by, 0.0, 0.0]), (2, [0.0, by, 0.0])] {
+                            let off = wall.moved(row, by);
+                            assert!(!placed(&off, far), "{by:?} at {far:e} {toward:?}");
+                        }
+                    }
+                    assert!(placed(&wall.moved(1, [1e-10, 0.0, 0.0]), far), "{far:e}");
+                }
+                for far in [0.0, 1e2, 1e4, 1e6, 1e8, 1e10] {
+                    assert!(placed(&wall, far), "at {far:e} {toward:?}");
+                }
             }
         }
     }
