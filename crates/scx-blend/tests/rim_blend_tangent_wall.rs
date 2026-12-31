@@ -681,6 +681,11 @@ fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
 /// A plate 40 wide with `holes` square holes through it in rows of 38 in front of the hole at (20, `y`), and
 /// a wall behind its foot at y = 20 that leans away by `lean`.
 fn beside_holes(holes: u32, y: f64, lean: f64) -> Brep {
+    cut(&plate_and_wall(holes, lean), &hole([20.0, y], [0.6, 0.31]))
+}
+
+/// [`beside_holes`] without the hole beside the wall.
+fn plate_and_wall(holes: u32, lean: f64) -> Brep {
     let rows = f64::from(holes.div_ceil(38));
     let holes = (0..holes).map(|k| {
         let (x, y) = (2.0 + f64::from(k % 38), -30.0 - 2.0 * f64::from(k / 38));
@@ -698,7 +703,7 @@ fn beside_holes(holes: u32, y: f64, lean: f64) -> Brep {
         [20.0 + 8.0 * lean, 8.0],
     ]);
     let wall = extrude_in(&across, side, vec![], 0.0, 40.0);
-    cut(&union(&plate, &wall), &hole([20.0, y], [0.6, 0.31]))
+    union(&plate, &wall)
 }
 
 /// On a part with many faces far from the rim the blend is as on the part without them, built and
@@ -729,6 +734,167 @@ fn a_rim_blend_on_nets_beside_a_wall_does_not_go_by_what_stands_far_off() {
         work
     });
     assert!(many < 4 * few, "{few} units, then {many}");
+}
+
+/// The blend `ask` gives for the edges of `b` on the floor that are `on`, on nets, leaves `want` less, to
+/// 1e-4, and nothing for the full check to find or leave open.
+fn nets_lose(
+    at: &str,
+    b: &Brep,
+    on: impl Fn(Point3) -> bool,
+    ask: impl Fn(&Brep, Vec<EdgeId>) -> BlendAsk,
+    want: f64,
+) {
+    let nets = nurbs_twin(b, &[]).unwrap().body;
+    let edges = on_floor(&nets, on);
+    assert!(!edges.is_empty(), "{at}");
+    let ask = [ask(&nets, edges)];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = unpromoted(proofs, |cx| blend(&nets, &ask, cx));
+        let made = made.unwrap_or_else(|e| panic!("{at}, {proofs:?}: {e:?}"));
+        let body = made.done.body;
+        let report = unpromoted(proofs, |cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
+        let clean = report.list.is_empty() && report.undecided.is_empty();
+        assert!(clean, "{at}, {proofs:?}: {report:?}");
+        let took = vol(&nets) - vol(&body);
+        let near = (took - want).abs() <= 1e-4;
+        assert!(near, "{at}, {proofs:?}: took {took}, not {want}");
+    }
+}
+
+/// A chamfer of a distance on the floor and an angle goes as far down the hole as the angle takes it,
+/// past four times its distance too, and far holes change nothing of it: where the part was cut down to
+/// four distances round the rim, those from 2.8 down were refused beside ten holes.
+#[test]
+fn far_holes_do_not_refuse_a_rim_chamfer_of_a_distance_and_an_angle_on_nets() {
+    for holes in [0, 10] {
+        let b = beside_holes(holes, 14.6, 0.0);
+        for (down, first_on_floor) in [(2.5, true), (2.9, true), (3.6, true), (3.6, false)] {
+            let ask = |nets: &Brep, edges: Vec<EdgeId>| {
+                let level = |f: &FaceId| {
+                    let held = nets.face(*f).unwrap().bounding_box().unwrap();
+                    held.max().z - held.min().z < 1e-3
+                };
+                let e = nets.edge(edges[0]).unwrap();
+                let mut beside = e.fins().map(|f| f.face);
+                let along = beside.find(|f| level(f) == first_on_floor).unwrap();
+                let (first, second) = if first_on_floor {
+                    (0.7, down)
+                } else {
+                    (down, 0.7)
+                };
+                let size = Chamfer::DistanceAngle {
+                    distance: mm(first),
+                    angle: fmath::atan2(second, first),
+                    along,
+                };
+                BlendAsk {
+                    edges,
+                    size: Size::Chamfer(size),
+                    section: Section::Chord,
+                }
+            };
+            let want = taken_beside_flat(5.0, 0.7, false, 5.4) * down / 0.7;
+            let at = format!("{holes} holes, {down} down, floor first {first_on_floor}");
+            nets_lose(&at, &b, on_circle([20.0, 14.6], 5.0), ask, want);
+        }
+    }
+}
+
+/// Blends by a radius on the sharp rim of a hole that widens downwards, whose feet are `r cot(w/2)` from
+/// a rim of wedge `w`: the chamfer across the feet of a ball at 20 degrees, 5.7 radii, and a
+/// round at 45 degrees. (A round at a sharper rim takes all of the wedge out to past two radii, so a wall
+/// near enough to cut it off ends on the hole's side, and it is refused.) The same beside ten far holes.
+#[test]
+fn far_holes_do_not_refuse_a_blend_by_a_radius_on_a_sharp_rim_on_nets() {
+    for (rounded, a, r, wedge, gap) in [(false, 1.0, 0.7, 20.0, 1.2), (true, 5.0, 1.0, 45.0, 1.9)] {
+        let (wedge, deep) = (wedge * PI / 180.0, 2.0);
+        let (slope, foot) = (fmath::tan(wedge), r / fmath::tan(0.5 * wedge));
+        // how much of the height goes at `x` from the rim: all of the wedge as far as the foot on the
+        // hole's side, but for what the ball keeps, then what is over the chord or the ball
+        let down = |x: f64| {
+            let side = x < foot * fmath::cos(wedge);
+            if !rounded {
+                let chord = (foot - x) / fmath::tan(0.5 * wedge);
+                return if side { x * slope } else { chord };
+            }
+            if x < foot - r {
+                return x * slope;
+            }
+            let ball = (r * r - (foot - x) * (foot - x)).max(0.0).sqrt();
+            let under = if side { x * slope - r - ball } else { 0.0 };
+            r - ball + under.max(0.0)
+        };
+        let n = 400_000_u32;
+        let step = foot / f64::from(n);
+        let want: f64 = (0..n)
+            .map(|i| {
+                let x = (f64::from(i) + 0.5) * step;
+                let rho = a + x;
+                let open = 2.0 * PI - 2.0 * fmath::acos(((a + gap) / rho).min(1.0));
+                down(x) * rho * open * step
+            })
+            .sum();
+        let y = 20.0 - a - gap;
+        let at = frame([20.0, y, -deep], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let radii = [mm(a + deep / slope), mm(a)];
+        let tool = with_cx(|cx| scx_make::cone(&at, radii, mm(deep), cx).unwrap().body);
+        for holes in [0, 10] {
+            let b = cut(&plate_and_wall(holes, 0.0), &tool);
+            let ask = |_: &Brep, edges| BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: if rounded {
+                    Section::Circle
+                } else {
+                    Section::Chord
+                },
+            };
+            let at = format!("{holes} holes, rounded {rounded}");
+            nets_lose(&at, &b, on_circle([20.0, y], a), ask, want);
+        }
+    }
+}
+
+/// A chamfer of 1 along a plate's front edge, cut off over part of its length by a wall that comes
+/// near it at one end, and ended at the other by a face that goes out by 5 for each unit down: the
+/// chamfer runs 5 on past the edge's end there. The same with ten holes far behind it.
+#[test]
+fn far_holes_do_not_refuse_a_chamfer_that_ends_on_a_leaning_face_on_nets() {
+    let side = [[0.0, 0.0], [0.0, -10.0], [90.0, -10.0], [40.0, 0.0]];
+    let front = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let plate = extrude_in(&front, polygon(&side), vec![], -30.0, 0.0);
+    let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let foot = [[0.0, 0.4], [40.0, 4.0], [40.0, 30.0], [0.0, 30.0]];
+    let part = union(&plate, &extrude_in(&up, polygon(&foot), vec![], 0.0, 8.0));
+    // at `y` behind the edge the chamfer goes `1 - y` down, from the wall to the leaning face
+    let n = 200_000_u32;
+    let want: f64 = (0..n)
+        .map(|i| {
+            let y = (f64::from(i) + 0.5) / f64::from(n);
+            let (down, from) = (1.0 - y, ((y - 0.4) / 0.09).max(0.0));
+            ((40.0 - from) * down + 2.5 * down * down) / f64::from(n)
+        })
+        .sum();
+    let mut b = part;
+    for holes in [0, 10] {
+        for k in 0..holes {
+            let x = 2.0 + 3.0 * f64::from(k);
+            b = cut(&b, &block([x, 20.0, -11.0], [1.0, 1.0, 20.0]));
+        }
+        let ask = |_: &Brep, edges| BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        };
+        nets_lose(
+            &format!("{holes} holes"),
+            &b,
+            |q| q.y.abs() < 1e-7,
+            ask,
+            want,
+        );
+    }
 }
 
 /// What the full check leaves open of a round of 4 on the rim that touches the upright wall, built with

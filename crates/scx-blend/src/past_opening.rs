@@ -2763,6 +2763,15 @@ pub(crate) fn edge_middle_along(body: &Brep, e: EdgeId) -> Option<(Point3, Vec3)
     Some((curve.point(at), direction(curve, interval, at)?))
 }
 
+/// The unit directions of edge `e` at its start and at its end, both the way it runs.
+pub(crate) fn edge_ends_along(body: &Brep, e: EdgeId) -> Option<[Vec3; 2]> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let along = |at: f64| direction(curve, interval, at);
+    Some([along(interval.min())?, along(interval.max())?])
+}
+
 /// The middle point of edge `e`.
 pub(crate) fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
     let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
