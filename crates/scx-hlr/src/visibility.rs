@@ -605,24 +605,64 @@ struct Crossed {
     cb: Option<f64>,
 }
 
-/// The piece of `item` whose parameters start at `t` or hold it.
-fn piece_at(pieces: &[Piece], t: f64) -> usize {
-    let holds = |p: &Piece| p.t[0].min(p.t[1]) <= t && t <= p.t[0].max(p.t[1]);
-    // the pieces run one way in the parameter: halve to the first that reaches `t`, and
-    // look along them all only if it does not hold `t`
-    let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
-        return usize::MAX;
-    };
-    let k = if first.t[0] <= last.t[1] {
-        pieces.partition_point(|p| p.t[0].max(p.t[1]) < t)
-    } else {
-        pieces.partition_point(|p| p.t[0].min(p.t[1]) > t)
-    };
-    if pieces.get(k).is_some_and(holds) && (k == 0 || pieces.get(k - 1).is_some_and(|p| !holds(p)))
-    {
-        return k;
+/// The crossings of curves `ia` and `ib` where the meets and overlaps `found` of their pieces
+/// `pa` and `pb` say. The pieces are those at `place` in their curves, whole ones or finer
+/// chords of them (`whole`). A meet of whole pieces at ends both share is left out when the
+/// curves lie on each other on both sides of it (the pin's `shared_point`): two curves on each
+/// other touch at every chord end they share, and only where such a run starts or ends does one
+/// side differ.
+fn crossed_at(
+    (ia, ib): (&Item, &Item),
+    (pa, pb): (&Piece, &Piece),
+    place: (usize, usize),
+    whole: bool,
+    found: &scx_planar::Crossings,
+    pad: f64,
+) -> Vec<Crossed> {
+    let (ma, mb) = (pa.map, pb.map);
+    let (ki, kj) = place;
+    let mut out = Vec::new();
+    for m in &found.meets {
+        if whole && pa.sag + pb.sag > 0.0 && shared_point(&ia.pieces, ki, &ib.pieces, kj, m, pad) {
+            continue;
+        }
+        // a chord stands for its spline only within its sag: refined on exact images only
+        let (sa, sb) = if pa.sag + pb.sag > 0.0 {
+            (0.5 * (m.a[0] + m.a[1]), 0.5 * (m.b[0] + m.b[1]))
+        } else {
+            refined_meet(&pa.image, m.a, &pb.image, m.b)
+        };
+        let ta = ma.t(sa);
+        out.push(Crossed {
+            ti: ta,
+            ki,
+            kj,
+            at: Some(m.at),
+            si: whole.then(|| 0.5 * (m.a[0] + m.a[1])),
+            ca: (!ia.holds_exact(ma.t(m.a[0]), ma.t(m.a[1]), pad)).then_some(ta),
+            cb: (!ib.holds_exact(mb.t(m.b[0]), mb.t(m.b[1]), pad)).then(|| mb.t(sb)),
+        });
     }
-    pieces.iter().position(holds).unwrap_or(usize::MAX)
+    for o in &found.overlaps {
+        for e in 0..2 {
+            let (Some(&sa), Some(&sb)) = (o.a.get(e), o.b.get(e)) else {
+                continue;
+            };
+            out.push(Crossed {
+                ti: ma.t(sa),
+                ki,
+                kj,
+                at: match pa.image {
+                    Curve2::Line { start, end } => Some(start.lerp(end, sa)),
+                    _ => None,
+                },
+                si: whole.then_some(sa),
+                ca: Some(ma.t(sa)),
+                cb: Some(mb.t(sb)),
+            });
+        }
+    }
+    out
 }
 
 /// Whether curves `a` and `b` (by their pieces) stay within `reach` of each other between
@@ -1535,9 +1575,9 @@ impl<'a> Work<'a, '_> {
             let whole = (pa.t, pb.t);
             for (sa, sb, got) in self.refined(i, pa, j, pb, first, pad)? {
                 // the pin's shared ends are looked for on whole chords only, as it does
-                let shared = ((sa.t, sb.t) == whole).then_some((k, l));
+                let whole = (sa.t, sb.t) == whole;
                 let list = events.entry((i, j)).or_default();
-                self.take_crossings(i, &sa, j, &sb, shared, got, pad, list)?;
+                self.take_crossings(i, &sa, j, &sb, (k, l), whole, got, pad, list)?;
             }
         }
         for ((i, j), list) in events {
@@ -1642,11 +1682,8 @@ impl<'a> Work<'a, '_> {
     }
 
     /// The cuts of curves `i` and `j` where the meets and overlaps of their pieces `pa` and
-    /// `pb` say, added to `list`, or the pieces marked pending on the crossing's failure.
-    /// `shared`: the pieces' places in their curves, when they are whole chords; a meet at
-    /// ends both share is then left out when the curves lie on each other on both sides of it
-    /// (the pin's `shared_point`): two curves on each other touch at every chord end they
-    /// share, and only where such a run starts or ends does one side differ.
+    /// `pb` say ([`crossed_at`]), added to `list`, or the pieces marked pending on the
+    /// crossing's failure.
     #[allow(clippy::too_many_arguments)]
     fn take_crossings(
         &mut self,
@@ -1654,7 +1691,8 @@ impl<'a> Work<'a, '_> {
         pa: &Piece,
         j: usize,
         pb: &Piece,
-        shared: Option<(usize, usize)>,
+        place: (usize, usize),
+        whole: bool,
         got: Result<scx_planar::Crossings, CrossError>,
         pad: f64,
         list: &mut Vec<Crossed>,
@@ -1662,69 +1700,8 @@ impl<'a> Work<'a, '_> {
         {
             match got {
                 Ok(found) => {
-                    let (ma, mb) = (pa.map, pb.map);
-                    let (ia, ib) = (at(&self.items, i)?, at(&self.items, j)?);
-                    let (ki, kj) = shared.unwrap_or((usize::MAX, usize::MAX));
-                    // the piece each lies on, for `outermost`; a finer chord's is its chord's
-                    // (found by its middle: its end may be the end of the piece before)
-                    let none = found.meets.is_empty() && found.overlaps.is_empty();
-                    let middle = |p: &Piece| 0.5 * (p.t[0] + p.t[1]);
-                    let (ki, kj) = (
-                        if shared.is_some() || none {
-                            ki
-                        } else {
-                            piece_at(&ia.pieces, middle(pa))
-                        },
-                        if shared.is_some() || none {
-                            kj
-                        } else {
-                            piece_at(&ib.pieces, middle(pb))
-                        },
-                    );
-                    for m in &found.meets {
-                        if let Some((k, l)) = shared
-                            && pa.sag + pb.sag > 0.0
-                            && shared_point(&ia.pieces, k, &ib.pieces, l, m, pad)
-                        {
-                            continue;
-                        }
-                        // a chord stands for its spline only within its sag: refined on exact images only
-                        let (sa, sb) = if pa.sag + pb.sag > 0.0 {
-                            (0.5 * (m.a[0] + m.a[1]), 0.5 * (m.b[0] + m.b[1]))
-                        } else {
-                            refined_meet(&pa.image, m.a, &pb.image, m.b)
-                        };
-                        let ta = ma.t(sa);
-                        list.push(Crossed {
-                            ti: ta,
-                            ki,
-                            kj,
-                            at: Some(m.at),
-                            si: shared.map(|_| 0.5 * (m.a[0] + m.a[1])),
-                            ca: (!ia.holds_exact(ma.t(m.a[0]), ma.t(m.a[1]), pad)).then_some(ta),
-                            cb: (!ib.holds_exact(mb.t(m.b[0]), mb.t(m.b[1]), pad))
-                                .then(|| mb.t(sb)),
-                        });
-                    }
-                    for o in &found.overlaps {
-                        for e in 0..2 {
-                            let (Some(&sa), Some(&sb)) = (o.a.get(e), o.b.get(e)) else {
-                                continue;
-                            };
-                            list.push(Crossed {
-                                ti: ma.t(sa),
-                                ki,
-                                kj,
-                                at: match pa.image {
-                                    Curve2::Line { start, end } => Some(start.lerp(end, sa)),
-                                    _ => None,
-                                },
-                                si: shared.map(|_| sa),
-                                ca: Some(ma.t(sa)),
-                                cb: Some(mb.t(sb)),
-                            });
-                        }
-                    }
+                    let curves = (at(&self.items, i)?, at(&self.items, j)?);
+                    list.extend(crossed_at(curves, (pa, pb), place, whole, &found, pad));
                 }
                 Err(CrossError::Exhausted(e)) => return Err(HlrError::Exhausted(e)),
                 Err(CrossError::Stopped(_)) => return Err(HlrError::Stopped),
@@ -3644,35 +3621,57 @@ mod tests {
         }
     }
 
-    /// PF1870: a chord of a curve lying on an exact circle's arc, within the zone, is not
-    /// crossed with it; one off by more, or running past the arc's end, is.
+    /// A finer chord's crossing lies on the piece the chord was cut from, also where that
+    /// piece is so short in the parameter that the chord's middle rounds onto the joint with
+    /// the piece before.
     #[test]
-    fn a_parameter_s_piece_is_the_first_that_holds_it_either_way_round() {
-        let up = circle(16, 5.0, 0, 8);
-        assert_eq!(piece_at(&up, 0.0), 0);
-        assert_eq!(piece_at(&up, 3.0), 2);
-        assert_eq!(piece_at(&up, 3.5), 3);
-        assert_eq!(piece_at(&up, 8.0), 7);
-        assert_eq!(piece_at(&up, 8.5), usize::MAX);
-        let down: Vec<Piece> = up
-            .iter()
-            .rev()
-            .map(|p| Piece {
-                t: [p.t[1], p.t[0]],
-                ..p.clone()
-            })
-            .collect();
-        assert_eq!(piece_at(&down, 8.0), 0);
-        assert_eq!(piece_at(&down, 3.0), 4);
-        assert_eq!(piece_at(&down, 0.5), 7);
-        assert_eq!(piece_at(&down, -1.0), usize::MAX);
-        // pieces out of order: found by looking along them all
-        let mut mixed = up.clone();
-        mixed.swap(1, 5);
-        assert_eq!(piece_at(&mixed, 1.5), 5);
-        assert_eq!(piece_at(&mixed, 5.5), 1);
+    fn a_finer_chord_s_crossing_is_on_the_piece_it_was_cut_from() {
+        let eps = f64::EPSILON;
+        for sign in [1.0, -1.0] {
+            let piece = |t: [f64; 2], a: [f64; 2], b: [f64; 2]| Piece {
+                t: t.map(|t| sign * t),
+                map: crate::project::Map::Linear {
+                    t0: sign * t[0],
+                    t1: sign * t[1],
+                },
+                ..chord(a, b, 1e-3)
+            };
+            let item = |pieces: Vec<Piece>| Item {
+                body: 0,
+                source: Source::Edge(EdgeId::from_raw(0)),
+                curve: None,
+                ranges: Vec::new(),
+                pieces,
+                cuts: Vec::new(),
+                exact: Vec::new(),
+                pending: Vec::new(),
+                accuracy: 0.0,
+            };
+            let a = item(vec![
+                piece([0.0, 1.0], [0.0, 0.0], [1.0, 0.0]),
+                piece([1.0, 1.0 + 16.0 * eps], [1.0, 0.0], [2.0, 0.0]),
+            ]);
+            let b = item(vec![piece([0.0, 1.0], [1.03, -1.0], [1.03, 1.0])]);
+            // the first of 16 finer chords of the second piece
+            let fine = piece([1.0, 1.0 + eps], [1.0, 0.0], [1.0625, 0.0]);
+            let mut budget = Budget::unlimited();
+            let res = Resolution::default();
+            let mut look = |p: &Piece, q: &Piece| {
+                crossings(&p.image, &q.image, res, &mut budget, &Stop::new()).unwrap()
+            };
+            let (ab, ba) = (look(&fine, &b.pieces[0]), look(&b.pieces[0], &fine));
+            let on = crossed_at((&a, &b), (&fine, &b.pieces[0]), (1, 0), false, &ab, 1e-5);
+            assert_eq!(on.len(), 1);
+            assert_eq!((on[0].ki, on[0].kj), (1, 0), "{sign}");
+            // a finer chord is no whole one: where on the whole piece is not known
+            assert_eq!(on[0].si, None);
+            let on = crossed_at((&b, &a), (&b.pieces[0], &fine), (0, 1), false, &ba, 1e-5);
+            assert_eq!((on[0].ki, on[0].kj), (0, 1), "{sign}");
+        }
     }
 
+    /// PF1870: a chord of a curve lying on an exact circle's arc, within the zone, is not
+    /// crossed with it; one off by more, or running past the arc's end, is.
     #[test]
     fn a_chord_lies_on_a_conic_only_within_the_zone_and_the_arc() {
         let pad = 1e-5;

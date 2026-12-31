@@ -186,6 +186,51 @@ fn the_front_top_and_side_views_come_out_whole() {
     }
 }
 
+/// The seam starts on the outline `y = +-12` of the side view, at `z = 30`, and leaves it by
+/// `u^4 / (24 * 72^2)` at `u` above. A stretch of it told as seen there, shorter than anything a
+/// sheet shows, puts nothing new on the sheet: all of it lies on another line that is seen and
+/// drawn, and nowhere near the seam's other half, which starts on the other side.
+#[test]
+fn a_seen_stretch_too_short_to_show_lies_on_the_side_views_outline() {
+    let doc = Document::default();
+    let body = pipes(R, doc);
+    let (_, sight, up, _) = views()[2];
+    let view = View::new(sight, up).unwrap();
+    let settings = Settings::new().with_budget(BUDGET);
+    let d = draw(&body, &view, &settings, &Stop::new()).unwrap();
+    let ink: Vec<(usize, Vec<Point3>)> = d
+        .lines
+        .iter()
+        .enumerate()
+        .flat_map(|(n, l)| {
+            let drawn = l
+                .spans
+                .iter()
+                .filter(|s| s.visibility == Visibility::Visible && s.cover == Cover::Drawn);
+            drawn.map(move |s| (n, &l.source, s.t))
+        })
+        .map(|(n, source, t)| {
+            let at = |k: i32| t.min() + (t.max() - t.min()) * f64::from(k) / 16.0;
+            (n, (0..=16).map(|k| point(&body, source, at(k))).collect())
+        })
+        .collect();
+    let long = |p: &[Point3]| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+    for (n, short) in ink.iter().filter(|(_, p)| long(p) < 1e-3) {
+        let side = R.copysign(short[0].y);
+        for p in short {
+            assert!((p.y - side).abs() < 1e-12, "line {n}: {p:?}");
+            let under = ink.iter().any(|(m, q)| {
+                let z = q.iter().map(|q| q.z);
+                m != n
+                    && q.iter().all(|q| (q.y - side).abs() < 1e-9)
+                    && z.clone().fold(f64::INFINITY, f64::min) <= p.z + 1e-9
+                    && z.fold(f64::NEG_INFINITY, f64::max) >= p.z - 1e-9
+            });
+            assert!(under, "line {n}: {p:?} is on no other line");
+        }
+    }
+}
+
 /// The front view's work does not depend on how the part is turned on the sheet: the seam's
 /// chords share one `x`, one `y` or lie along a slope, and one budget holds for all.
 #[test]
