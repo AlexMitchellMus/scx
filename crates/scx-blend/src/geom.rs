@@ -7548,7 +7548,7 @@ impl Ctx<'_> {
         self.run.swapped().get(k).copied().flatten()
     }
 
-    /// The rail of a round along a line of constant parameter of its support's net (issue 3868), as
+    /// The rail of a round along a line of constant parameter of its support's net (issue 3647), as
     /// that line: exact where the round's row `row` is a fit of it. A round over the end of a
     /// curvature-smooth round runs along one, a single piece from foot to foot, which leaves the
     /// plane at the foot by its fourth power; the row is some thousands of pieces whose first are

@@ -7,8 +7,9 @@
 //!
 //! 1. The line has to cover the rail at the rail's own parameter, and to have fewer knots there than the
 //!    fit: two looks in a sorted list.
-//! 2. It has to pass within the tolerance of the fit at the rail's ends and middle. Three points prove
-//!    nothing between them: they only turn away what is no such line, and the caller proves the rest.
+//! 2. It has to pass within the tolerance of the fit at the rail's ends and middle: up to two sets of three
+//!    points, first for the net's nearer side, then for the contact's own value. Three points prove nothing
+//!    between them: they only turn away what is no such line, and the caller proves the rest.
 //! 3. Its control points are read, `degree + 1` of the net's for each, 64 of the net's for a unit, paid for
 //!    before they are read.
 //!
