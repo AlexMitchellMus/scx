@@ -18,10 +18,11 @@
 //!
 //! Between two places where they meet a cut stays on one side. That side is read where the cut leaves
 //! the end and where it comes back to it, at the first point past the end by more than the search tells
-//! apart (`tol`, half the resolution). All the way before it is proved to lie within `tol` of the end,
-//! so nothing is skipped, however fast the curves are run. Further off the surface may have turned
-//! away, and a point stands on the one side in space and on the other along the surface. Where its
-//! normal turns by much between the end and that near point, the side is not told either.
+//! apart (`tol`, half the resolution). All the way before it is shown to lie within that of the end, and
+//! where it isn't, the side is not told. Further off the surface may have turned away, and a point stands
+//! on the one side in space and on the other along the surface. Where the surface's normals at that
+//! near point and at the end beside it part by more than about 45 degrees, the side is not told either.
+//! That compares the two places, and says nothing of the surface between them.
 //!
 //! A refusal needs the side on the rails and a stretch between two meetings on the other, read from
 //! either end of the two. Where a side is not told, whether the two ends of a stretch don't agree or a
@@ -54,11 +55,11 @@ const LINK: f64 = 100.0;
 /// The most stretches a way is parted in to find where it leaves an end.
 const STEPS: u32 = 4096;
 
-/// How short, in `tol`, a stretch is that is not parted further: a way past the end by less than that
-/// more than `tol` counts as on it.
-const SHORT: f64 = 1.0 / 16.0;
+/// How much further than `tol`, in `tol`, a way may stand off an end and still count as on it.
+const SLACK: f64 = 1.0 / 16.0;
 
-/// The least cosine between the surface's normals at a point and at the end beside it.
+/// The least cosine between the surface's normals at a point and at the end beside it: they part by
+/// about 45 degrees at most.
 const TURNED: f64 = 0.7;
 
 /// The faces whose ends are listed for one unit of work.
@@ -524,10 +525,13 @@ impl<'a> Course<'a> {
     }
 
     /// The side `way` leaves this end to, a stretch of another from a place where the two meet: that of
-    /// its first point across the end by more than `tol`. [`Side::On`] where it has none.
+    /// its first point across the end by more than `tol`. [`Side::On`] where it is shown to have none.
     ///
-    /// The way is parted from its start on. A stretch proved to stay within `tol` of the end is passed,
-    /// and one no longer than `tol` is read, as it can be past the end on one side only.
+    /// The way is parted from its start on, and a stretch is passed only if all of it is shown to stay
+    /// within `tol` of the end: by the bounds of the two curves, or because a point of it is nearer than
+    /// that by all the length of the stretch. One no longer than `tol` can be past the end on one side only,
+    /// so a point of it that is tells its side. [`Side::Open`] where neither is found in [`STEPS`]
+    /// stretches, or where no number is left between the parameters of one.
     fn leaves(
         &self,
         way: &[(Piece<'_>, [f64; 2])],
@@ -536,7 +540,7 @@ impl<'a> Course<'a> {
         stop: &Stop,
     ) -> Result<Side, GeomError> {
         // a place where the two meet may itself stand `tol` off the end, on either side
-        let tol = (1.0 + SHORT) * tol;
+        let tol = (1.0 + SLACK) * tol;
         let mut steps = 0;
         for (piece, [from, to]) in way {
             let mut left = vec![[*from, *to]];
@@ -556,18 +560,24 @@ impl<'a> Course<'a> {
                     Vec3::new(x, y, z).length()
                 };
                 let mid = 0.5 * (a + b);
-                let whole = mid == a || mid == b;
-                if long <= tol || whole {
+                if long <= tol {
                     let mut all = Side::On;
+                    let mut nearest = f64::INFINITY;
                     for t in [a, mid, b] {
-                        all = all.with(self.side(piece.at(t), tol, budget, stop)?);
+                        let (side, off) = self.reads(piece.at(t), tol, budget, stop)?;
+                        all = all.with(side);
+                        nearest = nearest.min(off);
                     }
                     if all != Side::On {
                         return Ok(all);
                     }
-                    if long <= SHORT * tol || whole {
+                    // every point of the stretch is within its length of the one read
+                    if nearest + long <= tol {
                         continue;
                     }
+                }
+                if mid == a || mid == b {
+                    return Ok(Side::Open);
                 }
                 left.extend([[mid, b], [a, mid]]);
             }
@@ -612,21 +622,23 @@ impl<'a> Course<'a> {
     /// [`Side::Open`] where that point or a direction at it isn't read, where `p` stands off along the
     /// surface's normal or on along the end as far as across it, and where two pieces as near `p` as
     /// they follow each other don't agree, as they may at a corner of the end.
-    fn side(
+    ///
+    /// With it how near the end `p` is.
+    fn reads(
         &self,
         (p, own): (Point3, Own<'_>),
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Side, GeomError> {
+    ) -> Result<(Side, f64), GeomError> {
         let mut feet = Vec::with_capacity(self.0.len());
         for &(piece, ts) in &self.0 {
             // a piece that is not read may be the nearest
             let Some(foot) = foot(piece.curve, piece.over, p, budget, stop)? else {
-                return Ok(Side::Open);
+                return Ok((Side::Open, f64::INFINITY));
             };
             if !foot.distance.is_finite() {
-                return Ok(Side::Open);
+                return Ok((Side::Open, f64::INFINITY));
             }
             feet.push((piece, ts, foot));
         }
@@ -640,7 +652,7 @@ impl<'a> Course<'a> {
                 all = all.with(piece.side((p, own), &foot, side, from <= to, tol));
             }
         }
-        Ok(all)
+        Ok((all, nearest))
     }
 }
 
@@ -875,7 +887,9 @@ mod tests {
         let on = plane();
         let end = Course::of(&flat(&on, end), TOL).unwrap();
         let p = Point3::new(p[0], p[1], 0.0);
-        (end.side((p, None), TOL, &mut Budget::unlimited(), &Stop::new())).unwrap()
+        (end.reads((p, None), TOL, &mut Budget::unlimited(), &Stop::new()))
+            .unwrap()
+            .0
     }
 
     /// A point that is no number has no distance read, from any curve: it is on no side.
@@ -1053,9 +1067,10 @@ mod tests {
         }
     }
 
-    /// Review 1416C's: one parabola, past a line by a little more than can be told, run at five speeds.
+    /// Review 1416C's: one parabola, past a line by a little more than can be told, read alike at the seven
+    /// speeds tried here.
     #[test]
-    fn a_curve_is_read_alike_however_fast_it_is_run() {
+    fn a_curve_is_read_alike_at_these_speeds() {
         let (t, w) = (5e-6, 0.0035);
         let flat_line = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap());
         let line = [(&flat_line, e(-0.02, 0.02))];
@@ -1075,6 +1090,92 @@ mod tests {
                 let wave = [(&wave, e(0.0, 1.0))];
                 let got = cross_at(&flat(&on, &wave), &flat(&on, &line), t);
                 assert_eq!(got, want, "{past} {k}");
+            }
+        }
+    }
+
+    /// The side a way along the curve of these poles and knots, over all of it, leaves the x axis to from
+    /// its start and from its end.
+    fn leaves_the_axis(degree: usize, knots: &[f64], poles: &[(f64, f64)], tol: f64) -> [Side; 2] {
+        let knots = KnotVector::new(degree, knots.to_vec()).unwrap();
+        let over = [knots.knots()[0], *knots.knots().last().unwrap()];
+        let poles = poles.iter().map(|&(x, y)| [x, y, 0.0]).collect();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()));
+        let axis = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap());
+        let on = plane();
+        let end = Course::of(&flat(&on, &[(&axis, e(-0.02, 0.02))]), tol).unwrap();
+        let piece = flat(&on, &[(&curve, e(over[0], over[1]))])[0];
+        [over, [over[1], over[0]]].map(|over| {
+            (end.leaves(
+                &[(piece, over)],
+                tol,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ))
+            .unwrap()
+        })
+    }
+
+    /// Review 1417F's: a way that runs along the end and is past it by a hair more than what counts as on
+    /// it, over a stretch far shorter than that. It is found wherever on the stretch the peak stands.
+    #[test]
+    fn a_peak_shorter_than_the_tolerance_is_not_passed() {
+        let t = 5e-6;
+        for high in [1.0, 1.06, 1.0635, 1.068, 1.3] {
+            for k in 1..32 {
+                let b = 0.5 + 0.007_812_5 * f64::from(k) / 32.0;
+                let at = 2.0 + 0.031_25 * f64::from(k) / 32.0;
+                for (peak, x) in [(b, 2.015_625), (b, at)] {
+                    let knots = [0.0, 0.0, 0.5, peak, 0.507_812_5, 0.75, 1.0, 1.0];
+                    for up in [1.0, -1.0] {
+                        let poles = [
+                            (0.0, 0.0),
+                            (2.0, 1.04),
+                            (x, high),
+                            (2.031_25, 1.04),
+                            (3.0, 1.04),
+                            (4.0, 0.0),
+                        ]
+                        .map(|(x, y)| (x * t, up * y * t));
+                        let want = if high < 1.0625 {
+                            Side::On
+                        } else {
+                            Side::Told(up > 0.0)
+                        };
+                        let got = leaves_the_axis(1, &knots, &poles, t);
+                        assert_eq!(got, [want; 2], "{high} {peak} {x} {up}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Review 1417F's: a dip two hundred times as deep as can be told, on a curve whose parameters have few
+    /// numbers or none between them. It is found or not told, and never passed.
+    #[test]
+    fn a_dip_between_two_neighbouring_parameters_is_not_passed() {
+        let t = 5e-6;
+        let poles = [(-0.01, 0.0), (0.0, -0.002), (0.01, 0.0)];
+        let mut next = 0.5_f64;
+        for ulps in 0..12 {
+            next = next.next_up();
+            let got = leaves_the_axis(2, &[0.5, 0.5, 0.5, next, next, next], &poles, t);
+            if ulps == 0 {
+                assert_eq!(got, [Side::Open; 2]);
+            }
+            for side in got {
+                assert!(
+                    matches!(side, Side::Open | Side::Told(false)),
+                    "{ulps} {side:?}"
+                );
+            }
+        }
+        for b in [0.75, 0.500_000_000_000_001, 0.500_000_1] {
+            let got = leaves_the_axis(2, &[0.5, 0.5, 0.5, b, b, b], &poles, t);
+            // a few numbers between them don't show the first of the dip
+            assert!(got.iter().all(|s| *s != Side::On), "{b} {got:?}");
+            if b != 0.500_000_000_000_001 {
+                assert_eq!(got, [Side::Told(false); 2], "{b}");
             }
         }
     }
