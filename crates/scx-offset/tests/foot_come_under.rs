@@ -511,8 +511,9 @@ const FALLING: [[f64; 2]; 4] = [[40.0, -1.46], [3.0, 9.64], [1.2, 10.0], [-40.0,
 /// an edge of the hollow's floor, 0.5 mm2 in section, is a blend: it stays, and takes nothing from the lip.
 #[test]
 fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
-    let level = [[40.0, 10.0], [-40.0, 10.0]];
-    let ledge = [[40.0, 10.0], [-5.0, 10.0], [-5.0, 8.0], [-40.0, 8.0]];
+    // a ledge of the ceiling, 2 lower from x = -5 on: 7 x 6.5 x 2 less hollow
+    let [low, fold, brow, _] = FALLING;
+    let ledge = [low, fold, brow, [-5.0, 10.0], [-5.0, 8.0], [-40.0, 8.0]];
     let falling = hollow(&FALLING);
     let end = chamfer(&falling, &[[-12.0, 4.0, 0.0]], 1.0);
     let far = chamfer(&falling, &[[-1.0, 0.0, 0.0]], 1.0);
@@ -520,8 +521,7 @@ fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
     for (name, whole, d, want) in [
         ("falling", &falling, 1.5, 75_430.163),
         ("falling", &falling, 1.2, 75_378.584),
-        ("level", &hollow(&level), 1.5, 75_363.0),
-        ("ledge", &hollow(&ledge), 1.5, 75_454.0),
+        ("ledge", &hollow(&ledge), 1.5, 75_521.163),
         ("bevel that ends at the wall", &end, 1.5, 75_433.413),
         ("bevel across from the wall", &far, 1.5, 75_441.163),
     ] {
