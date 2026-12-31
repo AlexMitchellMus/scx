@@ -10,14 +10,15 @@ use core::f64::consts::{PI, TAU};
 use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, blend_step};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Origin};
-use scx_num::budget::Stop;
+use scx_brep::{Brep, Document, EdgeShape, Origin};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
-use scx_num::fmath::{acos, cos, sin};
+use scx_num::fmath::{acos, asin, atan2, cos, sin};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 use crate::sc::b3::{
     block, chamfer, close, cut, edges_at, extrude_on, fillet, frame, full_clean, mm, op, p3,
@@ -459,9 +460,94 @@ fn granted(b: &Brep, ask: BlendAsk, limit: u64) -> (Result<Blended, InsertError>
     (done, scratch.charged())
 }
 
+/// How far `p` stands from the true chamfer of 0.4 of the bevelled rim, in the rim's section through it: from
+/// the foot on the bevel and from the foot on the wall. The rim is
+/// `(6 + R cos a, 18 + R sin a, 16 + R cos a)`; each foot stands 0.4 from it, along the bevel's straight
+/// section and along the wall's.
+fn off_true(p: Point3) -> [f64; 2] {
+    let rim = |a: f64| p3(6.0 + R * cos(a), 18.0 + R * sin(a), 16.0 + R * cos(a));
+    let along = |a: f64| Vec3::new(-sin(a), cos(a), -sin(a)).normalized().unwrap();
+    let ahead = |a: f64| (p - rim(a)).dot(along(a).as_vec());
+    let mut a = atan2(p.y - 18.0, p.x - 6.0);
+    for _ in 0..20 {
+        a -= ahead(a) * 2e-6 / (ahead(a + 1e-6) - ahead(a - 1e-6));
+    }
+    assert!(ahead(a).abs() < 1e-12, "{p:?}: {a}");
+    let (e, t) = (rim(a), along(a).as_vec());
+    let up = Vec3::new(-1.0, 0.0, 1.0).normalized().unwrap().as_vec();
+    let out = t.cross(up);
+    let out = if out.dot(Vec3::new(cos(a), sin(a), cos(a))) < 0.0 {
+        out * -1.0
+    } else {
+        out
+    };
+    let on_bevel = e + out * 0.4;
+    // the wall's section `h` under the rim is turned by `asin(h sin a / R)`
+    let turn = |h: f64| h * sin(a) / R;
+    let rate = |h: f64| (1.0 + sin(a) * sin(a) / (1.0 - turn(h) * turn(h))).sqrt();
+    let length = |h: f64| {
+        let step = h / 64.0;
+        let simpson = |i: i32| {
+            let x = f64::from(i) * step;
+            rate(x) + 4.0 * rate(x + 0.5 * step) + rate(x + step)
+        };
+        (0..64).map(simpson).sum::<f64>() * step / 6.0
+    };
+    let mut h = 0.3;
+    for _ in 0..20 {
+        h -= (length(h) - 0.4) / rate(h);
+    }
+    let b = a - asin(turn(h));
+    let on_wall = p3(6.0 + R * cos(b), 18.0 + R * sin(b), e.z - h);
+    assert!((on_wall - e).dot(t).abs() < 1e-12);
+    [(p - on_bevel).length(), (p - on_wall).length()]
+}
+
+/// The area of `b`'s one chamfer face and the length of its two rails, each rail measured within `off` of
+/// the true one's foot at 1,001 points.
+fn chamfer_face(b: &Brep, off: f64) -> (f64, f64) {
+    let mut faces = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+    let (Some(face), None) = (faces.next(), faces.next()) else {
+        panic!("one chamfer face");
+    };
+    let (mut rails, mut found) = (0.0, [0, 0]);
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            panic!("{:?}", u.edge().shape());
+        };
+        let at = |k: i32| curve.point(interval.min() + interval.length() * f64::from(k) / 1000.0);
+        let middle = off_true(at(500));
+        // an end of the face runs from rail to rail
+        let Some(side) = (0..2).find(|&i| middle[i] < 1e-3) else {
+            continue;
+        };
+        found[side] += 1;
+        for k in 0..=1000 {
+            let far = off_true(at(k))[side];
+            assert!(far < off, "rail {side} at {k}: {far:e}");
+        }
+        rails += (0..1000).map(|k| (at(k + 1) - at(k)).length()).sum::<f64>();
+    }
+    assert_eq!(found, [1, 1], "a rail on the bevel and one on the wall");
+    let area = scx_mass::face_area(
+        face,
+        scx_mass::RelAccuracy::new(1e-6).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    (area.unwrap().value, rails)
+}
+
 /// A second, smaller hole over the rim's lowest point parts it in two on the one flat face. One part picked:
 /// a chamfer of 0.4 takes half of what both lose; a wider one, which goes on past the bevel's edge, never
 /// takes the other part with it.
+///
+/// Each chamfer's rails stand within the approximation tolerance of the true ones, and the two amounts
+/// agree as far as that lets them: where a run starts past its end depends on the region its wall was made
+/// over, so two equal parts may have other stations.
 #[test]
 fn the_other_part_of_a_rim_is_not_blended_unasked() {
     let small = frame(
@@ -473,9 +559,24 @@ fn the_other_part_of_a_rim_is_not_blended_unasked() {
     let b = cut(&drilled(6.0, 30.0), &small.body);
     let side = |a: f64| p3(6.0 + R * cos(a), 18.0 + R * sin(a), 16.0 + R * cos(a));
     let (one, other) = (side(1.6), side(-1.6));
-    let alone = vol(&b) - vol(&chamfer(&b, &[one], 0.4).unwrap());
+    let made = [one, other].map(|p| chamfer(&b, &[p], 0.4).unwrap());
+    // what a fitted net may stand off the surface it approximates: half the resolution, 5e-6 mm
+    let off = b.resolution().approx().mm();
+    let [alone, _] = made.each_ref().map(|c| vol(&b) - vol(c));
     let both = vol(&b) - vol(&chamfer(&b, &[one, other], 0.4).unwrap());
-    close(both, 2.0 * alone, 1e-6, "0.4");
+    // A face moved by at most `off` sweeps at most its area times `off`, and its two rails, each moved by
+    // as much along its wall, a strip of `off` by `off`. `both - 2 alone` holds two such chamfers.
+    let spare = made
+        .iter()
+        .map(|c| {
+            let (area, rails) = chamfer_face(c, off);
+            off * (area + off * rails)
+        })
+        .fold(0.0, f64::max);
+    assert!(
+        (both - 2.0 * alone).abs() <= 2.0 * spare,
+        "{both} against twice {alone}, {spare:e} to spare each"
+    );
     for size in [0.6, 0.8, 1.2] {
         let e = chamfer(&b, &[one], size).err();
         let e = e.unwrap_or_else(|| panic!("{size}: built"));
