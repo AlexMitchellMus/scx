@@ -25,6 +25,7 @@ use super::screw::{
     straight_spans,
 };
 use super::screw_ends::with_ends;
+use super::screw_touch::Profile;
 
 /// Samples per knot span of the profile inside the window.
 const SAMPLES: usize = 16;
@@ -89,14 +90,8 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
     let radial = |v: Vec3| v - at.k * v.dot(at.k);
     let point = |v: f64| n.point(v, Approach::Above).ok().map(Point3::from_array);
     let gap = |v: f64| point(v).map(|p| radial(p - at.o).length() - at.radius);
-    let mut breaks = vec![lo];
-    breaks.extend(
-        n.knot_vector()
-            .breakpoints()
-            .map(|(t, _)| t)
-            .filter(|&t| t > lo && t < hi),
-    );
-    breaks.push(hi);
+    let profile = Profile { n, at };
+    let breaks = profile.places();
     let mut samples: Vec<(f64, f64)> = Vec::new();
     for w in breaks.windows(2) {
         let &[a, b] = w else { continue };
@@ -189,9 +184,28 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
     let mut out = Vec::with_capacity(roots.len());
     for v in roots {
         let p = point(v)?;
-        // The crossing's sine against the radius, read off a short chord.
-        let h = 1e-6 * (hi - lo);
-        let (b0, b1) = ((v - h).max(lo), (v + h).min(hi));
+        // The crossing's sine against the radius, read off a short chord: short against the span on
+        // either side too, however little of the parameter that has, but a few roundings long.
+        let step = |span: f64| {
+            let short = (1e-6 * (hi - lo)).min(span / 1024.0);
+            short.max(4.0 * f64::EPSILON * v.abs())
+        };
+        let (i, j) = (
+            breaks.partition_point(|&k| k < v),
+            breaks.partition_point(|&k| k <= v),
+        );
+        let before = i.checked_sub(1).and_then(|i| breaks.get(i));
+        let (before, after) = (
+            before.copied().unwrap_or(lo),
+            breaks.get(j).copied().unwrap_or(hi),
+        );
+        // At a break each side has its own span.
+        let (back, on) = if i < j {
+            (v - before, after - v)
+        } else {
+            (after - before, after - before)
+        };
+        let (b0, b1) = ((v - step(back)).max(before), (v + step(on)).min(after));
         let d = radial(point(b1)? - point(b0)?);
         let r = radial(p - at.o);
         let sine = r.dot(d) / (r.length() * d.length());
@@ -211,7 +225,7 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
         };
         out.push((root, sine));
     }
-    let (out, _) = with_ends(n, at, out)?;
+    let (out, _) = with_ends(&profile, &breaks, out)?;
     if out.is_empty() && samples.iter().any(|&(_, d)| !(d.abs() > at.clear)) {
         return None;
     }

@@ -484,7 +484,8 @@ pub(super) fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>
 ///
 /// A root at a break between spans is one crossing where the distance runs the same way on
 /// both sides; opposite (a touch at a crease) goes the general way, and so does a break near the
-/// radius with no crossing close by. An end of the window within
+/// radius with no crossing close by. Two roots are one crossing only where they are one place of
+/// the profile ([`Profile::one`]), however near their parameters are. An end of the window within
 /// [`Asked::clear`] of the radius is read by [`with_ends`]. No root only where every
 /// span reaching into the window keeps its control points farther than [`Asked::clear`] from
 /// the radius, on one side (the hull); `None` (the general way) for a profile off a
@@ -530,7 +531,9 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
     let eo = e.dot(at.o - Point3::ORIGIN);
     let dot = |p: &[f64; 3]| e.x * p[0] + e.y * p[1] + e.z * p[2];
     let point = |v: f64| n.point(v, Approach::Above).ok().map(Point3::from_array);
-    // Each root: its parameter, point and the sign of the distance's slope there.
+    let profile = Profile { n, at };
+    let places = profile.places();
+    // Each root in order: its parameter, point and the sign of the distance's slope there.
     let mut roots: Vec<(Root, f64)> = Vec::new();
     // Each span near the radius in the window with no crossing of its own: its number in the
     // window, whether each of its ends is near the radius, and the distance's sign inside.
@@ -562,7 +565,7 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
             return None;
         }
         let near = rho.iter().all(|&d| d > at.clear) || rho.iter().all(|&d| d < -at.clear);
-        let mut crossed = false;
+        let mut own: Vec<(Root, f64)> = Vec::new();
         let (qa, qb, qc) = (c[0] - 2.0 * c[1] + c[2], 2.0 * (c[1] - c[0]), c[0]);
         let mut found: Vec<f64> = Vec::new();
         if qa == 0.0 {
@@ -584,19 +587,25 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
             }
         }
         for s in found {
-            // A root a rounding past the span is at its end.
+            // A root a rounding past the span is at its end, where that is on the radius too.
             if !(s >= -edge && s <= 1.0 + edge) {
                 continue;
             }
+            let past = !(0.0..=1.0).contains(&s);
             let s = s.clamp(0.0, 1.0);
-            // A rounding past the window's end is at it, farther on is no crossing of the window's.
-            let mut v = k0 + (k1 - k0) * s;
-            if v < lo || v > hi {
-                let end = if v < lo { lo } else { hi };
-                if (v - end).abs() > edge * (1.0 + end.abs()) {
-                    continue;
-                }
-                v = end;
+            // The break itself at the span's end, and never beyond it.
+            let v = if s == 1.0 {
+                k1
+            } else {
+                (k0 + (k1 - k0) * s).clamp(k0, k1)
+            };
+            let from = if s == 1.0 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            if past && !(profile.off(v, from)?.abs() <= at.told) {
+                continue;
             }
             // The slope of the distance along the profile, and its sine against the
             // profile's own direction: `P' = (A' W - A W') / W^2`.
@@ -613,36 +622,45 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
             if !(sine.abs() > MIN_SINE) {
                 return None;
             }
-            let p = point(v)?;
+            let mut root = Root {
+                v,
+                at: point(v)?,
+                side: Approach::Above,
+                touch: false,
+                stray: 0.0,
+            };
+            // A rounding past the window's end is at it, farther on is no crossing of the window's:
+            // the end is then read by itself.
+            if v < lo || v > hi {
+                let end = if v < lo { lo } else { hi };
+                if !profile.one(&[], &root, end) {
+                    continue;
+                }
+                (root.v, root.at) = (end, point(end)?);
+            }
+            if root.v >= hi {
+                root.side = Approach::Below;
+            }
+            own.push((root, slope));
+        }
+        own.sort_by(|(x, _), (y, _)| x.v.total_cmp(&y.v));
+        let crossed = !own.is_empty();
+        for (root, slope) in own {
             // The same crossing seen from the span on the break's other side.
             if let Some((_, other)) = roots
-                .iter()
-                .find(|(r, _)| r.at == p || (r.v - v).abs() <= edge * (1.0 + v.abs()))
+                .last()
+                .filter(|(r, _)| profile.one(&places, r, root.v))
             {
                 if other.signum() != slope.signum() {
                     return None;
                 }
-                crossed = true;
                 continue;
             }
-            let side = if v >= hi {
-                Approach::Below
-            } else {
-                Approach::Above
-            };
-            let root = Root {
-                v,
-                at: p,
-                side,
-                touch: false,
-                stray: 0.0,
-            };
             roots.push((root, slope));
             // One more than are taken, for a closed profile's at both its ends.
             if roots.len() > MAX_ROOTS + 1 {
                 return None;
             }
-            crossed = true;
         }
         if !near && !crossed {
             // The distance's sign inside the span's part in the window, which has no root there.
@@ -657,11 +675,8 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
     // radius all the way ([`Profile::beside`]). It must go through, the distance on this span's
     // side having the crossing's sign after it and the opposite before (else a touch at a crease).
     // So does the window's end, where the profile heads for the radius.
-    roots.sort_by(|(x, _), (y, _)| x.v.total_cmp(&y.v));
-    let (roots, ends) = with_ends(n, at, roots)?;
-    let profile = Profile { n, at };
-    let places = profile.places();
     let closed = point(lo)?.distance(point(hi)?) <= at.clear;
+    let (roots, ends) = with_ends(&profile, &places, roots)?;
     let beside = |band: f64| profile.beside(&places, &roots, band, closed);
     // perf: walked only where a break or such an end is near the radius, once for each band.
     let (told, clear) = (OnceCell::new(), OnceCell::new());

@@ -21,7 +21,9 @@
 //!
 //! **Close by** is the next crossing along the profile and no later one, reached without leaving the
 //! radius by more than the tolerance on the way ([`Profile::beside`]): a profile that goes out and
-//! crosses afterwards has two places at the radius, and the first needs its own answer.
+//! crosses afterwards has two places at the radius, and the first needs its own answer. How near the
+//! parameters are does not say it: a short knot span may hold any length of the profile, so two
+//! parameters a rounding apart are one place only by the profile between them ([`Profile::one`]).
 //!
 //! Two answers can't be right whatever the ends are, and go the general way: a profile within the
 //! tolerance all along (a strip), and two crossings in a row that run the same way, where one
@@ -32,7 +34,7 @@
 
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::Approach;
 
 use super::screw::{Asked, MAX_ROOTS, MIN_SINE, Root};
 use super::screw_touch::{DEPTH, Profile, parted};
@@ -54,10 +56,6 @@ impl End {
         self.off * self.sine * outward < 0.0
     }
 
-    fn is(&self, r: &Root) -> bool {
-        is_at(r, self.v)
-    }
-
     fn root(&self) -> Crossing {
         let root = Root {
             v: self.v,
@@ -68,11 +66,6 @@ impl End {
         };
         (root, self.sine)
     }
-}
-
-/// Whether a crossing is at the parameter `v` to within its rounding.
-fn is_at(r: &Root, v: f64) -> bool {
-    (r.v - v).abs() <= 1e-12 * (1.0 + v.abs())
 }
 
 /// A crossing of the radius, and a number with the sign of the distance's slope there.
@@ -174,6 +167,33 @@ impl Profile<'_> {
             })
     }
 
+    /// Whether the crossing `r` is at the parameter `v` to within its rounding: the parameters are,
+    /// the points are within the tolerance, and so is the profile all the way between them, over
+    /// the breaks in `places` ([`Self::places`]). `false` where that is not told.
+    pub(super) fn one(&self, places: &[f64], r: &Root, v: f64) -> bool {
+        if r.v == v {
+            return true;
+        }
+        let told = self.at.told;
+        let near = (r.v - v).abs() <= 1e-12 * (1.0 + v.abs())
+            && self
+                .point(v, Approach::Above)
+                .is_some_and(|p| r.at.distance(p) <= told);
+        if !near {
+            return false;
+        }
+        let (a, b) = (r.v.min(v), r.v.max(v));
+        let from = places.partition_point(|&k| k <= a);
+        let breaks = places.iter().skip(from).copied().take_while(|&k| k < b);
+        // perf: only the breaks between the two are read.
+        let mut last = a;
+        breaks.chain([b]).all(|k| {
+            let part = [last, k];
+            last = k;
+            self.stays(part, told)
+        })
+    }
+
     /// Each place's next crossing on either side, of `roots` in order, where the profile stays
     /// within `band` of the radius on the way. A `closed` profile goes on through its seam.
     ///
@@ -191,8 +211,8 @@ impl Profile<'_> {
         let mut rest = roots.iter().enumerate().peekable();
         for &k in places {
             let (mut here, mut inside) = (None, None);
-            while let Some((i, (r, _))) = rest.next_if(|(_, (r, _))| r.v <= k || is_at(r, k)) {
-                if is_at(r, k) {
+            while let Some((i, (r, _))) = rest.next_if(|(_, (r, _))| r.v <= k) {
+                if r.v == k {
                     here = here.or(Some(i));
                 } else {
                     inside = Some([inside.map_or(i, |[first, _]: [usize; 2]| first), i]);
@@ -257,20 +277,21 @@ impl Profile<'_> {
     }
 }
 
-/// `roots`, the crossings of the radius by the profile `n` inside the window in order, and the
+/// `roots`, the crossings of the radius by the profile inside the window in order, and the
 /// helices at the window's ends (module docs); and that slope at each end within
 /// [`Asked::clear`] of the radius. `None` (the general way) for an end that touches the radius,
-/// or meets it at a grazing angle ([`MIN_SINE`]), and for more crossings than any caller takes.
+/// or meets it at a grazing angle ([`MIN_SINE`]), for a profile that crosses itself on the radius,
+/// and for more crossings than any caller takes.
 pub(super) fn with_ends(
-    n: &NurbsCurve<3>,
-    at: &Asked,
+    profile: &Profile<'_>,
+    places: &[f64],
     mut roots: Vec<Crossing>,
 ) -> Option<(Vec<Crossing>, [Option<f64>; 2])> {
+    let at: &Asked = profile.at;
     // One more than are taken, for a closed profile's at both its ends.
     if roots.len() > MAX_ROOTS + 1 {
         return None;
     }
-    let profile = Profile { n, at };
     let read = |v: f64, from: Approach| -> Option<(Point3, Option<End>)> {
         let (p, off) = (profile.point(v, from)?, profile.off(v, from)?);
         if off.abs() > at.clear {
@@ -288,11 +309,21 @@ pub(super) fn with_ends(
     let [lo, hi] = at.window;
     let (p_lo, first) = read(lo, Approach::Above)?;
     let (p_hi, last) = read(hi, Approach::Below)?;
+    // A profile through one point of the radius twice, other than at its seam, crosses itself there:
+    // whether that is one helix or two is for the general way.
+    let closed = p_lo.distance(p_hi) <= at.clear;
+    let again = |(i, (r, _)): (usize, &Crossing)| {
+        let seam = |j: usize| closed && i == 0 && j + 1 == roots.len();
+        let mut after = roots.iter().enumerate().skip(i + 1);
+        after.any(|(j, (q, _))| q.at == r.at && !seam(j))
+    };
+    if roots.iter().enumerate().any(again) {
+        return None;
+    }
     let within = |end: &Option<End>| end.as_ref().is_some_and(|e| e.off.abs() <= at.told);
     if within(&first) && within(&last) {
         // perf: one more walk, for a profile near the radius at both its ends alone; it stops at the
         // first span that leaves.
-        let places = profile.places();
         if places
             .windows(2)
             .all(|w| matches!(w, &[a, b] if profile.stays([a, b], at.told)))
@@ -305,22 +336,22 @@ pub(super) fn with_ends(
     // The crossing next to an end inside the window, where it is that end's own.
     let next = |end: &Option<End>, way: Way| -> Option<usize> {
         let end = end.as_ref()?;
-        let at_end = |i: usize| roots.get(i).filter(|(r, _)| end.is(r)).map(|_| i);
+        // perf: one found at the end's own parameter needs no walk.
+        let at_end = |i: usize| roots.get(i).filter(|(r, _)| r.v == end.v).map(|_| i);
         if let Some(i) = at_end(0).or_else(|| at_end(roots.len().checked_sub(1)?)) {
             return Some(i);
         }
-        let places = profile.places();
         let place = match way {
             Way::On => 0,
             Way::Back => places.len() - 1,
         };
-        let beside = profile.beside(&places, &roots, profile.band(end.off), false);
+        let beside = profile.beside(places, &roots, profile.band(end.off), false);
         let i = beside.next(place, way)?;
         let (r, _) = roots.get(i)?;
         profile.leads((end.at, end.sine), r).then_some(i)
     };
     let (after, before) = (next(&first, Way::On), next(&last, Way::Back));
-    if (first.is_some() || last.is_some()) && p_lo.distance(p_hi) <= at.clear {
+    if (first.is_some() || last.is_some()) && closed {
         let ([Some(from), Some(to)], Some(first), Some(last)) = (slopes, first, last) else {
             return None;
         };
@@ -329,8 +360,12 @@ pub(super) fn with_ends(
             (Some(a), Some(b)) if a != b => 2,
             _ => 1,
         };
-        let twice = roots.first().is_some_and(|(r, _)| first.is(r))
-            && roots.last().is_some_and(|(r, _)| last.is(r));
+        let twice = roots
+            .first()
+            .is_some_and(|(r, _)| profile.one(places, r, first.v))
+            && roots
+                .last()
+                .is_some_and(|(r, _)| profile.one(places, r, last.v));
         if !(from * to > 0.0) || !(here == 1 || here == 2 && twice) {
             return None;
         }
@@ -357,7 +392,7 @@ pub(super) fn with_ends(
     };
     let of = |end: &Option<End>, i: Option<usize>| {
         let ((r, way), end) = (roots.get(i?)?, end.as_ref()?);
-        Some((end.is(r), *way))
+        Some((r.v == end.v, *way))
     };
     let (after, before) = (of(&first, after), of(&last, before));
     if let Some(end) = first
@@ -370,5 +405,5 @@ pub(super) fn with_ends(
     {
         roots.push(end.root());
     }
-    alternate(&roots, p_lo.distance(p_hi) <= at.clear).then_some((roots, slopes))
+    alternate(&roots, closed).then_some((roots, slopes))
 }

@@ -1191,3 +1191,104 @@ fn a_profile_within_the_tolerance_all_along_is_no_helix() {
         }
     }
 }
+
+/// Spans of these controls with their breaks at the parameters `breaks`.
+fn paced(degree: usize, controls: &[[f64; 2]], breaks: &[f64]) -> Curve {
+    let controls = if degree == 2 {
+        controls.to_vec()
+    } else {
+        as_cubic(controls)
+    };
+    let mut knots = vec![0.0; degree + 1];
+    for &k in breaks {
+        knots.extend(vec![k; degree]);
+    }
+    knots.extend(vec![1.0; degree + 1]);
+    let knots = KnotVector::new(degree, knots).unwrap();
+    let points = controls.iter().map(|&[x, z]| [x, 0.0, z]).collect();
+    Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+}
+
+const KINDS: [(usize, Proofs); 3] = [(2, Proofs::Prove), (2, Proofs::Sample), (3, Proofs::Sample)];
+
+/// How fast a profile runs through its first span changes only the pace: a crossing next to an end in the
+/// parameter alone is not that end's own, where the profile goes out past the tolerance between them.
+#[test]
+fn a_crossing_near_an_end_in_the_parameter_alone_is_not_the_ends_own() {
+    let heights = [0.0, 1000.0, 2000.0, 3000.0, 4000.0];
+    // back at the end's own height where it crosses
+    let looped = [0.0, 1000.0, -1000.0, -2000.0, -3000.0];
+    for (start, z, want) in [
+        (1.0, heights, 2),
+        (20.0, heights, 1),
+        (1.0, looped, 2),
+        (20.0, looped, 1),
+    ] {
+        let mut controls = millionths(&[start, 200.0, -200.0, -300.0, -400.0], &z);
+        for reversed in [false, true] {
+            for k in [0.5, 1e-6, 1e-10, 2e-12, 1.3e-12, 1e-12, 5e-13, 1e-13] {
+                let at = if reversed { 1.0 - k } else { k };
+                for (degree, proofs) in KINDS {
+                    let profile = paced(degree, &controls, &[at]);
+                    let got = starts_of(proofs, &profile, [0.0, 1.0]).map(|g| g.len());
+                    assert_eq!(
+                        got,
+                        Some(want),
+                        "from {start}, {z:?}, {k:e}, reversed {reversed}, {degree}, {proofs:?}"
+                    );
+                }
+            }
+            controls.reverse();
+        }
+    }
+}
+
+/// The same for two crossings inside a short span, and for one just outside the wall's own part of the profile.
+#[test]
+fn crossings_near_a_break_in_the_parameter_alone_are_not_one() {
+    let x = [-500.0, -400.0, -300.0, 900.0, -300.0, -400.0, -500.0];
+    let up = [-500.0, -400.0, -300.0, 0.0, 300.0, 400.0, 500.0];
+    let z = [0.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0];
+    for short in [0.25, 1e-6, 1e-11, 2e-12, 1e-12, 5e-13] {
+        for (degree, proofs) in KINDS {
+            let what = format!("{short:e}, {degree}, {proofs:?}");
+            let breaks = [0.5, 0.5 + short];
+            let both = paced(degree, &millionths(&x, &z), &breaks);
+            let got = starts_of(proofs, &both, [0.0, 1.0]).map(|g| g.len());
+            assert_eq!(got, Some(2), "{what}");
+            let one = paced(degree, &millionths(&up, &z), &breaks);
+            for (share, below, above) in [(0.25, 0, 1), (0.75, 1, 0)] {
+                let part = 0.5 + share * short;
+                let got = |w: [f64; 2]| starts_of(proofs, &one, w).map(|g| g.len());
+                assert_eq!(got([0.0, part]), Some(below), "{what}, below {share}");
+                assert_eq!(got([part, 1.0]), Some(above), "{what}, above {share}");
+            }
+        }
+    }
+}
+
+/// A profile that crosses itself on the radius is through one point of it twice; the second crossing isn't left out.
+#[test]
+fn a_profile_that_crosses_itself_on_the_radius_goes_the_general_way() {
+    let mut controls = vec![
+        [5.0, -0.5],
+        [5.25, -0.25],
+        [RADIUS, 0.0],
+        [6.0, 0.5],
+        [5.5, 1.0],
+        [4.5, 1.0],
+        [4.5, 0.2],
+        [5.0, 0.1],
+        [RADIUS, 0.0],
+        [5.75, -0.1],
+        [6.0, -0.2],
+    ];
+    for from in ["as given", "reversed"] {
+        for (degree, proofs) in KINDS {
+            let profile = paced(degree, &controls, &[0.2, 0.4, 0.6, 0.8]);
+            let got = starts_of(proofs, &profile, [0.0, 1.0]);
+            assert_eq!(got, None, "{from}, {degree}, {proofs:?}");
+        }
+        controls.reverse();
+    }
+}
