@@ -15,11 +15,13 @@
 //!   closed circle is as short as it is wide);
 //! - its faces' surfaces come together there. At five points along it their angle and their bends
 //!   let them ([`come_together`]), as those of the floor of a pocket and the face above it do not,
-//!   and a point of both is found beside the edge ([`Beside::meet`]): surfaces that never meet have
-//!   none, wherever it is looked for, so they are not joined. One pair needs none: a round beside
-//!   the plane it runs into, which may stand off it all along ([`runs_into_a_plane`]). No surface
-//!   lies farther off the edge than its own tightest radius. Between the five points nothing is
-//!   read: the gap itself is certified over the whole edge, and so is the check below;
+//!   and beside each a point is found that lies within the document's zone of both surfaces as they
+//!   are, a spline patch only as far as it goes ([`Beside::meet`]). Two that stay farther apart than
+//!   twice the zone have no such point. One pair needs none: a round beside the plane it runs into
+//!   ([`runs_into_a_plane`]). No surface lies farther off the edge than its own tightest radius. Each
+//!   pair is read by itself, and nothing says that the surfaces of a spline meet between the five
+//!   points: this chooses which edges are kept. What is certified over the whole edge is its gap to
+//!   each surface, another length than the way to their joint;
 //! - the import's check of the whole body is then clean (`blocked` in `build.rs`): the edge, that
 //!   wide, runs into nothing else.
 //!
@@ -167,6 +169,8 @@ struct Stand<'s> {
     foot: Point3,
     normal: Vec3,
     bend: f64,
+    /// How it bends along the edge.
+    lengthwise: f64,
     flat: bool,
 }
 
@@ -199,15 +203,18 @@ impl Beside {
         let Some(normal) = surface.normal(foot.at, side).map(UnitVec3::as_vec) else {
             return Ok(None);
         };
-        let bend = surface
-            .normal_curvature(foot.at, side, self.along.cross(normal))
-            .filter(|b| b.largest * foot.distance <= 1.0);
-        Ok(bend.map(|b| Stand {
+        let across = self.along.cross(normal);
+        let bend = |way| surface.normal_curvature(foot.at, side, way);
+        let bends = bend(across)
+            .filter(|b| b.largest * foot.distance <= 1.0)
+            .zip(bend(normal.cross(across)));
+        Ok(bends.map(|(b, lengthwise)| Stand {
             face,
             surface,
             foot: surface.point(foot.at),
             normal,
             bend: b.along,
+            lengthwise: lengthwise.along,
             flat: 0.5 * b.largest * self.widest * self.widest <= self.zone,
         }))
     }
@@ -219,8 +226,7 @@ impl Beside {
     /// The search starts here, and where the two run beside each other (a plane that cuts a round just
     /// under its top) also where their bends would have them meet, on either side. It can miss a joint,
     /// and the edge is then not kept; it can't find one for surfaces that stay more than twice the zone
-    /// apart. Past the end of a spline patch, or of another surface that has one, it is taken to go on in
-    /// its tangent plane.
+    /// apart. A spline patch that ends before the joint has none.
     ///
     /// # Errors
     ///
@@ -250,7 +256,8 @@ impl Beside {
     }
 
     /// [`Self::meet`] from `x`: again and again to the nearest point, in the plane across the edge, of both
-    /// surfaces' tangent planes, never farther than `reach` from the edge.
+    /// surfaces' tangent planes, never farther than `reach` from the edge. The tangent planes only say
+    /// where to look: the point found is measured to the surfaces themselves.
     fn meet_from(
         &self,
         mut x: Point3,
@@ -259,7 +266,8 @@ impl Beside {
         (budget, stop): (&mut Budget, &Stop),
     ) -> Result<bool> {
         for _ in 0..MOST_STEPS {
-            // Each surface's normal there and how far along it the surface is; and the farther of the two.
+            // Each surface's normal there and how far along it the surface is; and the distance to
+            // the farther of the two, which past a patch's end is more than what lies along the normal.
             let mut off = [(Vec3::ZERO, 0.0); 2];
             let mut farther = 0.0_f64;
             for (off, s) in off.iter_mut().zip([a, b]) {
@@ -268,18 +276,8 @@ impl Beside {
                 let Some(normal) = normal.map(UnitVec3::as_vec) else {
                     return Ok(false);
                 };
-                let along = (s.surface.point(foot.at) - x).dot(normal);
-                // Without an end, the nearest point is the distance itself, at a cone's tip too.
-                let endless = matches!(
-                    s.surface,
-                    Surface::Plane(_)
-                        | Surface::Cylinder(_)
-                        | Surface::Cone(_)
-                        | Surface::Sphere(_)
-                        | Surface::Torus(_)
-                );
-                farther = farther.max(if endless { foot.distance } else { along.abs() });
-                *off = (normal, along);
+                farther = farther.max(foot.distance);
+                *off = (normal, (s.surface.point(foot.at) - x).dot(normal));
             }
             let [(m, p), (n, q)] = off;
             if farther <= self.zone {
@@ -366,18 +364,15 @@ fn come_together(a: &Stand<'_>, b: &Stand<'_>, widest: f64) -> bool {
 /// edge: such a round is off the plane by its gap whether it cuts it or not. The line of the round
 /// nearest the plane lies no farther from the edge than the two are apart, and they're no farther apart
 /// than the round falls away from the plane within `widest`, or half its radius where that is less. A
-/// ball has no such line, only a point.
+/// ball has no such line, only a point: a round bends along the edge less than half as much as across.
 fn runs_into_a_plane(a: &Stand<'_>, b: &Stand<'_>, widest: f64) -> bool {
     let round = match (a.flat, b.flat) {
         (true, false) => b,
         (false, true) => a,
         _ => return false,
     };
-    if matches!(round.surface, Surface::Sphere(_)) {
-        return false;
-    }
     let (apart, sine, _) = between(a, b);
     let bend = round.bend.abs();
     let step = no_farther_than_the_bend(a, b, widest);
-    sine <= apart * bend && apart <= 0.5 * bend * step * step
+    round.lengthwise.abs() < 0.5 * bend && sine <= apart * bend && apart <= 0.5 * bend * step * step
 }

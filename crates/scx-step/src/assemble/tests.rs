@@ -364,9 +364,10 @@ fn a_wide_gap_is_paid_for_and_hears_the_stop() {
     use scx_num::error::ErrorKind;
     use scx_num::vector3d::{Point3, Vec3};
     let doc = scx_brep::Document::default();
-    // Two faces on one edge of 100, a flat spline and a plane across it, each edge used `uses` times.
-    let ask = |uses: usize, budget: &mut Budget, stop: &Stop| {
-        let mut asm = one_edge(&doc, 1e-5, crate::ProvedTo::Document, 100.0);
+    // Two faces on one edge `length` long, a flat spline 10 wide and a plane across it, each edge used
+    // `uses` times.
+    let on = |length: f64, uses: usize, budget: &mut Budget, stop: &Stop| {
+        let mut asm = one_edge(&doc, 1e-5, crate::ProvedTo::Document, length);
         let (id, curve, over) = {
             let e = asm.edges.first().unwrap();
             (e.id, e.curve.clone(), e.interval)
@@ -398,6 +399,9 @@ fn a_wide_gap_is_paid_for_and_hears_the_stop() {
             (budget, stop),
         )
     };
+    let ask = |uses, budget: &mut Budget, stop: &Stop| on(8.0, uses, budget, stop);
+    // An edge that runs on past the spline has no joint there: refused, and that is no error.
+    assert!(!on(100.0, 4, &mut Budget::new(1 << 24), &Stop::new()).unwrap());
     let used = |uses| {
         let mut budget = Budget::new(1 << 24);
         assert!(ask(uses, &mut budget, &Stop::new()).unwrap());

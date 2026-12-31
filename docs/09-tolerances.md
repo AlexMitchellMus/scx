@@ -322,9 +322,11 @@ A raise is an increase of an entity's accuracy after it was set. It is legitimat
    An edge of an imported solid is raised by at most a fiftieth of the body's size, and past a
    thousandth only where the faces come together there, they and their edges are longer than the gap,
    and the check of the body is clean; a warning names the gap (#3236). The faces come together where
-   a point of both their surfaces is found beside the edge, at five points along it, no farther off than
-   the line where two square walls at that limit meet; surfaces that never meet have none. Only a
-   round that runs into a plane smoothly may stand off it all along, by at most half its radius.
+   beside each of five points of the edge a point is found within the zone of both their surfaces, a
+   spline patch taken only as far as it goes. How far off that joint lies is another length than the
+   gap: it may be as far as the line where two square walls at the limit meet. It says nothing of a
+   spline between the five points. Only a round that runs into a plane smoothly needs no joint, and may
+   stand off it by at most half its radius.
    Farther off, or in a sheet past a thousandth, the body is refused by name.
 4. **It is recorded** as a `Raise { entity, before, after, cert }` in the body's import report, and
    in the `Record` when the body is written back.

@@ -146,6 +146,39 @@ impl File {
         ))
     }
 
+    /// The round of radius `r` about the upright through `c`, `high` tall, as a cubic spline, a piece
+    /// a quarter turn, from the angle `start` over `sweep`: not exact, and it ends where the sweep does.
+    fn cubic(&mut self, [x, y]: [f64; 2], r: f64, high: f64, [start, sweep]: [f64; 2]) -> usize {
+        use scx_num::fmath::{cos, sin, tan};
+        let pieces = (sweep / (PI / 2.0)).ceil().max(1.0);
+        let step = sweep / pieces;
+        let pull = r * 4.0 / 3.0 * tan(step / 4.0);
+        let on = |k: f64, along: f64| {
+            let (s, c) = (sin(start + k * step), cos(start + k * step));
+            [x + r * c - along * s, y + r * s + along * c]
+        };
+        let mut poles = vec![on(0.0, 0.0)];
+        let (mut k, mut inner, mut knots) = (0.0, String::new(), "0.".to_owned());
+        while k < pieces {
+            poles.extend([on(k, pull), on(k + 1.0, -pull), on(k + 1.0, 0.0)]);
+            k += 1.0;
+            knots += &format!(",{k:?}");
+            inner += if k < pieces { ",3" } else { ",4" };
+        }
+        let rows: Vec<String> = poles
+            .iter()
+            .map(|&[x, y]| {
+                let [a, b] = [0.0, high].map(|z| self.triple("CARTESIAN_POINT", [x, y, z]));
+                format!("(#{a},#{b})")
+            })
+            .collect();
+        self.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(4{inner}),(2,2),\
+             ({knots}),(0.,1.),.UNSPECIFIED.)",
+            rows.join(",")
+        ))
+    }
+
     /// The arc of the circle of radius `r` about `c` from `a` to `b`, about the axis `z`.
     fn arc(&mut self, [a, c, b]: [P; 3], r: f64, z: P) -> usize {
         let [v, w] = [a, b].map(|p| self.vertex(p));
@@ -811,7 +844,7 @@ fn half_rods(lower: impl Fn(&mut File) -> usize, backwards: bool) -> Import {
     f.read(&faces, true)
 }
 
-/// Two round walls one inside the other never meet, and the step between them is not a gap: about one
+/// Two round walls one clear inside the other have no joint, and the step between them is not a gap: about one
 /// axis, 1 apart all the way round, or about axes apart, where they come within 0.05 of each other at one
 /// side and are 0.26 apart at the edges, or run into one another's direction at one edge and are 0.05
 /// apart there. Each step is well within a fiftieth of the size (4.0).
@@ -830,24 +863,70 @@ fn a_rod_of_two_radii_without_its_steps_is_not_joined() {
         ([0.0, 0.2], 2.25),
         ([0.2, 0.0], 2.25),
     ];
-    for ([x, y], r) in cases {
+    // Each lower wall as a cylinder, as a spline that ends at the edges, and as one that goes an eighth
+    // of a turn past each.
+    let past = [None, Some(0.0), Some(PI / 4.0)];
+    let every = cases.iter().flat_map(|&c| past.map(|p| (c, p)));
+    for (([x, y], r), past) in every {
         for backwards in [false, true] {
-            let imp = half_rods(|f| f.cylinder([x, y, 0.0], r), backwards);
+            let wall = |f: &mut File| match past {
+                None => f.cylinder([x, y, 0.0], r),
+                Some(p) => f.cubic([x, y], r, 200.0, [PI - p, PI + 2.0 * p]),
+            };
+            let imp = half_rods(wall, backwards);
+            // One that ends beside an edge, not under it, may be refused for that alone.
+            let past_patch = |u: &scx_step::Unbuilt| matches!(u.why, BuildError::PastPatch { .. });
+            if past == Some(0.0) && (x != 0.0 || y < 0.0) && imp.unbuilt.iter().any(past_patch) {
+                assert!(imp.built.is_empty());
+                continue;
+            }
             let (gap, blocked) = refused(&imp);
             // The farther of the two straight edges, at (2, 0) and (-2, 0).
             let far = [2.0, -2.0].map(|e: f64| (((e - x) * (e - x) + y * y).sqrt() - r).abs());
             let far = far[0].max(far[1]);
-            assert!(gap < far + 1e-5 && gap > 0.04, "{x} {y} {r}: {gap} {far}");
-            assert_eq!(blocked, None, "{x} {y} {r}");
+            assert!(
+                gap < far + 1e-3 && gap > 0.04,
+                "{x} {y} {r} {past:?}: {gap} {far}"
+            );
+            assert_eq!(blocked, None, "{x} {y} {r} {past:?}");
         }
     }
+}
+
+/// About axes 0.5 apart the rounds of 2 and 1.75 do meet, 1.25 from the edges, and the rod is a solid:
+/// with the lower one a cylinder or a spline that reaches the joint. A spline that ends at the edges
+/// has no point there and is refused.
+#[test]
+fn two_round_walls_that_meet_are_joined_only_where_both_reach_the_joint() {
+    let mut volumes = Vec::new();
+    for past in [None, Some(PI / 4.0), Some(0.0)] {
+        for backwards in [false, true] {
+            let wall = |f: &mut File| match past {
+                None => f.cylinder([0.0, 0.5, 0.0], 1.75),
+                Some(p) => f.cubic([0.0, 0.5], 1.75, 200.0, [PI - p, PI + 2.0 * p]),
+            };
+            let imp = half_rods(wall, backwards);
+            if past == Some(0.0) {
+                assert_eq!(refused(&imp).1, None);
+            } else {
+                volumes.push(vol(&solid(&imp).body));
+            }
+        }
+    }
+    let first = volumes[0];
+    assert!(
+        volumes.iter().all(|v| (v - first).abs() < 1e-3 * first),
+        "{volumes:?}"
+    );
 }
 
 /// A half rod of 2 whose flat side is written past the whole round of 1.9 that carries its wall: the
 /// plane is square to the wall at the edges, and still they never meet.
 #[test]
 fn a_flat_side_past_the_whole_round_is_not_joined_to_it() {
-    for (y, built) in [(-0.3, true), (1.95, false), (-1.95, false)] {
+    let cases = [(-0.3, true), (1.95, false), (-1.95, false)];
+    let every = cases.iter().flat_map(|&c| [false, true].map(|s| (c, s)));
+    for ((y, built), spline) in every {
         for backwards in [false, true] {
             let mut f = File::default();
             let ends = [0.0, 200.0].map(|z| ([2.0, 0.0, z], [0.0, 0.0, z], [-2.0, 0.0, z]));
@@ -864,7 +943,11 @@ fn a_flat_side_past_the_whole_round_is_not_joined_to_it() {
                 faces.push(f.face(plane, true, vec![uses]));
             }
             let (right, left) = ((ends[0].0, ends[1].0), (ends[0].2, ends[1].2));
-            let wall = f.cylinder([0.0; 3], 1.9);
+            let wall = if spline {
+                f.cubic([0.0; 2], 1.9, 200.0, [-PI / 4.0, 1.5 * PI])
+            } else {
+                f.cylinder([0.0; 3], 1.9)
+            };
             let flat = f.plane([0.0, y, 0.0], [0.0, -1.0, 0.0]);
             let round = vec![
                 f.used(arcs[0], true),
