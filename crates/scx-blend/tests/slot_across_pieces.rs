@@ -3766,3 +3766,29 @@ fn a_window_in_a_wall_blended_at_both_feet_is_open_on_both_sides() {
     }
     assert!(out.is_empty(), "{out:#?}");
 }
+
+/// The same slot with the seams of the disc and the boss elsewhere: in the slot's middle on either side,
+/// in its floor beside the middle, and out of the slot.
+#[test]
+fn a_slot_through_a_boss_on_a_disc_is_open_wherever_the_seams_are() {
+    let top = [0.0, 0.0, 8.0];
+    let slot = block([-50.0, -3.0, 5.0], [100.0, 6.0, 4.0]);
+    let mut out = Vec::new();
+    for seam in [0.0, 5.0, 35.128, 180.0] {
+        let whole = union(
+            &union(&plate_with_a_post(), &upright([0.0; 3], 24.5, 8.0, seam)),
+            &upright(top, 18.0, 25.0, seam),
+        );
+        out.extend(before_and_after(
+            &format!("seam {seam}"),
+            (&whole, &slot),
+            |b| {
+                vec![
+                    asked(level_circle(b, top, 18.0), true, 5.0),
+                    asked(level_circle(b, POST, 5.0), true, 2.0),
+                ]
+            },
+        ));
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}

@@ -1254,46 +1254,28 @@ fn plan_at(
                 }
             }
         }
-        // how far the opening's walls and its own round reach along `d`, rotation-invariant
-        let walls_hi = if axis_aligned(d) {
-            let mut hi = Some(wall_hi);
-            for &g in &walls {
-                if g == wall {
-                    continue;
-                }
-                let levels = m.run(cx, |cx| face_levels(body, g, end, d, cx), |_| 0)??;
-                if let Some([_, h]) = levels {
-                    hi = hi.map(|a| a.max(h));
-                } else {
-                    hi = None;
-                    break;
-                }
-            }
-            hi
-        } else if let Some((local, moved)) = in_frame(body, &frame, m, cx)? {
-            let mut hi = Some(f64::NEG_INFINITY);
-            'walls: for &g in &walls {
-                let kept = moved.faces.kept(g);
-                if kept.is_empty() {
-                    hi = None;
-                    break;
-                }
-                for gl in kept {
-                    match m.run(cx, |cx| tight_box(&local, Entity::Face(gl), cx), |_| 0)? {
-                        Ok(ext) => hi = hi.map(|a| a.max(ext.max().z)),
-                        Err(err) if stops(err.kind()) => return Err(stopped(err.kind(), cx)),
-                        Err(_) => {
-                            hi = None;
-                            break 'walls;
-                        }
-                    }
-                }
-            }
-            hi.filter(|h| h.is_finite())
-        } else {
+        // how far the opening's walls reach along `d`, on the frame's own axes; `None` where one is not
+        // read
+        let moved = if axis_aligned(d) {
             None
+        } else {
+            in_frame(body, &frame, m, cx)?
         };
+        let mut walls_hi = if axis_aligned(d) {
+            Some(wall_hi)
+        } else {
+            moved.as_ref().map(|_| f64::NEG_INFINITY)
+        };
+        for &g in &walls {
+            let Some(so_far) = walls_hi else { break };
+            if g == wall && moved.is_none() {
+                continue;
+            }
+            walls_hi =
+                face_z_levels(body, moved.as_ref(), g, &frame, m, cx)?.map(|[_, h]| h.max(so_far));
+        }
         let cut_hi = walls_hi
+            .filter(|h| h.is_finite())
             .zip(round_reach(
                 body,
                 e,
@@ -3552,8 +3534,8 @@ fn face_z_levels(
 /// and whether any other blend elsewhere on the part may add material.
 #[derive(Default)]
 struct CutBlends {
-    /// Blend faces on `out` of other picked edges (and their corners) on an exit face of this
-    /// opening that may add material.
+    /// Blend faces on `out` that may add material, of the edges this opening parts and of other
+    /// picked edges (and their corners) on an exit face of it.
     extra_own: BTreeSet<FaceId>,
     /// Whether any blend elsewhere on the part (not on this opening's split edges or exit faces)
     /// may add material.
@@ -3661,9 +3643,10 @@ fn in_lumps(body: &Brep, f: FaceId, lumps: &[RegionId]) -> bool {
 /// Clips `tool` along the opening's run at any open end where another blend elsewhere on the part
 /// may add material (`blends.has_other`) and `own_lumps` of `taken` (`out ∩ tool`) extends past
 /// where the blends over the opening end: `plan.cut_levels`, extended by any other blend on an
-/// exit face (`blends.extra_own`) present in `own_lumps`. Measuring `own_lumps` directly handles
+/// exit face or on an edge the opening parts (`blends.extra_own`) present in `own_lumps`, and by the
+/// opening's own `fills`, which end on the faces it comes out through. Measuring `own_lumps` directly handles
 /// the case where `tool` is wholly submerged inside another blend and meets none of its faces.
-/// Where an `extra_own` face is not read, `in_frame` does not finish, or `own_lumps` does not
+/// Where an `extra_own` face or a fill is not read, `in_frame` does not finish, or `own_lumps` does not
 /// extend past that end, the end stays as long as today.
 ///
 /// # Errors
@@ -3671,8 +3654,7 @@ fn in_lumps(body: &Brep, f: FaceId, lumps: &[RegionId]) -> bool {
 /// A spent budget, a stop, or (on a hard route) a tight-box defect.
 fn clip_to_blend(
     taken: &Done<NoItems>,
-    own_lumps: &[RegionId],
-    fills: &[Brep],
+    (own_lumps, fills): (&[RegionId], &[Brep]),
     plan: &PastOpening,
     blends: &CutBlends,
     tool: &mut Brep,
@@ -3710,6 +3692,26 @@ fn clip_to_blend(
         };
         Some(moved)
     };
+    // how far the opening's own fills reach along the run
+    let mut filled = [f64::INFINITY, f64::NEG_INFINITY];
+    for fill in fills {
+        m.pay(fill.face_slots() as u64, cx)?;
+        let moved = if axis_aligned(run) {
+            None
+        } else {
+            let Some(moved) = in_frame(fill, &plan.frame, m, cx)? else {
+                return Ok(Some(()));
+            };
+            Some(moved)
+        };
+        for f in fill.faces() {
+            let levels = face_z_levels(fill, moved.as_ref(), f.id(), &plan.frame, m, cx)?;
+            let Some([lo, hi]) = levels else {
+                return Ok(Some(()));
+            };
+            filled = [filled[0].min(lo), filled[1].max(hi)];
+        }
+    }
     let mut z_of: BTreeMap<FaceId, Option<[f64; 2]>> = BTreeMap::new();
     let mut levels_of = |ft: FaceId, m: &mut Meter, cx: &mut Cx<'_>| -> Step<[f64; 2]> {
         if let Some(&cached) = z_of.get(&ft) {
@@ -3719,11 +3721,12 @@ fn clip_to_blend(
         z_of.insert(ft, got);
         Ok(got)
     };
-    for ((&cut_at, &level), way) in plan
+    for (((&cut_at, &level), way), fill_at) in plan
         .cut_levels
         .iter()
         .zip(&plan.levels)
         .zip([-1.0_f64, 1.0_f64])
+        .zip(filled)
     {
         let Some(cut_at) = cut_at else { continue };
         let d = run * way;
@@ -3737,26 +3740,7 @@ fn clip_to_blend(
             let far = if way > 0.0 { hi } else { -lo };
             limit = limit.max(far);
         }
-        // The opening's own filling ends on the faces it comes out through, so the cut goes as far.
-        'fills: for fill in fills {
-            let moved = if axis_aligned(run) {
-                None
-            } else {
-                let Some(moved) = in_frame(fill, &plan.frame, m, cx)? else {
-                    unread = true;
-                    break;
-                };
-                Some(moved)
-            };
-            for f in fill.faces().map(scx_brep::Face::id) {
-                let Some([lo, hi]) = face_z_levels(fill, moved.as_ref(), f, &plan.frame, m, cx)?
-                else {
-                    unread = true;
-                    break 'fills;
-                };
-                limit = limit.max(if way > 0.0 { hi } else { -lo });
-            }
-        }
+        limit = limit.max(fill_at * way);
         // The boxes above reach past their faces by the part's resolution: no reason to cut further.
         if limit <= cut_at * way + 2.0 * taken.body.resolution().zone().mm() {
             limit = cut_at * way;
@@ -3847,7 +3831,7 @@ fn short_of_others(
     };
     let pieces: Vec<RegionId> = taken.body.lumps().collect();
     if pieces.len() == 1 && inside(&taken.body, plan.beyond, m, cx)? == Some(true) {
-        if clip_to_blend(&taken, &pieces, fills, plan, blends, &mut tool, m, cx)?.is_none() {
+        if clip_to_blend(&taken, (&pieces, fills), plan, blends, &mut tool, m, cx)?.is_none() {
             return Ok(None);
         }
         return Ok(Some(vec![tool]));
@@ -3915,7 +3899,7 @@ fn short_of_others(
     if own_lumps.is_empty() {
         return Ok(Some(cuts));
     }
-    if clip_to_blend(&taken, &own_lumps, fills, plan, blends, &mut tool, m, cx)?.is_none() {
+    if clip_to_blend(&taken, (&own_lumps, fills), plan, blends, &mut tool, m, cx)?.is_none() {
         return Ok(None);
     }
     for piece in &others {
