@@ -3615,7 +3615,7 @@ struct Rest {
     /// [`Earlier::cut`].
     cut: CutEdges,
     /// [`Earlier::rims`].
-    rims: Option<RimPair>,
+    rims: Option<RimChamfers>,
     /// [`Earlier::beside`].
     beside: Option<RimBesideEdge>,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
@@ -3664,32 +3664,34 @@ pub(crate) struct Earlier<'a> {
     /// The edges an earlier pass cut short (row `PF11647`), by either rule for the ends.
     pub(crate) cut: &'a CutEdges,
     /// The two rims' chamfers let past the contact of their bands (#649): no pass of others has them.
-    pub(crate) rims: Option<RimPair>,
+    pub(crate) rims: Option<&'a RimChamfers>,
     /// The hole's rim and the straight edge beside it asked together (issue 3356): no pass of others
     /// has them.
     pub(crate) beside: Option<RimBesideEdge>,
 }
 
-/// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
-/// the plan by [`crate::crease::chamfer_rims_meet`]: only this pair goes past the bands' contact, and
-/// `first`, where they touch, is what a trim that refuses it answers.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct RimPair {
-    /// The two rims.
-    pub(crate) edges: [EdgeId; 2],
-    /// The one distance both are cut at.
+/// Equal chamfers of whole rims, two of a flat overlapping, that may be cut all the same (#649), decided
+/// before the plan by [`crate::crease::chamfer_rims_meet`]: only these go past the bands' contact, and
+/// `first`, where two of them touch, is what a trim that refuses them answers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RimChamfers {
+    /// The rims: a pair that overlaps, and those asked with it.
+    pub(crate) edges: Vec<EdgeId>,
+    /// The one distance all are cut at.
     pub(crate) size: Length,
     /// The size at which the bands first touch, the edge it is named on, and where.
     pub(crate) first: (f64, EdgeId, crate::insert::FitSite),
 }
 
-impl RimPair {
-    /// Whether `asks` are this pair and nothing else.
+impl RimChamfers {
+    /// Whether `asks` are these rims and nothing else.
     pub(crate) fn asked(&self, asks: &[BlendAsk]) -> bool {
-        let [a, b] = self.edges;
-        let mut edges = asks.iter().flat_map(|x| x.edges.iter().copied());
-        let two = [edges.next(), edges.next(), edges.next()];
-        (two == [Some(a), Some(b), None] || two == [Some(b), Some(a), None])
+        // (a handful, as `chamfer_rims_meet` lets through)
+        asks.iter().map(|x| x.edges.len()).sum::<usize>() == self.edges.len()
+            && self
+                .edges
+                .iter()
+                .all(|e| asks.iter().any(|x| x.edges.contains(e)))
             && asks.iter().all(|x| {
                 x.section == Section::Chord
                     && matches!(x.size, Size::Chamfer(crate::Chamfer::Equal(d)) if d == self.size)
@@ -3948,7 +3950,7 @@ impl Plan {
     fn earlier(&self) -> Earlier<'_> {
         if !self.rest.stops {
             return Earlier {
-                rims: self.rest.rims,
+                rims: self.rest.rims.as_ref(),
                 beside: self.rest.beside,
                 ..Earlier::default().cutting(&self.rest.cut)
             };
@@ -3958,13 +3960,13 @@ impl Plan {
             ends: &self.rest.meets,
             stops: true,
             cut: &self.rest.cut,
-            rims: self.rest.rims,
+            rims: self.rest.rims.as_ref(),
             beside: self.rest.beside,
         }
     }
 
     /// The two rims' chamfers let past the contact of their bands ([`Earlier::rims`]).
-    pub(crate) fn rims(&self) -> Option<&RimPair> {
+    pub(crate) fn rims(&self) -> Option<&RimChamfers> {
         self.rest.rims.as_ref()
     }
 
@@ -6374,7 +6376,7 @@ fn plan_body(
         rests_on_ball: false,
         pinched: pinched.to_vec(),
         past_firsts,
-        rims: earlier.rims,
+        rims: earlier.rims.cloned(),
         beside: earlier.beside,
         ends_owed,
         touch_owed,

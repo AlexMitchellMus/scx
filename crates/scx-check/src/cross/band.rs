@@ -2585,10 +2585,11 @@ fn band_of(
                 else {
                     return true;
                 };
+                let near = (v, super::corner::least_ball(allowed));
                 let want = (faces.into_iter().zip(surfaces).zip(tubes))
                     .filter_map(|((f, s), (_, _, _, runs))| {
                         let run = (*runs.get(end)?)?;
-                        super::corner::reach_toward(f, s, f.uv_box()?, v, at, &[run])
+                        super::corner::reach_toward(f, s, f.uv_box()?, near, at, &[run])
                     })
                     .fold(0.0, f64::max);
                 let widest = super::corner::widest(body, faces, surfaces, bounds, v, allowed, want);

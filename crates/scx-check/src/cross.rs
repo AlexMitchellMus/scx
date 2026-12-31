@@ -4522,11 +4522,19 @@ fn pair<'n, 'b: 'n>(
             // perf: one hull image enclosure per face here, and the ball's charts and holes of
             // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
             // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
+            let near = corner::least_ball(allowed).max(least);
             let reach = [(a, ea, 0), (b, eb, 1)]
                 .iter()
                 .filter_map(|&(f, uv, j)| {
                     let at = body.vertex(k.vertex)?.point();
-                    corner::reach_toward(f, charted.get(j)?, uv, k.vertex, at, towards.get(j)?)
+                    corner::reach_toward(
+                        f,
+                        charted.get(j)?,
+                        uv,
+                        (k.vertex, near),
+                        at,
+                        towards.get(j)?,
+                    )
                 })
                 .fold(least, f64::max);
             let Local::Ball { at, r, .. } = corner::local(
@@ -4608,7 +4616,7 @@ fn pair<'n, 'b: 'n>(
                     return Vec::new();
                 };
                 let h = charted.get(j).map_or(h, |s| {
-                    let sx = corner::seam_box(f, s, k.vertex, uv);
+                    let sx = corner::seam_box(f, s, (k.vertex, r), uv);
                     corner::grown(h, &corner::spent(f, s, sx, k.vertex, at, r, h), sx)
                 });
                 let run = towards
@@ -4618,7 +4626,7 @@ fn pair<'n, 'b: 'n>(
                 // perf: a seam's copies of the hole, only where a face's seam runs into the
                 // vertex (row PF2850).
                 if let Some(s) = charted.get(j) {
-                    hs.extend(corner::seam_copies(f, s, k.vertex, h));
+                    hs.extend(corner::seam_copies(f, s, (k.vertex, r), h));
                     // Only where both faces are collapsed to the vertex (row `PF2850`): beside
                     // a face that is not (11429 call 6's revolved face on its axis against a
                     // plane), the strip changed the asks and two pairs were refused.
