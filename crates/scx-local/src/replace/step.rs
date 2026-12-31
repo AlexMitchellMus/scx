@@ -2700,7 +2700,7 @@ impl Work<'_, '_> {
     /// patch's two edges with the rounds. With it, the faces of the step across `e`, the opening
     /// first. `None` where the end is no such corner.
     fn point_corner(
-        &self,
+        &mut self,
         e: EdgeId,
         v: VertexId,
         faces: [FaceId; 2],
@@ -2709,6 +2709,7 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let (rest, own) = self.at_vertex(e, v)?;
+        self.pay(1 + rest.len() + own.len())?;
         if rest.len() != 3 || !own.is_empty() {
             return Ok(None);
         }
