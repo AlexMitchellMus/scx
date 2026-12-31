@@ -181329,3 +181329,12 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - PF12341's `blend_corner` with both seams at 45 degrees was its case's pick: the two seams are two places there, and the case picked one of the crease's two edges. With both picked it builds.
 
 Tests: scx-offset `ring_groove_post.rs` (two more) and `offset_closed_net.rs`; scx-surface `the_offset_of_an_ellipse_does_not_turn_at_its_axes`, at knots whose mean is off them. sampled: none new. retries: none. splits: none. slow-downs: not measured.
+
+## `OffsetField::plus`, as built (12-31): control points moved by a weight each, on top of earlier moves
+
+`OffsetField::from_moves` adds up the moves of one call, but always starts from zero: a move could not be added to a field made before (#2248, `scx_nurbs_surface::offset_field`).
+
+- **`plus(weights, by, locks)`** gives a new field on the same net and knots: each named point moves by its weight of `by` more. No points give the field back as it is.
+- **Refused:** a point past the net, one named twice (`FieldError::Twice`, new), one that `locks` holds at any weight, and a weight, a move or a sum that is not finite. The field does not keep its locks, so they are given again.
+- Not here: the second part of #2248, an outline without its slits.
+- Tests: `offset_field_tests`, heights by hand from the Bernstein weights. sampled: none. retries: none. slow-downs: none.
