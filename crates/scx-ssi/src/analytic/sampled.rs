@@ -65,7 +65,7 @@ pub(super) fn screw_cylinder(
             }
             // A rational quadratic profile: the closed form in every mode (row PF5320).
             None if at.quadratic.is_some() => quadratic_crossings(at),
-            None => sampled_roots(licence, g, at, tol),
+            None => sampled_roots(licence, g, at),
         },
     );
     Ok(licence.unproved(answer))
@@ -79,7 +79,7 @@ pub(super) fn screw_cylinder(
 /// distance turns (a touch the samples may not part), or more than [`MAX_ROOTS`] crossings. An
 /// end of the window within that distance of the radius is read by [`with_ends`]; no root only
 /// where every sample stands farther from it.
-fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option<Vec<Root>> {
+fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked) -> Option<Vec<Root>> {
     let Generator::Nurbs(n) = g else {
         return None;
     };
@@ -171,6 +171,10 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
                 b = mid;
             }
         }
+        // The crossing is between two neighbouring numbers: at either only where they are one place.
+        if !profile.held(a, b) {
+            return None;
+        }
         roots.push(0.5 * (a + b));
     }
     if let Some(&(v, 0.0)) = samples.last() {
@@ -215,7 +219,7 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
         let root = Root {
             v,
             at: p,
-            side: if v >= hi - tol {
+            side: if v >= hi {
                 Approach::Below
             } else {
                 Approach::Above

@@ -23,7 +23,11 @@
 //! radius by more than the tolerance on the way ([`Profile::beside`]): a profile that goes out and
 //! crosses afterwards has two places at the radius, and the first needs its own answer. How near the
 //! parameters are does not say it: a short knot span may hold any length of the profile, so two
-//! parameters a rounding apart are one place only by the profile between them ([`Profile::one`]).
+//! parameters a rounding apart are one place only by the profile between them ([`Profile::one`]). Nor
+//! does an equal parameter, where a rounding of it is a long way: a crossing found between two
+//! neighbouring numbers is taken at one of them only where that is the same place
+//! ([`Profile::held`]), and else the pair goes the general way. So the crossings read here are at
+//! their parameters, and an equal one says one place.
 //!
 //! Two answers can't be right whatever the ends are, and go the general way: a profile within the
 //! tolerance all along (a strip), and two crossings in a row that run the same way, where one
@@ -165,6 +169,16 @@ impl Profile<'_> {
                 }
                 true
             })
+    }
+
+    /// Whether `a` and `b`, in one knot span, are one place: the points are within the tolerance, and
+    /// the profile stays so by the radius all the way between them. `false` where that is not told.
+    pub(super) fn held(&self, a: f64, b: f64) -> bool {
+        let told = self.at.told;
+        let [p, q] = [a, b].map(|v| self.point(v, Approach::Above));
+        a == b
+            || p.zip(q).is_some_and(|(p, q)| p.distance(q) <= told)
+                && self.stays([a.min(b), a.max(b)], told)
     }
 
     /// Whether the crossing `r` is at the parameter `v` to within its rounding: the parameters are,

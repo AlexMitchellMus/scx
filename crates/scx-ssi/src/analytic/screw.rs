@@ -485,7 +485,8 @@ pub(super) fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>
 /// A root at a break between spans is one crossing where the distance runs the same way on
 /// both sides; opposite (a touch at a crease) goes the general way, and so does a break near the
 /// radius with no crossing close by. Two roots are one crossing only where they are one place of
-/// the profile ([`Profile::one`]), however near their parameters are. An end of the window within
+/// the profile ([`Profile::one`]), however near their parameters are, and a root whose own place in
+/// its span is not told by its parameter, a rounded number, goes the general way ([`Profile::held`]). An end of the window within
 /// [`Asked::clear`] of the radius is read by [`with_ends`]. No root only where every
 /// span reaching into the window keeps its control points farther than [`Asked::clear`] from
 /// the radius, on one side (the hull); `None` (the general way) for a profile off a
@@ -586,6 +587,14 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
                 }
             }
         }
+        // The span by itself, in its own coordinate, which is finer than the profile's parameter.
+        let alone = if found.is_empty() {
+            None
+        } else {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?;
+            let points = [(q0, w0), (q1, w1), (q2, w2)].map(|(q, w)| q.map(|x| x / w));
+            Some(NurbsCurve::new(knots, points.to_vec(), Some(ws.to_vec())).ok()?)
+        };
         for s in found {
             // A root a rounding past the span is at its end, where that is on the radius too.
             if !(s >= -edge && s <= 1.0 + edge) {
@@ -622,6 +631,13 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
             if !(sine.abs() > MIN_SINE) {
                 return None;
             }
+            let alone = Profile {
+                n: alone.as_ref()?,
+                at,
+            };
+            if !alone.held(s, ((v - k0) / (k1 - k0)).clamp(0.0, 1.0)) {
+                return None;
+            }
             let mut root = Root {
                 v,
                 at: point(v)?,
@@ -634,7 +650,12 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
             if v < lo || v > hi {
                 let end = if v < lo { lo } else { hi };
                 if !profile.one(&[], &root, end) {
-                    continue;
+                    // Outside by its own coordinate too, not by the parameter's rounding alone.
+                    let beyond = (end - k0) / (k1 - k0);
+                    if (v < lo && s < beyond) || (v > hi && s > beyond) {
+                        continue;
+                    }
+                    return None;
                 }
                 (root.v, root.at) = (end, point(end)?);
             }

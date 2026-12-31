@@ -1211,6 +1211,28 @@ fn paced(degree: usize, controls: &[[f64; 2]], breaks: &[f64]) -> Curve {
 
 const KINDS: [(usize, Proofs); 3] = [(2, Proofs::Prove), (2, Proofs::Sample), (3, Proofs::Sample)];
 
+/// Where the helices start of two quadratic spans that cross the radius once, in the second half of the first: at
+/// the start too, where that is within the tolerance of the radius.
+fn first_span_starts(controls: &[[f64; 2]]) -> Vec<f64> {
+    let even = paced(2, controls, &[0.5]);
+    let past = |t: f64| even.point(t).x > RADIUS;
+    let outside = (1..512).rev().map(|i| share(i, 1024)).find(|&t| past(t));
+    let mut want = vec![crossing(&even, [outside.unwrap(), 0.5])];
+    if controls[0][0] - RADIUS < within().mm() {
+        want.push(controls[0][1]);
+    }
+    want.sort_by(f64::total_cmp);
+    want
+}
+
+/// Each helix starts where it should, to the tolerance.
+fn assert_told(got: Option<Vec<f64>>, want: &[f64], what: &str) {
+    let got = got.unwrap_or_else(|| panic!("{what}: the general way"));
+    let near = |(a, b): (&f64, &f64)| (a - b).abs() <= within().mm();
+    let same = got.len() == want.len() && got.iter().zip(want).all(near);
+    assert!(same, "{what}: {got:?}, want {want:?}");
+}
+
 /// How fast a profile runs through its first span changes only the pace: a crossing next to an end in the
 /// parameter alone is not that end's own, where the profile goes out past the tolerance between them.
 #[test]
@@ -1218,24 +1240,25 @@ fn a_crossing_near_an_end_in_the_parameter_alone_is_not_the_ends_own() {
     let heights = [0.0, 1000.0, 2000.0, 3000.0, 4000.0];
     // back at the end's own height where it crosses
     let looped = [0.0, 1000.0, -1000.0, -2000.0, -3000.0];
-    for (start, z, want) in [
-        (1.0, heights, 2),
-        (20.0, heights, 1),
-        (1.0, looped, 2),
-        (20.0, looped, 1),
+    for (start, z) in [
+        (1.0, heights),
+        (20.0, heights),
+        (1.0, looped),
+        (20.0, looped),
     ] {
         let mut controls = millionths(&[start, 200.0, -200.0, -300.0, -400.0], &z);
+        let want = first_span_starts(&controls);
+        assert_eq!(want.len(), if start < 5.0 { 2 } else { 1 });
         for reversed in [false, true] {
             for k in [0.5, 1e-6, 1e-10, 2e-12, 1.3e-12, 1e-12, 5e-13, 1e-13] {
                 let at = if reversed { 1.0 - k } else { k };
                 for (degree, proofs) in KINDS {
                     let profile = paced(degree, &controls, &[at]);
-                    let got = starts_of(proofs, &profile, [0.0, 1.0]).map(|g| g.len());
-                    assert_eq!(
-                        got,
-                        Some(want),
+                    let got = starts_of(proofs, &profile, [0.0, 1.0]);
+                    let what = format!(
                         "from {start}, {z:?}, {k:e}, reversed {reversed}, {degree}, {proofs:?}"
                     );
+                    assert_told(got, &want, &what);
                 }
             }
             controls.reverse();
@@ -1290,5 +1313,79 @@ fn a_profile_that_crosses_itself_on_the_radius_goes_the_general_way() {
             assert_eq!(got, None, "{from}, {degree}, {proofs:?}");
         }
         controls.reverse();
+    }
+}
+
+/// A crossing inside a span only a few roundings of the parameter long is between two neighbouring numbers that are
+/// far apart on the profile. It isn't at the end one of them may be, nor at either: the general way, not a helix less
+/// or one elsewhere.
+#[test]
+fn a_crossing_between_two_neighbouring_parameters_is_at_neither() {
+    let unit = 0.5 * f64::EPSILON;
+    let heights = [0.0, 1000.0, 2000.0, 3000.0, 4000.0];
+    // out past the tolerance and back within a 25th of the first span; and at two thirds of it
+    let early = [1.0, 800.0, -40_000.0, -40_100.0, -40_200.0];
+    let late = [1.0, 200.0, -200.0, -300.0, -400.0];
+    for (x, widths) in [(early, [16.0, 10.0]), (late, [32.0, 10.0])] {
+        let mut controls = millionths(&x, &heights);
+        let want = first_span_starts(&controls);
+        assert_eq!(want.len(), 2);
+        for reversed in [false, true] {
+            for (degree, proofs) in KINDS {
+                let starts = |k: f64| {
+                    let at = if reversed { 1.0 - k } else { k };
+                    starts_of(proofs, &paced(degree, &controls, &[at]), [0.0, 1.0])
+                };
+                let what = format!("{x:?}, reversed {reversed}, {degree}, {proofs:?}");
+                assert_told(starts(0.5), &want, &what);
+                for k in widths {
+                    // by zero the numbers are as close as anywhere in a longer span
+                    if reversed {
+                        assert_eq!(starts(k * unit), None, "{what}, {k}");
+                    } else {
+                        assert_told(starts(k * unit), &want, &format!("{what}, {k}"));
+                    }
+                }
+                for k in 1..400 {
+                    let got = starts(f64::from(k) * unit);
+                    if got.is_some() {
+                        assert_told(got, &want, &format!("{what}, {k}"));
+                    }
+                }
+            }
+            controls.reverse();
+        }
+    }
+}
+
+/// The same at the end of the wall's own part of the profile, and for two crossings that round to one number.
+#[test]
+fn a_crossing_a_rounding_from_a_limit_is_on_its_own_side_or_not_told() {
+    let unit = f64::EPSILON;
+    let z = [0.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0];
+    let up = [-500.0, -400.0, -300.0, 0.0, 300.0, 400.0, 500.0];
+    let both = [-500.0, -400.0, -300.0, 900.0, -300.0, -400.0, -500.0];
+    for width in 2..40 {
+        let breaks = [0.5, 0.5 + f64::from(width) * unit];
+        for (degree, proofs) in KINDS {
+            let one = paced(degree, &millionths(&up, &z), &breaks);
+            for i in 0..=width {
+                let part = 0.5 + f64::from(i) * unit;
+                for (window, inside) in [([0.0, part], 2 * i > width), ([part, 1.0], 2 * i < width)]
+                {
+                    let got = starts_of(proofs, &one, window);
+                    let what = format!("{i} of {width}, {window:?}, {degree}, {proofs:?}");
+                    if got.is_some() && 2 * i != width {
+                        let want = if inside { &[3000e-6][..] } else { &[] };
+                        assert_told(got, want, &what);
+                    }
+                }
+            }
+            let two = paced(degree, &millionths(&both, &z), &breaks);
+            let got = starts_of(proofs, &two, [0.0, 1.0]);
+            if let Some(got) = got {
+                assert_eq!(got.len(), 2, "{width}, {degree}, {proofs:?}: {got:?}");
+            }
+        }
     }
 }
