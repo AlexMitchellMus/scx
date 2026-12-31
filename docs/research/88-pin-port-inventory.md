@@ -3298,6 +3298,10 @@ record tag 32 (`boundary_continuity`; main's highest was 25). The ledger row is 
 - `network::fit_direction -> scx_make::patch::across::fit_across (partial: one interval, no end derivatives)`
 - `network::network_surface -> scx_make::loft_curves_across (partial: u-curves only; corrections through v-curves not ported)`
 
+*Since PF12346 (scx#2841) a held loft's curves run by their lengths first, and this rule is left for those that are kept as they are written: two curves
+that keep pace. More arcs, and curves of another pace, are refitted without weights, so the limit on degrees and the crease of scx#3934 below don't
+reach them (`held_arcs.rs`: 20 arcs, and splines up to degree 31).*
+
 **Curves with a kink in their weight** (12-31, scx#3844 by bherbruck, closes scx#3793). An arc of more pieces than one is smooth where they meet, but
 its weight isn't. Where a held loft has such a curve, its curves are brought to one weight (`one_weight`), the derivatives across are fitted without
 the weight, and their products with it are exact (`fields_across`). What holds and what doesn't:
@@ -181029,3 +181033,42 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 **Pin.** Builds it.
 
 **Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## PF12346 as built (2026-12-31, issue #2841): a boundary surface runs every curve by its length
+
+**Seen.** Two arches 20 wide and 5 high, 20 apart, with straight sides: one arch written in two pieces, 10 % and 90 % of its length, gave a sheet of 458.535881 mm² where both in one piece give 463.647609. No message. Four arcs as sides came out too flat however they were written.
+
+**Cause.** The surface paired the points of opposite curves by the curves' own parameters: a rational arc doesn't run evenly, and a split one has a pace of its own in each piece. With four rational sides the homogeneous Coons blend added a second pull of its own (its weights are `w_u + w_v - 1`).
+
+**Rule.** A curve runs by its length (`scx-make/src/patch/pace.rs`). A family of curves is kept as written, and exact, where that is the surface by length within the resolution: every curve is even already; or the curves share one pace and those across are lines, or there are none; or the net is one curve carried along another without a turn (`translates`), one set of points at any pace. Weights are part of it, because the blend adds homogeneous curves: a weight that varies along one side scales what the curves across add. So a line (poles on it, never running back) is first written as one plain span, whatever its weights, and a family with varying weights is kept only across lines and only where those weights fall out: between two curves, or where every curve's are the same function but for a factor. Any other uneven curve is refitted at equal shares of its length as a C2 cubic, creased where the curve is, on one mesh for the family, within an eighth of the zone. The certificate then bounds the finished surface against the curve as given, not against the refit, and `BoundaryFace::off` states that bound: at most half the zone (5e-6 mm), since the edge the sheet is sewn to may be off by as much on its side; a sheet that can't reach that is refused. **An arc opposite a line, or opposite an arc of another sweep, is no longer kept exactly**: the sheet's edge is the refit. The rule covers Coons nets, networks, one curve across, lofts of curves inside a boundary surface, and tubes. `coons` and `coons_chamfer`, which blends use for corner patches, and the Loft operation are unchanged.
+
+**Table**, base 812cd4aa240, solidcore ad0b97bd24. Sheets 20 by 20; area in mm² and the height in the middle in mm.
+
+| Sides | before | now | solidcore |
+|---|---|---|---|
+| two arches r 12.5, whole | 463.647609, 5.000 | the same | 463.647507 |
+| one of them split 30/70 | 462.018081, 4.607 | 463.647600, 5.000 | 463.647592 |
+| split 10/90 | 458.535881, 3.483 | 463.647604, 5.000 | 463.647547 |
+| arch r 12.5 opposite a line | 428.811745, 2.691 | 428.625466, 2.500 | 428.625422 |
+| arc r 26 opposite a line | 404.641371, 1.060 | 404.615119, 1.000 | 404.615102 |
+| arcs r 12.5 and r 26 | 436.286054, 3.525 | 436.262804, 3.500 | 436.262756 |
+| four unlike arcs | 450.409312, 5.796 | 459.193402, 6.500 | 459.193337 |
+| four arcs, r 12.5 and r 14.5 | 484.913852, 7.863 | 500.667006, 9.000 | 500.666878 |
+
+**A curve that runs through its length in a small part of its parameter.** The same arches r 12.5 with their parameter `t` taken as `q t / (1 - t + q t)`, under an arc r 26: with even steps the length was read as 23.19 mm at q = 100 and 17.56 at q = 500 for 23.18, so the sheet was 1.1e-5 mm off or refused. The steps are now halved until their halves add up, and the certificate's nodes likewise; the sheets are within 1e-6 mm of the closed form for q up to 500, over the middle and off it.
+
+**Held sides.** The derivatives across a held curve are fitted on eighths, and a refit's knot can stand a rounding or more beside one of them: the sheet then had a span next to none long, and the full check found the edge's tangent undecided or none there (a neck between a quarter pipe's rim and an arc over it). A break of that fit takes the place of a curve's knot beside it (`across.rs` `Along`), within a quarter of the resolution; the fit goes through its values wherever its breaks are. Also a curve's own knots are nodes of its certificate now, those too that a refit has no break for: an arc whose last 1e-8 rad take three tenths of its parameter was refused as 7e-5 mm off.
+
+The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact and as splines, seams in several places) against that PR on 0.9.0: none lost, ten gained, all that are built clean in the full check, no crease over 0.001 degrees where 12 had one. Where a closed form is known, a rim of 0.4 rad whose cylinder's seam is at 0.6131 rad gave 62.0494 mm² for 61.4235 before, with a clean check, and gives 61.4235 now. The rim itself is up to 1.25e-6 mm off where it is refitted.
+
+**What is tested, not proved.** The certificate bounds the sheet at the curves given. That the sheet between them is the same however they are written was compared with closed forms for pieces, weights and paces in `by_length.rs`, at points; it has no bound.
+
+**Saved designs.** A saved boundary sheet with a curved side is computed again by this rule and can change its shape: its area by 5 mm² of 459 where one arch was split 10/90, and by 0.2 mm² of 429 for an arch opposite a line.
+
+**A line's own weights.** The arches r 12.5 with one straight side written as a rational cubic over `1 + k u (1 - u)`, the line's own point at every `u`: at k = 3 the middle of the sheet was 0.96 mm inside the cylinder, with every side within 1e-12. It is on it now, for k = 3, 1 and -0.5, swapped, reversed, in a network and as the one curve across.
+
+**Pin.** `nurbs/network.rs` (`Track`, `placement`, `fit_direction`) also places by length. It samples its fit; scx proves the bound.
+
+**Cost.** A refitted sheet has more knots: 37 columns for 5 on an arch opposite a line.
+
+**Tests.** `scx-surfacing/tests/by_length.rs`. `gordon_truth.rs`: the iso-curves of a general patch no longer give that patch back, since their own pace is not read.
