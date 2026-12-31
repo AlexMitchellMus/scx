@@ -839,7 +839,8 @@ fn a_hollow_larger_than_the_body_is_refused_by_name() {
     assert_ne!(through, top);
 }
 
-/// At the depths 15 and 19 of 20 the full check doesn't tell the cap from the walls it is tangent to.
+/// At the depths 15 and 19 of 20 the full check doesn't tell the cap from the walls it is tangent to
+/// (scx issue 3836).
 /// They stand under the outline, where the hollow is inside it at every depth, so nothing is owed.
 #[test]
 fn a_deep_hollow_between_upright_walls_owes_nothing() {
@@ -1715,6 +1716,197 @@ fn a_stop_and_a_short_budget_end_an_inward_dome_as_such() {
         match with(limit, false) {
             Ok(d) => assert!(d.report.warnings.is_empty(), "{limit}"),
             Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+        }
+    }
+}
+
+/// How thin a floor may be says nothing of where the body stands: the cylinder moved sideways as far
+/// as 1e8 keeps a floor of exactly the resolution with its pole there, clean under the full check, and
+/// is refused by a floor a ten thousandth thinner.
+#[test]
+fn a_floor_is_as_thin_wherever_the_body_stands() {
+    let doc = doc();
+    let shape = DomeShape::Inward(Profile::Elliptical);
+    for at in [0.0_f64, 1e5, 1e7, 1e8, -1e8] {
+        for along in [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+            // past 1e8 the edit of any dome, an outward one too, owes something of its own
+            if at.abs() > 1e7 && along == [1.0, 1.0] {
+                continue;
+            }
+            let base = Point3::new(at * along[0], at * along[1], 0.0);
+            let frame =
+                Frame::new(base, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let c = cylinder(&frame, mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc)).unwrap();
+            let top = c.faces.top;
+            let done = dome(
+                &c.body,
+                top,
+                mm(20.0 - 1e-5),
+                shape,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap();
+            assert!(done.report.warnings.is_empty(), "{base:?}");
+            let pole = done.body.vertices().map(|v| v.point().z);
+            let pole = pole.filter(|z| *z > 1e-7).fold(f64::INFINITY, f64::min);
+            assert!((pole - 1e-5).abs() < 1e-14, "{base:?}: {pole}");
+            if along == [1.0, 0.0] && (at == 0.0 || at == 1e8) {
+                let found = scx_check::check(&done.body, &mut PlainCx::new().cx(&doc), Scope::Full);
+                let found = found.unwrap();
+                assert_eq!(found.class, Class::Solid);
+                assert!(found.is_clean(), "{base:?}: {found:?}");
+            }
+            for thinner in [0.9999, 0.99, 0.9, 0.5] {
+                let h = 20.0 - thinner * 1e-5;
+                assert_eq!(
+                    reached(&c.body, top, h, Profile::Elliptical),
+                    c.faces.bottom,
+                    "{thinner} at {base:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A loose edge and a loose vertex are asked as a floor is, wherever the body stands: at the
+/// resolution under the hollow they stay with nothing owed, and a ten thousandth nearer they are
+/// refused.
+#[test]
+fn what_lies_loose_under_a_hollow_is_as_near_wherever_the_body_stands() {
+    let doc = doc();
+    for at in [0.0, 1e3, 1e5, 1e7, 1e8] {
+        let base = Point3::new(at, 0.0, 0.0);
+        let frame = Frame::new(base, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let c = cylinder(&frame, mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc)).unwrap();
+        let bodies = [
+            with_loose(&c.body, None, Some([at, 0.0, 10.0])),
+            with_loose(&c.body, Some([[at, 0.0, 10.0], [at, 0.0, 5.0]]), None),
+            with_loose(
+                &c.body,
+                Some([[at - 4.0, 0.0, 10.0], [at + 3.0, 0.0, 10.0]]),
+                None,
+            ),
+        ];
+        for (i, body) in bodies.iter().enumerate() {
+            for profile in [Profile::Elliptical, Profile::Spherical] {
+                let ask = |f: f64| {
+                    let (h, shape) = (mm(10.0 - f * 1e-5), DomeShape::Inward(profile));
+                    dome(body, c.faces.top, h, shape, &mut PlainCx::new().cx(&doc))
+                };
+                assert!(ask(1.0).unwrap().report.warnings.is_empty(), "{i} at {at}");
+                for f in [0.9999, 0.99, 0.9] {
+                    let got = ask(f).err();
+                    assert!(
+                        matches!(
+                            got,
+                            Some(LocalError::Refused(LocalRefusal::Dome(
+                                DomeRefusal::HollowReachesEdge { .. }
+                                    | DomeRefusal::HollowReachesVertex { .. }
+                            )))
+                        ),
+                        "{f} of {i} at {at}: {got:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A floor stored as a spline is as thin as the plane it copies, wherever the body stands.
+#[test]
+fn a_floor_stored_as_a_spline_is_as_thin_as_a_plane() {
+    let doc = doc();
+    let shape = DomeShape::Inward(Profile::Elliptical);
+    for at in [0.0, 1e5, 1e7] {
+        let body = block_at([at - 10.0, -10.0, 0.0], [20.0; 3]);
+        let level = |z: f64| {
+            let on = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z == z);
+            body.faces().find(on).unwrap().id()
+        };
+        let (top, bottom) = (level(20.0), level(0.0));
+        let copy = crate::common::with_nurbs_image(&body, bottom);
+        for body in [&body, &copy] {
+            let h = mm(20.0 - 1e-5);
+            let done = dome(body, top, h, shape, &mut PlainCx::new().cx(&doc)).unwrap();
+            assert!(done.report.warnings.is_empty(), "{at}");
+            for f in [0.9999, 0.9] {
+                let h = 20.0 - f * 1e-5;
+                assert_eq!(
+                    reached(body, top, h, Profile::Elliptical),
+                    bottom,
+                    "{f} at {at}"
+                );
+            }
+        }
+    }
+}
+
+/// An upright post of `n` sides, the circle through its corners of radius 14 at z = 0 and 10 at z = 20:
+/// every wall leans out below the top.
+fn a_leaning_post(n: u32) -> (Brep, FaceId) {
+    let ring = |r: f64, z: f64| {
+        (0..n).map(move |k| {
+            let a = 2.0 * PI * f64::from(k) / f64::from(n);
+            Point3::new(r * a.cos(), r * a.sin(), z)
+        })
+    };
+    let k = n as usize;
+    let corners: Vec<Point3> = ring(14.0, 0.0).chain(ring(10.0, 20.0)).collect();
+    let mut rings: Vec<Vec<usize>> = vec![(0..k).rev().collect(), (k..2 * k).collect()];
+    rings.extend((0..k).map(|i| vec![i, (i + 1) % k, k + (i + 1) % k, k + i]));
+    let body = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let top = (body.faces())
+        .find(|f| f.uses().all(|u| u.start().point().z > 19.0))
+        .unwrap()
+        .id();
+    (body, top)
+}
+
+/// The work a dome reports is a budget it is made on, with the same answer, and one unit less ends as
+/// an exhaustion: where nothing is searched, where the nearest face is, where the leaning walls are
+/// asked for a crossing and for a way back, and where the question stays open.
+#[test]
+fn the_work_reported_is_enough_and_one_less_is_not() {
+    let doc = doc();
+    let tall = a_tall_cylinder();
+    let frustum = |r: [f64; 2], h: f64| {
+        let k = scx_make::cone(&plain(), r.map(mm), mm(h), &mut PlainCx::new().cx(&doc)).unwrap();
+        (k.body, k.faces.top.unwrap())
+    };
+    let (ell, sph) = (Profile::Elliptical, Profile::Spherical);
+    let of = |(body, top): (Brep, FaceId), h: f64, profile: Profile| (body, top, h, profile);
+    let post = with_loose(&tall.body, Some([[4.0, 0.0, 9.0], [4.0, 0.0, 2.0]]), None);
+    let cases = [
+        of((tall.body, tall.faces.top), 20.0 - 1e-5, ell),
+        of((post, tall.faces.top), 10.0, ell),
+        of(frustum([8.25, 10.0], 20.0), 5.0, sph),
+        of(frustum([0.0825, 0.1], 0.2), 0.05, sph),
+        of(prism(an_egg().0, 20.0), 9.0, ell),
+        of(a_leaning_post(4), 5.0, ell),
+        of(a_leaning_post(7), 5.0, ell),
+        of(prism(pentagon(10.0), 20.0), 5.0, ell),
+    ];
+    for (i, (body, top, h, profile)) in cases.iter().enumerate() {
+        for shape in [DomeShape::Inward(*profile), DomeShape::Outward(*profile)] {
+            let on = |limit: u64| {
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let settings = Settings::new().with_budget(limit);
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                dome(body, *top, mm(*h), shape, &mut cx)
+            };
+            let free = on(u64::MAX).unwrap();
+            let work = free.report.work;
+            assert_eq!(on(work).unwrap().report, free.report, "{i} {shape:?}");
+            for less in [work - 1, work / 2, work / 10, 1, 0] {
+                let kind = on(less).unwrap_err().kind();
+                assert_eq!(
+                    kind,
+                    ErrorKind::Exhausted,
+                    "{i} {shape:?}: {less} of {work}"
+                );
+            }
         }
     }
 }

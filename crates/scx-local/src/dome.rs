@@ -60,6 +60,8 @@ use scx_nurbs_surface::NurbsSurfaceError;
 pub use star::MAX_SUBDIVISIONS;
 
 use crate::error::{LocalDefect, LocalError};
+use crate::runs_on::Meter;
+use crate::touch_edges::whole;
 
 /// The meridian of the cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,9 +125,11 @@ pub enum DomeRefusal {
         /// The vertex.
         vertex: VertexId,
     },
-    /// An elliptical inward dome so shallow, or so deep and narrow, that its cap would bend tighter
-    /// than the resolution: `h^2 / a` at the outline or `a^2 / h` at the apex, `a` the outline's
-    /// distance from its centroid.
+    /// An elliptical inward dome so shallow, or so deep and narrow, that its cap bends tighter than
+    /// the resolution: `h^2 / a` at the outline or `a^2 / h` at the apex, `a` the outline's distance
+    /// from its centroid. A screen, not a proof that every other cap bends less: `a` is read at each
+    /// corner and at the middle of each edge's parameter, and a spline edge may come nearer to the
+    /// centroid, or go further from it, in between. An outward dome is not asked (scx issue 3835).
     HollowTooTight,
     /// An inward dome's hollow is larger than the material it would be cut from, so it leaves it.
     HollowLeaves,
@@ -215,12 +219,27 @@ impl std::error::Error for DomeRefusal {}
 /// [`LocalCause::Dome`](crate::LocalCause::Dome) for an edge with no exact form or a star proof
 /// that ran out of subdivisions ([`DomeUnsupported::Unproven`]);
 /// a [`LocalDefect`] when a stage's own postcondition failed;
-/// [`LocalError::Stopped`] when the stop flag was set.
+/// [`LocalError::Stopped`] when the stop flag was set, and the exhaustion of the settings' budget.
+/// All the work is on that one budget, each step paid for before it is made, and the report's work
+/// is the least budget the same dome is made on.
 pub fn dome(
     body: &Brep,
     face: FaceId,
     height: Length,
     shape: DomeShape,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Domed>, LocalError> {
+    let stop = cx.stop;
+    cx.own_budget(|budget, cx| made(body, face, height, shape, &mut Meter::new(budget, stop), cx))
+}
+
+/// [`dome`] on `meter`.
+fn made(
+    body: &Brep,
+    face: FaceId,
+    height: Length,
+    shape: DomeShape,
+    meter: &mut Meter<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Domed>, LocalError> {
     let (profile, inward) = match shape {
@@ -234,40 +253,47 @@ pub fn dome(
     if h <= 0.0 {
         return Err(DomeRefusal::NonPositiveHeight.into());
     }
-    cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let outline = outline::read(body, face)?;
-    let mut steps = 0_u64;
-    prove_star(&outline, &mut steps)?;
+    meter.spend(1)?;
+    let outline = outline::read(body, face, meter)?;
+    prove_star(&outline, meter)?;
     let meridian = cap::meridian(profile, &outline, h)?;
-    let (meridian, h) = if inward {
-        (meridian.mirrored(), -h)
-    } else {
-        (meridian, h)
-    };
-    let runs = if inward {
-        cap::Runs::PerEdge
-    } else {
-        cap::Runs::Smooth
-    };
     let hollow = clear::Hollow {
         face,
         outline: &outline,
         profile,
-        depth: height.mm(),
+        depth: h,
     };
-    if inward && hollow.is_too_tight(body.resolution().zone().mm()) {
-        return Err(DomeRefusal::HollowTooTight.into());
-    }
-    let (told, looked) = if inward {
-        cx.own_budget(|budget, cx| {
-            let told = clear::swallowed(body, &hollow, budget, cx)?;
-            Ok::<_, LocalError>((told, budget.used()))
-        })?
+    let (meridian, h, runs) = if inward {
+        (meridian.mirrored(), -h, cap::Runs::PerEdge)
     } else {
-        (true, 0)
+        (meridian, h, cap::Runs::Smooth)
     };
+    let rim = if inward {
+        if hollow.is_too_tight(body.resolution().zone().mm(), meter)? {
+            return Err(DomeRefusal::HollowTooTight.into());
+        }
+        hollow.read_face(body, meter)?;
+        Some(clear::Rim::of(&hollow, meter)?)
+    } else {
+        None
+    };
+    let told = match &rim {
+        Some(rim) => clear::swallowed(body, rim, meter)?,
+        None => true,
+    };
+    // what the edit and its finish read
+    let size = whole(body, &mut |n| meter.spend(n))?;
+    meter.spend(size)?;
     let mut draft = body.edit();
-    let built = cap::build(&mut draft, face, &outline, &meridian, (h, runs), *cx.doc)?;
+    let caps = cap::build(
+        &mut draft,
+        face,
+        &outline,
+        &meridian,
+        (h, runs),
+        *cx.doc,
+        meter,
+    )?;
     let (made, changes) = draft.finish(cx.doc).map_err(|un| match un.cause {
         // more is taken away than was there
         FinishCause::Orientation(OrientationCause::Inward { .. }) if inward => {
@@ -275,17 +301,13 @@ pub fn dome(
         }
         cause => LocalDefect::Finish(cause).into(),
     })?;
-    let work = steps + built.control_points as u64;
-    if !inward {
-        return Ok(Done::new(made, changes, Report::empty(work)));
-    }
-    let (clear, asked) = cx.own_budget(|budget, cx| {
-        // one budget for both questions
-        budget.record(looked);
-        let clear = clear::reached([body, &made], &built.faces, &hollow, budget, cx)?;
-        Ok::<_, LocalError>((clear, budget.used()))
-    })?;
-    let done = Done::new(made, changes, Report::empty(work.saturating_add(asked)));
+    let clear = match &rim {
+        Some(rim) => clear::reached([body, &made], &caps, rim, meter, cx)?,
+        None => true,
+    };
+    // what a search or a check spent past the limit is asked here at the latest
+    meter.spend(0)?;
+    let done = Done::new(made, changes, Report::empty(meter.used()));
     Ok(if told && clear {
         done
     } else {
@@ -294,13 +316,16 @@ pub fn dome(
 }
 
 /// Proves the outline star-shaped about its centroid, or says why not.
-fn prove_star(outline: &outline::Outline, steps: &mut u64) -> Result<(), LocalError> {
+fn prove_star(outline: &outline::Outline, meter: &mut Meter<'_>) -> Result<(), LocalError> {
     let mut all: Option<star::Verdict> = None;
     let mut unproven: Option<EdgeId> = None;
     for piece in &outline.pieces {
+        meter.spend(piece.run.points().len())?;
         let spans = scx_nurbs::bezier::bezier_spans(&piece.run)
             .ok_or(DomeUnsupported::EdgeCurve { edge: piece.edge })?;
-        let v = star::verdict(&spans, outline.centre, outline.normal, steps);
+        let v = star::verdict(&spans, outline.centre, outline.normal, &mut |n| {
+            meter.pay(n)
+        })?;
         if v == star::Verdict::Unproven && unproven.is_none() {
             unproven = Some(piece.edge);
         }
@@ -357,5 +382,123 @@ impl scx_brep::Located for DomeUnsupported {
                 edge.loci()
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_brep::{Document, EdgeGeom, EdgeShape, EntityKind, ShellRecord, VertexRecord};
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::error::ErrorKind;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    /// What a dome on `grant` paid, and its answer; the stop is set after the work `stop_after`.
+    fn on(
+        (body, face): (&Brep, FaceId),
+        height: f64,
+        shape: DomeShape,
+        grant: u64,
+        stop_after: Option<u64>,
+    ) -> (u64, Result<Done<Domed>, LocalError>) {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut budget = Budget::new(grant);
+        let mut meter = Meter::new(&mut budget, &stop);
+        meter.stop_after = stop_after;
+        let got = made(
+            body,
+            face,
+            Length::from_mm(height),
+            shape,
+            &mut meter,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+        );
+        (budget.used(), got)
+    }
+
+    /// A cylinder of radius 10 and height 20 with a loose edge and a loose vertex under the hollow,
+    /// and `holes` empty slots of each kind.
+    fn body(holes: u32) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let frame = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let mut own = scx_brep::op::PlainCx::new();
+        let [r, h] = [10.0, 20.0].map(Length::from_mm);
+        let c = scx_make::cylinder(&frame, r, h, &mut own.cx(&doc)).unwrap();
+        let mut d = c.body.edit();
+        let region = c.body.regions().find(|r| r.is_solid()).unwrap().id();
+        let mut shell = ShellRecord::new(region);
+        let ends = [1.0, 2.0].map(|z| Point3::new(0.0, 0.0, z));
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::through(ends[0], ends[1]).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let ends = ends.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        (shell.wires).push(d.add_edge(EdgeGeom::new(shape, ends)).unwrap());
+        d.add_shell(shell).unwrap();
+        let mut shell = ShellRecord::new(region);
+        let alone = VertexRecord::new(Point3::new(3.0, 0.0, 1.0));
+        shell.lone_vertices.push(d.add_vertex(alone).unwrap());
+        d.add_shell(shell).unwrap();
+        for kind in [EntityKind::Face, EntityKind::Edge, EntityKind::Vertex] {
+            d.skip(kind, holes).unwrap();
+        }
+        let body = d.finish(&doc).unwrap().0;
+        (body, c.faces.top)
+    }
+
+    /// The work a dome reports is a budget it is made on, and one unit less is not. A stop at any point of it
+    /// ends it as a stop, a shorter grant as an exhaustion, and neither gives a body that owes something.
+    #[test]
+    fn a_dome_is_made_on_the_work_it_reports_and_on_no_less() {
+        for shape in [
+            DomeShape::Inward(Profile::Elliptical),
+            DomeShape::Inward(Profile::Spherical),
+            DomeShape::Outward(Profile::Elliptical),
+        ] {
+            let (body, top) = body(0);
+            let ask = |grant, stop_after| on((&body, top), 5.0, shape, grant, stop_after);
+            let (all, made) = ask(u64::MAX, None);
+            let made = made.unwrap();
+            assert_eq!(made.report.work, all);
+            assert!(made.report.warnings.is_empty());
+            let exact = ask(all, None).1.unwrap();
+            assert_eq!(exact.report, made.report);
+            for k in (0..all).step_by((all / 300 + 1) as usize).chain([all - 1]) {
+                let short = ask(k, None).1.unwrap_err();
+                assert_eq!(short.kind(), ErrorKind::Exhausted, "{k} of {all}");
+            }
+            for k in (0..=all).step_by((all / 300 + 1) as usize).chain([all]) {
+                let got = ask(u64::MAX, Some(k)).1;
+                assert!(matches!(got, Err(LocalError::Stopped)), "{k} of {all}");
+            }
+        }
+    }
+
+    /// The slots left empty are read as any other, so they are paid for, and a stop among them ends the dome.
+    #[test]
+    fn a_dome_pays_for_the_empty_slots_it_reads() {
+        let shape = DomeShape::Inward(Profile::Elliptical);
+        let work = [0, 5_000, 20_000].map(|holes| {
+            let (body, top) = body(holes);
+            let (all, made) = on((&body, top), 5.0, shape, u64::MAX, None);
+            assert!(made.unwrap().report.warnings.is_empty());
+            for k in [all / 4, all / 2, all - 1] {
+                let short = on((&body, top), 5.0, shape, k, None).1.unwrap_err();
+                assert_eq!(short.kind(), ErrorKind::Exhausted, "{k} of {all}");
+                let got = on((&body, top), 5.0, shape, u64::MAX, Some(k)).1;
+                assert!(matches!(got, Err(LocalError::Stopped)), "{k} of {all}");
+            }
+            all
+        });
+        // the faces of the body as it was, for its size and for the hollow, and of the one made
+        assert_eq!(work[1] - work[0], 3 * 5_000);
+        assert_eq!(work[2] - work[0], 3 * 20_000);
     }
 }

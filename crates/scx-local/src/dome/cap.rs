@@ -24,6 +24,7 @@ use super::spline::{self, JoinFault};
 use super::star::dot;
 use super::{DomeDefect, DomeRefusal, DomeUnsupported, Profile};
 use crate::error::{LocalDefect, LocalError};
+use crate::runs_on::Meter;
 
 /// One or two quadratic spans. Each point holds the outline's scale about the centre,
 /// the height along the normal and the weight.
@@ -161,15 +162,6 @@ pub(super) fn smooth_runs(pieces: &[Piece]) -> Vec<Vec<usize>> {
     runs
 }
 
-/// What the cap added to the body.
-#[derive(Debug)]
-pub(super) struct Built {
-    /// Cap control points over all the faces (the cost of the cap).
-    pub control_points: usize,
-    /// The cap's faces.
-    pub faces: Vec<FaceId>,
-}
-
 /// What of the outline one face of the cap takes.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Runs {
@@ -181,7 +173,8 @@ pub(super) enum Runs {
 
 /// Replaces `face` of `draft` by the cap, `height` along the outward normal (below zero for a
 /// hollow) and with a face per run of `outline` as `runs` says, joined on the outline's own
-/// edges and vertices.
+/// edges and vertices. Answers the cap's faces. Each is paid for by its control points before it
+/// is made, and each face beside them by its uses before its pcurves are written again.
 pub(super) fn build(
     draft: &mut Draft,
     face: FaceId,
@@ -189,8 +182,10 @@ pub(super) fn build(
     meridian: &Meridian,
     (height, runs): (f64, Runs),
     doc: scx_brep::Document,
-) -> Result<Built, LocalError> {
+    meter: &mut Meter<'_>,
+) -> Result<Vec<FaceId>, LocalError> {
     let (centre, normal) = (outline.centre, outline.normal);
+    meter.spend(outline.pieces.len())?;
     let runs = match runs {
         Runs::Smooth => smooth_runs(&outline.pieces),
         Runs::PerEdge => (0..outline.pieces.len()).map(|i| vec![i]).collect(),
@@ -220,12 +215,17 @@ pub(super) fn build(
     beside.sort_unstable();
     beside.dedup();
     for f in beside {
+        let uses = draft
+            .face(f)
+            .map_or(0, |f| f.loops().map(scx_brep::Loop::len).sum());
+        meter.spend(1 + uses)?;
         draft.write_pcurves(f, &doc).map_err(LocalDefect::Pcurves)?;
     }
     let apex = draft.add_vertex(VertexRecord::new(apex_at))?;
     // one meridian per corner, shared by the run that ends there and the one that starts
     let mut meridians: Vec<EdgeId> = Vec::with_capacity(runs.len());
     for run in &runs {
+        meter.spend(1)?;
         let first = run.first().and_then(|&i| outline.pieces.get(i));
         let (Some(first), Some(&start)) = (first, first.and_then(|p| p.run.points().first()))
         else {
@@ -241,14 +241,16 @@ pub(super) fn build(
         ))?;
         meridians.push(edge);
     }
-    let mut control_points = 0;
+    let across = meridian.parts().0.len();
     let mut faces = Vec::with_capacity(runs.len());
     for (r, run) in runs.iter().enumerate() {
         let pieces: Vec<&Piece> = run.iter().filter_map(|&i| outline.pieces.get(i)).collect();
+        for piece in &pieces {
+            meter.spend(piece.run.points().len() * across)?;
+        }
         let (curve, uses) = run_curve_and_uses(&pieces)?;
         let top = curve.domain().max();
         let surface = cap_surface(&curve, centre, normal, meridian)?;
-        control_points += surface.points().points().len();
         let down = meridians.get(r).copied().ok_or(DomeDefect::Absent)?;
         let up = meridians
             .get((r + 1) % runs.len())
@@ -282,10 +284,7 @@ pub(super) fn build(
             .derive(id, Origin::Face(face))
             .map_err(DomeDefect::Lineage)?;
     }
-    Ok(Built {
-        control_points,
-        faces,
-    })
+    Ok(faces)
 }
 
 fn unit() -> Result<Extent1d, DomeDefect> {
