@@ -1,0 +1,337 @@
+// Written for solidcorex. Apache-2.0.
+//! A bore off a disc's centre, both upper rims rounded, the two rounds crossing at the thin wall in a
+//! ridge (#3604). The bore's seam runs down its round. Where it starts a little past the place the two
+//! rails cross at, its end stands on the top, outside the disc's rail by a hair `e` and only `e^2` over
+//! the disc's round, within the coincidence; the seam goes through that round about `e / 2` on, in the
+//! ridge. The crossing was read as the seam's end, the ridge was not parted there, and the bore's round
+//! was a loop that does not close (`pcurve_loop_winds`). The blend then named 0.3, the size at which the
+//! two rounds no longer cross, as the one that fits.
+//!
+//! The volumes are integrated here, over the depth: the disc's circle less what the bore's takes of it.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::Turn;
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+use crate::sc::{mm, vol, with_cx};
+
+/// The disc's radius and height, and the bore's radius.
+const DISC: f64 = 15.0;
+const HIGH: f64 = 5.0;
+const BORE: f64 = 5.0;
+
+const BOTH: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
+
+fn in_mode<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The direction at `degrees` from +x toward +y of `place`.
+fn way(place: &Frame, degrees: f64) -> Vec3 {
+    let (s, c) = fmath::sin_cos(degrees.to_radians());
+    Vec3::from(place.x()) * c + Vec3::from(place.y()) * s
+}
+
+/// The point `x` along the frame's x axis and `z` over it.
+fn at(place: &Frame, x: f64, z: f64) -> Point3 {
+    place.origin() + Vec3::from(place.x()) * x + Vec3::from(place.z()) * z
+}
+
+/// The disc on `place` with the bore through it `d` off its axis, the seams at the angles `seams` about
+/// their own axes.
+fn bored(place: &Frame, d: f64, seams: [f64; 2]) -> Brep {
+    let post = |x: f64, [low, high]: [f64; 2], r: f64, seam: f64| {
+        let f = Frame::new(at(place, x, low), Vec3::from(place.z()), way(place, seam)).unwrap();
+        with_cx(|cx| {
+            scx_make::cylinder(&f, mm(r), mm(high - low), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let disc = post(0.0, [0.0, HIGH], DISC, seams[0]);
+    let hole = post(d, [-1.0, HIGH + 1.0], BORE, seams[1]);
+    crate::sc::cut(&disc, &hole)
+}
+
+/// The angles about the disc's and the bore's axis, in degrees, at which the rails of the rounds `r` cross.
+fn crossing(d: f64, r: [f64; 2]) -> [f64; 2] {
+    let (a, b) = (DISC - r[0], BORE + r[1]);
+    let x = (d * d + a * a - b * b) / (2.0 * d);
+    let y = (a * a - x * x).sqrt();
+    [
+        fmath::atan2(y, x).to_degrees(),
+        fmath::atan2(y, x - d).to_degrees(),
+    ]
+}
+
+/// The area two circles of radii `a` and `b`, `d` apart, have in common.
+fn shared(a: f64, b: f64, d: f64) -> f64 {
+    if d <= a - b {
+        return PI * b * b;
+    }
+    let cap = |r: f64, x: f64| {
+        let c = (x / r).clamp(-1.0, 1.0);
+        r * r * (fmath::acos(c) - c * (1.0 - c * c).sqrt())
+    };
+    let x = (d * d + a * a - b * b) / (2.0 * d);
+    cap(a, x) + cap(b, d - x)
+}
+
+/// How far a round of radius `r` stands inside its rim at the depth `h`.
+fn inset(r: f64, h: f64) -> f64 {
+    if h >= r {
+        0.0
+    } else {
+        r - (h * (2.0 * r - h)).sqrt()
+    }
+}
+
+/// The volume of the bored disc under the rounds `r`, by Simpson's rule over the depth. The insets
+/// begin as the root of the depth, so the first piece runs over its square; the pieces end where a
+/// round does and where the bore's circle comes free of the disc's.
+fn volume(d: f64, r: [f64; 2]) -> f64 {
+    let [a, b] = [0, 1].map(|i| move |h: f64| inset(r[i], h));
+    let area = |h: f64| {
+        let (disc, bore) = (DISC - a(h), BORE + b(h));
+        PI * disc * disc - shared(disc, bore, d)
+    };
+    let most = r[0].max(r[1]);
+    let free = |h: f64| a(h) + b(h) <= DISC - BORE - d;
+    let (mut low, mut high) = (0.0, most);
+    for _ in 0..200 {
+        let mid = 0.5 * (low + high);
+        if free(mid) { high = mid } else { low = mid }
+    }
+    let mut ends = [0.0, high, r[0], r[1], most];
+    ends.sort_by(f64::total_cmp);
+    let simpson = |f: &dyn Fn(f64) -> f64, low: f64, high: f64| {
+        let n = 4000;
+        let step = (high - low) / f64::from(n);
+        (0..=n)
+            .map(|i| {
+                let w = match i {
+                    0 => 1.0,
+                    i if i == n => 1.0,
+                    i if i % 2 == 1 => 4.0,
+                    _ => 2.0,
+                };
+                w * f(low + step * f64::from(i))
+            })
+            .sum::<f64>()
+            * step
+            / 3.0
+    };
+    let top: f64 = ends
+        .windows(2)
+        .map(|e| simpson(&|x| area(x * x) * 2.0 * x, e[0].sqrt(), e[1].sqrt()))
+        .sum();
+    top + area(most) * (HIGH - most)
+}
+
+/// The rims in the plane of the top: the disc's, then the bore's.
+fn rims(b: &Brep, place: &Frame, d: f64) -> [EdgeId; 2] {
+    [(0.0, DISC), (d, BORE)].map(|(x, r)| {
+        let centre = at(place, x, HIGH);
+        let on = |p: Point3| (p.distance(centre) - r).abs() < 1e-7;
+        b.edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                [0.0, 0.2, 0.55, 0.9]
+                    .iter()
+                    .all(|k| on(curve.point(interval.min() + k * interval.length())))
+            })
+            .unwrap()
+            .id()
+    })
+}
+
+/// A solid the full check finds nothing on, of the volume `want`. The two rounds' own pair may be left
+/// undecided beside the crossing: that is the check's, whatever built the body (#649).
+fn holds(case: &str, b: &Brep, want: f64) {
+    let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "{case}: {report:?}"
+    );
+    let got = vol(b);
+    assert!((got - want).abs() < 1e-5, "{case}: {got}, not {want}");
+}
+
+/// Both rims rounded in one call, the seams at `seams`.
+fn check_rounds(place: &Frame, d: f64, r: [f64; 2], seams: [f64; 2], want: f64) {
+    let body = bored(place, d, seams);
+    let asks: Vec<BlendAsk> = rims(&body, place, d)
+        .into_iter()
+        .zip(r)
+        .map(|(rim, r)| BlendAsk {
+            edges: vec![rim],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        })
+        .collect();
+    for proofs in BOTH {
+        let case = format!("{d}, rounds {r:?}, seams {seams:?}, {proofs:?}");
+        let out = in_mode(proofs, |cx| blend(&body, &asks, cx))
+            .unwrap_or_else(|e| panic!("{case}: {e}"))
+            .done
+            .body;
+        holds(&case, &out, want);
+    }
+}
+
+/// The volume above is the one the issue gives for the seam at 180 degrees, and at no round it is the
+/// plain one.
+#[test]
+fn the_volumes_asked_for() {
+    let plain = PI * (DISC * DISC - BORE * BORE) * HIGH;
+    assert!((volume(9.4, [0.0; 2]) - plain).abs() < 1e-9);
+    assert!((volume(9.4, [0.5; 2]) - 3_134.863_600).abs() < 1e-6);
+}
+
+/// The bore's seam from 0.1 degrees short of the crossing, 0.01 mm along the rail, to 0.1 past it, on
+/// either side of the disc.
+#[test]
+fn the_bores_seam_starts_just_past_the_crossing() {
+    let (d, r) = (9.4, [0.5; 2]);
+    let ([_, v], want) = (crossing(d, r), volume(d, r));
+    for off in [-0.112, -0.1, -0.05, -0.01, -0.003, 0.0, 0.01, 0.1] {
+        for side in [1.0, -1.0] {
+            check_rounds(&place(), d, r, [180.0, side * (v + off)], want);
+        }
+    }
+}
+
+fn place() -> Frame {
+    Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap()
+}
+
+/// The part of a rim's round that is taken away, as a ring about the axis at `x`: outside the rim's
+/// round where `inside` the rim, or beside a bore.
+fn ring(x: f64, rim: f64, r: f64, inside: bool, seam: f64) -> Brep {
+    let place = place();
+    let out = way(&place, seam);
+    let frame = Frame::new(at(&place, x, HIGH), out.cross(Vec3::Z), out).unwrap();
+    let to = if inside { -r } else { r };
+    let corner = Point2::new(rim, 0.0);
+    let (top, side) = (Point2::new(rim + to, 0.0), Point2::new(rim, -r));
+    let centre = Point2::new(rim + to, -r);
+    let sense = if inside {
+        Sense::Reversed
+    } else {
+        Sense::Forward
+    };
+    let section = vec![
+        Segment::line(corner, top),
+        Segment::arc(centre, top, side, sense),
+        Segment::line(side, corner),
+    ];
+    let section = Region::new(section, vec![], Document::default().resolution()).unwrap();
+    with_cx(|cx| {
+        scx_make::revolve(&section, &frame, Turn::Full, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The two rings the rounds take, as Booleans of their own, whichever is cut first: the second is taken
+/// away, met and united.
+fn check_rings(d: f64, r: [f64; 2], seams: [f64; 2]) {
+    let want = volume(d, r);
+    // what stands under the corner of a rim's round, its middle 0.2234 r from either side
+    let taken = |rim: f64, r: f64, to: f64| {
+        let middle = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+        r * r * (1.0 - PI / 4.0) * 2.0 * PI * (rim + to * middle)
+    };
+    let body = bored(&place(), d, seams);
+    let disc = ring(0.0, DISC, r[0], true, seams[0]);
+    let bore = ring(d, BORE, r[1], false, seams[1]);
+    let disc = (disc, taken(DISC, r[0], -1.0), [r[0], 0.0]);
+    let bore = (bore, taken(BORE, r[1], 1.0), [0.0, r[1]]);
+    for proofs in BOTH {
+        for (first, second) in [(&disc, &bore), (&bore, &disc)] {
+            let case = format!("{d}, seams {seams:?}, {:?} first, {proofs:?}", first.2);
+            let of = |a: &Brep, b: &Brep, op| {
+                in_mode(proofs, |cx| boolean(a, b, op, cx))
+                    .unwrap_or_else(|e| panic!("{case}, {op:?}: {e}"))
+                    .body
+            };
+            let one = of(&body, &first.0, BooleanOp::Subtract);
+            for (op, want) in [
+                (BooleanOp::Subtract, want),
+                (BooleanOp::Intersect, volume(d, first.2) - want),
+                (BooleanOp::Union, want + second.1),
+            ] {
+                holds(&format!("{case}, {op:?}"), &of(&one, &second.0, op), want);
+            }
+        }
+    }
+}
+
+/// A union held the seam's piece from its end to the crossing as an edge of four faces, and so did the
+/// common part where the seam is the first body's.
+#[test]
+fn a_ring_whose_seam_starts_just_past_the_crossing_is_cut_met_and_united() {
+    let (d, r) = (9.4, [0.5; 2]);
+    let [_, v] = crossing(d, r);
+    for off in [-0.1, -0.03, -0.003] {
+        check_rings(d, r, [180.0, v + off]);
+    }
+}
+
+/// The disc's round is the wider, so its seam curves less than the bore's round: past the crossing it
+/// is over that round's rail, never the coincidence deep, and comes back through the rest of the ring. The
+/// reader gave one touch there, off the round, or nothing, for the crossing on it. With the rounds
+/// 0.8 and 0.5 the seam's end is nearer the ring than that touch. The two were also refused with both seams
+/// in the ridge, on a disc that leans and stands far off.
+#[test]
+fn the_seam_of_the_wider_round_starts_just_past_the_crossing() {
+    let place = Frame::new(
+        Point3::new(120.0, -45.0, 33.0),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1.0, 0.2, 0.1),
+    )
+    .unwrap();
+    for (d, r) in [(9.9, [0.8, 0.2]), (9.9, [0.8, 0.5]), (9.4, [0.5, 0.5])] {
+        let ([u, _], want) = (crossing(d, r), volume(d, r));
+        for off in [-0.02, -0.01] {
+            check_rounds(&place, d, r, [u + off, 180.0], want);
+        }
+    }
+    for (d, r) in [(9.9, [0.8, 0.2]), (9.4, [0.5, 0.5])] {
+        let ([u, v], want) = (crossing(d, r), volume(d, r));
+        for seams in [[-u + 0.01, v - 0.01], [u + 0.01, v - 0.01]] {
+            check_rounds(&place, d, r, seams, want);
+        }
+    }
+}
+
+/// The same as Booleans, the narrower ring first and last. At 0.02 degrees the seam's end is off the ring
+/// by more than the coincidence and the touch past the rail is not.
+#[test]
+fn a_wider_ring_whose_seam_starts_just_past_the_crossing_is_cut_met_and_united() {
+    for r in [[0.8, 0.2], [0.8, 0.5]] {
+        let [u, _] = crossing(9.9, r);
+        for off in [-0.02, -0.01] {
+            check_rings(9.9, r, [u + off, 180.0]);
+        }
+    }
+}
