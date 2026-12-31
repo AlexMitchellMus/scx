@@ -335,7 +335,9 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<(Corn
     if side != out && over.abs() > tol && [n0, n1, far].into_iter().any(raised) {
         return Some((Corner::Untold, None));
     }
-    let drawn_back = over.abs() > tol && (over < 0.0) == side;
+    // The side alone tells, however near the tip is to the fold: taken as gone over it, one drawn back by less than the
+    // zone has its two sides cut the fold the wrong way round. On the fold itself both ways put every corner there.
+    let drawn_back = over != 0.0 && (over < 0.0) == side;
     // What a wall gives or takes lies between where the walls' corner was and where it comes to. Where that crosses the
     // moved fold there are two bodies: at a valley for any move of a wall, at a ridge for one that goes out.
     let was = meet3((w0.n, w0.h), (w1.n, w1.h), moved(n0))?;
@@ -427,7 +429,7 @@ mod tests {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let r = 0.5_f64.sqrt();
         let (n, mut z) = (f64::from(n), 60.0);
-        let mut side = vec![[-90.0, 0.0], [90.0, 0.0]];
+        let mut side = vec![[-90.0, -90.0], [90.0, -90.0]];
         let mut top = vec![[-90.0, z], [0.0, z]];
         let mut k = 1.0;
         while k < n {

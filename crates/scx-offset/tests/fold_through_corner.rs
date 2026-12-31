@@ -26,7 +26,7 @@ use scx_num::fmath::hypot;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
 
 use crate::sc_b12::{
-    block, cut, extrude_in, extrude_xy, face_at, frame, mm, polygon, rel, sound, vol,
+    block, cut, extrude_in, extrude_xy, face_at, frame, mm, polygon, rel, sound, vol, with_cx,
 };
 
 /// A plan under a folded roof: `high` where `way . (x, y) <= fold`, and lower by `s` for each unit past that.
@@ -370,8 +370,8 @@ fn one_wall_moved_in_and_the_other_out() {
     }
 }
 
-/// A ridge through the corner and a second fold past it, at x + y = 22. A wall moved in by 1 stays before that one,
-/// by 3 and by 5 the corner goes past both. Past a second ridge it is one body; past a valley what rises beyond is a
+/// A ridge through the corner and a second fold past it, at x + y = 22. A wall moved in by 1 stays before that one, by 2
+/// the corner ends on it and doesn't pass it, by 3 and by 5 the corner goes past both. Past a second ridge it is one body; past a valley what rises beyond is a
 /// choice (#3737), so it is refused. It was built with that left standing.
 #[test]
 fn a_wall_moved_in_past_a_second_fold() {
@@ -413,7 +413,7 @@ fn a_wall_moved_in_past_a_second_fold() {
         );
         let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &one);
         let bodies = [one, hole];
-        for by in [-1.0, -3.0, -5.0] {
+        for by in [-1.0, -2.0, -3.0, -5.0] {
             let due = if t < 0.0 && by < -2.0 {
                 Due::Open
             } else {
@@ -591,5 +591,114 @@ fn a_face_beside_a_fold_through_an_outside_corner_moves() {
             ));
         }
         none(&wrong(&format!("outside {s}"), &it, &cases, 1e-9));
+    }
+}
+
+/// `b` turned and moved as a whole, so that no face lies square to an axis.
+fn askew(b: &Brep) -> Brep {
+    let at = frame([3.0, -7.0, 11.0], [0.3, -0.5, 0.7], [0.7, 0.7, 0.2]);
+    let doc = Document::default();
+    let mut d = b.edit();
+    d.transform(&at.to_affine(), &doc).unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// The faces of `b` that hold the points `at`, by their place in the list, which a turned copy keeps.
+fn places(b: &Brep, at: &[[f64; 3]]) -> Vec<usize> {
+    let place = |p: &[f64; 3]| {
+        let id = face_at(b, *p);
+        b.faces().position(|f| f.id() == id).unwrap()
+    };
+    at.iter().map(place).collect()
+}
+
+/// The two walls moved by different distances, so that their corner runs along the fold and stays on it exactly, or ends
+/// beside it by a tenth, a half and one and a half of the resolution: the corner is given by neither side of the fold.
+/// In both orders of the picks, as drawn and turned.
+#[test]
+fn the_walls_corner_moved_along_the_fold() {
+    let mut bad = Vec::new();
+    for s in [0.5, -0.5] {
+        let it = ell(s, 0.0);
+        let at = [[10.0, 0.0, 30.0], [20.0, -10.0, 30.0]];
+        for (what, b, sign) in [
+            ("body", it.body(), 1.0),
+            (
+                "pocket",
+                cut(
+                    &block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]),
+                    &it.body(),
+                ),
+                -1.0,
+            ),
+        ] {
+            let places = places(&b, &at);
+            for (b, how) in [(askew(&b), "askew"), (b, "as drawn")] {
+                for by in [1.5, -1.5] {
+                    for off in [0.0, 1e-6, -1e-6, 5e-6, -5e-6, 1.5e-5, -1.5e-5] {
+                        // (0, 0) goes down by `by`, and x = 20 to the right by as much less `off`
+                        let then = it
+                            .plan_moved([0, 1], [0.0, -by])
+                            .plan_moved([1, 2], [by - off, 0.0]);
+                        let want = vol(&b) + sign * (then.volume() - it.volume());
+                        let mut asks: Vec<_> = (b.faces().enumerate())
+                            .filter_map(|(i, f)| {
+                                let k = places.iter().position(|&p| p == i)?;
+                                Some((f.id(), mm(sign * [by, off - by][k])))
+                            })
+                            .collect();
+                        for _ in 0..2 {
+                            asks.reverse();
+                            let told = format!("{s} {what} {how} by {by} off {off:e}");
+                            match with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)) {
+                                Err(e) => bad.push(format!("{told}: {e:?}")),
+                                Ok(m) => {
+                                    if (vol(&m.body) - want).abs() > 1e-4 {
+                                        bad.push(format!("{told}: {} for {want}", vol(&m.body)));
+                                    }
+                                    sound(&told, &m.body);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    none(&bad);
+}
+
+/// The flat roof past the fold and the walls under the sloping one, which rises toward the corner of the walls. Both
+/// walls out by the resolution draw that corner back from the fold by 1.4 of it, and by less than the resolution from
+/// the flat roof's plane. Read as gone over the fold it gave a vertex where two sheets of the body touch, on a body
+/// that is not square to the axes.
+#[test]
+fn a_corner_drawn_back_from_a_valley_by_a_hair() {
+    let it = Shape {
+        way: [-1.0, -1.0],
+        fold: -20.0,
+        ..ell(-0.5, 0.0)
+    };
+    let b = it.body();
+    let at = places(&b, &[[10.0, 0.0, 30.0], [20.0, -10.0, 30.0]]);
+    for b in [askew(&b), b] {
+        for by in [1e-5, -1e-5, 2e-5, 3e-5] {
+            let asks: Vec<_> = (b.faces().enumerate())
+                .filter(|(i, _)| at.contains(i))
+                .map(|(_, f)| (f.id(), mm(by)))
+                .collect();
+            let then = it
+                .plan_moved([0, 1], [0.0, -by])
+                .plan_moved([1, 2], [-by, 0.0]);
+            match with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)) {
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {}
+                Err(e) => panic!("{by}: {e:?}"),
+                Ok(m) => {
+                    let want = vol(&b) + then.volume() - it.volume();
+                    assert!((vol(&m.body) - want).abs() < 1e-4, "{by}");
+                    sound(&format!("by {by}"), &m.body);
+                }
+            }
+        }
     }
 }
