@@ -1238,6 +1238,201 @@ fn a_cone_written_from_past_its_apex_reads_the_same_on_a_replica_of_any_scale() 
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
 
+/// A shape of [`coned`] on the cone of apex (0, 0, -2) opening up z at 45 degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Coned {
+    /// The solid in the cone from z = 0 to 3.
+    Plug,
+    /// What that plug leaves of the cylinder of radius 6: the cone is a hole's wall.
+    Hole,
+    /// The solid in the cone from the apex to z = 3, and its image through the apex, both on the
+    /// one `CONICAL_SURFACE`.
+    Pair,
+}
+
+/// The solids of `shape`, tilted and off the origin, in inches with `inch`; the cone is written by
+/// `(origin z, axis z, radius)` at 45 degrees.
+fn coned(shape: Coned, inch: bool, (from, up, written): (f64, f64, f64)) -> Exchange {
+    // An orthonormal frame with no axis along the file's.
+    let axes = [
+        [2.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0],
+        [2.0 / 3.0, 2.0 / 3.0, -1.0 / 3.0],
+        [-1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0],
+    ];
+    let turn = |p: V| [0, 1, 2].map(|k| (0..3).map(|i| p[i] * axes[i][k]).sum::<f64>());
+    let put = |p: V| {
+        let q = turn(p);
+        [q[0] + 11.0, q[1] - 7.0, q[2] + 5.0]
+    };
+    let (x, k) = (turn([1.0, 0.0, 0.0]), turn([0.0, 0.0, 1.0]));
+    let mut w = W::default();
+    let a = w.axis(put([0.0, 0.0, from]), turn([0.0, 0.0, up]), x);
+    let cone = w.add(format!(
+        "CONICAL_SURFACE('',#{a},{},{})",
+        real(written),
+        real(PI / 4.0)
+    ));
+    // The circle of radius `r` at `z`: its vertex, that one's place, and its edge.
+    let ring = |w: &mut W, r: f64, z: f64| {
+        let p = put([r, 0.0, z]);
+        let v = w.vertex(p);
+        let towards = if r < 0.0 { neg(x) } else { x };
+        let c = w.circle(put([0.0, 0.0, z]), k, towards, r.abs());
+        (v, p, w.add(format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)")))
+    };
+    let solid = |w: &mut W, faces: &[u64]| {
+        let shell = closed_shell(w, faces);
+        w.add(format!("MANIFOLD_SOLID_BREP('cone',#{shell})"))
+    };
+    if shape == Coned::Pair {
+        let p = put([0.0, 0.0, -2.0]);
+        let mut solids = Vec::new();
+        for (r, z) in [(5.0, 3.0), (-5.0, -7.0)] {
+            let tip = w.vertex(p);
+            let (v, at, rim) = ring(&mut w, r, z);
+            let seam = w.line_edge((tip, p), (v, at), true);
+            let above = z > 0.0;
+            let around = [w.oe(seam, true), w.oe(rim, !above), w.oe(seam, false)];
+            let bound = w.bound(&around, true, true);
+            // The written normal is out of the cone on the side of the positive radius and, by its
+            // formula, out of it on the other too.
+            let side = w.face(&[bound], cone, true);
+            let o = w.oe(rim, above);
+            let bound = w.bound(&[o], true, true);
+            let out = if above { k } else { neg(k) };
+            let lid = w.plane(put([0.0, 0.0, z]), out, x);
+            let lid = w.face(&[bound], lid, true);
+            solids.push(solid(&mut w, &[side, lid]));
+        }
+        return w.file_in(&solids, 1e-7, inch);
+    }
+    let hole = shape == Coned::Hole;
+    let (low, high) = (ring(&mut w, 2.0, 0.0), ring(&mut w, 5.0, 3.0));
+    // The wall between two rings, facing away from the axis or towards it.
+    let wall = |w: &mut W, low: (u64, V, u64), high: (u64, V, u64), surface: u64, out: bool| {
+        let seam = w.line_edge((low.0, low.1), (high.0, high.1), true);
+        let around = if out {
+            [(low.2, true), (seam, true), (high.2, false), (seam, false)]
+        } else {
+            [(seam, true), (high.2, true), (seam, false), (low.2, false)]
+        };
+        let around = around.map(|(e, forward)| w.oe(e, forward));
+        let bound = w.bound(&around, true, true);
+        w.face(&[bound], surface, out)
+    };
+    let mut faces = vec![wall(&mut w, low, high, cone, !hole)];
+    let mut ends = [(0.0, vec![(low.2, hole)]), (3.0, vec![(high.2, !hole)])];
+    if hole {
+        let (under, over) = (ring(&mut w, 6.0, 0.0), ring(&mut w, 6.0, 3.0));
+        let a = w.axis(put([0.0; 3]), k, x);
+        let around = w.add(format!("CYLINDRICAL_SURFACE('',#{a},6.)"));
+        faces.push(wall(&mut w, under, over, around, true));
+        ends[0].1.insert(0, (under.2, false));
+        ends[1].1.insert(0, (over.2, true));
+    }
+    for (z, rims) in ends {
+        let out = if z > 0.0 { k } else { neg(k) };
+        let mut bounds = Vec::new();
+        for (n, (rim, forward)) in rims.into_iter().enumerate() {
+            let o = w.oe(rim, forward);
+            bounds.push(w.bound(&[o], n == 0, true));
+        }
+        let end = w.plane(put([0.0, 0.0, z]), out, x);
+        faces.push(w.face(&bounds, end, true));
+    }
+    let solid = solid(&mut w, &faces);
+    w.file_in(&[solid], 1e-7, inch)
+}
+
+/// [`a_cone_written_from_past_its_apex_reads_as_the_same_solid`] tilted, in mm and in inches, for
+/// the wall of a plug, for that of a hole, whose face is against the surface's normal, and for two
+/// solids on the two sides of one written cone. Volumes by hand: `39 pi`, `(108 - 39) pi`, and
+/// `125 pi / 3` each.
+#[test]
+fn a_cone_written_from_past_its_apex_bounds_plugs_holes_and_both_its_sides() {
+    let near_or_far = [
+        (0.0, 1.0, 2.0),
+        (-4.0, -1.0, 2.0),
+        (-6.0, -1.0, 4.0),
+        (3.0, 1.0, 5.0),
+    ];
+    for shape in [Coned::Plug, Coned::Hole, Coned::Pair] {
+        for inch in [false, true] {
+            for stated in near_or_far {
+                let ex = coned(shape, inch, stated);
+                let mm3 = if inch { 25.4 * 25.4 * 25.4 } else { 1.0 };
+                let (want, faces, bodies) = match shape {
+                    Coned::Plug => (39.0 * PI, 3, 1),
+                    Coned::Hole => (69.0 * PI, 4, 1),
+                    Coned::Pair => (125.0 * PI / 3.0, 2, 2),
+                };
+                let doc = Document::default();
+                let (settings, stop) = (Settings::new(), Stop::new());
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let r = read(&ex, &ReadOptions::default()).unwrap();
+                assert_eq!(r.bodies.len(), bodies);
+                for body in &r.bodies {
+                    let what = format!("{shape:?} {inch} {stated:?}");
+                    let s = build(&ex, body, &mut cx).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let found = &s.findings;
+                    assert_eq!(found.class, Class::Solid, "{what}");
+                    assert!(
+                        found.list.is_empty() && found.undecided.is_empty(),
+                        "{what}"
+                    );
+                    assert!(s.notes.is_empty(), "{what}: {:?}", s.notes);
+                    assert_eq!(counts(&s)[2], faces, "{what}");
+                    near(vol(&s) / mm3, want);
+                }
+            }
+        }
+    }
+}
+
+/// One face between a circle on each side of the apex is no face of a cone, which is two there:
+/// it is refused whichever side the cone is written from, and never built as one of the two.
+#[test]
+fn a_face_across_the_apex_of_a_cone_is_refused() {
+    for (z, up, radius) in [(0.0, 1.0, 2.0), (-6.0, -1.0, 4.0)] {
+        let mut w = W::default();
+        let (x, k) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let ends = [[-3.0, 0.0, -5.0], [5.0, 0.0, 3.0]];
+        let v = ends.map(|p| w.vertex(p));
+        let rims = [0, 1].map(|n: usize| {
+            let [r, _, z] = ends[n];
+            let c = w.circle([0.0, 0.0, z], k, [r.signum(), 0.0, 0.0], r.abs());
+            w.add(format!("EDGE_CURVE('',#{0},#{0},#{c},.T.)", v[n]))
+        });
+        let seam = w.line_edge((v[0], ends[0]), (v[1], ends[1]), true);
+        let around = [
+            (rims[0], true),
+            (seam, true),
+            (rims[1], false),
+            (seam, false),
+        ];
+        let around = around.map(|(e, forward)| w.oe(e, forward));
+        let bound = w.bound(&around, true, true);
+        let a = w.axis([0.0, 0.0, z], [0.0, 0.0, up], x);
+        let cone = w.add(format!(
+            "CONICAL_SURFACE('',#{a},{},{})",
+            real(radius),
+            real(PI / 4.0)
+        ));
+        let mut faces = vec![w.face(&[bound], cone, true)];
+        for (n, out) in [(0, neg(k)), (1, k)] {
+            let o = w.oe(rims[n], n == 1);
+            let bound = w.bound(&[o], true, true);
+            let end = w.plane([0.0, 0.0, ends[n][2]], out, x);
+            faces.push(w.face(&[bound], end, true));
+        }
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('both',#{shell})"));
+        let made = try_built(&w.file(&[solid]));
+        assert!(made.is_err(), "{z} {up} {radius}");
+    }
+}
+
 /// A `VERTEX_LOOP` at a point of the cone that is not its apex takes nothing from the cone (row
 /// PF8777), and the seam keeps clear of it: the point is on the ruling at the circle's vertex.
 #[test]
