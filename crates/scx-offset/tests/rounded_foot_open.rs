@@ -413,3 +413,43 @@ fn a_short_budget_and_a_stop_come_out_as_themselves() {
     go.set();
     assert_eq!(run(None, &go), Err(ErrorKind::Cancelled));
 }
+
+/// With exact proofs, all four uprights rounded: the opening's outline is the cavity's own, so the
+/// cavity's walls are written onto its edges and no net is traced against another.
+#[test]
+fn leaning_sides_are_shelled_open_with_exact_proofs() {
+    for (lean, foot) in [(2.0, 2.0), (-2.0, 4.0)] {
+        let part = Part { lean, foot, ..PART };
+        opens(part, 0.5, 42, &[Proofs::Prove]);
+    }
+}
+
+/// The opening goes and its edges stay: each is the body's own, between the wall outside it and the
+/// cavity's step, and no edge of the result is said to be a copy of it on the opening's plane.
+#[test]
+fn a_smooth_opening_goes_whole_and_leaves_its_edges() {
+    let body = PART.build();
+    let open = face_at(&body, [0.0; 3]);
+    let rim: Vec<_> = body.face(open).unwrap().uses().map(|u| u.edge()).collect();
+    assert_eq!(rim.len(), 8);
+    for wall in [0.5, 1.5] {
+        let made = holds(
+            "whole",
+            &body,
+            open,
+            wall,
+            PART.shelled(wall),
+            &Settings::new(),
+        );
+        assert!(made.face(open).is_none());
+        for e in &rim {
+            let kept = made.edge(e.id()).unwrap();
+            assert_eq!(kept.geometry(), e.geometry());
+            assert_eq!(kept.fins().count(), 2);
+        }
+        assert!(made.faces().all(|f| {
+            !matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5)
+                || f.uses().all(|u| u.start().point().z > 1.0)
+        }));
+    }
+}
