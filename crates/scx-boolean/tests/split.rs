@@ -753,6 +753,136 @@ fn a_sheet_that_reaches_no_part_or_ends_in_one_is_still_refused() {
     assert_eq!([s.front.len(), s.back.len(), s.clear.len()], [2, 2, 0]);
 }
 
+#[test]
+fn a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it() {
+    // A box of 30 with a void of 20 in it, and a box of 10 loose in the void, cut by x = const.
+    // The void belongs to the outer part, and the loose box is a part of its own.
+    let doc = Document::default();
+    let less = |a: &Brep, b: &Brep| {
+        run(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let shell = less(
+        &cuboid([0.0; 3], [30.0; 3], doc),
+        &cuboid([5.0; 3], [25.0; 3], doc),
+    );
+    let loose = cuboid([10.0; 3], [20.0; 3], doc);
+    let hollow = less(&loose, &cuboid([13.0; 3], [17.0; 3], doc));
+    // Through the wall alone, through the void beside the loose box, and through both parts:
+    // the shell's volume behind x is 900 x, less 400 a millimetre of void past x = 5.
+    for (x, behind, cuts_loose) in [
+        (2.0, 1800.0, false),
+        (7.0, 5500.0, false),
+        (15.0, 9500.0, true),
+    ] {
+        let across = rectangle(
+            [x, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-5.0, 35.0],
+            [-5.0, 35.0],
+            doc,
+        );
+        for (part, size) in [(&loose, 1000.0), (&hollow, 936.0)] {
+            for body in [
+                joined(&[shell.clone(), part.clone()]),
+                joined(&[part.clone(), shell.clone()]),
+            ] {
+                let s = by_rectangle(&body, &across).unwrap();
+                sound(&body, &s);
+                closed_parts(&s);
+                let half = if cuts_loose { size / 2.0 } else { 0.0 };
+                close(side_volume(&s.done.body, &s.back), behind + half);
+                close(side_volume(&s.done.body, &s.front), 19000.0 - behind + half);
+                close(side_volume(&s.done.body, &s.clear), size - 2.0 * half);
+                assert_eq!(s.clear.is_empty(), cuts_loose, "x = {x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_part_the_sheet_touches_or_nearly_touches_is_clear() {
+    // The plane y = 5 through a box of 10 at the origin and on past x = 30, where the second part
+    // starts at y = 5 + gap: apart, touching and into it by less than the resolution it is clear;
+    // 2e-5 into it, the sheet cuts a slab of that thickness off it.
+    let doc = Document::default();
+    let near = cuboid([0.0; 3], [10.0; 3], doc);
+    let along = rectangle(
+        [0.0, 5.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-5.0, 60.0],
+        [-5.0, 15.0],
+        doc,
+    );
+    let split_with = |far: &Brep, swap: bool| {
+        let parts = if swap {
+            [far.clone(), near.clone()]
+        } else {
+            [near.clone(), far.clone()]
+        };
+        let body = joined(&parts);
+        let s = by_rectangle(&body, &along).unwrap();
+        sound(&body, &s);
+        closed_parts(&s);
+        [s.front.len(), s.back.len(), s.clear.len()]
+    };
+    for swap in [false, true] {
+        for gap in [2e-5, 5e-6, 0.0, -5e-6] {
+            let far = cuboid([30.0, 5.0 + gap, 0.0], [40.0, 15.0, 10.0], doc);
+            assert_eq!(split_with(&far, swap), [1, 1, 1], "{gap:e}");
+        }
+        let far = cuboid([30.0, 5.0 - 2e-5, 0.0], [40.0, 15.0, 10.0], doc);
+        assert_eq!(split_with(&far, swap), [2, 2, 0]);
+        // Touched along one edge: a box turned by 45 degrees that stands on the sheet.
+        let r = 0.5_f64.sqrt();
+        let turned =
+            Frame::new(Point3::new(35.0, 5.0, 0.0), Vec3::Z, Vec3::new(r, r, 0.0)).unwrap();
+        let far = block(&turned, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        assert_eq!(split_with(&far, swap), [1, 1, 1]);
+    }
+}
+
+#[test]
+fn a_split_with_a_clear_part_needs_its_exact_work_and_sees_the_stop() {
+    let doc = Document::default();
+    let body = joined(&[
+        cuboid([0.0; 3], [10.0; 3], doc),
+        cuboid([30.0, 0.0, 0.0], [40.0, 10.0, 10.0], doc),
+    ]);
+    let (sheet, facing) = rectangle(
+        [5.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-5.0, 15.0],
+        [-5.0, 15.0],
+        doc,
+    );
+    let tool = Tool::Sheet {
+        sheet: &sheet,
+        facing,
+    };
+    let on = |limit: u64, stop: &Stop| {
+        let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        split(&body, &tool, &mut cx).map(|s| (s.clear.len(), s.done.report.work))
+    };
+    let (clear, work) = on(u64::MAX, &Stop::new()).unwrap();
+    assert_eq!(clear, 1);
+    assert_eq!(on(work, &Stop::new()), Ok((1, work)));
+    assert_eq!(
+        on(work - 1, &Stop::new()),
+        Err(BooleanError::Exhausted { limit: work - 1 })
+    );
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(on(u64::MAX, &stop), Err(BooleanError::Cancelled));
+}
+
 // ---------------------------------------------------------------------------------------
 // Quadric tools: the solid the surface bounds, its cells behind or in front.
 
