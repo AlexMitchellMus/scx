@@ -124,6 +124,7 @@ use crate::corner::{CornerError, OpenEnd};
 use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
 use crate::plan::{Fin, Seam};
+use crate::rail_line;
 use crate::rib_march::{Miss, Touch};
 use crate::run_on::{self, Continued};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
@@ -7553,21 +7554,22 @@ impl Ctx<'_> {
     /// rounding there, and tells neither that it leaves nor to which side.
     ///
     /// With it the certified distance between the two over `over`, at the same parameter on the
-    /// round's face `net`, where the row is `on_net`. `None` where the row's image on the support
-    /// is no such line or `over` leaves its domain, where the line has no fewer pieces than the row,
+    /// round's face `net`, where the row is `on_net`. `None` where the row runs along no line of the
+    /// support's net, or along one with no fewer pieces than it has itself ([`rail_line::beside`]),
     /// where it is not proved to pass the body check's own tests of an edge's curve
     /// ([`scx_check::passes_as_an_edge`]), and where the two are not proved within the fit's tolerance.
     ///
-    /// perf: a closed-form pcurve per net rail, asked again by [`Self::on_support`]; the line's rows of the
-    /// support's net, a shape check and a gap search only where that is a line along the support's net.
+    /// perf: two points of the contact's curve and three of the row and the net a rail; the line's rows of the
+    /// support's net, a shape check and a gap search only where the row passes those.
     fn support_line(
         &self,
-        support: &Surface,
+        s: &Support,
         net: &Surface,
         (row, on_net): (&Curve, &Curve2),
         over: Extent1d,
         budget: &mut Budget,
     ) -> Result<Option<(Curve, f64)>, GeomError> {
+        let (support, contact) = (s.surface(), s.rail());
         let grid = match support {
             Surface::Nurbs(n) => n,
             Surface::Procedural(p) => match p.exact_shared_net() {
@@ -7576,47 +7578,17 @@ impl Ctx<'_> {
             },
             _ => return Ok(None),
         };
-        budget.charge(1)?;
-        let Ok(Curve2::Line(image)) = pcurve_of(row, support, over, self.res) else {
-            return Ok(None);
-        };
-        let (at, way) = (image.origin(), image.direction());
-        let (axis, across, from, rate) = if way.x == 0.0 {
-            (ParamAxis::U, at.x, at.y, way.y)
-        } else if way.y == 0.0 {
-            (ParamAxis::V, at.y, at.x, way.x)
-        } else {
-            return Ok(None);
-        };
-        // the net's rows the line is made of, the first 64 points in the unit above
-        let other = match axis {
-            ParamAxis::U => ParamAxis::V,
-            ParamAxis::V => ParamAxis::U,
-        };
-        let rows = grid.knot_vector(axis).degree() + 1;
-        budget.charge((rows * grid.knot_vector(other).knots().len() / 64) as u64)?;
-        self.stop.check()?;
-        let Some(own) = (grid.iso(axis, across).ok())
-            .and_then(|c| by_rate(&if rate < 0.0 { c.reversed() } else { c }, from, rate, over))
-        else {
-            return Ok(None);
-        };
-        let dom = own.domain();
-        if !(over.min() >= dom.min() && over.max() <= dom.max()) {
-            return Ok(None);
-        }
-        // no more of the support's line than the row runs over: an edge's curve is judged by whole pieces,
-        // and past the round's end a wall may bend as no edge may
         let Curve::Nurbs(fit) = row else {
             return Ok(None);
         };
-        let Some(own) = (fit.domain().intersect(dom)).and_then(|part| own.trimmed(part).ok())
-        else {
+        let ends = [over.min(), over.max()].map(|t| contact.point(t));
+        let mut pay = |units: u64| {
+            self.stop.check()?;
+            budget.charge(units).map_err(GeomError::from)
+        };
+        let Some(own) = rail_line::beside(grid, fit, over, ends, self.tol, &mut pay)? else {
             return Ok(None);
         };
-        if own.knots().len() >= fit.knots().len() {
-            return Ok(None);
-        }
         let own = Arc::new(own);
         // under the round too it may, where the row's fit has it rounder
         match scx_check::passes_as_an_edge(&own, over, self.res, budget, self.stop) {
@@ -13232,7 +13204,7 @@ impl Ctx<'_> {
                     // Along a line of the support's own net the rail is that line, the net's row
                     // within `copied` of it
                     let own = if self.swap(face).is_none() {
-                        self.support_line(s.surface(), surface, (&row, &line), over, budget)?
+                        self.support_line(s, surface, (&row, &line), over, budget)?
                     } else {
                         None
                     };
@@ -16711,27 +16683,6 @@ fn foot_copy(
         .map(|(a, b)| fmath::hypot(fmath::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]))
         .fold(0.0_f64, f64::max);
     (gap <= tol).then(|| (Curve::Nurbs(foot.clone()), gap))
-}
-
-/// `line`, given by `from + rate t`, given by `t`: the same points and weights on the knots taken there.
-/// With a `rate` below zero `line` is the reversed curve, whose knots are the old ones negated
-/// ([`NurbsCurve::reversed`]). A knot within rounding of an end of `over` is that end, so that the line
-/// reaches as far as the rail does.
-fn by_rate(line: &NurbsCurve<3>, from: f64, rate: f64, over: Extent1d) -> Option<NurbsCurve<3>> {
-    let knots = line.knot_vector();
-    let near =
-        8.0 * f64::EPSILON * (from.abs() / rate.abs() + over.min().abs().max(over.max().abs()));
-    let at = |k: f64| {
-        let t = (if rate < 0.0 { -k } else { k } - from) / rate;
-        let end = [over.min(), over.max()]
-            .into_iter()
-            .find(|e| (t - e).abs() <= near);
-        end.unwrap_or(t)
-    };
-    let moved = knots.knots().iter().map(|&k| at(k)).collect();
-    let moved = scx_nurbs::KnotVector::new(knots.degree(), moved).ok()?;
-    let weights = line.weights().map(<[f64]>::to_vec);
-    NurbsCurve::new(moved, line.points().to_vec(), weights).ok()
 }
 
 /// The nearest to `p` of `runs` (each a curve over its domain, with a key), by its distance to
