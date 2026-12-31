@@ -531,6 +531,7 @@ mod probe_cylinder_extent;
 mod probe_knife_decide;
 mod probe_round_rim_normals;
 mod pull_side_net_round;
+mod pyramid_disc;
 mod quadric_ball;
 mod quadric_stand_in;
 mod query;
