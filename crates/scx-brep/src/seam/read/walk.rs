@@ -880,9 +880,9 @@ impl Walk<'_> {
         let beside = [first.beside[0], last.beside[1]];
         let hits = [first.places()?[0], last.places()?[1]];
         let band = group.iter().map(|n| n.band).fold(0.0, f64::max);
-        let few = |f: &[f64; 2]| spread(self.rail.curve, f[0], f[1]) <= GRAZE * self.piece.reach;
         let one = matches!(beside, [Beside::Side(_), Beside::Side(_)])
-            && group.iter().all(|n| !n.lost && n.flats.iter().all(few))
+            && !group.iter().any(|n| n.lost)
+            && spread(self.rail.curve, hits[0], hits[1]) <= GRAZE * self.piece.reach
             && !self.any_turn(band)
             && self.inside(a, b)
             && self.touches(a, b);

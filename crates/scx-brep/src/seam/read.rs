@@ -2797,6 +2797,28 @@ mod tests {
         }
     }
 
+    /// Three crossings 100 zones apart, so flat that the curve lies on the line for a zone or two at each,
+    /// are three meetings where the curve is known, and none is told where it is known to its gap only.
+    #[test]
+    fn meetings_far_apart_on_the_line_stay_apart() {
+        let f = |t: f64| t * (t * t - 1e-6);
+        let got = grazed(f, 0.3, (-9.0, 9.0));
+        let Some([p, q, r]) = got.as_deref() else {
+            panic!("{got:?}")
+        };
+        for ((at, turn), (want, ahead)) in
+            [p, q, r]
+                .into_iter()
+                .zip([(-1e-3, true), (0.0, false), (1e-3, true)])
+        {
+            assert!((at - want).abs() <= REACH, "{got:?}");
+            assert_eq!(*turn, Turn::Cross { ahead }, "{got:?}");
+        }
+        let r = fit(-0.3, 0.3, bernstein(f, -0.3, 0.3));
+        let met = read(&seam(-9.0, 9.0), &r, (-0.3, 0.3), 1e-6, [None; 2]);
+        assert!(is_undecided(&met), "{met:?}");
+    }
+
     /// A stretch on the line is not read past its budget or a stop.
     #[test]
     fn a_stretch_on_the_line_is_paid_for() {
