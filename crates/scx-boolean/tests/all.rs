@@ -250,6 +250,7 @@ mod sheet_operands;
 mod shelf_beside_rod;
 mod shifted_corner;
 mod slanted_cap_lens;
+mod slanted_cut_at_a_foot;
 mod sliver;
 mod slot_skew;
 mod slot_tangent_to_bores;
