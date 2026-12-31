@@ -213,7 +213,9 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{
+    CurvedFold, NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold, TrimSide,
+};
 use scx_planar::{PlanarError, Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
@@ -469,7 +471,7 @@ pub fn sweep_point_path_joined(
 /// # Errors
 ///
 /// As [`sweep_point_path`], and [`PathSweepCause::End`] for an end's length under 1000 times the
-/// resolution, two ends together longer than the path, a closed path or one with a corner, a region
+/// resolution, two ends together longer than the path, an end whose wall would lie on itself, a closed path or one with a corner, a region
 /// with a hole, guide rails, a twist or an end scale.
 pub fn sweep_point_path_ended(
     region: &Region,
@@ -1580,6 +1582,7 @@ fn ended(
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
     let (segments, joins) = (region.outer().segments(), kept_at(kept, 0));
+    let zone = cx.doc.resolution().zone().mm();
     let place = |u: f64| run.iter().position(|p| p.u == u);
     let [from, to] = ends.cuts;
     let (Some(from), Some(to), Some(last)) = (place(from), place(to), run.len().checked_sub(1))
@@ -1615,6 +1618,15 @@ fn ended(
         let made = cx.metered(budget, |cx| {
             scx_make::loft::loft_to_point(&sections, tip.origin, LoftEnd::Free, cx)
         })?;
+        match folded(&made.body, zone, budget, cx.stop)? {
+            Some(false) => {}
+            Some(true) => {
+                let end = usize::from(end != 0);
+                return Err(PathSweepCause::End(SweepEndFault::Folded { end }));
+            }
+            // not settled: the body says so
+            None => cx.scratch.owe(Owed::WallsFold, None),
+        }
         walls.push((made, [!capped(base), false]));
     }
     let mut breaks = vec![head.unwrap_or(0), from, to, tail.unwrap_or(last)];
@@ -1650,6 +1662,41 @@ fn ended(
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
         .map_err(PathSweepCause::Stitch)?;
     Ok(stitched.done.body)
+}
+
+/// Whether a spline wall of `body` is proved to lie on itself within `zone`, asked as the full check
+/// asks it and paid for by its net before; `None` where that search leaves a wall open and proves none.
+fn folded(
+    body: &Brep,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Option<bool>, PathSweepCause> {
+    let mut settled = true;
+    for face in body.faces() {
+        let Surface::Nurbs(net) = face.surface() else {
+            continue;
+        };
+        paid(net.points().points().len(), budget, stop)?;
+        let mut whole = |_| TrimSide::Inside;
+        let found = match net.planar_fold(zone, &mut whole, stop, budget) {
+            Ok(PlanarFold::NotPlanar) => net.curved_fold(zone, &mut whole, stop, budget),
+            Ok(PlanarFold::Folds(at)) => Ok(CurvedFold::Folds(at)),
+            Ok(PlanarFold::Unfolded) => Ok(CurvedFold::NotFound),
+            Ok(PlanarFold::Undecided) => Ok(CurvedFold::Undecided),
+            Err(e) => Err(e),
+        };
+        match found {
+            Ok(CurvedFold::Folds(_)) => return Ok(Some(true)),
+            Ok(CurvedFold::NotFound | CurvedFold::NotAsked) => {}
+            Err(NurbsSurfaceError::Exhausted(e)) => {
+                return Err(MakeError::Loft(LoftError::Exhausted(e)).into());
+            }
+            Err(NurbsSurfaceError::Stopped(e)) => return Err(MakeError::from(e).into()),
+            Ok(CurvedFold::Undecided) | Err(_) => settled = false,
+        }
+    }
+    Ok(settled.then_some(false))
 }
 
 /// The loft `made` without its cap on the first section, on the last, or both, as `drop` says.

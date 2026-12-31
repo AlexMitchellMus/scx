@@ -29,6 +29,14 @@
 //! do not turn back either. The walls' slope inward moves a point within its section's plane, and
 //! so changes nothing in that.
 //!
+//! **Beside the path.** Where the path runs through the section or along its outline the walls close
+//! round the point. A section wholly beside it moves over to the path as it shrinks, and a rounded end's
+//! tip is all but square to the path: the near side of the wall and the far one then run into each other in a needle
+//! thinner than the resolution. Each wall of an end is asked for that as the full check asks it
+//! ([`NurbsSurface::curved_fold`](scx_nurbs_surface::NurbsSurface::curved_fold)), and one that is proved
+//! to is refused ([`SweepEndFault::Folded`]). What that search leaves open is built and
+//! owes [`Owed::WallsFold`](scx_num::cert::Owed::WallsFold), and the full check says so too. A round section of radius 1 whose centre is 3 off the path folds with a rounded end of 2 and not with one of 8.
+//!
 //! **Edges.** The wall is cut where an end begins. A taper starts there with a crease. A rounded end
 //! runs on smoothly, but a loft closes on a point at its far end only, so a sweep with two rounded
 //! ends is cut anyway, and one with one is cut alike. It is cut at its creases too, within an end as
@@ -159,6 +167,13 @@ pub enum SweepEndFault {
         /// The path's.
         path: Length,
     },
+    /// A wall of the end would lie on itself near its point: two sheets of it nearer to each other than the
+    /// resolution over a disc wider than it. A short rounded end does that where the section lies
+    /// wholly beside the path. A longer one, or a taper, may not.
+    Folded {
+        /// Which end.
+        end: usize,
+    },
     /// The path is closed: it has no ends.
     Closed,
     /// The path turns a corner after its segment `piece`.
@@ -182,6 +197,7 @@ impl SweepEndFault {
         match self {
             Self::Length { .. } => "end_length",
             Self::TooLong { .. } => "ends_too_long",
+            Self::Folded { .. } => "end_folded",
             Self::Closed => "end_closed_path",
             Self::Corner { .. } => "end_corner",
             Self::Hole => "end_hole",
@@ -193,7 +209,10 @@ impl SweepEndFault {
 
     /// Whether another length would do, as against a sweep that has no such ends yet.
     pub(crate) const fn by_length(&self) -> bool {
-        matches!(self, Self::Length { .. } | Self::TooLong { .. })
+        matches!(
+            self,
+            Self::Length { .. } | Self::TooLong { .. } | Self::Folded { .. }
+        )
     }
 }
 

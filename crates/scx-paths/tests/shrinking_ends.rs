@@ -15,6 +15,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::{Orientation, PathFrame, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -135,6 +136,19 @@ fn leaning(
     let (frame, mut budget) = (PathFrame::Shaped(shape), Budget::unlimited());
     let made = sweep_point_path_ended(region, &plane, path, &frame, ends, &mut cx, &mut budget)?;
     Ok(made.body)
+}
+
+/// Whether a sweep owes the proof that no wall of its ends lies on itself.
+fn owes_fold(region: &Region, path: &Path, ends: [SweepEnd; 2], proofs: Proofs) -> bool {
+    let plane = Frame::new(Point3::ORIGIN, path.1, Vec3::Z).unwrap();
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mark = scratch.owed_mark();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let (frame, mut budget) = (PathFrame::Shaped(Shape::PLAIN), Budget::unlimited());
+    sweep_point_path_ended(region, &plane, &path.0, &frame, ends, &mut cx, &mut budget).unwrap();
+    let owed = scratch.take_owed(mark);
+    owed.iter().any(|n| n.owed == Owed::WallsFold)
 }
 
 fn volume(body: &Brep) -> f64 {
@@ -648,6 +662,40 @@ fn an_end_a_hair_from_a_joint_begins_there() {
                 list.is_empty() && open.is_empty(),
                 "{ends:?}: {list:?} {open:?}"
             );
+        }
+    }
+}
+
+/// A disk beside the path moves over to it as it shrinks. Near the tip of a short rounded end the near
+/// and the far side of its wall are less than the resolution apart: refused, naming the end. A taper of
+/// that length and a longer rounded end are built, with nothing for the full check to find.
+#[test]
+fn a_rounded_end_beside_the_path_that_lies_on_itself_is_refused() {
+    let path = straight(20.0);
+    for centre in [Point2::new(3.0, 0.0), Point2::new(0.0, 3.0)] {
+        let beside = region(
+            vec![Segment::circle(centre, 1.0, Sense::Forward)],
+            Vec::new(),
+        );
+        for proofs in BOTH {
+            for (ends, folds) in [([round(2.0), SQUARE], 0), ([taper(3.0), round(2.0)], 1)] {
+                let e = sweep(&beside, &path, Shape::PLAIN, ends, proofs).unwrap_err();
+                let PathSweepCause::End(SweepEndFault::Folded { end }) = e else {
+                    panic!("{ends:?} {proofs:?}: {e:?}")
+                };
+                assert_eq!(end, folds, "{ends:?} {proofs:?}");
+            }
+            // between the two the search settles neither, and the body owes the proof
+            assert!(owes_fold(&beside, &path, [round(3.0), SQUARE], proofs));
+            assert!(!owes_fold(&beside, &path, [taper(2.0), SQUARE], proofs));
+            assert!(!owes_fold(&bead(), &path, [round(2.0), round(3.0)], proofs));
+            for ends in [[taper(2.0), SQUARE], [taper(3.0), round(10.0)]] {
+                let made = sweep(&beside, &path, Shape::PLAIN, ends, proofs).unwrap();
+                let want = PI * (20.0 - lost(ends[0]) - lost(ends[1]));
+                // the end's wall, the plain one, and a cap or the other end's wall
+                holds(&format!("{ends:?} {proofs:?}"), &made, 3, want);
+                assert!(full(&made, proofs).0.is_empty(), "{ends:?} {proofs:?}");
+            }
         }
     }
 }
