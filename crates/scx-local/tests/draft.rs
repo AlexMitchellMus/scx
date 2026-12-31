@@ -3126,6 +3126,112 @@ mod rim_beside_lumps {
         }
     }
 
+    /// The bar and a block with 3,000 features left out: by turns one that names no contact, one
+    /// on the block and one on the bar's chord. Each goes to one part once, in the body's order,
+    /// for work that grows with the list and not with its square, and an end of the work at any
+    /// payment ends the call. Where only the block names contacts it takes the whole list. The
+    /// draft itself pays for its reading of the list, and hears a stop.
+    #[test]
+    fn a_long_list_of_removed_features_is_parted_for_work_that_can_be_stopped() {
+        const LONG: usize = 3000;
+        let small = block_at([50.0, 0.0, 0.0], [5.0; 3]).body;
+        let both = join(&flat_bar(), &small, BooleanOp::Union);
+        let (edge, piece) = block_edge(&both);
+        let (chord, chord_piece) = bar_chord(&both);
+        let nth = |i: usize| Removed {
+            how: Removal::Collapsed,
+            area: f64::from(u32::try_from(i).unwrap()),
+            bound: 1e-6,
+            owed: None,
+        };
+        let noted = |count: usize, bar_too: bool| {
+            let mut d = both.edit();
+            for i in 0..count {
+                match i % 3 {
+                    1 => d.note_removed_along(nth(i), piece, [edge]),
+                    2 if bar_too => d.note_removed_along(nth(i), chord_piece, [chord]),
+                    _ => d.note_removed(nth(i)),
+                }
+            }
+            d.finish(&doc()).unwrap().0
+        };
+        // the bar's part, the rest, and what was asked for, ending at payment `end`
+        let parted = |body: &Brep, end: usize| {
+            let on_bar = |l: &scx_brep::RegionId| {
+                let bar = body.part(&[*l], &doc()).unwrap().0;
+                bar.edge(chord).is_some()
+            };
+            let (bar, rest): (Vec<_>, Vec<_>) = body.lumps().partition(on_bar);
+            let parts = [bar, rest].map(|l| body.part(&l, &doc()).unwrap().0);
+            let mut paid = Vec::new();
+            let mut pay = |n: usize| {
+                if paid.len() == end {
+                    return Err("ended");
+                }
+                paid.push(n);
+                Ok(())
+            };
+            let got = body.removed_once(parts, &doc(), &mut pay, |_| "unfinished");
+            (got, paid)
+        };
+        let areas = |b: &Brep| b.removed().iter().map(|r| r.area).collect::<Vec<_>>();
+        let list = |keep: &dyn Fn(usize) -> bool| {
+            let kept = (0..LONG).filter(|&i| keep(i));
+            kept.map(|i| nth(i).area).collect::<Vec<_>>()
+        };
+
+        let body = noted(LONG, true);
+        let (got, paid) = parted(&body, usize::MAX);
+        let [bar, rest] = got.unwrap();
+        assert_eq!(areas(&bar), list(&|i| i % 3 != 1));
+        assert_eq!(areas(&rest), list(&|i| i % 3 == 1));
+        assert!((0..bar.removed().len()).all(|i| bar.removed_on(i).is_some() == (i % 2 == 1)));
+        assert!((0..rest.removed().len()).all(|i| rest.removed_on(i) == Some(piece)));
+        let all: usize = paid.iter().sum();
+        assert!((LONG..8 * LONG).contains(&all), "{all}");
+        for end in 0..paid.len() {
+            let (stopped, until) = parted(&body, end);
+            assert_eq!(stopped.unwrap_err(), "ended");
+            assert_eq!(until, paid[..end]);
+        }
+
+        // the bar names none: the block has the whole list, and the bar no more of it
+        let one_sided = noted(LONG, false);
+        let [bar, rest] = parted(&one_sided, usize::MAX).0.unwrap();
+        assert!(bar.removed().is_empty());
+        assert_eq!(areas(&rest), list(&|_| true));
+        // no part names any: the first has the list
+        let mut d = both.edit();
+        (0..LONG).for_each(|i| d.note_removed(nth(i)));
+        let nameless = d.finish(&doc()).unwrap().0;
+        let [bar, rest] = parted(&nameless, usize::MAX).0.unwrap();
+        assert_eq!(areas(&bar), list(&|_| true));
+        assert!(rest.removed().is_empty());
+
+        // the draft of the whole body: its report holds the reading, a budget short of it is spent
+        let run = |body: &Brep, limit: u64, stop: &Stop| {
+            let mut own = PlainCx::with_budget(limit);
+            let doc = doc();
+            let angle = DraftAngle::FromPull(-0.3);
+            let mut cx = own.cx_stopping(&doc, stop);
+            draft_faces(body, &[flat_face(body)], &floor(), up(), angle, &mut cx)
+        };
+        let go = Stop::new();
+        let work = |b: &Brep| run(b, u64::MAX, &go).unwrap().report.work;
+        assert!(work(&body) >= work(&both) + all as u64);
+        let short = run(&body, all as u64 - 1, &go).unwrap_err();
+        assert_eq!(
+            short.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{short:?}"
+        );
+        go.set();
+        assert!(matches!(
+            run(&body, u64::MAX, &go),
+            Err(LocalError::Stopped)
+        ));
+    }
+
     /// Closed-form volume of `flat_bar()` drafted `-0.3` rad about `z = 0`.
     fn drafted_bar_volume() -> f64 {
         let (r, tan) = (5.0_f64, fmath::tan(0.3));

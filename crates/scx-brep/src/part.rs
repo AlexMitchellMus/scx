@@ -428,38 +428,73 @@ impl Brep {
     /// feature the body left out ([`Brep::removed`]) on one of them alone. A part carries the whole
     /// list, and a join adds its operands' lists, so each would come back twice. A feature stays
     /// with the part that still names its contact ([`Brep::removed_on`]), so a later union that
-    /// fills the contact can tell, and with the first where the second names none. Where only the
-    /// second names any, it takes the whole list, in its order.
+    /// fills the contact can tell, and with the first where the second names none, or both do.
+    /// Where only the second names any, it takes the whole list. Each part's list keeps the order
+    /// of the body's.
+    ///
+    /// Both parts must still carry this body's list, whole and in its order, as [`Brep::part`]
+    /// makes them: a feature is told by its place in the list. A part that was worked on since,
+    /// or whose list was shortened, is not to be given.
+    ///
+    /// `pay` is asked for each piece of work before it is done, and its error ends the call:
+    /// each part's contacts, read once; the list; and for each part whose list is shortened its
+    /// contacts, their edges and the body's slots, which the edit walks. Nothing is asked where the
+    /// body left nothing out. An edit that does not finish ([`Unfinished`]) is told as `unfinished`
+    /// says.
     ///
     /// # Errors
     ///
-    /// [`Unfinished`], as [`Draft::finish`].
-    pub fn removed_once(
+    /// Those of `pay` and `unfinished`.
+    pub fn removed_once<E>(
         &self,
-        [mut first, mut second]: [Self; 2],
+        parts: [Self; 2],
         doc: &Document,
-    ) -> Result<[Self; 2], Box<Unfinished>> {
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+        unfinished: impl Fn(Box<Unfinished>) -> E,
+    ) -> Result<[Self; 2], E> {
         let count = self.removed().len();
         if count == 0 {
-            return Ok([first, second]);
+            return Ok(parts);
         }
-        let firsts_none = (0..count).all(|i| first.removed_on(i).is_none());
-        let to_second: Vec<bool> = (0..count)
-            .map(|i| second.removed_on(i).is_some() && first.removed_on(i).is_none())
+        debug_assert!(
+            parts.iter().all(|p| p.removed().len() == count),
+            "a part's list is the body's"
+        );
+        let mut named = [vec![false; count], vec![false; count]];
+        for (part, named) in parts.iter().zip(&mut named) {
+            let along = part.tables().along();
+            pay(along.len())?;
+            for x in along {
+                if let Some(n) = named.get_mut(x.feature) {
+                    *n = true;
+                }
+            }
+        }
+        pay(count)?;
+        let [on_first, on_second] = &named;
+        let whole = !on_first.contains(&true) && on_second.contains(&true);
+        let second: Vec<bool> = (on_first.iter().zip(on_second))
+            .map(|(&a, &b)| whole || (b && !a))
             .collect();
-        let whole = firsts_none && to_second.contains(&true);
-        let seconds = |i: usize| whole || to_second.get(i).copied().unwrap_or(false);
-        if (0..count).any(seconds) {
-            let mut d = first.edit();
-            d.retain_removed(|i| !seconds(i));
-            (first, _) = d.finish(doc)?;
-        }
-        if !(0..count).all(seconds) {
-            let mut d = second.edit();
-            d.retain_removed(seconds);
-            (second, _) = d.finish(doc)?;
-        }
-        Ok([first, second])
+        let mut kept = |part: Self, seconds: bool| {
+            let keep = |i: usize| second.get(i).is_some_and(|&s| s == seconds);
+            if second.iter().all(|&s| s == seconds) {
+                return Ok(part);
+            }
+            let along = part.tables().along();
+            pay(count + along.len())?;
+            pay(along.iter().map(|x| x.edges.len()).sum())?;
+            pay(part.region_slots()
+                + part.shell_slots()
+                + part.face_slots()
+                + part.edge_slots()
+                + part.vertex_slots())?;
+            let mut d = part.edit();
+            d.retain_removed(keep);
+            d.finish(doc).map(|(b, _)| b).map_err(&unfinished)
+        };
+        let [a, b] = parts;
+        Ok([kept(a, false)?, kept(b, true)?])
     }
 }
 
