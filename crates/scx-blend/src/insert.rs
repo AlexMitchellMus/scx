@@ -1546,6 +1546,15 @@ pub enum InsertError {
         /// The smooth edge.
         seam: EdgeId,
     },
+    /// Three asked edges meet at `vertex`, and the curved end face `face`, carried on over one of them, comes
+    /// into the next one past it. What lies behind the face stays, and a tested point of it is missing from
+    /// the finished body (issue 3241).
+    BehindEndFace {
+        /// The corner.
+        vertex: VertexId,
+        /// The end face.
+        face: FaceId,
+    },
     /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
     /// the edge and another edge of that face leave it along one tangent, the other not
     /// blended and of the other convexity, or blended and of the same, so no blend of any size
@@ -2327,6 +2336,7 @@ impl InsertError {
             | Self::TouchLine { .. }
             | Self::CliffTouch { .. }
             | Self::PastSeamEnd { .. }
+            | Self::BehindEndFace { .. }
             | Self::PastSeamEndUndecided { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
@@ -2503,6 +2513,7 @@ impl InsertError {
             Self::RimPinch { .. } => "blend_rim_pinch",
             Self::PastSeamEnd { .. } => "blend_past_seam_end",
             Self::PastSeamEndUndecided { .. } => "blend_past_seam_end_undecided",
+            Self::BehindEndFace { .. } => "blend_behind_end_face",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::NoHeight { .. } => "blend_no_height",
             Self::TouchLine { .. } => "blend_touch_line",
@@ -2720,6 +2731,11 @@ impl fmt::Display for InsertError {
                 f,
                 "past the edge's open end the chamfer runs beyond the end of a smooth edge of its \
                  wall, and where it would meet the next face is not found (row PF11877)"
+            ),
+            Self::BehindEndFace { .. } => write!(
+                f,
+                "where three blended edges meet, part of the body behind a curved end face is missing: \
+                 the blend is to stop at that face, and past such a corner this is not built"
             ),
             Self::RimPinch { .. } => write!(
                 f,
@@ -46002,7 +46018,9 @@ impl scx_brep::Located for InsertError {
             Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
-            Self::StepFace { vertex, face } => [vertex.loci(), face.loci()].concat(),
+            Self::StepFace { vertex, face } | Self::BehindEndFace { vertex, face } => {
+                [vertex.loci(), face.loci()].concat()
+            }
             Self::Touching { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
@@ -46209,7 +46227,9 @@ impl InsertError {
             Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
-            Self::StepFace { vertex, face } => [vertex.loci(), face.loci()].concat(),
+            Self::StepFace { vertex, face } | Self::BehindEndFace { vertex, face } => {
+                [vertex.loci(), face.loci()].concat()
+            }
             Self::RestUnsettled { face, edge, of, .. } => {
                 [face.loci(), edge.loci(), of.loci()].concat()
             }

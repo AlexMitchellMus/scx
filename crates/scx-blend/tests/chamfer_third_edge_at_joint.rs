@@ -10,12 +10,14 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, SurfaceExtension, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::chamfer_split_edge_end::{BOTH, Plate, mm, outline, taken_under};
@@ -36,6 +38,16 @@ fn turning_at(joint: f64) -> (Plate, EdgeId) {
         .unwrap()
         .id();
     (plate, post)
+}
+
+/// The lower corner at `joint`, and the arc's face.
+fn named(b: &Brep, joint: f64) -> (VertexId, FaceId) {
+    let at = Point3::new(joint, 0.0, 0.0);
+    let corner = b.vertices().find(|v| v.point().distance(at) < 1e-6);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    (corner.unwrap().id(), wall.unwrap().id())
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -179,10 +191,12 @@ fn an_end_face_that_comes_to_three_blends_is_refused() {
         (3.0, (4.0, true)),
     ] {
         let part = turning_at(joint);
+        let (corner, wall) = named(&part.0.body, joint);
         for proofs in BOTH {
             let got = blended(&part, low, (0.5, false), proofs);
             assert!(
-                matches!(got, Err(InsertError::Unrolled { .. })),
+                matches!(got, Err(InsertError::BehindEndFace { vertex, face })
+                    if vertex == corner && face == wall),
                 "{joint} {low:?}: {got:?}"
             );
         }
@@ -199,7 +213,9 @@ fn wide_chamfers_at_a_small_upright_one_are_refused() {
             assert!(
                 matches!(
                     got,
-                    Err(InsertError::Unrolled { .. } | InsertError::CornerSolve { .. })
+                    Err(InsertError::BehindEndFace { .. }
+                        | InsertError::Unrolled { .. }
+                        | InsertError::CornerSolve { .. })
                 ),
                 "{up}: {got:?}"
             );
