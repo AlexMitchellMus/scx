@@ -8,7 +8,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, SurfaceExtension, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, SurfaceExtension, SwallowedWhy,
+    blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Scope};
@@ -180,6 +183,11 @@ fn three_blends_at_a_joint_the_end_face_does_not_reach_are_built() {
 
 /// Past the joint: a chamfer of 0.8 at 0.5 took 4.8162 where 3.4170 is right, and a round of 4 at 2
 /// took 24.1633 where 16.8296 is.
+///
+/// A chamfer of 4 at 0.5 is refused for its first piece alone. That piece ends on the arc and on the second
+/// piece's wall carried on, the line `y = x - 0.5`, 6.364 from the arc's centre. The arc of 6.5 passes over it
+/// 0.564 and 2.435 from the side, by 0.136 between the two, so the two ends cross on a chamfer wider than
+/// that. On one of 0.8 only the first place lies.
 #[test]
 fn an_end_face_that_comes_to_three_blends_is_refused() {
     for (joint, low) in [
@@ -192,13 +200,26 @@ fn an_end_face_that_comes_to_three_blends_is_refused() {
     ] {
         let part = turning_at(joint);
         let (corner, wall) = named(&part.0.body, joint);
+        let first = part.0.edges[0];
         for proofs in BOTH {
             let got = blended(&part, low, (0.5, false), proofs);
-            assert!(
-                matches!(got, Err(InsertError::BehindEndFace { vertex, face })
-                    if vertex == corner && face == wall),
-                "{joint} {low:?}: {got:?}"
-            );
+            let right = match &got {
+                Err(InsertError::BehindEndFace { vertex, face }) => {
+                    *vertex == corner && *face == wall
+                }
+                Err(InsertError::Swallowed { edge, cause }) => {
+                    let SwallowedWhy::Alone(alone) = &**cause else {
+                        panic!("{joint} {low:?}: {got:?}");
+                    };
+                    let ends_cross = matches!(
+                        alone,
+                        InsertError::Geom { cause: GeomError::EndsCross { edge, .. }, .. } if *edge == first
+                    );
+                    (joint, low) == (0.5, (4.0, false)) && *edge == first && ends_cross
+                }
+                _ => false,
+            };
+            assert!(right, "{joint} {low:?}: {got:?}");
         }
     }
 }
