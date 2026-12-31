@@ -36,7 +36,13 @@
 //! is open at the side is refused as before). Each picked edge is one edge of the block's, with the same ends, and
 //! no two are the same one. The region has no face of the block's own sides or floor, so the blend ends where the
 //! part has it end and not where the block does. The cut leaves as many solids as there were and opens no other
-//! space, and of each picked edge nothing is left and a face of the blend is there.
+//! space, and leaves no face in the mouth's plane: stock that rises past the end where the blend would run beneath
+//! it is not undercut. Of each picked edge nothing is left and a face of the blend is there. Two picks may have the same
+//! face, where the cut ran theirs together.
+//!
+//! **Whose a piece is** is read as [`EntityChanges::kept`] and [`EntityChanges::from_operand`] read it: a piece
+//! may live on under another's id, one it was merged into. Where one of several entities is asked for by name,
+//! such a piece has none ([`Went`]).
 //!
 //! **What it costs** is all the caller's: every step runs on what the blend's budget has left ([`on_balance`]),
 //! and each read of a body or of a history is paid for before it is made.
@@ -46,8 +52,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Became, Cx, Done, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceSide, Operand, Origin,
-    RegionId, Tracked, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceSide, KeptIndex, Operand,
+    Origin, PartError, RegionId, Tracked, VertexId,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -63,7 +69,7 @@ use scx_planar::Segment;
 use scx_surface::Surface;
 
 use crate::balance::on_balance;
-use crate::carry_on::{piece, stopped, stops};
+use crate::carry_on::{stopped, stops};
 use crate::crease_trim::Creased;
 use crate::crease_trim::corners::pay_changes;
 use crate::fill_past_rim::seen;
@@ -76,6 +82,11 @@ use crate::{
 /// How far the block goes past the blend, in the blend's reach from its edges: a size to build with, no bound on
 /// the blend. That the blend ends short of the block's own sides is read off the region ([`region`]).
 const PAST: f64 = 1.5;
+
+/// The walks over a part of several solids to find those in a tool's way, part them from the rest and put them
+/// back ([`crate::set_aside::cut_of`], which charges its Booleans alone): their boxes and picks twice, what is
+/// in space, the contacts, the cavities, three partings, the look for what a parting lost, and the joining.
+const ASIDE: usize = 12;
 
 /// A picked edge on a mouth.
 struct Rim {
@@ -149,7 +160,9 @@ pub(crate) fn read(
         && opts.corner_at.is_empty()
         && opts.opened.is_empty()
         && opts.edge_extensions.is_empty()
-        && opts.end_at.is_empty());
+        && opts.end_at.is_empty()
+        && opts.pinched.is_empty()
+        && opts.wedges.is_empty());
     if mouths.is_empty() || named {
         return Ok(None);
     }
@@ -314,6 +327,7 @@ fn blended(
     let changes = changes.unwrap_or_default();
     // the blend's own faces in the result, each by the pieces of the region's face it is
     let went = Went::read(&changes, budget, cx.stop)?;
+    let kept = changes.edges.kept_index(|n| pay(n, budget, cx.stop))?;
     let mut made = Vec::new();
     for (step, (r, m)) in regions.iter().zip(&on.0).enumerate() {
         let before = made.len();
@@ -326,8 +340,16 @@ fn blended(
                 });
             }
         }
+        // the mouth carried on is no face of the part's: it would show under stock that stands on the mouth's
+        // plane where the blend runs beneath it
+        for f in &r.top {
+            pay(1, budget, cx.stop)?;
+            if went.faces(operand(step), *f).next().is_some() {
+                return Ok(None);
+            }
+        }
         let new = made.get(before..).unwrap_or_default();
-        if !covered(m, new, (&at, &changes), budget, cx.stop)? {
+        if !covered(m, new, (&at, &kept), budget, cx.stop)? {
             return Ok(None);
         }
         for w in &r.said {
@@ -384,6 +406,13 @@ fn taken(
     pay(m.rims.len(), budget, cx.stop)?;
     let picks: BTreeSet<EdgeId> = m.rims.iter().map(|r| r.edge).collect();
     let picked = |e: EdgeId| picks.contains(&e);
+    pay(at.region_slots(), budget, cx.stop)?;
+    if at.lumps().nth(1).is_some() {
+        pay_body(&r.body, budget, cx.stop)?;
+        for _ in 0..ASIDE {
+            pay_body(at, budget, cx.stop)?;
+        }
+    }
     let done = match crate::set_aside::cut_of(at, &picked, &r.body, Some(budget), cx) {
         Ok(done) => done.ok_or(InsertError::InTheWay { edge: first.edge })?,
         Err(e) => return failed(e, first.chain, cx).map(|()| None),
@@ -431,6 +460,18 @@ fn untouched(
             }
         }
     }
+    // a solid with no pick is out of the cut's way, or was set aside and put back as it was, under new ids
+    pay(at.region_slots(), budget, cx.stop)?;
+    if at.lumps().nth(1).is_some() {
+        pay(m.rims.len(), budget, cx.stop)?;
+        let picks: BTreeSet<EdgeId> = m.rims.iter().map(|r| r.edge).collect();
+        pay_body(at, budget, cx.stop)?;
+        pay_body(at, budget, cx.stop)?;
+        for r in crate::set_aside::unpicked(at, &|e| picks.contains(&e)) {
+            let shells = at.region(r).into_iter().flat_map(scx_brep::Region::shells);
+            ok.extend(shells.flat_map(scx_brep::Shell::faces).map(|(f, _)| f.id()));
+        }
+    }
     pay_changes(changes, budget, cx.stop)?;
     let mut charge = || pay(1, budget, cx.stop);
     let changed = crate::crease::without_rewritten(at, out, changes, &mut charge)?;
@@ -456,43 +497,39 @@ const fn own_face(o: &Origin) -> Option<FaceId> {
     }
 }
 
-/// Whether each pick on the mouth `m` is gone from the result `out`, with the pieces of it, and has one of
-/// the faces `made`.
+/// Whether each pick on the mouth `m` is gone from the result `out`, with the pieces of it (`kept`, wherever
+/// they went), and has a face among `made`: a face for each pick, which another pick may have too.
 fn covered(
     m: &Mouth,
     made: &[MadeFace],
-    (out, changes): (&Brep, &Changes),
+    (out, kept): (&Brep, &KeptIndex<EdgeId>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
     pay(m.rims.len() + made.len(), budget, stop)?;
     let with: BTreeSet<EdgeId> = made.iter().map(|f| f.edge).collect();
     let picks: BTreeSet<EdgeId> = m.rims.iter().map(|r| r.edge).collect();
-    let left = own(
-        &changes.edges,
-        &picks,
-        |e| out.edge(e).is_some(),
-        budget,
-        stop,
-    )?;
+    let left = own(kept, &picks, |e| out.edge(e).is_some(), budget, stop)?;
     Ok(left.is_empty() && picks.is_subset(&with))
 }
 
-/// The entities a step made of those of its own body in `of`, and those of them still there (`live`).
+/// What a step made of the entities `of` of its own body, those still there and the ones another took in among
+/// them (`kept`, its history); `live` where they are in its result.
 fn own<I: Tracked>(
-    c: &EntityChanges<I>,
+    kept: &KeptIndex<I>,
     of: &BTreeSet<I>,
     live: impl Fn(I) -> bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeSet<I>, InsertError> {
-    pay(of.len(), budget, stop)?;
-    let from: BTreeSet<Origin> = of.iter().map(|x| x.origin()).collect();
-    let mut out: BTreeSet<I> = of.iter().copied().filter(|x| live(*x)).collect();
-    for (x, os) in &c.created {
-        pay(1 + os.as_slice().len(), budget, stop)?;
-        if live(*x) && os.iter().any(|o| from.contains(o)) {
-            out.insert(*x);
+    let mut out = BTreeSet::new();
+    for x in of {
+        pay(1, budget, stop)?;
+        for y in kept.of(*x) {
+            pay(1, budget, stop)?;
+            if live(y) {
+                out.insert(y);
+            }
         }
     }
     Ok(out)
@@ -501,10 +538,12 @@ fn own<I: Tracked>(
 /// What a history made of the entities of the tools it names, read once.
 #[derive(Default)]
 struct Went {
-    /// The pieces of each.
-    to: BTreeMap<(Operand, Entity), Vec<Entity>>,
-    /// The one of its own kind each piece is of; none for a piece of several.
-    of: BTreeMap<Entity, Entity>,
+    /// The pieces of each: those made new, and the entities of the body that took one in.
+    to: BTreeMap<(Operand, Entity), BTreeSet<Entity>>,
+    /// The one of its own kind each piece is of; `None` for a piece of several, of a tool or of the body.
+    of: BTreeMap<Entity, Option<Entity>>,
+    /// Those found lying on an entity of the body, which is no piece of them.
+    lying: BTreeSet<(Operand, Entity)>,
 }
 
 impl Went {
@@ -517,19 +556,16 @@ impl Went {
         ) -> Result<(), InsertError> {
             for (x, os) in &c.created {
                 pay(1 + os.as_slice().len(), budget, stop)?;
-                let x: Entity = (*x).into();
-                let mut from = Vec::new();
-                for o in os {
-                    if let Origin::Operand(k, e) = *o
-                        && I::of(e).is_some()
-                    {
-                        all.to.entry((k, e)).or_default().push(x);
-                        from.push(e);
-                    }
-                }
-                if let [one] = from[..] {
-                    all.of.insert(x, one);
-                }
+                all.piece(*x, os.as_slice(), 0);
+            }
+            for m in &c.merged {
+                pay(1 + m.taken.len(), budget, stop)?;
+                // the survivor is the body's own besides
+                all.piece(m.survivor, &m.taken, 1);
+            }
+            for on in &c.coincident {
+                pay(1, budget, stop)?;
+                all.lying.insert((on.operand, on.entity.into()));
             }
             Ok(())
         }
@@ -540,10 +576,46 @@ impl Went {
         Ok(all)
     }
 
+    /// Reads `x`, which came of `from` and of `others` entities of its kind besides.
+    fn piece<I: Tracked>(&mut self, x: I, from: &[Origin], others: usize) {
+        let x: Entity = x.into();
+        let (mut one, mut sources) = (None, others);
+        for o in from {
+            let (tool, e) = match *o {
+                Origin::Operand(k, e) => (Some(k), e),
+                Origin::Face(f) => (None, Entity::Face(f)),
+                Origin::Edge(e) => (None, Entity::Edge(e)),
+                Origin::Vertex(v) => (None, Entity::Vertex(v)),
+                _ => continue,
+            };
+            // an edge or a vertex can come of a face too
+            if I::of(e).is_none() {
+                continue;
+            }
+            sources += 1;
+            if let Some(k) = tool {
+                self.to.entry((k, e)).or_default().insert(x);
+                one = Some(e);
+            }
+        }
+        if one.is_some() {
+            let one = one.filter(|_| sources == 1);
+            // read twice, it has two sources
+            (self.of.entry(x))
+                .and_modify(|was| *was = None)
+                .or_insert(one);
+        }
+    }
+
     /// The pieces of the face `f` of the tool `k`.
     fn faces(&self, k: Operand, f: FaceId) -> impl Iterator<Item = FaceId> + '_ {
         let to = self.to.get(&(k, Entity::Face(f)));
         to.into_iter().flatten().filter_map(|e| FaceId::of(*e))
+    }
+
+    /// Whether the face `f` of the tool `k` was found lying on one of the body's.
+    fn lies(&self, k: Operand, f: FaceId) -> bool {
+        self.lying.contains(&(k, Entity::Face(f)))
     }
 }
 
@@ -582,8 +654,11 @@ impl Said {
             About::Part(e @ Entity::Face(x)) if at.face(x).is_some() => vec![e],
             About::Part(e @ Entity::Vertex(x)) if at.vertex(x).is_some() => vec![e],
             About::Region(f) => {
-                let pieces: Vec<Entity> = went.faces(k, f).map(Entity::Face).collect();
-                pay(pieces.len(), budget, stop)?;
+                let mut pieces = Vec::new();
+                for p in went.faces(k, f) {
+                    pay(1, budget, stop)?;
+                    pieces.push(Entity::Face(p));
+                }
                 pieces
             }
             About::Part(_) | About::Blend => Vec::new(),
@@ -599,9 +674,12 @@ impl Said {
     }
 }
 
-/// What `x` is by `names`; itself where it is nothing there, which `lost` is told.
-fn named<I: Tracked>(x: I, names: &BTreeMap<Entity, Entity>, lost: &mut bool) -> I {
-    let to = names.get(&x.into()).and_then(|e| I::of(*e));
+/// The part's entity each of the block's is; `None` for one that is of several.
+type Names = BTreeMap<Entity, Option<Entity>>;
+
+/// What `x` is by `names`; itself where it is nothing there, or one of several, which `lost` is told.
+fn named<I: Tracked>(x: I, names: &Names, lost: &mut bool) -> I {
+    let to = names.get(&x.into()).and_then(|e| I::of((*e)?));
     to.unwrap_or_else(|| {
         *lost = true;
         x
@@ -609,10 +687,10 @@ fn named<I: Tracked>(x: I, names: &BTreeMap<Entity, Entity>, lost: &mut bool) ->
 }
 
 /// `w`, a warning of the blend on the block, with what it names as the part's by `names`; `None` where the kind
-/// names something the part has not.
+/// names something the part has not, or it is about one of several.
 fn told(
     mut w: Warning,
-    names: &BTreeMap<Entity, Entity>,
+    names: &Names,
     region: &Went,
     budget: &mut Budget,
     stop: &Stop,
@@ -633,17 +711,23 @@ fn told(
     }
     let kind = w.kind;
     let mut all = Vec::new();
-    if let Some(e) = names.get(&w.entity) {
-        all.push(About::Part(*e));
-    } else if let Entity::Face(f) = w.entity {
-        all.extend(region.faces(TOOL, f).map(About::Region));
-        pay(all.len(), budget, stop)?;
+    let mut say = |about| all.push(Said { about, kind });
+    match (names.get(&w.entity), w.entity) {
+        (Some(None), _) => return Ok(None),
+        (Some(Some(e)), _) => say(About::Part(*e)),
+        (None, Entity::Face(f)) => {
+            for p in region.faces(TOOL, f) {
+                pay(1, budget, stop)?;
+                say(About::Region(p));
+            }
+        }
+        (None, _) => {}
     }
     if all.is_empty() {
-        all.push(About::Blend);
+        let about = About::Blend;
+        all.push(Said { about, kind });
     }
-    let all = all.into_iter().map(|about| Said { about, kind });
-    Ok(Some(all.collect()))
+    Ok(Some(all))
 }
 
 /// The faces a mouth's region may cut (module docs, "What may be cut").
@@ -654,6 +738,8 @@ struct Reach {
 }
 
 impl Reach {
+    /// `None` where a loop of the mouth is not proved the outer one or an inner one: which loop is across the
+    /// wall is then not told.
     fn read(
         body: &Brep,
         m: &Mouth,
@@ -668,7 +754,7 @@ impl Reach {
         let mut may = BTreeSet::from([m.face]);
         may.extend(m.rims.iter().map(|r| r.wall));
         let mut inner = true;
-        let mut others: [Vec<BTreeSet<FaceId>>; 2] = [Vec::new(), Vec::new()];
+        let (mut outers, mut holes) = (Vec::new(), Vec::new());
         for l in &face.record().loops {
             let (mut beside, mut held) = (BTreeSet::new(), false);
             for u in &l.uses {
@@ -679,16 +765,19 @@ impl Reach {
                     beside.extend(e.fins().map(|f| f.face));
                 }
             }
-            let outer = l.is_outer_paid(face.surface(), |n| pay(n, budget, stop))?;
+            let Some(outer) = l.is_outer_paid(face.surface(), |n| pay(n, budget, stop))? else {
+                return Ok(None);
+            };
             if held {
-                inner &= outer == Some(false);
+                inner &= !outer;
                 may.append(&mut beside);
-            } else if let Some(list) = outer.and_then(|o| others.get_mut(usize::from(!o))) {
-                list.push(beside);
+            } else if outer {
+                outers.push(beside);
+            } else {
+                holes.push(beside);
             }
         }
-        let [outer, holes] = others;
-        if let [across] = &(if inner { outer } else { holes })[..] {
+        if let [across] = &(if inner { outers } else { holes })[..] {
             pay(across.len(), budget, stop)?;
             may.extend(across);
         }
@@ -706,6 +795,8 @@ struct Region {
     sampled: Option<(Basis, f64)>,
     /// The part's faces it may cut.
     may: BTreeSet<FaceId>,
+    /// Its faces in the mouth's plane.
+    top: BTreeSet<FaceId>,
     /// What the blend warned of.
     said: Vec<Said>,
 }
@@ -735,6 +826,7 @@ fn region(
     };
     let Wide {
         body: wide,
+        top,
         ends,
         mut names,
     } = wide;
@@ -745,7 +837,7 @@ fn region(
     for (e, r) in &of {
         pay(1, budget, cx.stop)?;
         on.entry(r.ask).or_default().push(*e);
-        names.insert(Entity::Edge(*e), Entity::Edge(r.edge));
+        names.insert(Entity::Edge(*e), Some(Entity::Edge(r.edge)));
     }
     let mut carry = Vec::with_capacity(on.len());
     for (ask, edges) in &on {
@@ -786,9 +878,11 @@ fn region(
     };
     // the block's own sides and floor are none of the region's
     let live = |f: FaceId| cut.body.face(f).is_some();
-    if !own(&cut.changes.faces, &ends, live, budget, cx.stop)?.is_empty() {
+    let kept = (cut.changes.faces).kept_index(|n| pay(n, budget, cx.stop))?;
+    if !own(&kept, &ends, live, budget, cx.stop)?.is_empty() {
         return Ok(None);
     }
+    let top = own(&kept, &top, live, budget, cx.stop)?;
     let went = Went::read(&cut.changes, budget, cx.stop)?;
     let (mut faces, mut sampled) = (Vec::new(), None);
     for f in &made.made {
@@ -804,6 +898,7 @@ fn region(
                 chain: r.chain,
                 ask: r.ask,
                 blend: f.blend.clone(),
+                wedge: None,
             };
             faces.push((piece, own));
         }
@@ -845,6 +940,7 @@ fn region(
         faces,
         sampled,
         may: reach.may,
+        top,
         said,
     }))
 }
@@ -912,6 +1008,10 @@ fn carried(ask: &BlendAsk, m: &Mouth, (wide, edges): (&Brep, &[EdgeId])) -> Opti
         let mut on = on.into_iter();
         on.next().filter(|_| on.next().is_none())
     };
+    // a law may be long
+    if matches!(ask.size, Size::Law(_)) {
+        return None;
+    }
     let mut size = ask.size.clone();
     match &mut size {
         Size::Radius(_)
@@ -928,7 +1028,7 @@ fn carried(ask: &BlendAsk, m: &Mouth, (wide, edges): (&Brep, &[EdgeId])) -> Opti
     Some(BlendAsk {
         edges: edges.to_vec(),
         size,
-        ..ask.clone()
+        section: ask.section,
     })
 }
 
@@ -970,8 +1070,10 @@ fn block(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Block>, InsertError> {
     // the mouth's box, and the four sides of the block, its top and floor
-    let uses = body.face(m.face).map_or(0, |f| f.uses().count());
-    pay(uses + 6, budget, cx.stop)?;
+    for l in body.face(m.face).iter().flat_map(|f| &f.record().loops) {
+        pay(1 + l.uses.len(), budget, cx.stop)?;
+    }
+    pay(6, budget, cx.stop)?;
     let read = || {
         let face = body.face(m.face)?;
         let (at, along) = match face.surface() {
@@ -1046,10 +1148,12 @@ fn block(
 /// The block with room at the mouth.
 struct Wide {
     body: Brep,
+    /// What is left of the block's top.
+    top: BTreeSet<FaceId>,
     /// What is left of the block's own sides and floor.
     ends: BTreeSet<FaceId>,
     /// The part's entity each of its is.
-    names: BTreeMap<Entity, Entity>,
+    names: Names,
 }
 
 /// `block` less the piece of its emptiness that lies on the picked edges' walls; `None` where that is all
@@ -1077,6 +1181,10 @@ fn widened(
     };
     pay(m.rims.len(), budget, cx.stop)?;
     let walls: BTreeSet<FaceId> = m.rims.iter().map(|r| r.wall).collect();
+    // a wall that lies on the block's own side: which piece is beside it is not told
+    if walls.iter().any(|w| went.lies(TOOL, *w)) {
+        return Ok(None);
+    }
     let mut beside: BTreeSet<RegionId> = BTreeSet::new();
     for f in walls.iter().flat_map(|w| went.faces(TOOL, *w)) {
         pay(1, budget, cx.stop)?;
@@ -1092,7 +1200,8 @@ fn widened(
     }
     if inner {
         let live = |e: EdgeId| empty.body.edge(e).is_some();
-        for e in own(&empty.changes.edges, &block.rim, live, budget, cx.stop)? {
+        let kept = (empty.changes.edges).kept_index(|n| pay(n, budget, cx.stop))?;
+        for e in own(&kept, &block.rim, live, budget, cx.stop)? {
             for f in empty
                 .body
                 .edge(e)
@@ -1109,27 +1218,39 @@ fn widened(
     // read, and its draft written
     pay_body(&empty.body, budget, cx.stop)?;
     pay_body(&empty.body, budget, cx.stop)?;
-    let Some(hollow) = on_balance(budget, cx, |cx| piece(&empty.body, held, cx), |_| 0)?? else {
-        return Ok(None);
+    // with the voids of what goes, which another solid of the part's in the block leaves in it
+    let hollow = match empty.body.part(&[held], cx.doc) {
+        Ok((hollow, _)) => hollow,
+        Err(PartError::Unfinished(u)) => {
+            return Err(crate::pole_fault::unfinished(cx.doc.resolution())(u));
+        }
+        Err(_) => return Ok(None),
     };
     let Some(wide) = less(&block.body, &hollow, m, budget, cx)? else {
         return Ok(None);
     };
     let live = |f: FaceId| wide.body.face(f).is_some();
-    let ends = own(&wide.changes.faces, &block.ends, live, budget, cx.stop)?;
+    let kept = (wide.changes.faces).kept_index(|n| pay(n, budget, cx.stop))?;
+    let ends = own(&kept, &block.ends, live, budget, cx.stop)?;
     let mut names = BTreeMap::new();
-    for f in own(&wide.changes.faces, &block.top, live, budget, cx.stop)? {
-        names.insert(Entity::Face(f), Entity::Face(m.face));
+    let top = own(&kept, &block.top, live, budget, cx.stop)?;
+    for f in &top {
+        names.insert(Entity::Face(*f), Some(Entity::Face(m.face)));
     }
     // the hollow keeps the names it had in the emptiness
     for (x, h) in Went::read(&wide.changes, budget, cx.stop)?.of {
         pay(1, budget, cx.stop)?;
-        if let Some(b) = went.of.get(&h) {
-            names.insert(x, *b);
-        }
+        match h.map(|h| went.of.get(&h)) {
+            Some(Some(b)) => names.insert(x, *b),
+            // of several
+            None => names.insert(x, None),
+            // the block's own
+            Some(None) => None,
+        };
     }
     Ok(Some(Wide {
         body: wide.body,
+        top,
         ends,
         names,
     }))

@@ -228,6 +228,11 @@ impl Pipe {
 
     /// What a blend of `d` takes of the hole's rim.
     fn taken(self, d: f64, round: bool) -> f64 {
+        self.taken_within(f64::INFINITY, d, round)
+    }
+
+    /// The same of what is nearer than `far_off` to the z axis alone.
+    fn taken_within(self, far_off: f64, d: f64, round: bool) -> f64 {
         let (turns, rows) = (180, 400);
         // the curve the sections are square to, about the pipe's middle: the rim, or the ball's centres
         let (deep, clear) = if round { (d, d) } else { (0.0, 0.0) };
@@ -280,7 +285,10 @@ impl Pipe {
                 } else {
                     d + (foot[1] - d) * v / foot[0]
                 };
-                let (from, to) = (at(v, 0.0), cut.min(at(v, WALL)));
+                let edge = root(-HOLE - d, 60.0, |u| {
+                    fmath::hypot(c[0] + u * n[0], c[1] + u * n[1]) - far_off
+                });
+                let (from, to) = (at(v, 0.0), cut.min(at(v, WALL)).min(edge));
                 if to > from {
                     sum += ds * dv * ((to - from) + bend * (to * to - from * from) / 2.0);
                 }
@@ -453,5 +461,55 @@ fn a_chamfer_that_would_end_on_the_blocks_floor_is_refused() {
         };
         sound("5.1 at 1.1", &by(5.1).unwrap().done.body);
         assert!(by(6.0).is_err(), "{proofs:?}");
+    }
+}
+
+/// The end a ledge 4 wide inside a collar that rises 5 past it: a blend wider than the ledge ends at the collar,
+/// which stays whole and is not cut away beneath, with proofs as by samples.
+#[test]
+fn a_collar_past_the_end_is_not_cut_away_beneath() {
+    let pipe = Pipe::Bent { big: 40.0 };
+    let circle = |r| crate::sc::circle([0.0, 0.0], r);
+    let collar = crate::sc::extrude_xy(circle(25.0), vec![circle(16.0)], -7.0, 5.0);
+    let b = crate::sc::union(&pipe.body(), &collar);
+    for (d, round) in [(4.5, false), (6.0, false), (4.5, true)] {
+        let truth = pipe.taken_within(16.0, d, round);
+        for proofs in MODES {
+            let got = took("a ledge", &b, &[pipe.rim()], d, round, proofs);
+            assert!(
+                (got - truth).abs() < 2e-2,
+                "{d} {round} {proofs:?}: {got}, not {truth}"
+            );
+        }
+    }
+}
+
+/// A loose box standing where the chamfer runs, clear of the pipe, is another solid: it stays as it is, and the
+/// pipe loses what it loses without it.
+#[test]
+fn a_loose_box_in_the_way_stays_whole() {
+    let pipe = Pipe::Bent { big: 40.0 };
+    let b = with_box(&pipe.body(), [-1.0, 18.5, -1.5], [1.0, 19.5, -0.5]);
+    for d in [6.0, 9.0] {
+        let truth = pipe.taken(d, false);
+        for proofs in MODES {
+            let got = took("a loose box", &b, &[pipe.rim()], d, false, proofs);
+            assert!(
+                (got - truth).abs() < 5e-3,
+                "{d} {proofs:?}: {got}, not {truth}"
+            );
+            let done = blended(&b, &[pipe.rim()], d, false, proofs)
+                .unwrap()
+                .done
+                .body;
+            assert_eq!(done.lumps().count(), 2, "{d} {proofs:?}");
+            let corners = done.vertices().filter(|v| {
+                let p = v.point();
+                (p.x.abs() - 1.0).abs() < 1e-9
+                    && ((p.y - 18.5).abs() < 1e-9 || (p.y - 19.5).abs() < 1e-9)
+                    && ((p.z + 1.5).abs() < 1e-9 || (p.z + 0.5).abs() < 1e-9)
+            });
+            assert_eq!(corners.count(), 8, "{d} {proofs:?}");
+        }
     }
 }
