@@ -181307,7 +181307,7 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 
 **Cause.** The trace ran three sizes (twice the setback and the radius) past the edge's end. The rail on the rib's side meets the block's top at size x cot(slope), farther than that under 18.4 degrees. The rail was then said to run out, and the blend was ended on the block's front carried up. Nets whose points carry rounding took another way and gave the top.
 
-**Cure.** `room::oblique_reach`: at an end that a straight side edge leaves obliquely past it, the trace runs twice setback x cot plus the radius, the pin's `oblique_end_reach`. Within the pin's tangency of 10 degrees there is no such reach: the slope carries the block's top on, and the blend ends on the front, as before (`flush_overhang`). The end style asked changes neither.
+**Cure.** `room::oblique_reach`: where a straight side edge leaves an end obliquely past it and is met no sooner than that own reach ends, the trace runs twice setback x cot plus the radius, the pin's `oblique_end_reach`. Within the pin's tangency of 10 degrees there is no such reach: the slope carries the block's top on, and the blend ends on the front, as before (`flush_overhang`). The end style asked changes neither.
 
 **Pin.** The top from 10.001 degrees on, the front at 9 and 10, on planes.
 

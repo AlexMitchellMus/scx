@@ -7989,7 +7989,8 @@ fn run<R: Reach>(
     // WR-609: the trace reaches twice the feet's distance plus the radius past an open end
     let reach = 2.0 * d_hi + r_hi;
     // the pin's along-edge reach at an oblique end (row PF1992, [`room::along_reach`])
-    let along = room::along_reach(body, e, reading.faces, [d_hi, r_hi], tol, (budget, stop))?;
+    let oblique = room::oblique_ends(body, e, reading.faces, d_hi, tol, (budget, stop))?;
+    let along = room::along_reach(oblique, r_hi);
 
     // a side that rolls over (row `PF80`, [`crate::tangent_roll`]): its support is the face
     // beyond the smooth far edge of the face it rolls off, whose surface the seed is read on;
@@ -8868,14 +8869,10 @@ fn run<R: Reach>(
     let held_feet = size.from_edge();
     // row PF13303: so does a rail beside any straight side that leaves the end obliquely on past it:
     // it meets the side at the setback times the cotangent of their angle, which is past the trace's
-    // own three sizes under 18.4 degrees. Stopped short of it, the rail was said to run out, and the blend
+    // own three sizes under 18.4 degrees, and only there is it traced farther. Stopped short of it, the rail was said to run out, and the blend
     // was ended on the other face there ([`room::oblique_reach`], the pin's `oblique_end_reach`)
     // perf: a longer trace at such an end
-    let mut oblique = [0.0; 2];
-    for (far, v) in oblique.iter_mut().zip(vertices) {
-        let sizes = [d_hi, r_hi];
-        *far = room::oblique_reach(body, e, reading.faces, v, sizes, tol, (budget, stop))?;
-    }
+    let oblique = oblique.map(|at| room::oblique_reach(at, [reach, r_hi], tol));
     let held = vertices.map(|v| if held_feet { to_side(v) } else { 0.0 });
     let to_side = [held[0].max(oblique[0]), held[1].max(oblique[1])];
     // that and the run on past a net's open end are extra search, farther than the trace's own

@@ -806,66 +806,61 @@ fn trim_tangent(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<scx_num::vec
     })
 }
 
-/// The pin's `oblique_end_reach` (`fillet_executive/session/trace_reach.rs`, its
-/// `trace_reach_along`): how far past an end vertex a rail can run along the edge `e` where a
-/// straight side edge of one of its `faces` leaves that vertex obliquely backward (an obtuse
-/// corner): twice the largest `d_rail cos / sin` of those sides' angles with the edge (the sine
-/// held at 1e-3 at least), plus `radius`; `0` where there is none or `e` is closed. `tol` reads a
-/// side as straight ([`crate::flat::line_of`]).
-pub(crate) fn along_reach(
+/// How far past each end of the edge `e` a rail beside it, `d_rail` from it, meets the straight side
+/// edges of `faces` that leave that end obliquely on past it: the largest `d_rail cos / sin` of their
+/// angles with the edge, `[of all, of those past the pin's tangency]`. `0` where there is none, and at
+/// both ends where `e` is closed. `tol` reads a side as straight ([`crate::flat::line_of`]).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn oblique_ends(
     body: &Brep,
     e: &LinkEdge<'_>,
     faces: [FaceId; 2],
-    [d_rail, radius]: [f64; 2],
+    d_rail: f64,
     tol: f64,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<f64, Halt> {
+) -> Result<[[f64; 2]; 2], Halt> {
+    let mut far = [[0.0; 2]; 2];
     let Ok([v0, v1]) = e.ends(body) else {
-        return Ok(0.0);
+        return Ok(far);
     };
-    if v0 == v1 {
-        return Ok(0.0);
+    if v0 != v1 {
+        for (far, v) in far.iter_mut().zip([v0, v1]) {
+            *far = past_oblique(body, e, faces, (v, d_rail), tol, (budget, stop))?;
+        }
     }
-    // the pin's `EFF_ZERO_RAD` (1e-4 degrees)
-    let least = 1.0e-4 * core::f64::consts::PI / 180.0;
-    let mut most = 0.0_f64;
-    for v in [v0, v1] {
-        let far = past_oblique(body, e, faces, (v, d_rail), least, tol, (budget, stop))?;
-        most = most.max(far);
-    }
-    Ok(if most > 0.0 { 2.0 * most + radius } else { 0.0 })
+    Ok(far)
 }
 
-/// How far past the end vertex `v` alone the trace of the blend of `e` has to run for its rails to meet
-/// the straight side edges of `faces` that leave `v` obliquely past it, as [`along_reach`] counts it:
-/// twice that and `radius` more; `0` where no side does (row `PF13303`).
+/// The pin's `oblique_end_reach` (`fillet_executive/session/trace_reach.rs`, its
+/// `trace_reach_along`): twice the farthest a rail runs past either end of its edge to a straight
+/// side that leaves it obliquely ([`oblique_ends`]), plus `radius`; `0` where there is none.
+pub(crate) fn along_reach(ends: [[f64; 2]; 2], radius: f64) -> f64 {
+    let most = ends[0][0].max(ends[1][0]);
+    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+}
+
+/// How far past one end the trace has to run for its rails to meet the sides there, `at` as
+/// [`oblique_ends`] gives it: as far as [`along_reach`] counts it, where they meet no sooner than the
+/// trace's own `reach` ends, within `tol`; `0` where that reach is enough or no side is met (row
+/// `PF13303`).
 ///
 /// A side within the pin's tangency of the edge's line, that angle included, carries the edge on, and a
 /// rail is not followed to it: the blend ends there by the rules of a smooth end.
-pub(crate) fn oblique_reach(
-    body: &Brep,
-    e: &LinkEdge<'_>,
-    faces: [FaceId; 2],
-    v: scx_brep::VertexId,
-    [d_rail, radius]: [f64; 2],
-    tol: f64,
-    (budget, stop): (&mut Budget, &Stop),
-) -> Result<f64, Halt> {
-    let most = past_oblique(
-        body,
-        e,
-        faces,
-        (v, d_rail),
-        crate::corner::PIN_TANGENCY_SIN,
-        tol,
-        (budget, stop),
-    )?;
-    Ok(if most > 0.0 { 2.0 * most + radius } else { 0.0 })
+pub(crate) fn oblique_reach(at: [f64; 2], [reach, radius]: [f64; 2], tol: f64) -> f64 {
+    let far = at[1];
+    if far > 0.0 && far + tol > reach {
+        2.0 * far + radius
+    } else {
+        0.0
+    }
 }
 
 /// The farthest past `v` that a rail `d_rail` beside the edge `e`'s line meets a straight side edge of
-/// `faces` which leaves `v` obliquely on past it, at an angle to that line whose sine is over `least`:
-/// `d_rail cos / sin`, the sine held at 1e-3 at least. `0` where there is none.
+/// `faces` which leaves `v` obliquely on past it: `d_rail cos / sin`, the sine held at 1e-3 at least.
+/// Of all of them, and of those at an angle past the pin's tangency. `0` where there is none.
 ///
 /// A unit for each edge at `v` and for each 256 of a side's control points, paid before it is read.
 ///
@@ -877,10 +872,11 @@ fn past_oblique(
     e: &LinkEdge<'_>,
     faces: [FaceId; 2],
     (v, d_rail): (scx_brep::VertexId, f64),
-    least: f64,
     tol: f64,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<f64, Halt> {
+) -> Result<[f64; 2], Halt> {
+    // the pin's `EFF_ZERO_RAD` (1e-4 degrees)
+    const LEAST: f64 = 1.0e-4 * core::f64::consts::PI / 180.0;
     /// The control points of a side read for a unit.
     const BLOCK: usize = 256;
     // the pin's `MIN_SLOPE_SIN`
@@ -901,9 +897,9 @@ fn past_oblique(
     };
     let (Some(t_fil), Some(vertex)) = (e.at_vertex(body, v).and_then(leaving), body.vertex(v))
     else {
-        return Ok(0.0);
+        return Ok([0.0; 2]);
     };
-    let mut most = 0.0_f64;
+    let mut most = [0.0_f64; 2];
     for side in vertex.edges() {
         pay(1, budget, stop)?;
         let id = side.id();
@@ -916,7 +912,7 @@ fn past_oblique(
         };
         let cos_back = -t_side.dot(t_fil);
         let sin = t_side.cross(t_fil).length();
-        if !(cos_back > 0.0 && sin > least) {
+        if !(cos_back > 0.0 && sin > LEAST) {
             continue;
         }
         if let EdgeShape::Curve {
@@ -935,7 +931,10 @@ fn past_oblique(
         }
         let proj = d_rail * (cos_back / sin.max(MIN_SLOPE_SIN));
         if proj.is_finite() {
-            most = most.max(proj);
+            most[0] = most[0].max(proj);
+            if sin > crate::corner::PIN_TANGENCY_SIN {
+                most[1] = most[1].max(proj);
+            }
         }
     }
     Ok(most)
@@ -1331,14 +1330,14 @@ mod tests {
         let (d, r) = (1.0, 0.5);
         let free = &mut Budget::unlimited();
         let go = Stop::new();
-        let got = along_reach(&body, &e.into(), faces, [d, r], 1e-9, (free, &go)).unwrap();
+        let ends = oblique_ends(&body, &e.into(), faces, d, 1e-9, (free, &go)).unwrap();
+        let got = along_reach(ends, r);
         assert!((got - (2.0 * 0.4 * d + r)).abs() < 1e-12, "{got}");
-        // of the two ends only the oblique one has a reach
-        for v in body.edge(e).unwrap().ends() {
+        // of the two ends only the oblique one has a side to meet
+        for (v, far) in body.edge(e).unwrap().ends().into_iter().zip(ends) {
             let x = body.vertex(v).unwrap().point().x;
-            let one = oblique_reach(&body, &e.into(), faces, v, [d, r], 1e-9, (free, &go)).unwrap();
-            let want = if x > 5.0 { got } else { 0.0 };
-            assert!((one - want).abs() < 1e-12, "at {x}: {one}");
+            let want = if x > 5.0 { 0.4 * d } else { 0.0 };
+            assert!((far[0] - want).abs() < 1e-12, "at {x}: {far:?}");
         }
         // the grown domains hold the feet at the edge's middle on both faces
         let blendless = Room {
@@ -1351,11 +1350,18 @@ mod tests {
     }
 
     /// Row `PF13303`: a side that leaves the end of an edge along x obliquely on past it is followed from
-    /// over the pin's tangency of 10 degrees on; up to it, it carries the edge's line on.
+    /// over the pin's tangency of 10 degrees on; up to it, it carries the edge's line on. Where the trace's
+    /// own reach gets there, it is left as it is.
     #[test]
     fn a_side_within_the_tangency_has_no_reach_of_its_own() {
         use scx_testkit::bodies::made::{self, Region, Segment, Span};
-        for (degrees, met) in [(5.0, false), (9.99, false), (10.01, true), (18.0, true)] {
+        for (degrees, met) in [
+            (5.0, false),
+            (9.99, false),
+            (10.01, true),
+            (18.0, true),
+            (30.0, false),
+        ] {
             let slope = scx_num::fmath::tan(f64::to_radians(degrees));
             let at = [
                 [0.0, 0.0],
@@ -1383,20 +1389,19 @@ mod tests {
                 })
                 .unwrap()
                 .id();
-            let v = (body.edge(e).unwrap().ends().into_iter())
-                .find(|v| body.vertex(*v).unwrap().point().x > 5.0)
-                .unwrap();
+            let ends = body.edge(e).unwrap().ends();
+            let far = ends.map(|v| body.vertex(v).unwrap().point().x > 5.0);
             let mut fins = body.edge(e).unwrap().fins().map(|f| f.face);
             let faces = [fins.next().unwrap(), fins.next().unwrap()];
             let read = |budget: &mut Budget, stop: &Stop| {
-                oblique_reach(&body, &e.into(), faces, v, [1.0, 0.5], 1e-9, (budget, stop))
+                oblique_ends(&body, &e.into(), faces, 1.0, 1e-9, (budget, stop))
             };
             let mut free = Budget::unlimited();
             let got = read(&mut free, &Stop::new()).unwrap();
-            // the three edges at the vertex: that much is enough, and one less is not
-            assert_eq!(free.used(), 3);
-            assert!(read(&mut Budget::new(3), &Stop::new()).is_ok());
-            let short = read(&mut Budget::new(2), &Stop::new());
+            // the three edges at each vertex: that much is enough, and one less is not
+            assert_eq!(free.used(), 6);
+            assert!(read(&mut Budget::new(6), &Stop::new()).is_ok());
+            let short = read(&mut Budget::new(5), &Stop::new());
             assert!(matches!(short, Err(Halt::Exhausted(_))), "{short:?}");
             let stop = Stop::new();
             stop.set();
@@ -1404,7 +1409,11 @@ mod tests {
             assert!(matches!(read(&mut unread, &stop), Err(Halt::Stopped)));
             assert_eq!(unread.used(), 0);
             let want = if met { 2.0 / slope + 0.5 } else { 0.0 };
-            assert!((got - want).abs() < 1e-9, "{degrees}: {got}, not {want}");
+            for (at, far) in got.into_iter().zip(far) {
+                let got = oblique_reach(at, [2.5, 0.5], 1e-9);
+                let want = if far { want } else { 0.0 };
+                assert!((got - want).abs() < 1e-9, "{degrees}: {got}, not {want}");
+            }
         }
     }
 
