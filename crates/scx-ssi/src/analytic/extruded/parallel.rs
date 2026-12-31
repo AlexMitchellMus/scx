@@ -220,9 +220,10 @@ pub(super) fn parallel(
             }
         }
     }
-    // At the seam of a closed wall no line is given for a range's end: the seam is the edge there. A
-    // range that ends at it off the plane, the wall sloping on through it, is the general method's: it
-    // ends there by the cut alone. A wall level there leaves the plane from there on, as from a knot.
+    // The ranges and their ends stand as told above. One question is left at the seam of a closed wall,
+    // where no line is given for a range's end, the seam being the edge there: a range that ends at it
+    // off the plane, on a wall not read as level there, is the general method's. It may end there by the
+    // cut alone. How the wall goes on past the seam is not told by this ([`LEVEL_SINE`]).
     let at_start = ranges.iter().any(|r| r[0] <= u0);
     let at_end = ranges.iter().any(|r| r[1] >= u1);
     if at.closed() && at_start != at_end {
@@ -231,9 +232,7 @@ pub(super) fn parallel(
         } else {
             (u1, Approach::Below)
         };
-        let [way] = curve.jet::<1>(seam, into).d;
-        let slopes = way.dot(n).abs() > LEVEL_SINE * way.length();
-        if slopes && at.place([seam, seam]).side().is_some() {
+        if at.place([seam, seam]).side().is_some() && !level_at(&curve, seam, into, n) {
             return None;
         }
     }
@@ -555,9 +554,19 @@ impl Found {
     }
 }
 
-/// The sine of the angle to the plane under which a wall is level: far over the rounding of its
-/// control points' differences, and the working precision the pin reads a span in the plane to.
+/// The sine of the angle to the plane up to which a wall is read as level at its seam: far over the
+/// rounding of its control points' differences, and the working precision the pin reads a span in the
+/// plane to. It chooses who answers a range that ends there, no more: it bounds neither the range nor the
+/// wall past the seam.
 const LEVEL_SINE: f64 = 1e-12;
+
+/// Whether `curve` runs level with the plane of unit normal `n` at `t`, by its first derivative on the side
+/// `into`. One that stands still there has no direction and is not told level.
+fn level_at(curve: &Curve, t: f64, into: Approach, n: Vec3) -> bool {
+    let [way] = curve.jet::<1>(t, into).d;
+    let speed = way.length();
+    speed > 0.0 && way.dot(n).abs() <= LEVEL_SINE * speed
+}
 
 /// A place where the generator's height may turn, or an end of the stretch looked at: a
 /// parameter, or a stretch over which it is flat.
@@ -675,7 +684,8 @@ impl Heights<'_> {
     /// search's tolerance that goes on from it: no longer than a departure at the tangent angle would
     /// be ([`Self::spill`]), or proved on one side of the plane, however slowly it leaves, past what is
     /// at the plane to rounding beside the knot (PF7486; a plane a part of the tolerance off a flat
-    /// side, PF12662).
+    /// side, PF12662). The first is the distance of the stretch's two ends: it does not bound the travel
+    /// of a curve that comes back.
     fn ends(&self, end: f64, past: [f64; 2], budget: &mut Budget) -> bool {
         let [x, y] = past;
         if (self.curve.point(y) - self.curve.point(x)).length() <= self.spill() {
