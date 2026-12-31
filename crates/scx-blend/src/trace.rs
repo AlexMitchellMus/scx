@@ -857,7 +857,8 @@ impl Run {
     }
 
     /// The rail joints the trace crossed, in increasing spine parameter: the blend's net is
-    /// built across them ([`Blend::to_nurbs_across`]).
+    /// built across them ([`Blend::to_nurbs_across`]). A sampled trace ([`Run::sampled`]) has one
+    /// only where a support turns across a line, over all its links.
     #[must_use]
     pub fn joints(&self) -> &[NetJoint] {
         &self.joints
