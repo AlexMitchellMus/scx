@@ -467,6 +467,11 @@ impl Reading<'_> {
             // either end of its domain, the one the run needs. An edge that still runs back
             // crosses the joint, two intervals, and is not read here; nor is it the other
             // arc between its feet, which one interval [t, s] would be.
+            // Nor is one from the end of the domain to its start: the curve closes only within
+            // the allowance, and the edge runs over the gap between its ends.
+            if s == hi && t == lo {
+                return None;
+            }
             if s == hi {
                 s = lo;
             }
