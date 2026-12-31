@@ -1669,7 +1669,7 @@ const CERTIFICATE_ULPS: usize = 4;
 /// ([`CERTIFICATE_ULPS`]) and bisected between those two to rounding. Where the refinement
 /// gives up or the certificate fails, bisection from the whole of `[0, 1]`. Either way the
 /// place returned lies between two adjacent values at which [`eval_1d`] has the sign of
-/// `first` and not (or the 64 halvings' limit).
+/// `first` and not.
 fn simple_root(c: &[f64], first: f64) -> f64 {
     let mut scratch = Vec::with_capacity(c.len());
     if let Some(x) = newton_root(c, first) {
@@ -1686,10 +1686,20 @@ fn simple_root(c: &[f64], first: f64) -> f64 {
     bisect(c, first, 0.0, 1.0, &mut scratch)
 }
 
-/// Bisection of `[a, b]`, at whose ends `c` has the sign of `first` and not, to rounding
-/// (or 64 halvings): the midpoint of the last bracket.
+/// The most halvings [`bisect`] takes: from the whole of `[0, 1]` to two neighbouring numbers beside
+/// the smallest there is. All but roots very near 0 take 64 or fewer.
+const HALVINGS: usize = 1100;
+
+/// Bisection of `[a, b]`, at whose ends `c` has the sign of `first` and not, to rounding, however
+/// near 0 the root is: the midpoint of the last bracket.
 fn bisect(c: &[f64], first: f64, mut a: f64, mut b: f64, scratch: &mut Vec<f64>) -> f64 {
-    for _ in 0..64 {
+    // Coefficients that are not finite have no root to come nearer to: the pin's 64.
+    let halvings = if c.iter().all(|x| x.is_finite()) {
+        HALVINGS
+    } else {
+        64
+    };
+    for _ in 0..halvings {
         let m = 0.5 * (a + b);
         if !(m > a && m < b) {
             break;
