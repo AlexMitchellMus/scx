@@ -181312,7 +181312,7 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 
 ## `OffsetField::plus`, as built (12-31): control points moved by a weight each, on top of earlier moves
 
-`OffsetField::from_moves` starts from zero, so an edit made of several moves could not be added up (#2248, `scx_nurbs_surface::offset_field`).
+`OffsetField::from_moves` adds up the moves of one call, but always starts from zero: a move could not be added to a field made before (#2248, `scx_nurbs_surface::offset_field`).
 
 - **`plus(weights, by, locks)`** gives a new field on the same net and knots: each named point moves by its weight of `by` more. No points give the field back as it is.
 - **Refused:** a point past the net, one named twice (`FieldError::Twice`, new), one that `locks` holds at any weight, and a weight, a move or a sum that is not finite. The field does not keep its locks, so they are given again.
