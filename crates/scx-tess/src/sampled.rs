@@ -191,40 +191,6 @@ pub fn display_mesh_cached(
     Ok((DisplayMesh { mesh }, stats))
 }
 
-/// As [`display_mesh_cached`], distributing independent meshing work through
-/// the caller's executor. The executor does not determine the order in which
-/// results enter the mesh or how much of the caller's budget is charged.
-/// The cache is updated only after the entire display operation succeeds.
-///
-/// # Errors
-///
-/// As [`display_mesh_cached`].
-pub fn display_mesh_parallel(
-    executor: &dyn scx_algo::executor::Executor,
-    body: &Brep,
-    spec: &TessSpec,
-    cache: &mut crate::DisplayCache,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(DisplayMesh, PlanStats), TessError> {
-    let mut next = cache.clone();
-    let (mesh, stats, _) = crate::face::plan_using(
-        body,
-        spec,
-        &[],
-        &[],
-        Capture::default(),
-        Quality::Sampled,
-        Proofs::Prove,
-        Some(&mut next),
-        budget,
-        stop,
-        Some(executor),
-    )?;
-    *cache = next;
-    Ok((DisplayMesh { mesh }, stats))
-}
-
 /// A face's bends in its scaled `uv` read at sample points ([`bends`]): the largest of each,
 /// as [`crate::grid`]'s bound them.
 #[derive(Clone, Copy, Debug, PartialEq)]

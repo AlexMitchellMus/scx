@@ -1749,20 +1749,12 @@ fn nurbs(
     if let Some((wires, id)) = memo
         && budget.limit() == u64::MAX
     {
-        if let Some(slot) = wires.shared.as_ref()
-            && slot.owner.as_ptr() == std::sync::Arc::as_ptr(owner)
-        {
-            let fans = need
-                .angle
-                .map(|_| slot.fans.get_or_init(|| Fans::of(curve)));
-            return spans_cached(curve, lo, hi, need, budget, None, fans);
-        }
         if curve.points().len() > 256 {
             return spans(curve, lo, hi, need, budget);
         }
 
         let mut replay = Replay::for_edge(owner, wires.prior.get(&id).map(AsRef::as_ref));
-        let plan = spans_cached(curve, lo, hi, need, budget, Some(&mut replay), None)?;
+        let plan = spans_cached(curve, lo, hi, need, budget, Some(&mut replay))?;
         replay
             .new
             .bounds
@@ -1781,7 +1773,7 @@ fn spans(
     need: &Need,
     budget: &mut Budget,
 ) -> Result<Plan, CurveSampleError> {
-    spans_cached(curve, lo, hi, need, budget, None, None)
+    spans_cached(curve, lo, hi, need, budget, None)
 }
 
 // Geometric derivative enclosures depend on the immutable curve and
@@ -1793,26 +1785,10 @@ struct Runs {
     owner: std::sync::Weak<NurbsCurve<3>>,
     bounds: Vec<(u64, Bound)>,
 }
-// Shared by the tasks of one wire only. The proof of a span cone
-// uses the source curve independent of any edge trim or spacing.
-#[derive(Debug)]
-pub(crate) struct Common {
-    owner: std::sync::Weak<NurbsCurve<3>>,
-    fans: std::sync::OnceLock<Fans>,
-}
-impl Common {
-    pub(crate) fn new(owner: &std::sync::Arc<NurbsCurve<3>>) -> Self {
-        Self {
-            owner: std::sync::Arc::downgrade(owner),
-            fans: std::sync::OnceLock::new(),
-        }
-    }
-}
 type Book = std::collections::BTreeMap<EdgeId, std::sync::Arc<Runs>>;
 #[derive(Default, Debug, Clone)]
 pub(crate) struct Wires {
     trims: grid::Trims,
-    pub(crate) shared: Option<std::sync::Arc<Common>>,
     prior: std::sync::Arc<Book>,
     next: Book,
     used: usize,
@@ -1828,12 +1804,6 @@ impl Wires {
         if cost + self.used <= 32768 && !item.bounds.is_empty() {
             self.used += cost;
             self.next.insert(id, item);
-        }
-    }
-    pub(crate) fn absorb(&mut self, job: &Self) {
-        self.trims.absorb(&job.trims);
-        for (&id, entry) in &job.next {
-            self.put(id, entry.clone());
         }
     }
 }
@@ -1875,7 +1845,6 @@ fn spans_cached(
     need: &Need,
     budget: &mut Budget,
     mut memo: Option<&mut Replay>,
-    shared: Option<&Fans>,
 ) -> Result<Plan, CurveSampleError> {
     let mut cuts = vec![lo];
     for &k in curve.knots() {
@@ -1888,16 +1857,11 @@ fn spans_cached(
     // The control fan only bounds the optional turning limit.
     // Preserve the usual C' jump and corner tests at knots. The
     // sampled bisection route requests its own initial fans.
-    let own = if shared.is_none() && need.angle.is_some() {
-        Some(Fans::of(curve))
-    } else {
-        None
-    };
-    let fans = shared.or(own.as_ref());
+    let fans = need.angle.map(|_| Fans::of(curve));
     let mut runs: Vec<Bound> = Vec::new();
     for w in cuts.windows(2) {
         if let &[a, b] = w {
-            let fan = fans.map_or(f64::INFINITY, |s| s.over(a, b));
+            let fan = fans.as_ref().map_or(f64::INFINITY, |s| s.over(a, b));
             let multiple = memo
                 .as_deref_mut()
                 .and_then(|r| r.prepare_cubic(curve, a, b))

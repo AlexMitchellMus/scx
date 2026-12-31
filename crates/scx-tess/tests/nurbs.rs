@@ -1601,143 +1601,51 @@ fn a_crease_a_hair_inside_a_side_meshes_closed() {
     }
 }
 
-/// Three spline charts and two long spline wires exercise both independent
-/// batches. The block stays exact, with the original edge parameters.
-#[test]
-fn display_dispatches_charts_and_wires_in_the_callers_executor() {
-    use scx_algo::executor::{Executor, Scoped};
-    use scx_brep::EdgeShape;
-    use scx_curve::Curve;
-    use scx_nurbs::NurbsCurve;
-    use scx_tess::{DisplayCache, display_mesh, display_mesh_parallel};
-    use std::sync::Mutex;
-
-    struct Count {
-        team: Scoped,
-        sizes: Mutex<Vec<usize>>,
-    }
-    impl Executor for Count {
-        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
-            self.sizes.lock().unwrap().push(n);
-            self.team.scope(n, &|i| f(n - 1 - i));
-        }
-    }
-
-    let doc = Document::default();
-    let block = generate(Kind::Block, 0, 1).unwrap().draft;
-    let found = block.finish(&doc).map_err(|u| u.cause).unwrap().0;
-    let mut draft = generate(Kind::Block, 0, 1).unwrap().draft;
-    for face in found.faces().take(3) {
-        let rec = draft.face_mut(face.id()).unwrap();
-        rec.surface = Surface::Nurbs(Arc::new(
-            rec.surface.to_nurbs(&face.uv_box().unwrap()).unwrap(),
-        ));
-    }
-    for (edge, count) in found.edges().zip([32, 64]) {
-        let EdgeShape::Curve { curve, interval } = &mut draft.edge_mut(edge.id()).unwrap().shape
-        else {
-            panic!("a block edge is a line");
-        };
-        let (lo, hi) = (interval.min(), interval.max());
-        let params: Vec<_> = (0..=count)
-            .map(|k| lo + (hi - lo) * f64::from(k) / f64::from(count))
-            .collect();
-        let controls = params
-            .iter()
-            .map(|&t| {
-                let p = curve.point(t);
-                [p.x, p.y, p.z]
-            })
-            .collect();
-        let knots = std::iter::once(lo).chain(params).chain([hi]).collect();
-        *curve = Curve::Nurbs(Arc::new(
-            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), controls, None).unwrap(),
-        ));
-    }
-    let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
-    let tolerance = spec(0.01);
-    let mut reference = Budget::unlimited();
-    let stop = Stop::new();
-    let expected = display_mesh(&body, &tolerance, &mut reference, &stop).unwrap();
-    assert!(expected.1.unmeshed.is_empty());
-    for workers in [1_usize, 3] {
-        let executor = Count {
-            team: Scoped::new(workers.try_into().unwrap()),
-            sizes: Mutex::default(),
-        };
-        let mut budget = Budget::unlimited();
-        let actual = display_mesh_parallel(
-            &executor,
-            &body,
-            &tolerance,
-            &mut DisplayCache::default(),
-            &mut budget,
-            &stop,
-        )
-        .unwrap();
-        let sizes = executor.sizes.into_inner().unwrap();
-        assert!(sizes.contains(&3), "missing grid batch: {sizes:?}");
-        assert!(sizes.contains(&2), "missing wire batch: {sizes:?}");
-        assert_eq!(actual, expected);
-        assert_eq!(budget.used(), reference.used());
-    }
-}
-
 /// Changing both trim and resolution must leave the mesh and charge identical
-/// to a cold, serial calculation, including across a failed operation.
+/// to a cold calculation, including across a failed operation.
 #[test]
-fn parallel_display_replays_the_serial_budget_and_mesh() {
-    use scx_algo::executor::{Executor, Scoped, Serial};
-    use scx_tess::{DisplayCache, display_mesh, display_mesh_parallel};
+fn a_cached_display_replays_the_cold_budget_and_mesh() {
+    use scx_tess::{DisplayCache, display_mesh, display_mesh_cached};
 
-    let scoped = Scoped::new(4.try_into().unwrap());
-    for dispatcher in [&Serial as &dyn Executor, &scoped] {
-        let mut cache = DisplayCache::default();
-        for body in [
-            bumped().0,
-            creased_pair(1e-4).0,
-            creased_pair(1e-6).0,
-            nurbs_one_wall(Kind::Cylinder),
-            nurbs_one_wall(Kind::Sphere),
-            bumped().0,
-        ] {
-            for share in [1e-2, 1e-3, 1e-2] {
-                let tolerance = spec(scx_tess::extent(&body) * share);
-                let mut baseline = Budget::unlimited();
-                let stop = Stop::new();
-                let expected = display_mesh(&body, &tolerance, &mut baseline, &stop).unwrap();
-                assert!(expected.1.unmeshed.is_empty());
-                let charge = baseline.used();
-                let cancelled = Stop::new();
-                cancelled.set();
-                for (limit, signal) in [
-                    (u64::MAX, &stop),
-                    (charge, &stop),
-                    (charge.saturating_sub(1), &stop),
-                    (charge, &cancelled),
-                    (u64::MAX, &stop),
-                    (charge, &stop),
-                ] {
-                    let mut budget = Budget::new(limit);
-                    let actual = display_mesh_parallel(
-                        dispatcher,
-                        &body,
-                        &tolerance,
-                        &mut cache,
-                        &mut budget,
-                        signal,
+    let mut cache = DisplayCache::default();
+    for body in [
+        bumped().0,
+        creased_pair(1e-4).0,
+        creased_pair(1e-6).0,
+        nurbs_one_wall(Kind::Cylinder),
+        nurbs_one_wall(Kind::Sphere),
+        bumped().0,
+    ] {
+        for share in [1e-2, 1e-3, 1e-2] {
+            let tolerance = spec(scx_tess::extent(&body) * share);
+            let mut baseline = Budget::unlimited();
+            let stop = Stop::new();
+            let expected = display_mesh(&body, &tolerance, &mut baseline, &stop).unwrap();
+            assert!(expected.1.unmeshed.is_empty());
+            let charge = baseline.used();
+            let cancelled = Stop::new();
+            cancelled.set();
+            for (limit, signal) in [
+                (u64::MAX, &stop),
+                (charge, &stop),
+                (charge.saturating_sub(1), &stop),
+                (charge, &cancelled),
+                (u64::MAX, &stop),
+                (charge, &stop),
+            ] {
+                let mut budget = Budget::new(limit);
+                let actual =
+                    display_mesh_cached(&body, &tolerance, &mut cache, &mut budget, signal);
+                if limit < charge || signal.is_set() {
+                    let mut reference = Budget::new(limit);
+                    assert_eq!(
+                        actual.unwrap_err(),
+                        display_mesh(&body, &tolerance, &mut reference, signal).unwrap_err()
                     );
-                    if limit < charge || signal.is_set() {
-                        let mut reference = Budget::new(limit);
-                        assert_eq!(
-                            actual.unwrap_err(),
-                            display_mesh(&body, &tolerance, &mut reference, signal).unwrap_err()
-                        );
-                        assert_eq!(budget.used(), reference.used());
-                    } else {
-                        assert_eq!(actual.as_ref(), Ok(&expected));
-                        assert_eq!(budget.used(), charge);
-                    }
+                    assert_eq!(budget.used(), reference.used());
+                } else {
+                    assert_eq!(actual.as_ref(), Ok(&expected));
+                    assert_eq!(budget.used(), charge);
                 }
             }
         }

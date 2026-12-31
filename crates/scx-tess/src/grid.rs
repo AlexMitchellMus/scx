@@ -4401,13 +4401,6 @@ impl Trims {
     pub(crate) fn advance(&mut self) {
         self.old = Arc::new(std::mem::take(&mut self.new));
     }
-    pub(crate) fn absorb(&mut self, job: &Self) {
-        for (&key, item) in &job.new {
-            if self.new.len() < 1024 {
-                self.new.insert(key, item.clone());
-            }
-        }
-    }
 
     pub(crate) fn steps(
         &mut self,

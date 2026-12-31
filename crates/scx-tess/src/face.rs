@@ -324,27 +324,9 @@ pub(crate) fn plan_run(
     uv: Capture,
     quality: Quality,
     proofs: Proofs,
-    cache: Option<&mut crate::DisplayCache>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(Mesh, PlanStats, Captured), TessError> {
-    plan_using(
-        body, spec, stations, guides, uv, quality, proofs, cache, budget, stop, None,
-    )
-}
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn plan_using(
-    body: &Brep,
-    spec: &TessSpec,
-    stations: &[Vec<f64>],
-    guides: &[FaceGuides],
-    uv: Capture,
-    quality: Quality,
-    proofs: Proofs,
     mut cache: Option<&mut crate::DisplayCache>,
     budget: &mut Budget,
     stop: &Stop,
-    executor: Option<&dyn scx_algo::executor::Executor>,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
@@ -352,7 +334,7 @@ pub(crate) fn plan_using(
     let mut jobs = Vec::with_capacity(body.faces().len());
     let mut prepare = cache
         .as_deref_mut()
-        .map(|c| c.plan_grids(body, spec, &grids, executor));
+        .map(|c| c.plan_grids(body, spec, &grids));
     for face in body.faces() {
         if let Some(plan) = &mut prepare {
             plan(face);
@@ -382,7 +364,6 @@ pub(crate) fn plan_using(
     drop(prepare);
     let kept = |keep: &[bool], f: FaceId| keep.get(f.index()).copied().unwrap_or(false);
     let wired = wire_levels_for(
-        executor,
         body,
         spec,
         |f| kept(&keep, f),
