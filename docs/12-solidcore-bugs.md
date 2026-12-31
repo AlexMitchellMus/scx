@@ -11266,3 +11266,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #4224): the part once, in a list of its own (`Sides::clear`). A sheet that reaches no part is refused, `DoesNotDivide`.
 - Evidence: scx-boolean `tests/split.rs` `the_parts_a_sheet_does_not_reach_are_given_apart` and `a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it`.
 - Row: PF13615.
+
+### `flat-end-covers-a-notch-that-ends-within-it`
+
+**A blend that ends flat in the plane of a notch's ceiling covers the ceiling where the notch ends within the blend's section.**
+- Input: a block 20 x 10 x 10, its end cut by the upright plane through (18, 0) and (23, 10), and a notch 4 long, 0.5 deep, z 7 to 8.5 in the front up to the corner edge at (18, 0). A chamfer of 1 on that edge above the notch.
+- Truth: the chamfer's line runs through (17.809, 0.5, 8.5), where the ceiling ends and the flat end begins. The volume taken is 0.670820.
+- solidcore (ad0b97bd24, own probe, every fix on): takes 0.670820 and its check says valid, but there is no vertex at that point at 1, nor at 2 where it would be (16.809, 0.5, 8.5). At 0.5, where the line crosses the notch's side at the edge, there is one. `find_step_wall_crossing` asks only the notch's edge at the picked edge's end; at 1 and above the line crosses the next one, so the ceiling and the flat end lie over each other (the last by reading).
+- scx (PF13504): the same fault up to 0.10.0, found by its full check; now the ceiling is followed to the edge the line crosses.
+- Row: PF13504. Evidence: scx-blend `tests/step_face_in_cap.rs`.
