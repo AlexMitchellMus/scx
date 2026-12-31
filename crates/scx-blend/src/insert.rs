@@ -20932,6 +20932,7 @@ pub(crate) fn into_material(
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
     let smooth = f64::MIN_POSITIVE;
+    let tol = cx.doc.resolution().approx().mm();
     for o in plan.overflows() {
         let Overflow::Leaves { chain, run, leave } = *o else {
             continue;
@@ -20951,13 +20952,21 @@ pub(crate) fn into_material(
             continue;
         };
         // only a rail that leaves between the edge's ends (the pin's `fit`): one that leaves
-        // at or past an end is the end's (a run-out, a cap, the end face's cut)
+        // at or past an end is the end's (a run-out, a cap, the end face's cut), and one that leaves
+        // no farther from it than a fitted edge may stand off leaves at it: on a turned or a
+        // spline part the crossing is read beside the end by rounding (row PF13338)
         let between = r
             .along(body)
             .and_then(|e| e.curve(body))
-            .is_ok_and(|(_, [t0, t1])| {
+            .is_ok_and(|(c, [t0, t1])| {
                 let [a, b] = leave.t();
-                a.min(b) > t0 && a.max(b) < t1
+                let [first, last] = [a.min(b), a.max(b)];
+                first > t0 && last < t1 && {
+                    let [p, q] = [t0, t1].map(|t| c.point(t));
+                    // (a closed edge's ends are one place, which ends nothing)
+                    (p - q).length() <= tol
+                        || (c.point(first) - p).length() > tol && (c.point(last) - q).length() > tol
+                }
             });
         if !between || r.covers(leave.edge()) {
             continue;
