@@ -18,11 +18,12 @@
 //!
 //! Between two places where they meet a cut stays on one side. That side is read where the cut leaves
 //! the end and where it comes back to it, at the first point past the end by more than the search tells
-//! apart (`tol`, half the resolution). All the way before it is shown to lie within that of the end, and
-//! where it isn't, the side is not told. Further off the surface may have turned away, and a point stands
-//! on the one side in space and on the other along the surface. Where the surface's normals at that
-//! near point and at the end beside it part by more than about 45 degrees, the side is not told either.
-//! That compares the two places, and says nothing of the surface between them.
+//! apart: a decision at the working allowance of `17/16` of `tol`, half the resolution. All the way
+//! before it is shown to lie within that of the end, and where it isn't, the side is not told. Further
+//! off the surface may have turned away, and a point stands on the one side in space and on the other
+//! along the surface. Where the surface's normals at that near point and at the end beside it part by
+//! more than about 45 degrees, the side is not told either. That compares the two places, and says
+//! nothing of the surface between them.
 //!
 //! A refusal needs the side on the rails and a stretch between two meetings on the other, read from
 //! either end of the two. Where a side is not told, whether the two ends of a stretch don't agree or a
@@ -555,13 +556,16 @@ impl<'a> Course<'a> {
     }
 
     /// The side `way` leaves this end to, a stretch of another from a place where the two meet: that of
-    /// its first point across the end by more than `tol`. [`Side::On`] where it is shown to have none.
+    /// its first point across the end by more than the working allowance, `17/16` of `tol`. [`Side::On`]
+    /// where it is shown to have none. This is a decision at that allowance: a way past the end by more
+    /// than `tol` and less than that counts as on it.
     ///
     /// The way is parted from its start on, and a stretch is passed only if all of it is shown to stay
-    /// within `tol` of the end: by the bounds of the two curves, or because a point of it is nearer than
-    /// that by all the length of the stretch. One no longer than `tol` can be past the end on one side only,
-    /// so a point of it that is tells its side. [`Side::Open`] where neither is found in [`STEPS`]
-    /// stretches, or where no number is left between the parameters of one.
+    /// within the allowance of the end: by the bounds of the two curves, or because a point of it is nearer
+    /// than that by the diameter of the box round the stretch. One whose box has no greater diameter
+    /// than the allowance can be past the end on one side only, so a point of it that is tells its side.
+    /// [`Side::Open`] where neither is found in [`STEPS`] stretches, or where no number is left between the
+    /// parameters of one.
     fn leaves(
         &self,
         way: &[(Piece<'_>, [f64; 2])],
@@ -584,13 +588,13 @@ impl<'a> Course<'a> {
                 }
                 stop.check()?;
                 budget.charge(1)?;
-                let long = {
+                let diameter = {
                     let over = piece.curve.enclose_over(a.min(b), a.max(b));
                     let [x, y, z] = [over.x, over.y, over.z].map(|i| i.hi - i.lo);
                     Vec3::new(x, y, z).length()
                 };
                 let mid = 0.5 * (a + b);
-                if long <= tol {
+                if diameter <= tol {
                     let mut all = Side::On;
                     let mut nearest = f64::INFINITY;
                     for t in [a, mid, b] {
@@ -602,8 +606,8 @@ impl<'a> Course<'a> {
                     if all != Side::On {
                         return Ok(all);
                     }
-                    // every point of the stretch is within its length of the one read
-                    if nearest + long <= tol {
+                    // every point of the stretch is within the diameter of its box of the one read
+                    if nearest + diameter <= tol {
                         continue;
                     }
                 }
