@@ -315,6 +315,49 @@ fn a_divided_foot_is_not_left_hanging() {
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
+/// The boss's foot divided by a plane that slopes, so that the pieces are of no even height: a bevel is named or left
+/// right as one divided level is. The control is a round in its place, which is refused too, but for another
+/// cause: the move meets the end of the round before any look for a hanging foot.
+#[test]
+fn a_bevel_divided_by_a_sloping_plane_is_not_left_hanging() {
+    let plain = union(
+        &block([-30.0, -25.0, 0.0], [60.0, 50.0, 6.0]),
+        &cylinder([20.0, 0.0, 5.0], UP, 5.0, 9.0),
+    );
+    let slope = [([20.0, 0.0, 7.0], [0.06, 0.0, 1.0])];
+    for (round, whole) in [
+        (false, sharp(false, 0)),
+        (true, fillet(&plain, &[[15.0, 0.0, 6.0]], 2.0)),
+    ] {
+        // on the bevel, and on the round of radius 2 about (27, 8)
+        let x = if round { 25.6 } else { 26.0 };
+        let z = if round {
+            8.0 - (4.0 - 1.4 * 1.4_f64).sqrt()
+        } else {
+            7.0
+        };
+        let part = divided(&whole, &[[x, 0.0, z]], &slope);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (way, made) in three_ways(&part, -2.0, proofs).into_iter().enumerate() {
+                let got = made.map(|b| vol(&b));
+                let want = vol(&part) - 600.0;
+                assert!(
+                    got.is_ok_and(|v| rel(v, want) < 1e-9),
+                    "{round} {way}: {got:?}"
+                );
+            }
+            for (way, made) in three_ways(&part, -4.0, proofs).into_iter().enumerate() {
+                let named = made.map(|b| vol(&b)).unwrap_err();
+                assert_eq!(named.is_none(), round, "{proofs:?} {way}: {named:?}");
+                if let Some(f) = named {
+                    let bx = part.face(f).unwrap().bounding_box().unwrap();
+                    assert!(bx.min().z > 5.9 && bx.max().z < 8.1, "{way}: {bx:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A square taper on the plate that ends in its own flat top, no wall over it, is no foot, whole or divided: it is
 /// left as it is over the edge, as before.
 #[test]
