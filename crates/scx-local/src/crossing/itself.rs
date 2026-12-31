@@ -76,15 +76,22 @@ use crate::replace::{NewCurve, ReplaceRefusal, Verdict, Work};
 /// certify leaves its face as it was.
 pub(crate) fn resolve_loops_crossing_themselves(
     body: &Brep,
-    faces: &BTreeSet<FaceId>,
+    met: &mut crate::replace::Met,
     cx: &mut Cx<'_>,
 ) -> Result<(Option<Done<Resolved>>, Itself), LocalError> {
     let mut made: Option<Done<Resolved>> = None;
     let mut left = Vec::new();
     let mut read = BTreeMap::new();
-    for &f in faces {
+    // what the verdicts took, one budget for them all
+    let mut paid = 0;
+    for &f in &met.faces {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        let Some(verdict) = crate::replace::one_loop_verdict(now, f, cx.stop)? else {
+        let mut budget = cx.budget();
+        budget.record(paid);
+        let verdict = crate::replace::one_loop_verdict(now, f, &met.cut, (&mut budget, cx.stop));
+        cx.scratch.note_charged(budget.used() - paid);
+        paid = budget.used();
+        let Some(verdict) = verdict? else {
             continue;
         };
         if verdict != Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f }) {
@@ -95,6 +102,7 @@ pub(crate) fn resolve_loops_crossing_themselves(
             left.push(f);
             continue;
         };
+        met.cut.clear();
         made = Some(combine_done(made, next));
     }
     // A rebuilt face changes its neighbours' edges: what was read before is not kept.
