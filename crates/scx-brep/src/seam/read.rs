@@ -1958,7 +1958,7 @@ pub(super) fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
 /// The looks a reading takes at the stop, counted, and a stop set at one of them.
 #[cfg(test)]
 mod looks {
-    use std::cell::Cell;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use super::Stop;
 
@@ -1970,34 +1970,42 @@ mod looks {
         stop_at: Option<u64>,
     }
 
-    thread_local! {
-        static LOOKS: Cell<Looks> = Cell::default();
+    /// The stops being watched, each by where it lies: a reading with any other stop isn't counted.
+    static WATCHED: Mutex<Vec<(usize, Looks)>> = Mutex::new(Vec::new());
+
+    fn watched() -> MutexGuard<'static, Vec<(usize, Looks)>> {
+        WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn place(stop: &Stop) -> usize {
+        std::ptr::from_ref(stop).addr()
     }
 
     pub(super) fn look(stop: &Stop, n: usize) {
-        let mut looks = LOOKS.get();
+        let mut all = watched();
+        let Some((_, looks)) = all.iter_mut().find(|(at, _)| *at == place(stop)) else {
+            return;
+        };
         if looks.stop_at == Some(looks.all) {
             stop.set();
         }
         looks.all += 1;
         looks.most = looks.most.max(n as u64);
-        LOOKS.set(looks);
     }
 
-    pub(super) fn counted(read: impl FnOnce()) -> Looks {
-        LOOKS.set(Looks::default());
-        read();
-        LOOKS.take()
-    }
-
-    pub(super) fn stopped_at<T>(at: u64, read: impl FnOnce(&Stop) -> T) -> T {
-        LOOKS.set(Looks {
-            stop_at: Some(at),
+    /// What `read` gives with a stop set at its `stop_at`-th look, and the looks it took.
+    pub(super) fn watch<T>(stop_at: Option<u64>, read: impl FnOnce(&Stop) -> T) -> (T, Looks) {
+        let stop = Stop::new();
+        let looks = Looks {
+            stop_at,
             ..Looks::default()
-        });
-        let got = read(&Stop::new());
-        LOOKS.take();
-        got
+        };
+        watched().push((place(&stop), looks));
+        let got = read(&stop);
+        let mut all = watched();
+        let i = all.iter().position(|(at, _)| *at == place(&stop));
+        let looks = i.map_or_else(Looks::default, |i| all.swap_remove(i).1);
+        (got, looks)
     }
 }
 
@@ -3134,15 +3142,12 @@ mod tests {
                     assert_eq!(got, Err(Unread::Exhausted), "{n} {less}");
                 }
                 // A stop at any of its looks.
-                let looks = looks::counted(|| {
-                    piece
-                        .meets(&r, &mut Budget::new(used), &Stop::new())
-                        .unwrap();
-                });
+                let read = |stop: &Stop| piece.meets(&r, &mut Budget::new(used), stop);
+                let (got, looks) = looks::watch(None, read);
+                assert!(got.is_ok() && looks.all > 0, "{looks:?}");
                 assert!(looks.most <= 1 + PIECE as u64, "{looks:?}");
                 for at in (0..looks.all).step_by(1 + looks.all as usize / 40) {
-                    let got =
-                        looks::stopped_at(at, |stop| piece.meets(&r, &mut Budget::new(used), stop));
+                    let (got, _) = looks::watch(Some(at), read);
                     assert_eq!(got, Err(Unread::Stopped), "{n} {at}");
                 }
                 used as f64
