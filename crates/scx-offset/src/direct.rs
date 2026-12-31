@@ -91,6 +91,7 @@ mod overrun;
 pub(crate) mod pull;
 mod return_bevel;
 mod rim;
+mod s_step;
 mod separated;
 pub(crate) mod shoulder;
 mod slide;
@@ -430,6 +431,11 @@ fn edit(
                     }
                 }
             }
+        }
+        if let Request::Motion(by) = request
+            && let Some(done) = cx.metered(&mut budget, |cx| s_step::s_step(body, faces, by, cx))?
+        {
+            return Ok(done);
         }
         // A rigid motion of a plane and a round on it is the same edit as the two surfaces it
         // puts them on, and takes the same route (row PF9433).

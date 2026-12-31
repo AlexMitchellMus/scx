@@ -83,6 +83,7 @@ mod at_plate;
 mod cap;
 mod ends;
 mod foot;
+mod s_foot;
 mod steps_off;
 #[cfg(test)]
 mod tests;
@@ -169,7 +170,8 @@ pub enum Motion {
 
 impl Motion {
     /// The translation requested where there is no turn.
-    fn translation(self) -> Option<Vec3> {
+    #[must_use]
+    pub fn translation(self) -> Option<Vec3> {
         match self {
             Self::Translate(t)
             | Self::TurnThenShift {
@@ -761,6 +763,9 @@ fn with_rounds(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
+    if let Some(done) = s_foot::s_foot(body, moved, t, budget, cx)? {
+        return Ok(Some(done));
+    }
     match foot::foot(body, moved, t, budget, cx)? {
         Some(foot) => with_foot(body, faces, (by, map), &foot, budget, cx).map(Some),
         None => step(

@@ -1,0 +1,486 @@
+// Written for solidcorex. Apache-2.0.
+//! Two rounds that run into each other in an S, and the flat beside one of them moved (#3771).
+//!
+//! A step whose edge and whose inside corner are both rounded, no higher than the two radii
+//! together, has no wall: the hollow round runs smoothly into the outer one. Moved, the flat beside
+//! one round, the *near* one, has no edge with the other, the *far* one, to roll the near round on.
+//!
+//! **The law.** The far round stays on its surface. The near round, of its own radius or a new one, stays
+//! tangent to the moved flat and to the far round, on the side of it where it stood: in the section, its
+//! centre is on the flat's line shifted by its radius, at the sum `S` of the two radii from the far
+//! centre ([`rolled`]). Where the two come closer the joint leans over. Where they part it rises until it
+//! runs along the flat's normal, both centres then level. Farther apart the near round rolls no more, for
+//! past there the circles would undercut the step: it stays `S` aside of the far centre and a wall
+//! opens between them along the flat's normal ([`Opening`]), as high as the centres are apart. A wall one
+//! resolution high is made; what is thinner is none.
+//!
+//! The section is that of two parallel cylinders, or half of that through the axis of two coaxial tori.
+//! There the flat may be a plane square to the axis or a cylinder or cone about it, and the wall is a
+//! cylinder, a flat ring or a cone.
+
+use std::collections::BTreeMap;
+
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Cylinder, Surface, Torus};
+
+use crate::blend::is_rail;
+use crate::error::LocalError;
+use crate::runs_on::Meter;
+
+/// The wall that opens at an edge two faces were smooth across: for each of the faces a point of the
+/// edge it now has with the wall, in one section, and the way from one to the other in the wall. The wall
+/// follows the old edge: a plane along a line, a surface of revolution round a circle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    /// Each face with a point of its edge with the wall.
+    pub rails: [(FaceId, Point3); 2],
+    /// The unit direction across the wall.
+    pub up: Vec3,
+}
+
+impl Opening {
+    /// The point of `f`'s edge with the wall.
+    pub(crate) fn rail(&self, f: FaceId) -> Option<Point3> {
+        self.rails.iter().find(|r| r.0 == f).map(|r| r.1)
+    }
+}
+
+/// Why a near round does not come to rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRoll {
+    /// The flats have closed up, or the joint has run past an end of a round.
+    UsedUp,
+    /// Both flats move and the rounds would have to shift sideways: nothing says which of them holds.
+    WhichHolds,
+    /// The section is not read as one S, or its new surface is none.
+    Unread,
+}
+
+/// A near round where it comes to rest.
+#[derive(Clone, Debug)]
+pub struct Rolled {
+    /// Its surface.
+    pub surface: Surface,
+    /// The wall that opens, on each edge of the joint.
+    pub walls: BTreeMap<EdgeId, Opening>,
+}
+
+/// Two rounds met in an S, read in their section ([`met`]).
+#[derive(Clone, Debug)]
+pub struct SJoint {
+    near: Section,
+    far: Section,
+    /// The edges they meet in.
+    joint: Vec<EdgeId>,
+    /// Directions from the far centre to its other rails, in the section.
+    ends: Vec<[f64; 2]>,
+    plane: Plane2,
+    zone: f64,
+}
+
+/// A round in the section.
+#[derive(Clone, Debug)]
+struct Section {
+    face: FaceId,
+    surface: Surface,
+    centre: [f64; 2],
+    radius: f64,
+}
+
+/// The section's plane: an origin and two unit axes; round an axis of revolution the first is the way out
+/// from it.
+#[derive(Clone, Copy, Debug)]
+struct Plane2 {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    /// About an axis, `y`.
+    turned: bool,
+}
+
+impl Plane2 {
+    fn put(&self, p: Point3) -> [f64; 2] {
+        let d = p - self.o;
+        let y = d.dot(self.y);
+        if self.turned {
+            [(d - self.y * y).length(), y]
+        } else {
+            [d.dot(self.x), y]
+        }
+    }
+
+    fn at(&self, [x, y]: [f64; 2]) -> Point3 {
+        self.o + self.x * x + self.y * y
+    }
+
+    fn way(&self, [x, y]: [f64; 2]) -> Vec3 {
+        self.x * x + self.y * y
+    }
+}
+
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn less(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn plus(a: [f64; 2], b: [f64; 2], by: f64) -> [f64; 2] {
+    [a[0] + b[0] * by, a[1] + b[1] * by]
+}
+
+/// A flat's line in the section: its unit normal out of the material, and its height along it.
+#[derive(Clone, Copy, Debug)]
+struct Line2 {
+    n: [f64; 2],
+    h: f64,
+}
+
+/// The two rounds `near` and `far` read as an S: parallel cylinders or coaxial tori, smooth into each
+/// other from outside along one ruling. `None` for any other pair, two rounds that bend the same way
+/// among them.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
+pub fn met(
+    body: &Brep,
+    near: FaceId,
+    far: FaceId,
+    meter: &mut Meter<'_>,
+) -> Result<Option<SJoint>, LocalError> {
+    let zone = body.resolution().zone().mm();
+    let (Some(a), Some(b)) = (body.face(near), body.face(far)) else {
+        return Ok(None);
+    };
+    let Some((plane, first, second)) = sections(a.surface(), b.surface(), zone) else {
+        return Ok(None);
+    };
+    let sum = first.1 + second.1;
+    let apart = less(first.0, second.0);
+    if (dot(apart, apart).sqrt() - sum).abs() > zone {
+        return Ok(None);
+    }
+    let mut joint = Vec::new();
+    let mut ends = Vec::new();
+    for u in b.uses() {
+        meter.spend(1)?;
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        if !is_rail(b.surface(), curve, zone) {
+            continue;
+        }
+        if edge.fins().any(|f| f.face == near) {
+            joint.push(edge.id());
+        } else if edge.fins().any(|f| f.face != far) {
+            ends.push(less(plane.put(curve.point(interval.min())), second.0));
+        }
+    }
+    if joint.is_empty() {
+        return Ok(None);
+    }
+    let read = |face, s: &Surface, (centre, radius)| Section {
+        face,
+        surface: s.clone(),
+        centre,
+        radius,
+    };
+    Ok(Some(SJoint {
+        near: read(near, a.surface(), first),
+        far: read(far, b.surface(), second),
+        joint,
+        ends,
+        plane,
+        zone,
+    }))
+}
+
+/// The section of two rounds, and the centre and radius of each in it.
+#[allow(clippy::type_complexity)]
+fn sections(
+    a: &Surface,
+    b: &Surface,
+    zone: f64,
+) -> Option<(Plane2, ([f64; 2], f64), ([f64; 2], f64))> {
+    match (a, b) {
+        (Surface::Cylinder(p), Surface::Cylinder(q)) => {
+            let (f, g) = (p.frame(), q.frame());
+            let (z, x) = (f.z().as_vec(), f.x().as_vec());
+            let off = (g.origin() - f.origin()).length() + p.radius().mm() + q.radius().mm();
+            if z.cross(g.z().as_vec()).length() * off > zone {
+                return None;
+            }
+            let plane = Plane2 {
+                o: f.origin(),
+                x,
+                y: z.cross(x),
+                turned: false,
+            };
+            let of = |c: &Cylinder| (plane.put(c.frame().origin()), c.radius().mm());
+            Some((plane, of(p), of(q)))
+        }
+        (Surface::Torus(p), Surface::Torus(q)) => {
+            let (f, g) = (p.frame(), q.frame());
+            let (z, d) = (f.z().as_vec(), g.origin() - f.origin());
+            let turn = z.cross(g.z().as_vec()).length();
+            let reach = p.major().mm().max(q.major().mm()) + d.length();
+            if turn * reach > zone || (d - z * d.dot(z)).length() > zone {
+                return None;
+            }
+            let plane = Plane2 {
+                o: f.origin(),
+                x: f.x().as_vec(),
+                y: z,
+                turned: true,
+            };
+            let of = |t: &Torus| {
+                let up = (t.frame().origin() - f.origin()).dot(z);
+                ([t.major().mm(), up], t.minor().mm())
+            };
+            Some((plane, of(p), of(q)))
+        }
+        _ => None,
+    }
+}
+
+/// The unit normal of `face` out of the material, by its surface's own.
+fn out_of(face: Face<'_>, n: Vec3) -> Option<Vec3> {
+    let solid = |s| face.shell(s).region().is_solid();
+    match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => Some(n),
+        (true, false) => Some(-n),
+        _ => None,
+    }
+}
+
+impl SJoint {
+    /// The line of `flat` in the section; `None` where it has none.
+    fn line(&self, flat: Face<'_>) -> Option<Line2> {
+        let p = &self.plane;
+        let along = p.x.cross(p.y);
+        let (at, n) = match flat.surface() {
+            Surface::Plane(q) => (q.frame().origin(), q.frame().z().as_vec()),
+            s @ (Surface::Cylinder(_) | Surface::Cone(_)) if p.turned => {
+                let f = match s {
+                    Surface::Cylinder(c) => c.frame(),
+                    Surface::Cone(c) => c.frame(),
+                    _ => return None,
+                };
+                let off = f.origin() - p.o;
+                let reach = self.near.centre[0] + off.length();
+                if f.z().as_vec().cross(p.y).length() * reach > self.zone
+                    || (off - p.y * off.dot(p.y)).length() > self.zone
+                {
+                    return None;
+                }
+                // the ruling in the section, level with the round's centre
+                let (r, slope, sense) = match s {
+                    Surface::Cylinder(c) => (c.radius().mm(), 0.0, c.sense()),
+                    Surface::Cone(c) => (c.radius().mm(), c.slope_along_z(), c.sense()),
+                    _ => return None,
+                };
+                let up = (p.at(self.near.centre) - f.origin()).dot(f.z().as_vec());
+                let at = f.origin() + p.x * (r + up * slope) + f.z().as_vec() * up;
+                let n = (p.x - f.z().as_vec() * slope) * sense.sign();
+                (at, n * (1.0 / n.length()))
+            }
+            _ => return None,
+        };
+        let n = out_of(flat, n)?;
+        // no part of the normal along the round, or round the axis
+        let reach = self.zone / (self.near.radius + self.far.radius);
+        if n.dot(along).abs() > reach {
+            return None;
+        }
+        let n = [n.dot(p.x), n.dot(p.y)];
+        // about an axis a plane is square to it
+        if p.turned && matches!(flat.surface(), Surface::Plane(_)) && n[0].abs() > reach {
+            return None;
+        }
+        let h = dot(n, [(at - p.o).dot(p.x), (at - p.o).dot(p.y)]);
+        Some(Line2 { n, h })
+    }
+
+    /// The near round where it comes to rest: of radius `to`, `flat` beside it moved by `by` along its normal
+    /// out of the material. `far` is the far round's flat and how far that moves, where it does.
+    ///
+    /// Two flats moved alike take both rounds along. Moved apart from where the joint stands along their
+    /// normal, each round goes with its flat and the old joint's plane is the wall's. Any other two moves
+    /// would shift a round sideways and nothing tells which.
+    ///
+    /// # Errors
+    ///
+    /// [`NoRoll`].
+    pub fn rolled(
+        &self,
+        body: &Brep,
+        (flat, by): (FaceId, f64),
+        to: Length,
+        far: Option<(FaceId, f64)>,
+    ) -> Result<Rolled, NoRoll> {
+        let zone = self.zone;
+        let line = |f: FaceId| {
+            body.face(f)
+                .and_then(|f| self.line(f))
+                .ok_or(NoRoll::Unread)
+        };
+        let Line2 { n, h } = line(flat)?;
+        let (c1, c2) = (self.near.centre, self.far.centre);
+        // the side of the flat its centre is on: over it for a hollow round
+        let over = dot(n, c1) - h;
+        if (over.abs() - self.near.radius).abs() > zone {
+            return Err(NoRoll::Unread);
+        }
+        let side = over.signum();
+        let t = [-n[1], n[0]];
+        let aside = dot(t, less(c1, c2));
+        // how far the far centre stands beyond the near one, away from the flat
+        let beyond = |c1: [f64; 2], c2: [f64; 2]| side * dot(n, less(c2, c1));
+        let was = beyond(c1, c2);
+        if aside.abs() <= zone || was > zone {
+            return Err(NoRoll::Unread);
+        }
+        let sum = to.mm() + self.far.radius;
+        let lift = h + by + side * to.mm() - dot(n, c1);
+        let near = plus(c1, n, lift);
+        let (centre, high, held) = match far {
+            Some((g, d)) if d != 0.0 => {
+                let Line2 { n: m, .. } = line(g)?;
+                if to.mm() != self.near.radius {
+                    return Err(NoRoll::WhichHolds);
+                }
+                let moved = less(plus([0.0; 2], n, by), plus([0.0; 2], m, d));
+                let shift = plus(c2, m, d);
+                let same = dot(moved, moved).sqrt() <= zone * 1e-3;
+                let high = beyond(near, shift);
+                let level = dot(t, m).abs() * d.abs() <= zone * 1e-3 && was.abs() <= zone;
+                if same {
+                    (near, 0.0, shift)
+                } else if level && high >= -zone * 1e-3 {
+                    (near, high, shift)
+                } else {
+                    return Err(NoRoll::WhichHolds);
+                }
+            }
+            _ => {
+                let high = beyond(near, c2);
+                let wide = if self.opens(high) {
+                    sum
+                } else {
+                    let left = (sum - high.abs()) * (sum + high.abs());
+                    if left <= 0.0 {
+                        return Err(NoRoll::UsedUp);
+                    }
+                    left.sqrt()
+                };
+                if wide <= zone {
+                    return Err(NoRoll::UsedUp);
+                }
+                let level = dot(n, near);
+                let across = dot(t, c2) + aside.signum() * wide;
+                (plus(plus([0.0; 2], n, level), t, across), high, c2)
+            }
+        };
+        let surface = self.placed(centre, to)?;
+        let way = plus([0.0; 2], t, aside.signum());
+        let walls = if self.opens(high) {
+            let far = self.plane.at(plus(held, way, self.far.radius));
+            let near = self.plane.at(plus(centre, way, -to.mm()));
+            let rails = [(self.near.face, near), (self.far.face, far)];
+            let up = self.plane.way(n);
+            self.joint
+                .iter()
+                .map(|&e| (e, Opening { rails, up }))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        // the joint keeps to its side of the far round's other rails
+        let now = if walls.is_empty() {
+            less(centre, held)
+        } else {
+            way
+        };
+        let old = less(c1, c2);
+        let turn = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+        for &end in &self.ends {
+            let (before, after) = (turn(end, old), turn(end, now));
+            let size = dot(end, end).sqrt() * dot(now, now).sqrt();
+            // (less than half a turn from it, as before)
+            if before * after <= 0.0 || after.abs() * self.far.radius <= size * zone {
+                return Err(NoRoll::UsedUp);
+            }
+        }
+        Ok(Rolled { surface, walls })
+    }
+
+    /// Whether a wall `high` is one: the resolution, but for the rounding of the heights it is read from.
+    fn opens(&self, high: f64) -> bool {
+        let read = [self.near.centre, self.far.centre];
+        let most = read.iter().flatten().fold(1.0, |m: f64, x| m.max(x.abs()));
+        high >= self.zone - most * 8.0 * f64::EPSILON
+    }
+
+    /// The near round's surface about `centre`, of radius `to`.
+    fn placed(&self, centre: [f64; 2], to: Length) -> Result<Surface, NoRoll> {
+        let shift = less(centre, self.near.centre);
+        let made = match &self.near.surface {
+            Surface::Cylinder(c) => {
+                let f = c.frame();
+                let o = f.origin() + self.plane.way(shift);
+                Frame::new(o, f.z().as_vec(), f.x().as_vec())
+                    .and_then(|f| Cylinder::new(f, to, c.sense()).ok())
+                    .map(Surface::Cylinder)
+            }
+            Surface::Torus(t) => {
+                // its section stays clear of the axis, where another would answer as well
+                if centre[0] - to.mm() <= self.zone {
+                    return Err(NoRoll::UsedUp);
+                }
+                let f = t.frame();
+                let o = f.origin() + self.plane.y * shift[1];
+                Frame::new(o, f.z().as_vec(), f.x().as_vec())
+                    .and_then(|f| Torus::new(f, Length::from_mm(centre[0]), to, t.sense()).ok())
+                    .map(Surface::Torus)
+            }
+            _ => None,
+        };
+        made.ok_or(NoRoll::Unread)
+    }
+
+    /// Whether the near round is tangent to `flat` from an inside corner, its centre out of the material, or
+    /// from an outside edge; `None` where it is not tangent to it.
+    #[must_use]
+    pub fn rests_on(&self, flat: Face<'_>) -> Option<bool> {
+        let Line2 { n, h } = self.line(flat)?;
+        let over = dot(n, self.near.centre) - h;
+        ((over.abs() - self.near.radius).abs() <= self.zone).then_some(over > 0.0)
+    }
+
+    /// The near round's radius.
+    #[must_use]
+    pub const fn radius(&self) -> Length {
+        Length::from_mm(self.near.radius)
+    }
+
+    /// The far round.
+    #[must_use]
+    pub const fn far(&self) -> FaceId {
+        self.far.face
+    }
+}
+
+/// The circle through `p` about the axis of the circle `c`, run as `c` runs.
+pub(crate) fn circle_through(c: &scx_curve::Circle, p: Point3) -> Option<scx_curve::Circle> {
+    let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+    let up = (p - o).dot(z);
+    let out = (p - o) - z * up;
+    let frame = Frame::new(o + z * up, z, c.frame().x().as_vec())?;
+    scx_curve::Circle::new(frame, Length::from_mm(out.length()), c.sense()).ok()
+}

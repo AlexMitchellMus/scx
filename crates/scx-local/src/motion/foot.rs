@@ -15,7 +15,8 @@
 //! - it is tangent to the moved face along a rail of its own, and to another face, its wall, along
 //!   another. One that rests on a sharp edge, or whose other side is parallel to the moved
 //!   face (a slot's round end) or a curved wall along the round (a drawn profile's next arc) is no round
-//!   between two walls, and is met as before.
+//!   between two walls, and is met as before. One that runs into a round bent the other way is
+//!   [`super::s_foot`]'s.
 //!
 //! What a round runs into goes along too where it is tangent to it and the map would move it off
 //! its own surface: the ball in a corner, the round of the next edge.

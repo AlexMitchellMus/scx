@@ -982,6 +982,22 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let at = [curve.point(interval.min()), curve.point(interval.max())];
+        // A wall the caller opens: each face read by the plane square to the wall through its rail, so
+        // that the wall runs between two parallel planes, as a step's does.
+        if let Some(wall) = self.walls.get(&e) {
+            let (Some(p0), Some(p1), None) = (wall.rail(f0), wall.rail(f1), &arc) else {
+                return Ok(None);
+            };
+            let Some(n) = wall.up.cross(at[1] - at[0]).normalized() else {
+                return Ok(None);
+            };
+            return Ok(Some(Straight {
+                faces: [f0, f1],
+                at: at.map(|p| p + *n * (p0 - p).dot(*n)),
+                planes: [(p0, wall.up), (p1, wall.up)],
+                arc,
+            }));
+        }
         if !self.reads_round(f0, f1, Some(at)) {
             return Ok(None);
         }
@@ -1148,6 +1164,24 @@ impl Work<'_, '_> {
         let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
             return Ok(None);
         };
+        // A wall the caller opens, about the circle's axis through each face's point.
+        if let (Some(wall), Curve::Circle(c)) = (self.walls.get(&e), curve) {
+            let rail = |f| {
+                wall.rail(f)
+                    .and_then(|p| crate::s_joint::circle_through(c, p))
+            };
+            let (Some(a), Some(b)) = (rail(f0), rail(f1)) else {
+                return Ok(None);
+            };
+            // (one resolution high is a wall: no reach is allowed for here)
+            let made = if (a.radius().mm() - b.radius().mm()).abs() <= self.tol / 1e3 {
+                let wall = RingWall::Band(*a.frame(), a.radius());
+                Some(([Curve::Circle(a), Curve::Circle(b)], wall))
+            } else {
+                self.between([a, b])
+            };
+            return self.ring_of(e, [f0, f1], v, interval, made);
+        }
         let (n0, n1) = (self.surface_of(f0)?, self.surface_of(f1)?);
         // An ellipse: two faces of one plane, planes after too (no round is read by its
         // tangent plane along an ellipse).
