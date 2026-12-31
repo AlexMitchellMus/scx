@@ -13,15 +13,22 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::past_first_blend::{blended_as, volume_of};
-use scx_blend::{EndStyle, WallFoot};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EndStyle, InsertError, Size, WallFoot, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Proofs};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
+use scx_check::Scope;
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// The block's depth and height, and where the slope starts.
@@ -58,27 +65,6 @@ impl Part {
     fn body(self) -> Brep {
         let doc = Document::default();
         let mm = Length::from_mm;
-        let prism = |p: &[[f64; 2]], x: [f64; 2]| {
-            let q = |i: usize| {
-                p.iter()
-                    .cycle()
-                    .nth(i)
-                    .map(|q| Point2::new(q[0], q[1]))
-                    .unwrap()
-            };
-            let sides = (0..p.len())
-                .map(|i| Segment::line(q(i), q(i + 1)))
-                .collect();
-            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
-            let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-            made::extrude(&region, &frame, Span::new(mm(x[0]), mm(x[1])), &doc)
-                .unwrap()
-                .body
-        };
-        let of = |a: &Brep, b: &Brep, op| {
-            let mut plain = PlainCx::new();
-            boolean(a, b, op, &mut plain.cx(&doc)).unwrap().body
-        };
         let whole = prism(
             &[[0.0, 0.0], [DEEP, 0.0], [DEEP, HIGH], [0.0, HIGH]],
             [0.0, 110.0],
@@ -174,6 +160,31 @@ impl Part {
     }
 }
 
+/// The outline `p` (y, z) drawn from `x[0]` to `x[1]`.
+fn prism(p: &[[f64; 2]], x: [f64; 2]) -> Brep {
+    let doc = Document::default();
+    let q = |i: usize| {
+        p.iter()
+            .cycle()
+            .nth(i)
+            .map(|q| Point2::new(q[0], q[1]))
+            .unwrap()
+    };
+    let sides = (0..p.len())
+        .map(|i| Segment::line(q(i), q(i + 1)))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let span = Span::new(Length::from_mm(x[0]), Length::from_mm(x[1]));
+    made::extrude(&region, &frame, span, &doc).unwrap().body
+}
+
+fn of(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    boolean(a, b, op, &mut plain.cx(&doc)).unwrap().body
+}
+
 /// The one edge that `p` lies on.
 fn edge_at(b: &Brep, p: Point3) -> EdgeId {
     let on = |e: &scx_brep::Edge<'_>| {
@@ -243,4 +254,217 @@ fn a_chamfer_past_a_slopes_foot_is_built_under_prove_too() {
     };
     part(0.3, false).holds(&[1.77, 1.78, 3.0], Proofs::Prove);
     part(THIRTY, true).holds(&[0.81, 0.82, 1.0], Proofs::Prove);
+}
+
+/// A pocket with two slopes, down from `y = 10` and up to `y = 50`, both its rims on the top rounded, held
+/// in by a wall that leans back 20 degrees and whose edge on the top runs towards `-x` by `turn` for each
+/// millimetre of `y`. The blend on that edge has a round at each end. A block 110 x 60 x 30.
+#[derive(Clone, Copy, Debug)]
+struct Pocket {
+    falls: [f64; 2],
+    foot: f64,
+    turn: f64,
+}
+
+/// What is made on the wall's edge.
+#[derive(Clone, Copy, Debug)]
+enum Cut {
+    Round(f64),
+    /// The distance on the top, and the one down the wall.
+    Chamfer([f64; 2]),
+}
+
+impl Pocket {
+    const RIMS: [f64; 2] = [10.0, 50.0];
+    const LEAN: f64 = 20.0 * core::f64::consts::PI / 180.0;
+
+    fn body(self) -> Brep {
+        let [f, g] = self.falls;
+        let [a, b] = Self::RIMS;
+        let low = (f * a + g * b) / (f + g);
+        let x = |y: f64| 60.0 - self.turn * (y - a);
+        let whole = prism(
+            &[[0.0, 0.0], [60.0, 0.0], [60.0, 30.0], [0.0, 30.0]],
+            [0.0, 110.0],
+        );
+        let room = prism(
+            &[[a, 30.0], [low, 30.0 - f * (low - a)], [b, 30.0]],
+            [5.0, 115.0],
+        );
+        // the wall's plane, over all of the room
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let along = Vec3::new(-self.turn, 1.0, 0.0).normalized().unwrap();
+        let level = Vec3::from(along).cross(Vec3::Z);
+        let n = level * fmath::cos(Self::LEAN) + Vec3::Z * fmath::sin(Self::LEAN);
+        let corner = Point3::new(x(a), a, 30.0);
+        let at = corner + Vec3::from(along) * -200.0 + n.cross(along.into()) * -200.0;
+        let frame = Frame::new(at, n, along.into()).unwrap();
+        let mut plain = PlainCx::new();
+        let beyond = scx_make::block(&frame, [400.0; 3].map(mm), &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let room = of(&room, &beyond, BooleanOp::Intersect);
+        let mut body = of(&whole, &room, BooleanOp::Subtract);
+        for y in Self::RIMS {
+            let how = (Proofs::Sample, EndStyle::AsBefore, WallFoot::Stop);
+            let rim = edge_at(&body, Point3::new(108.0, y, 30.0));
+            body = blended_as(&body, rim, (self.foot, false), how).unwrap().0;
+        }
+        body
+    }
+
+    /// The blend's body, checked in full, and the work charged; at most `limit` of it, `stopped` before
+    /// it starts.
+    fn cut(
+        self,
+        b: &Brep,
+        cut: Cut,
+        proofs: Proofs,
+        (limit, stopped): (u64, bool),
+    ) -> Result<(Brep, u64), InsertError> {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs).with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let y = 0.5 * (Self::RIMS[0] + Self::RIMS[1]);
+        let edge = edge_at(b, Point3::new(60.0 - self.turn * (y - 10.0), y, 30.0));
+        let top = b.edge(edge).unwrap().fins().map(|f| f.face).find(|&f| {
+            let on = b.face(f).unwrap().surface();
+            matches!(on, Surface::Plane(p) if Vec3::from(p.normal(Point2::ORIGIN)).z.abs() > 0.5)
+        });
+        let mm = Length::from_mm;
+        let (size, section) = match cut {
+            Cut::Round(r) => (Size::Radius(mm(r)), Section::Circle),
+            Cut::Chamfer([first, second]) => {
+                let (first, second, along) = (mm(first), mm(second), top.unwrap());
+                let distances = Chamfer::Distances {
+                    first,
+                    second,
+                    along,
+                };
+                (Size::Chamfer(distances), Section::Chord)
+            }
+        };
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size,
+            section,
+        };
+        let made = blend_with(b, &[ask], &BlendOptions::default(), &mut cx)?.done;
+        let checked =
+            scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(checked.is_clean(), "{self:?} {cut:?}: {checked:?}");
+        Ok((made.body, scratch.charged()))
+    }
+
+    /// What `cut` takes off: at each `y` the part of its section that lies above the slopes there.
+    fn taken(self, cut: Cut) -> f64 {
+        let across = fmath::hypot(1.0, self.turn);
+        let (sin, cos) = (fmath::sin(Self::LEAN), fmath::cos(Self::LEAN));
+        // how deep it reaches, and the section's area down to `deep` under the top
+        let reach = match cut {
+            Cut::Chamfer([_, b]) => b * cos,
+            Cut::Round(r) => r * (1.0 - sin),
+        };
+        let area = |deep: f64| match cut {
+            Cut::Chamfer([a, _]) => {
+                let left = (1.0 - deep / reach).max(0.0);
+                0.5 * a * reach * (1.0 - left * left)
+            }
+            // between the wall and the circle, whose centre is `r` from the top and from the wall
+            Cut::Round(r) => {
+                let deep = deep.min(reach);
+                let (u, centre) = (r - deep, r * (sin - 1.0) / cos);
+                let half = (r * r - u * u).max(0.0).sqrt();
+                let quarter = 0.25 * core::f64::consts::PI * r * r;
+                let disc = quarter - 0.5 * (u * half + r * r * fmath::atan2(u, half));
+                0.5 * deep * deep * sin / cos - centre * deep - disc
+            }
+        };
+        let r = self.foot;
+        let side = |f: f64, length: f64| {
+            let slope = fmath::atan2(f, 1.0);
+            let (sin, cos) = (fmath::sin(slope), fmath::cos(slope));
+            let first = -r * (1.0 - cos) / sin;
+            let from = first + r * sin;
+            let bend = (reach / f).clamp(from, length);
+            let round = |t: f64| area(r * (1.0 - fmath::cos(t))) * r * fmath::cos(t);
+            simpson(round, [0.0, slope])
+                + simpson(|y| area(f * y), [from, bend])
+                + simpson(|y| area(f * y), [bend, length])
+        };
+        let [f, g] = self.falls;
+        let long = Self::RIMS[1] - Self::RIMS[0];
+        across * (side(f, long * g / (f + g)) + side(g, long * f / (f + g)))
+    }
+
+    fn holds(self, cuts: &[Cut], proofs: Proofs) {
+        let b = self.body();
+        let (whole, faces) = (volume_of(&b), b.faces().count());
+        for &cut in cuts {
+            let (done, _) = self
+                .cut(&b, cut, proofs, (u64::MAX, false))
+                .unwrap_or_else(|e| panic!("{self:?} {cut:?}: {e}"));
+            let (got, want) = (whole - volume_of(&done), self.taken(cut));
+            assert!((got - want).abs() < 1e-6, "{self:?} {cut:?}: {got} {want}");
+            assert_eq!(done.faces().count(), faces + 1, "{self:?} {cut:?}");
+        }
+    }
+}
+
+/// Two slopes, the wall turned either way: the rail that comes back over the round's edge is the one at the
+/// first rim or the one at the second. Chamfers of one distance and of two, and rounds.
+#[test]
+fn a_blend_between_two_slopes_ends_on_both_rounds() {
+    let cuts = [
+        Cut::Chamfer([1.0, 1.0]),
+        Cut::Chamfer([3.0, 3.0]),
+        Cut::Chamfer([5.0, 5.0]),
+        Cut::Chamfer([5.0, 4.0]),
+        Cut::Chamfer([2.0, 5.0]),
+        Cut::Round(1.0),
+        Cut::Round(5.0),
+    ];
+    let pocket = |turn| Pocket {
+        falls: [0.5, 0.6],
+        foot: 0.5,
+        turn,
+    };
+    pocket(0.77).holds(&cuts, Proofs::Sample);
+    pocket(-0.77).holds(&cuts, Proofs::Sample);
+    pocket(0.77).holds(&[Cut::Chamfer([5.0, 5.0])], Proofs::Prove);
+}
+
+/// A short budget and a stop come out as themselves, wherever the budget ends.
+#[test]
+fn a_short_budget_is_said_at_a_slopes_foot() {
+    let pocket = Pocket {
+        falls: [0.5, 0.6],
+        foot: 0.5,
+        turn: 0.77,
+    };
+    let (b, cut) = (pocket.body(), Cut::Chamfer([5.0, 5.0]));
+    let at = |limit, stopped| pocket.cut(&b, cut, Proofs::Sample, (limit, stopped));
+    let (_, whole) = at(u64::MAX, false).unwrap();
+    // the least budget it is made with; the work charged also holds what was tried on budgets of its own
+    let (mut short, mut enough) = (0, whole);
+    assert!(at(enough, false).is_ok());
+    while enough - short > 1 {
+        let mid = short + (enough - short) / 2;
+        if at(mid, false).is_ok() {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+    }
+    for k in 0..=64 {
+        let e = at(short * k / 64, false).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{k}: {e}");
+    }
+    let e = at(u64::MAX, true).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
 }
