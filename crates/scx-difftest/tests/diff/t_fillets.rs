@@ -3215,7 +3215,8 @@ fn pin_tests_fillets_progress() {
 /// bit the same run after run in one process, and the same on one worker as on several running
 /// it at once. (First asked of `pt-2ed1184276428415`, whose stall text moved between two bless
 /// runs by a code change, PF2346's settled creeping leg, not a varying march; since row PF7410
-/// that one is refused too large, at the pin's own fit.)
+/// that one is refused too large, at the pin's own fit. Since #4037 this one is too, as the pin
+/// refuses it: its march still stalls, sooner, and the refusal names the size that fits.)
 #[test]
 fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
     let cs = calls_in(&pt_corpus(), |n| n == "pt-13a20d764d5c5b14");
@@ -3225,7 +3226,7 @@ fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
     for c in &cs {
         let first = guarded(|| scx_run(c));
         assert!(
-            matches!(first, Land::Unsupported(_)) && first.why().contains("trace_stalled"),
+            matches!(first, Land::Refused(_)) && first.why().contains("blend_too_large"),
             "{}#{} lands {} {}",
             c.case,
             c.index,
