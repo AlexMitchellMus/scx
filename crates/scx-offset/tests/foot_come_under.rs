@@ -85,7 +85,7 @@ fn a_foot_that_the_corner_comes_in_under_is_not_left_hanging() {
                     Ok(b) if builds && rel(vol(&b), want) < 1e-9 => sound(&case, &b),
                     Err(e) if !builds && hangs(&e, foot) => {}
                     other => {
-                        wrong.push(format!("{case}: {:?}, want {want}", other.map(|b| vol(&b))))
+                        wrong.push(format!("{case}: {:?}, want {want}", other.map(|b| vol(&b))));
                     }
                 }
             }
@@ -140,7 +140,7 @@ fn a_foot_that_a_side_comes_in_under_is_named() {
                         match made {
                             Ok(b) if d > -3.0 => assert!(rel(vol(&b), want) < 1e-9, "{case}"),
                             Err(e) if d < -3.0 => {
-                                assert!(hangs(&e, foot_of(part)), "{case}: {e:?}")
+                                assert!(hangs(&e, foot_of(part)), "{case}: {e:?}");
                             }
                             other => panic!("{case}: {:?}", other.map(|b| vol(&b))),
                         }
