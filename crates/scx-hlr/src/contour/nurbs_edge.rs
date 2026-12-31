@@ -27,6 +27,16 @@
 //! a longer run with a root, and a piece whose `N` is within its rounding everywhere (the
 //! edge running along the contour) are not decided.
 //!
+//! One kind of those is decided: a touch. Seen across its axis or along it, a torus's contour
+//! is circles, and an edge may touch one: two bent pipes joined in the plane where their
+//! bends begin have a seam that starts at such a point, square to it. `N` has a double root
+//! there (a triple one where two of the circles cross), which the edge's own accuracy may
+//! split into several or none, so no sign can be asked for. Where such a piece is proved to
+//! lie within `near` of one of the circles ([`Form::touches`]), nothing needs to be: the
+//! contour is within `near` of the edge all along it, so wherever it leaves the face there it
+//! leaves it at the edge. The run of leaves it is in gives its two ends as crossings (an extra
+//! split of the contour changes nothing), but for an end at the edge's own, a vertex.
+//!
 //! The edge lies on the torus within its own accuracy, so the field is read a little off
 //! the torus: the crossings move by as much, as the planes' crossings of the closed-form
 //! edges do.
@@ -35,6 +45,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::fmath;
 use scx_nurbs::bezier::bezier_spans;
 use scx_surface::Torus;
 
@@ -122,6 +133,7 @@ pub(crate) fn crossings(
         rest = more;
         match crossing(run, lo, hi, rim.near) {
             Holds::One(t) => out.push(t),
+            Holds::Touch(ends) => out.extend(ends.into_iter().filter(|&t| t != lo && t != hi)),
             Holds::Nothing => {}
             Holds::Undecided => return undecided,
         }
@@ -130,13 +142,14 @@ pub(crate) fn crossings(
 }
 
 /// A piece of a span on which `N` is monotone and may vanish (module docs), over
-/// `[a, b]`: whether `N` rises there, its strict sign at each end (`None` within its
+/// `[a, b]`: whether `N` rises there (`None` where that is not known and the piece touches
+/// the contour instead, [`Form::touches`]), its strict sign at each end (`None` within its
 /// rounding), and a bound of the distance between any two of its points.
 #[derive(Clone, Copy, Debug)]
 struct Leaf {
     a: f64,
     b: f64,
-    turn: bool,
+    turn: Option<bool>,
     left: Option<bool>,
     right: Option<bool>,
     size: f64,
@@ -146,6 +159,8 @@ struct Leaf {
 enum Holds {
     /// The one root, within `near` of this parameter.
     One(f64),
+    /// The edge touches the contour between these parameters.
+    Touch([f64; 2]),
     /// No root, or one within `near` of the edge's end at `lo` or `hi`.
     Nothing,
     /// Not decided.
@@ -157,6 +172,9 @@ fn crossing(run: &[Leaf], lo: f64, hi: f64, near: f64) -> Holds {
     let (Some(first), Some(last)) = (run.first(), run.last()) else {
         return Holds::Undecided;
     };
+    if run.iter().any(|l| l.turn.is_none()) {
+        return Holds::Touch([first.a, last.b]);
+    }
     if run.iter().any(|l| l.turn != first.turn) {
         return Holds::Undecided;
     }
@@ -205,6 +223,12 @@ struct Form {
     dn: Bounded,
     p: [Bernstein2; 3],
     w: Bernstein2,
+    /// The torus's radii and the sight in its frame.
+    major: f64,
+    minor: f64,
+    sight: [f64; 3],
+    /// The rounding bound of the coordinates in `p`.
+    err: f64,
 }
 
 impl Form {
@@ -268,6 +292,10 @@ impl Form {
             dn,
             p: [p1.f, p2.f, p3.f],
             w: w.f,
+            major,
+            minor,
+            sight,
+            err,
         })
     }
 
@@ -294,15 +322,28 @@ impl Form {
             }
             if lo >= -err && hi <= err {
                 // Within its rounding everywhere: along the contour, or not resolved.
-                return Ok(None);
+                if !self.touches(a, b, near) {
+                    return Ok(None);
+                }
+                leaves.push(Leaf {
+                    a,
+                    b,
+                    turn: None,
+                    left: None,
+                    right: None,
+                    size: self.size(a, b),
+                });
+                continue;
             }
             let size = self.size(a, b);
             if size <= 0.5 * near {
                 let (dlo, dhi, derr) = range(&self.dn, a, b);
                 let turn = if dlo > derr {
-                    true
+                    Some(true)
                 } else if dhi < -derr {
-                    false
+                    Some(false)
+                } else if self.touches(a, b, near) {
+                    None
                 } else {
                     // `N` may touch zero here, or cross it more than once.
                     return Ok(None);
@@ -327,6 +368,66 @@ impl Form {
         }
         // Popped left half first, so the leaves are in order.
         Ok(Some(leaves))
+    }
+
+    /// Whether every point of the span over `[a, b]` is proved within `near` of a point of the
+    /// contour, for a sight across the torus's axis or along it, to rounding.
+    ///
+    /// With `θ` the angle about the axis, `φ` the one about the tube and `m` the part of the
+    /// sight `d` square to the axis, the contour is where `cos φ (ρ̂(θ) · d) + sin φ da = 0`.
+    ///
+    /// - Across the axis (`da = 0`) it is the top and bottom circles `φ = ±π/2` and the two
+    ///   meridians with `ρ̂(θ) · d = 0`. With a `da` of rounding, a point of one of those
+    ///   circles has a contour point where `|ρ̂ · d|` is brought to `√|da|` at least and `φ`
+    ///   then follows, both turned by about `√|da| / m`: within `2 (R + r) √|da| / m`.
+    /// - Along the axis (`m = 0`) it is the equators `φ = 0, π`; with an `m` of rounding
+    ///   `|tan φ| ≤ m / |da|`, so within `2 r m / |da|`.
+    ///
+    /// A point's distance from the top or bottom circle is at most `||h| − r| + |ρ − R|`. A
+    /// point of the torus `x` off a meridian's plane, or off the equators', is turned onto
+    /// the circle by a move of at most `2 x`. The coordinates are bounded by the control
+    /// points' (the weights are positive): `h` and the distance from a plane are linear, `ρ` is
+    /// at most their greatest and at least their least reach along one radial direction.
+    fn touches(&self, a: f64, b: f64, near: f64) -> bool {
+        let w = self.w.restrict(a, b, 0.0, 1.0);
+        let [x, y, h] = self.p.each_ref().map(|p| {
+            let p = p.restrict(a, b, 0.0, 1.0);
+            let over = p.coefficients().iter().zip(w.coefficients());
+            over.map(|(c, w)| c / w).collect::<Vec<f64>>()
+        });
+        let [d1, d2, da] = self.sight;
+        let m = fmath::hypot(d1, d2);
+        let most = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0_f64, |s, x| s.max(x.abs()));
+        // the rounding of the points' coordinates, and of the restriction and the sums here
+        let deg = w.degrees().0;
+        let size = self.major + self.minor;
+        let least = w.min_coefficient();
+        let near = near - 4.0 * (self.err / least + gamma(6 * deg + 32) * size);
+        if m > da.abs() {
+            let near = near - 2.0 * size * da.abs().sqrt() / m;
+            let off = most(&mut x.iter().zip(&y).map(|(x, y)| (x * d1 + y * d2) / m));
+            if 2.0 * off <= near {
+                return true;
+            }
+            let (Some(&x0), Some(&y0)) = (x.first(), y.first()) else {
+                return false;
+            };
+            let rho0 = fmath::hypot(x0, y0);
+            if rho0 <= 0.0 {
+                return false;
+            }
+            let round = most(&mut x.iter().zip(&y).flat_map(|(x, y)| {
+                let out = (fmath::hypot(*x, *y) - self.major).max(0.0);
+                let inward = (self.major - (x * x0 + y * y0) / rho0).max(0.0);
+                [out, inward]
+            }));
+            [self.minor, -self.minor]
+                .into_iter()
+                .any(|top| most(&mut h.iter().map(|h| h - top)) + round <= near)
+        } else {
+            let near = near - 2.0 * self.minor * m / da.abs();
+            2.0 * most(&mut h.iter().copied()) <= near
+        }
     }
 
     /// The strict signs of `N` at `a` and `b`: the restriction's end coefficients are its
@@ -404,6 +505,7 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
 
@@ -522,6 +624,79 @@ mod tests {
                     .collect();
                 check(&nurbs(circle), &t, d, &truth);
             }
+        }
+    }
+
+    /// The section of the torus by the plane at `R` from its axis, on the top side, over
+    /// `[from, 1]` along the plane, `up` off the torus: 100 cubics a unit, each with the
+    /// section's ends and slopes. It touches the top circle at 0, and is
+    /// `u^2 / 2R` off it at `u`. The seam of two pipes mirrored where their bends
+    /// begin is this curve.
+    fn seam(from: i32, up: f64) -> Curve {
+        let f = *torus().frame();
+        let at = |u: f64| {
+            let rho = fmath::hypot(R, u);
+            let h = (SMALL * SMALL - (rho - R) * (rho - R)).sqrt();
+            let slope = -(rho - R) / h * u / rho;
+            (
+                f.origin() + *f.x() * R + *f.y() * u + *f.z() * (h + up),
+                (*f.y() + *f.z() * slope) * (0.01 / 3.0),
+            )
+        };
+        let mut points = vec![at(f64::from(from)).0.to_array()];
+        let mut knots = vec![f64::from(from); 4];
+        for k in 100 * from..100 {
+            let (u0, u1) = (0.01 * f64::from(k), 0.01 * f64::from(k + 1));
+            let ((p, a), (q, b)) = (at(u0), at(u1));
+            points.extend([(p + a).to_array(), (q - b).to_array(), q.to_array()]);
+            knots.extend([u1; 3]);
+        }
+        knots.push(knots[knots.len() - 1]);
+        let knots = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// An edge that touches a circle of the contour is decided, seen square to the plane it
+    /// lies in, along it (two circles of the contour cross at the touch), and along either with
+    /// a rounding of the axis in the sight; in the middle of the edge or at its end. All it
+    /// gives lies by the touch. A little off the torus it crosses the contour twice or not at
+    /// all, by the closed form.
+    #[test]
+    fn an_edge_that_touches_the_contour_is_decided() {
+        let t = torus();
+        let f = *t.frame();
+        let ask = |edge: &Curve, d: Vec3| {
+            let Curve::Nurbs(n) = edge else { panic!() };
+            let rim = Rim {
+                edge: EdgeId::from_raw(0),
+                curve: edge,
+                interval: n.domain(),
+                near: 1e-6,
+            };
+            let view = View::new(d, *f.z() + *f.y() * 0.5).unwrap();
+            crossings(&rim, &t, &view, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        for lean in [0.0, 1e-17, -1e-16] {
+            for d in [*f.x(), -*f.x(), *f.y(), -*f.y()] {
+                for from in [-1, 0] {
+                    let got = ask(&seam(from, 0.0), d + *f.z() * lean).unwrap();
+                    // within `near` of the circle: `u^2 / 2R <= near`
+                    let reach = (2.0 * R * 1e-6_f64).sqrt();
+                    assert!(
+                        got.iter().all(|u| u.abs() <= reach),
+                        "{d:?} {from}: {got:?}"
+                    );
+                }
+            }
+        }
+        // off the torus by `up`, `N` is zero where `u^2 = -2 r up`
+        let off = 1e-5;
+        assert_eq!(ask(&seam(-1, off), *f.x()).unwrap(), Vec::<f64>::new());
+        let two = ask(&seam(-1, -off), *f.x()).unwrap();
+        let u = (2.0 * SMALL * off).sqrt();
+        assert_eq!(two.len(), 2, "{two:?}");
+        for (got, want) in two.iter().zip([-u, u]) {
+            assert!((got - want).abs() < 1e-5, "{got} {want}");
         }
     }
 
