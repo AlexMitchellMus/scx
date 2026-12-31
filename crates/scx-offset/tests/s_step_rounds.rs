@@ -810,28 +810,36 @@ fn the_least_wall_far_from_the_origin() {
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
-/// How far a body is shifted along its rounds, which is no part of a height, says nothing about a wall: what is
-/// under one resolution is none and what is one resolution is one, both sound.
+/// How far a body is shifted along its flats, along a step's rounds or across a boss, is no part of a height
+/// and says nothing about a wall: what is under one resolution is none and what is one resolution is one, both
+/// sound.
 #[test]
-fn a_shift_along_the_rounds_opens_no_short_wall() {
+fn a_shift_along_the_flats_opens_no_short_wall() {
     use scx_num::math::Affine;
     use scx_num::vector3d::Vec3;
-    let s = Shape::Step.section(6.0, 3.0, 3.0);
-    let home = Shape::Step.body(&s);
-    let was = Shape::Step.faces(&home, &s);
     let mut wrong = Vec::new();
-    for y in [0.0, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9] {
-        let b = placed(&home, &Affine::translation(Vec3::new(0.0, y, 0.0)));
-        for part in [0.5, 0.95, 0.99, 0.99995, 1.0, 1.01] {
-            for lower in [true, false] {
-                let up = part * if lower { -1.0e-5 } else { 1.0e-5 };
-                let made = offset(&b, &[(was[usize::from(!lower)], up)]);
-                let new = made.map(|(m, _)| {
-                    sound("shifted", &m);
-                    counts(&m)[0] - counts(&b)[0]
-                });
-                if !matches!(new, Ok(n) if n == usize::from(part >= 1.0)) {
-                    wrong.push(format!("{y} {part} lower {lower}: {new:?}"));
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        let s = shape.section(6.0, 3.0, 3.0);
+        let home = shape.body(&s);
+        let was = shape.faces(&home, &s);
+        for y in [0.0, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9] {
+            // (a circle so far off its origin is no longer round to the resolution)
+            if shape != Shape::Step && y > 1e6 {
+                continue;
+            }
+            let b = placed(&home, &Affine::translation(Vec3::new(0.0, y, 0.0)));
+            for part in [0.5, 0.95, 0.99, 0.99995, 1.0, 1.01] {
+                for lower in [true, false] {
+                    let up = part * if lower { -1.0e-5 } else { 1.0e-5 };
+                    let case = format!("{shape:?} {y} {part} lower {lower}");
+                    let made = offset(&b, &[(was[usize::from(!lower)], up)]);
+                    let new = made.map(|(m, _)| {
+                        sound(&case, &m);
+                        counts(&m)[0] - counts(&b)[0]
+                    });
+                    if !matches!(new, Ok(n) if n == usize::from(part >= 1.0)) {
+                        wrong.push(format!("{case}: {new:?}"));
+                    }
                 }
             }
         }
@@ -840,24 +848,26 @@ fn a_shift_along_the_rounds_opens_no_short_wall() {
 }
 
 /// Within the rounding of the resolution a wall may be made or not, but no edge is made that is too short: each
-/// height a hair apart from the next, turned and shifted along the step's height or askew.
+/// height a hair apart from the next, turned and shifted askew to the step's height.
 #[test]
 fn a_wall_in_doubt_never_ends_in_a_defect() {
-    let s = Shape::Step.section(6.0, 3.0, 3.0);
-    let home = Shape::Step.body(&s);
-    let was = Shape::Step.faces(&home, &s);
     let mut wrong = Vec::new();
-    for angle in [0.0, 0.3, 1.3] {
-        for x in [0.0, 1e4, 1e5, 1e6] {
-            let b = placed(&home, &turn_and_shift(angle, x));
-            for hair in 0..24 {
-                let d = 1.0e-5 * (1.0 - f64::from(hair) * 1.0e-5 * (x / 1e5));
-                for lower in [true, false] {
-                    let up = if lower { -d } else { d };
-                    let made = offset(&b, &[(was[usize::from(!lower)], up)]);
-                    let new = made.map(|(m, _)| counts(&m)[0] - counts(&b)[0]);
-                    if !matches!(new, Ok(0 | 1)) || hair == 0 && !matches!(new, Ok(1)) {
-                        wrong.push(format!("{angle} {x} {hair} lower {lower}: {new:?}"));
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        let s = shape.section(6.0, 3.0, 3.0);
+        let home = shape.body(&s);
+        let was = shape.faces(&home, &s);
+        for angle in [0.0, 0.3, 1.3] {
+            for x in [0.0, 1e4, 1e5, 1e6] {
+                let b = placed(&home, &turn_and_shift(angle, x));
+                for hair in 0..if shape == Shape::Step { 24 } else { 6 } {
+                    let d = 1.0e-5 * (1.0 - f64::from(hair) * 1.0e-5 * (x / 1e5));
+                    for lower in [true, false] {
+                        let up = if lower { -d } else { d };
+                        let made = offset(&b, &[(was[usize::from(!lower)], up)]);
+                        let new = made.map(|(m, _)| counts(&m)[0] - counts(&b)[0]);
+                        if !matches!(new, Ok(0 | 1)) || hair == 0 && !matches!(new, Ok(1)) {
+                            wrong.push(format!("{shape:?} {angle} {x} {hair} {lower}: {new:?}"));
+                        }
                     }
                 }
             }
