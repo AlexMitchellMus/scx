@@ -490,6 +490,71 @@ REPRESENTATION_ITEM('inner')SOLID_MODEL())",
     }
 }
 
+/// A file of `shared` solids #10000 and on, all of one tree of 4,000 nodes, and after them two of trees
+/// of their own, #20000 and #21000. `before` is an operand of a solid #330 before them all, done on
+/// that one tree. The first to read the tree reads it for the first time, and 250 more read a million
+/// nodes again, which is the most.
+fn at_the_limit(before: Option<&str>, shared: u64) -> String {
+    let mut records = PLAIN.records() + &operations::chain(vec!["UNION"; 3_998], true);
+    records += "#51=BLOCK('',#30,10.,10.,10.);\n#52=BLOCK('',#30,9.,9.,9.);\n";
+    let mut items = Vec::new();
+    if let Some(operand) = before {
+        let shell = faceted("MANIFOLD_SOLID_BREP", 30_000, PLAIN, [0.0; 3], [3.0; 3]);
+        records += shell.split_once('\n').unwrap().1;
+        records += &format!(
+            "\n#330=CSG_SOLID('',#331);\n#331=BOOLEAN_RESULT('',.UNION.,#332,#4997);\n#332={operand};\n"
+        );
+        items.push("#330".to_owned());
+    }
+    for id in 10_000..10_000 + shared {
+        records += &format!("#{id}=CSG_SOLID('',#4997);\n");
+        items.push(format!("#{id}"));
+    }
+    for id in [20_000, 21_000] {
+        let (root, a, b) = (id + 1, id + 2, id + 3);
+        records += &format!(
+            "#{id}=CSG_SOLID('',#{root});\n#{root}=BOOLEAN_RESULT('',.UNION.,#{a},#{b});
+#{a}=BLOCK('',#30,1.,2.,3.);\n#{b}=SPHERE('',2.,#32);\n"
+        );
+        items.push(format!("#{id}"));
+    }
+    part(Unit::Mm, &items.join(","), &records)
+}
+
+/// Past the most that is read again in all of a file's trees a further one is skipped. Whether 0.8.0
+/// skipped it hangs on what it had read by then, of trees that it read and of those it did not: one that
+/// it read and that is skipped now leaves its number unused, one that it skipped and that reads now is
+/// numbered last, and all others keep theirs. The numbers here are those 0.8.0 itself gave.
+#[test]
+fn a_tree_at_the_limit_of_what_is_read_again_keeps_the_numbers_after_it() {
+    // Reads only now, before the shared tree is come to.
+    let now = "(GEOMETRIC_REPRESENTATION_ITEM()MANIFOLD_SOLID_BREP(#30001)\
+REPRESENTATION_ITEM('')SOLID_MODEL())";
+    // Read only then, by its first type.
+    let then = "(MANIFOLD_SOLID_BREP('',#30001)SHELL_BASED_SURFACE_MODEL((#30001)))";
+    let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+    // How many of the shared solids are read, the number of the first, that of #20000, and what is
+    // numbered after #21000.
+    for (before, shared, read, first, own, last) in [
+        (None, 251, 251, 0, 251, None),
+        (None, 252, 251, 0, 251, None),
+        (None, 253, 251, 0, 251, None),
+        (Some(now), 250, 250, 0, 250, Some(330)),
+        (Some(now), 251, 250, 0, 251, Some(330)),
+        (Some(now), 252, 250, 0, 251, Some(330)),
+        (Some(then), 250, 250, 1, 251, None),
+        (Some(then), 251, 250, 1, 251, Some(10_250)),
+        (Some(then), 252, 250, 1, 251, Some(10_250)),
+    ] {
+        let got = scx_step::read(&exchange(&at_the_limit(before, shared)), &old).unwrap();
+        let bodies: Vec<_> = got.bodies.iter().map(|b| (b.entity, b.number)).collect();
+        let mut want: Vec<_> = (10_000..10_000 + read).zip(first..).collect();
+        want.extend([(20_000, own), (21_000, own + 1)]);
+        want.extend(last.map(|id| (id, own + 2)));
+        assert_eq!(bodies, want, "{before:?} {shared}");
+    }
+}
+
 /// By the file's own numbers one whose first record has all the attributes has as many as that lists,
 /// also where it is left out for the type beside it: those after it stay.
 #[test]

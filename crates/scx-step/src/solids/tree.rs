@@ -14,7 +14,7 @@
 //! A half space has no end, so no body is made of it: a solid is cut at its surface ([`split`]) and
 //! the one side of it kept.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::sync::Arc;
 
 use scx_boolean::{
@@ -114,12 +114,58 @@ impl What {
 }
 
 /// The nodes read of a file's trees so far: what a further tree has of them is read again for it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Met {
-    nodes: BTreeSet<u64>,
-    /// The lists that solids were made of, by the entity that has each.
-    lists: BTreeSet<u64>,
+    /// The nodes, each with the number of the tree that had it first.
+    nodes: BTreeMap<u64, usize>,
+    /// The lists that solids were made of, by the entity that has each, in the same way.
+    lists: BTreeMap<u64, usize>,
     again: usize,
+    /// The number of the last tree, and what `again` was before it.
+    tree: usize,
+    before: usize,
+    /// Whether the last tree came to a node that 0.8.0 may have read otherwise ([`shells`]).
+    several_types: bool,
+}
+
+impl Met {
+    /// Goes on to the next tree of the file.
+    const fn next(&mut self) {
+        self.tree += 1;
+        self.before = self.again;
+        self.several_types = false;
+    }
+
+    /// Whether the last tree came to a node of several types that [`Count::of_first`] reads
+    /// otherwise. Without one the two counts take the same steps.
+    pub(super) const fn has_several_types(&self) -> bool {
+        self.several_types
+    }
+
+    /// What it was before the last tree, however far that was read.
+    pub(super) fn before_last(&self) -> Self {
+        let before = |met: &BTreeMap<u64, usize>| {
+            let of = met.iter().filter(|(_, tree)| **tree < self.tree);
+            of.map(|(id, tree)| (*id, *tree)).collect()
+        };
+        Self {
+            nodes: before(&self.nodes),
+            lists: before(&self.lists),
+            again: self.before,
+            ..Self::default()
+        }
+    }
+}
+
+/// Puts `#id` in `met` for the tree of that number, and gives whether it is new there.
+fn is_first(met: &mut BTreeMap<u64, usize>, id: u64, tree: usize) -> bool {
+    match met.entry(id) {
+        Entry::Vacant(free) => {
+            free.insert(tree);
+            true
+        }
+        Entry::Occupied(_) => false,
+    }
 }
 
 /// How many entries of lists, or nodes gone through again, are one unit of a build's work.
@@ -151,6 +197,7 @@ pub(super) struct Count<'a> {
 impl<'a> Count<'a> {
     /// The count of the solid `#of` where its file is read.
     pub(super) const fn of_file(of: u64, met: &'a mut Met) -> Self {
+        met.next();
         Self {
             met,
             of,
@@ -163,6 +210,7 @@ impl<'a> Count<'a> {
     /// by its first, whatever the others list. It has the limits of a file's read, and as that no
     /// budget and no stop.
     pub(super) const fn of_first(of: u64, met: &'a mut Met) -> Self {
+        met.next();
         Self {
             met,
             of,
@@ -224,7 +272,7 @@ impl<'a> Count<'a> {
     /// Counts the node `#id`, before it is read. It is a unit of a build's work.
     fn node(&mut self, id: u64) -> Result<(), P21Error> {
         self.charge(ENTRIES)?;
-        let first = self.met.nodes.insert(id);
+        let first = is_first(&mut self.met.nodes, id, self.met.tree);
         self.add(usize::from(!first))
     }
 
@@ -234,7 +282,7 @@ impl<'a> Count<'a> {
     /// A build is charged for it each time.
     pub(super) fn list(&mut self, id: u64, length: usize) -> Result<(), P21Error> {
         self.charge(length)?;
-        let first = self.met.lists.insert(id);
+        let first = is_first(&mut self.met.lists, id, self.met.tree);
         self.add(if first { 0 } else { length })
     }
 
@@ -454,11 +502,12 @@ fn shells(
 ) -> Result<Option<Vec<ShellPlan>>, P21Error> {
     let e = ex.get(id);
     let name = e.map_or("", |e| e.name());
-    let kind = if count.by_first {
-        body_kind(name)
-    } else {
-        e.and_then(body_of)
-    };
+    let (first, all) = (body_kind(name), e.and_then(body_of));
+    let by_faces = all.is_some_and(|k| !k.is_constructed());
+    if e.is_some_and(scx_p21::Instance::is_complex) && (by_faces || first != all) {
+        count.met.several_types = true;
+    }
+    let kind = if count.by_first { first } else { all };
     match kind {
         Some(
             kind @ (BodyKind::ManifoldSolidBrep | BodyKind::BrepWithVoids | BodyKind::FacetedBrep),
@@ -562,16 +611,6 @@ impl Tree {
     pub(super) fn has_disc(&self) -> bool {
         let disc = |n: &Node| matches!(n.what, What::Solid(Plan::Swept(_)));
         self.nodes.iter().any(disc)
-    }
-
-    /// Whether a solid by its faces among the nodes is written as several types: read by them all, it
-    /// may be one that its first alone does not give.
-    pub(super) fn has_several_types(&self, ex: &Exchange) -> bool {
-        let several = |n: &Node| {
-            matches!(n.what, What::Shells(_))
-                && ex.get(n.entity).is_some_and(scx_p21::Instance::is_complex)
-        };
-        self.nodes.iter().any(several)
     }
 
     /// How many nodes are made of each.

@@ -542,8 +542,7 @@ pub(crate) fn read_with(
         Numbering::V0_8 => BodyPlaces::default(),
     };
     let mut turns = BTreeMap::new();
-    let mut met = solids::Met::default();
-    let mut met_by_first = solids::Met::default();
+    let mut trees = solids::Trees::default();
     for (r, rep) in whole.representations.iter().enumerate() {
         lists_any |= rep.items.iter().any(|i| match &i.kind {
             ItemKind::Body(_) => !later.is_new(i),
@@ -586,38 +585,35 @@ pub(crate) fn read_with(
                 .or_insert_with(|| resolve(representation, by.context));
             let units = |fault| P21Error::entity(by.entity, EntityCause::Units(fault));
             let context = context.map_err(units);
-            let planned = match &context {
-                Ok(c) if kind.is_constructed() => {
-                    let read = solids::plan(ex, item.entity, c, &mut met);
-                    read.map(|(planned, holds)| {
-                        if holds.disc {
+            let (planned, once) = match &context {
+                Ok(c) => trees.plan(ex, (item.entity, kind), c, opts.numbering),
+                Err(_) => (None, None),
+            };
+            let planned = planned.map_or_else(
+                || skeleton::body(ex, item.entity, kind, opts.closed_models),
+                |read| {
+                    read.map(|(planned, has_disc)| {
+                        if has_disc {
                             turns.insert(item.entity, WITH_DISC);
                         }
-                        // One that reads only since all types of a solid in its tree are asked was
-                        // skipped, as that solid is.
-                        // perf: planned twice only where there is such a solid.
-                        if holds.several_types
-                            && opts.numbering == Numbering::V0_8
-                            && solids::once_planned(ex, item.entity, c, &mut met_by_first).is_none()
-                        {
+                        // One that reads only since all types of a solid in a tree are asked, its own
+                        // or one before it, was skipped.
+                        if once.is_none() && opts.numbering == Numbering::V0_8 {
                             turns.insert(item.entity, SEVERAL_TYPES);
                         }
                         planned
                     })
-                }
-                _ => skeleton::body(ex, item.entity, kind, opts.closed_models),
-            };
-            let once = match &context {
-                Ok(c) if planned.is_err() && opts.numbering == Numbering::V0_8 => {
-                    match solids::once_planned(ex, item.entity, c, &mut met_by_first) {
-                        Some(has_disc) => {
-                            if has_disc {
-                                turns.insert(item.entity, WITH_DISC);
-                            }
-                            1
-                        }
-                        None => skeleton::once_read(ex, item.entity, opts.closed_models),
+                },
+            );
+            let once = match (&planned, once) {
+                (Err(_), Some(has_disc)) => {
+                    if has_disc {
+                        turns.insert(item.entity, WITH_DISC);
                     }
+                    1
+                }
+                (Err(_), None) if context.is_ok() && opts.numbering == Numbering::V0_8 => {
+                    skeleton::once_read(ex, item.entity, opts.closed_models)
                 }
                 _ => 0,
             };
@@ -990,10 +986,10 @@ pub(crate) fn read_with(
 /// and numbers of bodies left out that 0.8.0 read: they are counted in their turn, and no other
 /// gets their numbers.
 ///
-/// Gives the first number past them all but the bodies of several types, and the trees that read only
-/// since one in them does ([`SEVERAL_TYPES`]). From
-/// there 0.8.0 numbered the shells of models whose shells touch ([`skeleton::touching`]), which only
-/// the import tells: those bodies come after as many numbers as that can take.
+/// Gives the first number past them all but the bodies of several types, and the trees that 0.8.0
+/// refused for one ([`SEVERAL_TYPES`]). From there it numbered the shells of models whose shells touch
+/// ([`skeleton::touching`]), which only the import tells: those bodies come after as many numbers as
+/// that can take.
 fn number_by_turn(
     mut lists: [&mut Vec<ImportedBody>; 3],
     turns: &BTreeMap<u64, u8>,
