@@ -513,16 +513,23 @@ fn joined<'a>(
 /// **How far out.** A point `x` stands `sin(t) a - (1 - cos(t)) b` outside the face's plane after a
 /// turn by `t`, where `a = (x - o) . (n x k)` and `b = (x - o) . (n - (n . k) k)`. The most of that
 /// over all `t` is `|(a, b)| - b`. It is convex in `x`, `a` and `b` being affine and a length convex,
-/// so over the part it is greatest at a corner: the corners bound every point.
+/// so over the part it is greatest at a corner: the corners bound every point. The two points on the
+/// characteristic are corners of the part too: there `a = 0`, and the most is `-2 b` where `b < 0`,
+/// past the point where the axis goes through the plane. A part that gets out by exactly the zone is
+/// kept, and so is one short of that by no more than rounding.
 ///
 /// **Back in.** The point is in the plane again at its mirror image across the characteristic. Where
 /// the mirrored part lies on the face, every path goes into the body there; what it sweeps when it
 /// leaves the body again is swept by the front it leaves across. The mirrored part has one side on the
 /// characteristic, where the face goes on behind it, so it lies on the face unless the rest of the
-/// face's loop runs into it. That is read for a convex part alone.
+/// face's loop runs into it. That is read for a convex part alone. Both are read to a thousandth of the
+/// zone, so a corner in the middle of a straight side, or a side that goes on straight across the
+/// characteristic and so lies on its own mirror image, is not taken for a bend or for a way in.
 ///
-/// Paid as [`joined`] is: a step for each corner, and for each side of the part with each stretch of the
-/// rest of the loop.
+/// Paid as [`joined`] is: a step for each corner, and for each side of the part with each of its corners
+/// and with each stretch of the rest of the loop.
+// perf: the sides of the part times the corners of the face, for a part that stays within the zone alone;
+// any other ends at its first corner outside.
 fn slips_back(
     front: &Front<'_>,
     k: Vec3,
@@ -539,6 +546,18 @@ fn slips_back(
         left: 0,
     };
     let n = front.n;
+    let stays = |p: Point3| {
+        let d = p - cut.origin;
+        let (lead, inward) = (d.dot(cut.m), d.dot(n) - n.dot(k) * d.dot(k));
+        let most = fmath::hypot(lead, inward);
+        // `most - inward`, without the loss of digits where the lead is small
+        let out = if inward > 0.0 {
+            lead * lead / (most + inward)
+        } else {
+            most - inward
+        };
+        out < zone * (1.0 - 1e-9)
+    };
     // the part's corners in the loop's order, and the rest of the loop
     let (mut part, mut rest) = (Vec::new(), Vec::new());
     let next = cut.signs.iter().cycle().skip(1);
@@ -546,19 +565,10 @@ fn slips_back(
         walk.step()?;
         let (p, q) = (u.start().point(), u.end().point());
         let x = (a != b).then(|| cut.crossing(p, q));
+        if (a && !stays(p)) || x.is_some_and(|x| !stays(x)) {
+            return Ok(false);
+        }
         if a {
-            let d = p - cut.origin;
-            let (lead, inward) = (d.dot(cut.m), d.dot(n) - n.dot(k) * d.dot(k));
-            let most = fmath::hypot(lead, inward);
-            // `most - inward`, without the loss of digits where the lead is small
-            let out = if inward > 0.0 {
-                lead * lead / (most + inward)
-            } else {
-                most - inward
-            };
-            if out >= zone {
-                return Ok(false);
-            }
             part.push(p);
         } else {
             rest.push((p, x.unwrap_or(q)));
@@ -575,34 +585,38 @@ fn slips_back(
         .iter()
         .map(|&p| p - cut.m * (2.0 * (p - cut.origin).dot(cut.m) / m2))
         .collect();
-    // each side of the mirrored part: a point on it and its normal in the plane, inward
-    let after = mirrored.iter().cycle().skip(1);
-    let sides: Vec<(Point3, Vec3)> = mirrored
-        .iter()
-        .zip(after)
-        .map(|(&p, &q)| (p, n.cross(q - p)))
-        .collect();
-    let turns = |sign: f64| {
-        let after = mirrored.iter().cycle().skip(2);
-        (sides.iter().zip(after)).all(|(&(p, v), &q)| sign * (q - p).dot(v) > 0.0)
-    };
-    let sign = if turns(1.0) {
-        1.0
-    } else if turns(-1.0) {
-        -1.0
-    } else {
+    let after = || mirrored.iter().cycle().skip(1);
+    let Some(&first) = mirrored.first() else {
         return Ok(false);
     };
-    // no stretch of the rest of the loop inside the mirrored part, but for the rounding at the two
-    // points on the characteristic they share
+    let area: f64 = (mirrored.iter().zip(after()))
+        .map(|(&p, &q)| (p - first).cross(q - first).dot(n))
+        .sum();
+    // each side of the mirrored part: a point on it and its unit normal in the plane, inward
+    let mut sides: Vec<(Point3, Vec3)> = Vec::with_capacity(mirrored.len());
+    for (&p, &q) in mirrored.iter().zip(after()) {
+        let Some(v) = n.cross(q - p).normalized() else {
+            return Ok(false);
+        };
+        sides.push((p, v.as_vec() * area.signum()));
+    }
+    let slack = 1e-3 * zone;
+    for &(at, v) in &sides {
+        for &q in &mirrored {
+            walk.step()?;
+            if (q - at).dot(v) < -slack {
+                return Ok(false);
+            }
+        }
+    }
+    // no stretch of the rest of the loop inside the mirrored part
     for (p, q) in rest {
         let (mut from, mut to) = (0.0_f64, 1.0_f64);
-        let mut beside = false;
         for &(at, v) in &sides {
             walk.step()?;
-            let (a, b) = (sign * (p - at).dot(v), sign * (q - at).dot(v));
-            if a < 0.0 && b < 0.0 {
-                beside = true;
+            let (a, b) = ((p - at).dot(v) - slack, (q - at).dot(v) - slack);
+            if a <= 0.0 && b <= 0.0 {
+                to = from;
                 break;
             }
             if a < 0.0 {
@@ -611,7 +625,7 @@ fn slips_back(
                 to = to.min(a / (a - b));
             }
         }
-        if !beside && (to - from) * p.distance(q) > 1e-3 * zone {
+        if to > from {
             return Ok(false);
         }
     }
@@ -1277,6 +1291,127 @@ mod tests {
             set.set();
             let stopped = asked(u64::MAX, &set).1.unwrap_err();
             assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{notch:?}");
+        }
+    }
+
+    /// The prism of `outline` between the planes `down` below `at` and `at`, whose `z` is its outward
+    /// normal there.
+    fn prism(outline: &[[f64; 2]], at: &Frame, down: f64) -> Brep {
+        let n = outline.len();
+        let corners: Vec<Point3> = [-down, 0.0]
+            .iter()
+            .flat_map(|&h| {
+                (outline.iter()).map(move |&[x, y]| {
+                    at.origin() + at.x().as_vec() * x + at.y().as_vec() * y + at.z().as_vec() * h
+                })
+            })
+            .collect();
+        let mut rings = vec![(0..n).rev().collect::<Vec<_>>(), (n..2 * n).collect()];
+        rings.extend((0..n).map(|i| vec![i, (i + 1) % n, (i + 1) % n + n, i + n]));
+        let doc = Document::default();
+        crate::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// Whether the leading part of the top of [`prism`] is left out about `k` through the origin.
+    fn top_slips(outline: &[[f64; 2]], at: &Frame, k: Vec3) -> bool {
+        let zone = Document::default().resolution().zone().mm();
+        let body = prism(outline, at, 1.0);
+        let (fronts, _) = front_parts(&body, Point3::ORIGIN, k, zone).unwrap();
+        let top: Vec<_> = (fronts.iter())
+            .filter(|f| f.n.dot(at.z().as_vec()) > 0.999)
+            .collect();
+        assert_eq!(top.len(), 1);
+        assert!(top[0].cut.is_some());
+        slips_back(top[0], k, zone, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// The side 4 from the axis and along it, `x` against the axis and `y` the way it turns: a point
+    /// `h` before the foot of the axis gets `hypot(4, h) - 4` out.
+    fn beside_the_axis() -> (Frame, Vec3) {
+        let k = Vec3::new(0.48, 0.6, 0.64);
+        let n = Vec3::new(0.8, 0.0, -0.6);
+        (Frame::new(Point3::ORIGIN + n * 4.0, n, -k).unwrap(), k)
+    }
+
+    /// A part that gets out by exactly the resolution stays in the front, one a thousandth short of
+    /// it is left out, wherever the loop begins.
+    #[test]
+    fn a_leading_part_exactly_the_resolution_out_is_kept() {
+        let (at, k) = beside_the_axis();
+        let zone = Document::default().resolution().zone().mm();
+        for (part, left_out) in [(1.001, false), (1.0, false), (0.999, true), (0.5, true)] {
+            let out = part * zone;
+            let h = (out * (out + 8.0)).sqrt();
+            let mut outline = vec![[0.0, -h], [1.0, 1.0], [-1.0, 1.0]];
+            for _ in 0..3 {
+                assert_eq!(top_slips(&outline, &at, k), left_out, "{part}");
+                outline.rotate_left(1);
+            }
+        }
+    }
+
+    /// A corner in the middle of a straight side of the part, and sides square to the characteristic,
+    /// which lie on their own mirror images, change nothing. A side that leans in over the mirrored
+    /// part does.
+    #[test]
+    fn a_leading_part_is_judged_by_its_shape_and_not_by_its_corners() {
+        let (at, k) = beside_the_axis();
+        let h = 0.004;
+        let strip = |lean: f64| vec![[-1.0, -h], [1.0, -h], [1.0 - lean, 1.0], [-1.0, 1.0]];
+        assert!(top_slips(&strip(0.0), &at, k));
+        assert!(top_slips(&strip(-0.1), &at, k));
+        assert!(!top_slips(&strip(0.1), &at, k));
+        let split = |n: usize| {
+            let mut outline = Vec::new();
+            for (p, q) in [
+                ([0.0, -h], [1.0, 1.0]),
+                ([1.0, 1.0], [-1.0, 1.0]),
+                ([-1.0, 1.0], [0.0, -h]),
+            ] {
+                outline.extend((0..n).map(|i| {
+                    // closer together towards the small part
+                    let t = i as f64 / n as f64;
+                    let back = 1.0 - t;
+                    let t = if p[0] == 0.0 {
+                        t * t * t
+                    } else {
+                        1.0 - back * back * back
+                    };
+                    [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]
+                }));
+            }
+            outline
+        };
+        for n in [1, 2, 5, 12] {
+            assert!(top_slips(&split(n), &at, k), "{n}");
+        }
+    }
+
+    /// Where the axis goes through the face beside the part, a point of the characteristic past it
+    /// goes out at once and stays out for most of the turn: the part is kept, though its one corner off
+    /// the characteristic gets out by less than the resolution.
+    #[test]
+    fn a_leading_part_the_axis_goes_through_is_kept() {
+        let k = Vec3::Z;
+        let at = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.6, 0.0, 0.8),
+            Vec3::new(0.8, 0.0, -0.6),
+        )
+        .unwrap();
+        // the characteristic is y = 0, which the part meets at x = 5 and at `far`
+        for (far, left_out) in [(-5.0, false), (-0.1, false), (0.1, true)] {
+            let end = 4.0 + 2.0 * (far - 4.0);
+            let outline = [
+                [4.0, -0.001],
+                [6.0, 0.001],
+                [6.0, 5.0],
+                [end, 5.0],
+                [end, 0.001],
+            ];
+            assert_eq!(top_slips(&outline, &at, k), left_out, "{far}");
         }
     }
 
