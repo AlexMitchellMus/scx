@@ -33,6 +33,7 @@ mod bend_ends;
 mod between_faces;
 mod between_faces_beside;
 mod between_flat;
+mod between_flat_tapered;
 mod between_flat_walls;
 mod between_height;
 mod between_lids;

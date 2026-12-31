@@ -148,7 +148,8 @@ pub enum BetweenError {
         fits: Option<Length>,
     },
     /// The round only just reaches the plane at the filling's upper end, or only just passes it:
-    /// what would stay between them is thinner than eight of the body's zones.
+    /// what would stay between them is thinner than eight of the body's zones. Or two rounds end on
+    /// it right under the place where they would meet, and turn too sharply there to be made.
     Grazes {
         /// The ask.
         ask: usize,
@@ -188,8 +189,8 @@ pub enum BetweenError {
     },
     /// A side that is neither a boss wall nor a flat wall that goes with one: another surface
     /// than a cylinder, a cone or a plane, a cylinder or cone with the material outside (a bore),
-    /// a plane that does not run along the other side's axis, a flat wall beside a tapered one, or
-    /// one beside a flat wall whose plane does not cross its own.
+    /// a plane square to the other side's axis, or one beside a flat wall whose plane does not cross
+    /// its own.
     Wall {
         /// The face.
         face: FaceId,
@@ -503,8 +504,7 @@ impl fmt::Display for BetweenError {
             ),
             Self::Wall { .. } => write!(
                 f,
-                "a side is neither the round wall of a boss nor a flat wall along the axis of a \
-                 straight one"
+                "a side is neither the round wall of a boss nor a flat wall beside one"
             ),
             Self::SeveralWalls { .. } => {
                 write!(
