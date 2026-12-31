@@ -341,6 +341,14 @@ impl<'a> Wall<'a> {
         }
     }
 
+    /// A point of a flat wall and the direction out of its material.
+    pub(super) const fn flat(&self) -> Option<(Point3, Vec3)> {
+        match self.kind {
+            Kind::Flat { at, out } => Some((at, out)),
+            Kind::Round(_) => None,
+        }
+    }
+
     /// The refusal of its first face as a wall.
     fn refused(&self) -> BetweenError {
         self.faces
