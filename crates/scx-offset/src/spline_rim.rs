@@ -35,8 +35,8 @@ use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Definition, Plane, Surface};
 
-use crate::error::OffsetError;
-use crate::net::certified_offset_net;
+use crate::error::{OffsetError, halt_of_definition};
+use crate::net::{OffsetNetError, certified_offset_net};
 
 mod image;
 
@@ -53,11 +53,21 @@ pub(crate) fn is_spline(s: &Surface) -> bool {
 }
 
 /// The certified net of the offset `s`, within `aim` as it stands; `None` where it has none.
-pub(crate) fn net_of(s: &Surface, aim: f64, budget: &mut Budget, stop: &Stop) -> Option<Surface> {
-    certified_offset_net(s, aim, budget, stop)
-        .ok()
-        .flatten()
-        .map(|n| n.net)
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the refit's.
+pub(crate) fn net_of(
+    s: &Surface,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Surface>, OffsetError> {
+    match certified_offset_net(s, aim, budget, stop) {
+        Ok(net) => Ok(net.map(|n| n.net)),
+        Err(OffsetNetError::Refit(e)) => halt_of_definition(&e).map_or(Ok(None), Err),
+        Err(_) => Ok(None),
+    }
 }
 
 /// An edge's place on its face: the iso line at `at` of `axis`, the other parameter being

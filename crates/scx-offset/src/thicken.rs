@@ -1092,29 +1092,34 @@ enum LayerFit {
 /// A net fitted again at the coarsest aim after its fit at `aim` ran away
 /// ([`crate::surface::refit_aim`]) is held to that aim, as the pin raises the face's
 /// tolerance to it; a deferred net is taken only where its fit finished within its aim.
+///
+/// # Errors
+///
+/// [`spline_rim::net_of`]'s stop and budget.
 fn layer_net(
     made: &crate::surface::SurfaceOffset,
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(Surface, Option<LayerFit>)> {
+) -> Result<Option<(Surface, Option<LayerFit>)>, OffsetError> {
     let within = crate::surface::refit_aim(&made.surface, aim).unwrap_or(aim);
     if let Surface::Procedural(p) = &made.surface
         && let scx_surface::Definition::Offset(o) = p.definition()
         && o.proof().deferred().is_some()
     {
-        return (o.proof().is_deferred_within() && o.bound() <= within).then(|| {
+        let taken = o.proof().is_deferred_within() && o.bound() <= within;
+        return Ok(taken.then(|| {
             (
                 Surface::Nurbs(Arc::clone(o.shared_net())),
                 Some(LayerFit::Net),
             )
-        });
+        }));
     }
     // an offset moved back onto its base is the base, a net already
     if let Surface::Nurbs(_) = &made.surface {
-        return Some((made.surface.clone(), None));
+        return Ok(Some((made.surface.clone(), None)));
     }
-    spline_rim::net_of(&made.surface, within, budget, stop).map(|n| (n, None))
+    Ok(spline_rim::net_of(&made.surface, within, budget, stop)?.map(|n| (n, None)))
 }
 
 /// The note of a face whose offset `made` became its net fitted again past `aim`
@@ -2583,7 +2588,7 @@ impl Read {
                     (aim, zone, proofs),
                     budget,
                     stop,
-                )
+                )?
                 .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
                 // the retry first: a later Sampled note joined over the deferral would absorb
                 // it (`Brep::owe`), placed after it the deferral takes another edge
@@ -2672,7 +2677,7 @@ impl Read {
                 && is_spline(face.surface())
                 && made.route != crate::surface::Route::Revolved
             {
-                layer_net(&made, aim, budget, stop)
+                layer_net(&made, aim, budget, stop)?
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?
             } else {
                 (made.surface.clone(), deferred_fit(&made))
@@ -3708,7 +3713,7 @@ fn plane_meet(a: &Surface, b: &Surface, hint: Point3, along: Vec3) -> Option<Lin
 ///
 /// # Errors
 ///
-/// [`traced_meet`]'s stop and budget.
+/// The stop and the budget, in the feet of the hints and [`traced_meet`]'s.
 fn crease_meet(
     surfaces: [&Surface; 2],
     boxes: [Option<scx_num::extent2d::Extent2d>; 2],
@@ -3724,20 +3729,22 @@ fn crease_meet(
     // other way along v, row `PF3566`).
     let extent = |s: &Surface, uv_box: Option<scx_num::extent2d::Extent2d>, budget: &mut Budget| {
         let near = uv_box.map(|b| b.mid());
-        let feet = hints
-            .iter()
-            .map(|&p| {
-                s.chart_parameters(p, near, f64::INFINITY, budget, stop)
-                    .ok()
-                    .flatten()
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let hull = scx_num::extent2d::Extent2d::hull(feet)?;
-        let over = uv_box.map_or(hull, |b| b.union(hull));
-        clamped(over.expanded_relative(0.5)?, &s.domain())
+        let mut feet = Vec::with_capacity(hints.len());
+        for p in hints {
+            match s.chart_parameters(p, near, f64::INFINITY, budget, stop) {
+                Ok(Some(foot)) => feet.push(foot),
+                Err(SurfaceError::Stopped) => return Err(OffsetError::Stopped),
+                Err(SurfaceError::Exhausted(_)) => return Err(OffsetError::Exhausted),
+                Ok(None) | Err(_) => return Ok(None),
+            }
+        }
+        Ok(scx_num::extent2d::Extent2d::hull(feet).and_then(|hull| {
+            let over = uv_box.map_or(hull, |b| b.union(hull));
+            clamped(over.expanded_relative(0.5)?, &s.domain())
+        }))
     };
     let ([sa, sb], [ba, bb]) = (surfaces, boxes);
-    let (Some(ea), Some(eb)) = (extent(sa, ba, budget), extent(sb, bb, budget)) else {
+    let (Some(ea), Some(eb)) = (extent(sa, ba, budget)?, extent(sb, bb, budget)?) else {
         return Ok(None);
     };
     let far = |c: &Curve, budget: &mut Budget| -> Result<Option<f64>, OffsetError> {
@@ -3794,19 +3801,25 @@ fn crease_meet(
 ///
 /// `None` where the surface is not a NURBS surface, the extension or the offset is refused,
 /// or the net cannot be certified within `aim`.
+///
+/// # Errors
+///
+/// The offset's stop and budget, and the net's.
 fn extended_offset(
     surface: &Surface,
     (along, grown): (f64, f64),
     (aim, zone, proofs): (f64, f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(Surface, Surface, Option<LayerFit>)> {
-    let (wide, _) = extended_base(surface, grown)?;
+) -> Result<Option<(Surface, Surface, Option<LayerFit>)>, OffsetError> {
+    let Some((wide, _)) = extended_base(surface, grown) else {
+        return Ok(None);
+    };
     let Surface::Nurbs(n) = &wide else {
-        return None;
+        return Ok(None);
     };
     let ext = n.domain();
-    let made = offset_with(
+    let made = match offset_with(
         &wide,
         Length::from_mm(along),
         (|| Some(ext), None),
@@ -3814,10 +3827,11 @@ fn extended_offset(
         (aim, Some(zone), proofs),
         budget,
         stop,
-    )
-    .ok()?;
-    let (net, fit) = layer_net(&made, aim, budget, stop)?;
-    Some((net, made.surface, fit))
+    ) {
+        Ok(made) => made,
+        Err(e) => return e.halt().map_or(Ok(None), Err),
+    };
+    Ok(layer_net(&made, aim, budget, stop)?.map(|(net, fit)| (net, made.surface, fit)))
 }
 
 /// The surface [`Read::sweep`] proves the swept sheet one to one on, the box it is read over,
