@@ -374,6 +374,43 @@ fn drilled(place: &Frame, seams: (f64, f64), [x, r]: [f64; 2], seam: f64) -> (Br
     (b, edges)
 }
 
+/// #649. The rounds of both rims above cross, and a chamfer is cut from a rim below in the same call,
+/// asked before them or after: one body, wherever the seams are.
+#[test]
+fn a_chamfer_below_goes_with_the_rounds_that_cross_above() {
+    let place = Frame::WORLD;
+    let (up, down) = (0.5, 0.3);
+    for (high, low) in [(5.0, 2), (5.0, 3), (1.0, 2), (1.0, 3)] {
+        let section = |z: f64| {
+            let round = wide(up, z, true);
+            let chamfer = |rim: usize| {
+                if rim == low {
+                    wide(down, high - z, false)
+                } else {
+                    0.0
+                }
+            };
+            left([round + chamfer(2), round + chamfer(3)])
+        };
+        let want = over_depth(high, &[up, high - down], section);
+        for (i, seams) in SEAMS.into_iter().enumerate() {
+            let b = bored(&place, high, seams);
+            let all = rims(&b, &place, high);
+            let mut asks = [
+                ask(vec![all[0], all[1]], up, true),
+                ask(vec![all[low]], down, false),
+            ];
+            if i % 2 == 1 {
+                asks.reverse();
+            }
+            for proofs in BOTH {
+                let case = format!("high {high}, rim {low}, seams {seams:?}, {proofs:?}");
+                check(&case, blended(proofs, &b, &asks), want);
+            }
+        }
+    }
+}
+
 /// The volume left by cuts of `sizes` of the disc's upper rim, the bore's and that of the hole `[x, r]`, each
 /// clear of the third where two cross.
 fn volume_with([x, r]: [f64; 2], sizes: [f64; 3], round: bool) -> f64 {
