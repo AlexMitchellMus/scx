@@ -654,6 +654,9 @@ fn in_an_s(
     if by(asked, joint.far()) != 0.0 {
         return bad(BlendWhy::WhichHolds);
     }
+    if !joint.free(body, flat, |g| by(asked, g) == by(asked, flat)) {
+        return bad(BlendWhy::WhichHolds);
+    }
     // the far round's own flat, where that round stays too
     let on = stays.get(&joint.far()).copied();
     let beyond = on.and_then(|on| on.into_iter().find(|&g| g != s.face));

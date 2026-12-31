@@ -123,6 +123,9 @@ pub(super) fn s_foot(
     }
     for (m, r, d, s) in &found {
         pay(budget, cx.stop)?;
+        if !s.free(body, *m, |g| moved.contains(&g)) {
+            return Err(torn());
+        }
         // The round it runs into stays, so nothing that round rests on may be moved.
         for u in body
             .face(s.far())

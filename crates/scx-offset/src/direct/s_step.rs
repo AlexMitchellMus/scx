@@ -35,6 +35,10 @@ pub(super) fn s_step(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    // a turned flat makes no S
+    if !matches!(by, Motion::Offset(_)) && by.translation().is_none() {
+        return Ok(None);
+    }
     let mut budget = cx.budget();
     let read = crate::blends::read_in_s(body, faces.iter().copied(), &mut budget, cx)?;
     let body = read.as_ref().unwrap_or(body);

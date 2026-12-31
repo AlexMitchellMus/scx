@@ -77,6 +77,8 @@ pub struct SJoint {
     joint: Vec<EdgeId>,
     /// Directions from the far centre to its other rails, in the section.
     ends: Vec<[f64; 2]>,
+    /// The faces across the near round's other rails.
+    beside: Vec<FaceId>,
     plane: Plane2,
     zone: f64,
 }
@@ -185,6 +187,18 @@ pub fn met(
     if joint.is_empty() {
         return Ok(None);
     }
+    let mut beside = Vec::new();
+    for u in a.uses() {
+        meter.spend(1)?;
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            continue;
+        };
+        if is_rail(a.surface(), curve, zone) {
+            let across = edge.fins().map(|f| f.face);
+            beside.extend(across.filter(|&g| g != near && g != far));
+        }
+    }
     let read = |face, s: &Surface, (centre, radius)| Section {
         face,
         surface: s.clone(),
@@ -196,6 +210,7 @@ pub fn met(
         far: read(far, b.surface(), second),
         joint,
         ends,
+        beside,
         plane,
         zone,
     }))
@@ -461,6 +476,23 @@ impl SJoint {
         let Line2 { n, h } = self.line(flat)?;
         let over = dot(n, self.near.centre) - h;
         ((over.abs() - self.near.radius).abs() <= self.zone).then_some(over > 0.0)
+    }
+
+    /// Whether the near round may roll with `flat`: every other face it runs along lies in the plane of `flat`
+    /// and goes with it, as `goes` says. One that rests on the far round for a part of its length and on a
+    /// wall for the rest has no one place.
+    #[must_use]
+    pub fn free(&self, body: &Brep, flat: FaceId, goes: impl Fn(FaceId) -> bool) -> bool {
+        let line = |f| body.face(f).and_then(|f| self.line(f));
+        self.beside.iter().all(|&g| {
+            g == flat
+                || goes(g)
+                    && line(g).zip(line(flat)).is_some_and(|(p, q)| {
+                        let turn = less(p.n, q.n);
+                        (p.h - q.h).abs() <= self.zone
+                            && dot(turn, turn).sqrt() * self.near.radius <= self.zone
+                    })
+        })
     }
 
     /// The near round's radius.
