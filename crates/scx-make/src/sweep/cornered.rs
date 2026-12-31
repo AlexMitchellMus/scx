@@ -2409,6 +2409,25 @@ fn runs(c: &Cuts) -> Vec<Run> {
     out
 }
 
+/// The run that leaves `corner`, where run `k` of `n` arrives: the next one ([`runs`] has them in the
+/// path's order), and past the last the first one where the path is closed. `starts_at` says the
+/// corner a run is cut at at its start and is asked once; `None` where that is another or none.
+fn run_leaving(
+    corner: usize,
+    (k, n): (usize, usize),
+    closed: bool,
+    starts_at: impl FnOnce(usize) -> Option<usize>,
+) -> Option<usize> {
+    let next = if k + 1 < n {
+        k + 1
+    } else if closed {
+        0
+    } else {
+        return None;
+    };
+    (starts_at(next)? == corner).then_some(next)
+}
+
 /// A cut run or a union of them: its body, its walls by given piece and its caps.
 pub(super) struct Part {
     pub(super) body: Brep,
@@ -4587,12 +4606,10 @@ impl<'a> Cornered<'a> {
                 continue;
             };
             let (normal, ..) = m.frame()?;
-            // the run that starts at the corner
-            let found = planned
-                .iter()
-                .enumerate()
-                .find(|(_, q)| q.start.cut.is_some_and(|e| e.corner == m.corner))
-                .and_then(|(l, q)| {
+            let starts_at = |l: usize| Some(planned.get(l)?.start.cut?.corner);
+            let found =
+                run_leaving(m.corner, (k, planned.len()), self.closed, starts_at).and_then(|l| {
+                    let q = planned.get(l)?;
                     let leaving = q.start.side(q.end.rim);
                     Some((l, leaving, &parts.get(k)?.body, &parts.get(l)?.body))
                 });
@@ -5915,6 +5932,52 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::budget::Budget;
+
+    /// The run that leaves a corner is found by asking one run, however many the path has: open paths,
+    /// closed ones cut where they start, and closed ones whose last run goes on through the start.
+    #[test]
+    fn the_run_that_leaves_a_corner_is_the_next_one() {
+        let m = |corner| Mitre {
+            at: Point3::ORIGIN,
+            from: UnitVec3::X,
+            to: UnitVec3::Y,
+            corner,
+        };
+        for n in [1, 2, 8, 32] {
+            for (closed, closing) in [(false, None), (true, Some(m(n))), (true, None)] {
+                // `n` corners along the path, each before a piece; the closing one is the last
+                let before = core::iter::once(None).chain((0..n).map(|c| Some(m(c))));
+                let runs = runs(&Cuts {
+                    before: before.collect(),
+                    closing,
+                    closed,
+                });
+                let starts = |l: usize| Some(runs.get(l)?.entry?.corner);
+                let (mut asked, mut exits) = (0, 0);
+                for (k, run) in runs.iter().enumerate() {
+                    let Some(exit) = run.exit else { continue };
+                    exits += 1;
+                    let found = run_leaving(exit.corner, (k, runs.len()), closed, |l| {
+                        asked += 1;
+                        starts(l)
+                    });
+                    let all: Vec<usize> = (0..runs.len())
+                        .filter(|&l| starts(l) == Some(exit.corner))
+                        .collect();
+                    assert_eq!(all, [found.unwrap()], "{n} {closed} run {k}");
+                    // a start that is not cut there, or at another corner, is not taken
+                    let at = (k, runs.len());
+                    assert_eq!(run_leaving(exit.corner, at, closed, |_| None), None);
+                    assert_eq!(run_leaving(exit.corner + 1, at, closed, starts), None);
+                }
+                assert_eq!(exits, n + usize::from(closing.is_some()));
+                assert_eq!(asked, exits, "{n} {closed}");
+                // past the last run of an open path there is none
+                let last = (runs.len() - 1, runs.len());
+                assert!(closed || run_leaving(0, last, false, |_| Some(0)).is_none());
+            }
+        }
+    }
 
     /// A stop as a section of many pieces is read is the answer of what was to be read.
     #[test]
