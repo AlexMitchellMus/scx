@@ -14494,6 +14494,13 @@ fn grow(aim: f64, Last { took, asked, bound }: Last) -> f64 {
     }
 }
 
+/// Whether half the step from `from` to `to` ends strictly between the two as the numbers are
+/// rounded: between neighbours it is one of them again, the refused end as well as the start.
+fn halves(from: f64, to: f64) -> bool {
+    let half = from + 0.5 * (to - from);
+    from.min(to) < half && half < from.max(to)
+}
+
 /// Whether a span whose feet moved by `moved`, less than the tolerance `tol`, strays farther than that
 /// from its rail, by a `bound` that keeps the next step from doubling (row `PF9744`): at least a
 /// sixteenth of the aim ([`grow`]'s fourth root at its cap of 2). A shorter span's remainder falls with the
@@ -17095,6 +17102,9 @@ impl<'a> Tracer<'a> {
         let mut strayed = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
+        // the knot a step was refused from and the parameter it was refused at, which no later
+        // try from that knot asks again
+        let mut refused_at: Option<[f64; 2]> = None;
         // where a try of this step ended, the step to be taken again (row PF6129)
         let mut seen: Option<[f64; 4]> = None;
         // row PF22-e: toward a vanishing end, how far off it the closing piece was last tried
@@ -17417,7 +17427,11 @@ impl<'a> Tracer<'a> {
                 }
                 _ => t1,
             };
-            let next = if (t1 - cur.t()) * dir > 0.0 {
+            // a shorter try that a break, a bound or a rounding put back at the refused one, or
+            // past it, is refused as that one was, and nothing shorter is left to try
+            let again = shorter.is_some()
+                && refused_at.is_some_and(|[from, at]| from == cur.t() && (at - t1) * dir <= 0.0);
+            let next = if (t1 - cur.t()) * dir > 0.0 && !again {
                 here.knot_from(&cur, t1, h_prev.is_none(), budget)
             } else {
                 Err(TraceError::Stalled {
@@ -17476,7 +17490,9 @@ impl<'a> Tracer<'a> {
                     if (ran_out.is_some() || !here.inside_edge(t1))
                         && here.short_of_end(cur.t(), dir)
                         && here.vanishes(dir).is_none()
-                        && here.farther_than_tol(&cur, t1 - cur.t()) =>
+                        && !again
+                        && here.farther_than_tol(&cur, t1 - cur.t())
+                        && halves(cur.t(), t1) =>
                 {
                     if ran_out.is_none() {
                         budget.charge(leg.spans.len() as u64)?;
@@ -17486,6 +17502,7 @@ impl<'a> Tracer<'a> {
                         });
                     }
                     shorter = Some((0.5 * (t1 - cur.t()).abs(), shorter.map_or(0, |(_, n)| n)));
+                    refused_at = Some([cur.t(), t1]);
                     // what was read of the longer step's end
                     seen = None;
                     continue;
@@ -17526,8 +17543,9 @@ impl<'a> Tracer<'a> {
                     && here.vanishes(dir).is_none() =>
                 {
                     let past = t1 - cur.t();
-                    if here.farther_than_tol(&cur, past) {
+                    if !again && here.farther_than_tol(&cur, past) && halves(cur.t(), t1) {
                         shorter = Some((0.5 * past.abs(), shorter.map_or(0, |(_, n)| n)));
+                        refused_at = Some([cur.t(), t1]);
                         continue;
                     }
                     leg.stall = Some([cur.t(), past]);
@@ -25228,6 +25246,108 @@ mod tests {
         for limit in 0..all.used() {
             let got = march(&mut Budget::new(limit));
             assert_eq!(got, Err(TraceError::Exhausted(Exhausted { limit })));
+        }
+    }
+
+    /// Row PF13445: halved between neighbouring numbers, a refused step rounds back to the start or
+    /// to the very end that was refused, by the start's last bit. Under a tolerance finer than the
+    /// rails' rounding every step is refused though each moves the feet by more than it: the
+    /// leg ends after the few steps the numbers have room for.
+    #[test]
+    fn a_refused_step_is_not_tried_again_where_half_of_it_rounds_back() {
+        let body = a_cylinder();
+        let ulp = f64::EPSILON;
+        for dir in [1.0, -1.0] {
+            for last in 0..4 {
+                let mut t = straight(&body);
+                let from = 1.5 + dir * f64::from(last) * ulp;
+                let k0 = straight_knot(&t, from);
+                t.tol = 1e-17;
+                t.edge_t = [from - 2.0 * ulp, from + 2.0 * ulp];
+                // three tries at most, each under ten units
+                let mut budget = Budget::new(30);
+                let limit = from + dir * 3.0 * ulp;
+                let leg = t.march(&k0, dir, limit, None, false, &mut budget, &Stop::new());
+                let leg = leg.unwrap();
+                assert!(leg.out && leg.spans.is_empty(), "{dir} {last}");
+                assert_eq!(leg.reached, from);
+            }
+        }
+    }
+
+    /// [`straight`]'s two planes, met by sections square to a spine that slows down over
+    /// `0..2` along `dir` and turns off at 2, where its section lies along the rails and meets
+    /// neither: `x = t - t^2 / 4`, and `t^2` millionths aside.
+    fn slowing(body: &Brep, dir: f64) -> Tracer<'_> {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let mut knots = [0.0, 0.0, 0.0, 1.0, 3.0, 3.0, 3.0].map(|k| dir * k);
+        let mut points = [[0.0, 0.0], [0.0, 1.0], [1.0, 3.0], [3.0, 3.0]].map(|[a, b]| {
+            let along = 0.5 * (a + b) - 0.25 * a * b;
+            [dir * along, 0.1 + 1e-6 * a * b, 0.1]
+        });
+        if dir < 0.0 {
+            knots.reverse();
+            points.reverse();
+        }
+        let knots = KnotVector::new(2, knots.to_vec()).unwrap();
+        let spine = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+        let t = straight(body);
+        let blend = Blend::new(
+            t.blend.supports().clone(),
+            Curve::Nurbs(Arc::new(spine)),
+            DefSize::Constant(Length::from_mm(0.1)),
+            Section::Circle,
+        )
+        .unwrap();
+        Tracer {
+            blend,
+            sampled: Some(Owed::SampledTrace),
+            ..t
+        }
+    }
+
+    /// Row PF13445: a step past the edge's end is refused, and so are the shorter ones from every
+    /// place they lead to, up to where the sections end short of the edge's own: the leg is the
+    /// one that stood at the first refusal, its spans and its end. Where the edge ends
+    /// before the sections do the shorter steps come to it. A grant too small for either is spent,
+    /// whichever step it runs out in.
+    #[test]
+    fn a_leg_whose_shorter_steps_come_to_no_end_is_the_one_before_them() {
+        let body = a_cylinder();
+        for dir in [1.0, -1.0] {
+            let march = |end: f64, limit: f64, grant: u64| {
+                let mut t = slowing(&body, dir);
+                t.edge_t = [f64::min(0.0, dir * end), f64::max(0.0, dir * end)];
+                let from = 0.45;
+                let x = dir * (from - 0.25 * from * from);
+                let seed = [Point2::new(x, 0.1), Point2::new(x, -0.1)];
+                let st = t.blend.station_from(dir * from, seed).unwrap();
+                let k0 = t.rail_knot(&st, Approach::Below).unwrap();
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let leg = t.march(&k0, dir, dir * limit, None, false, &mut budget, &stop);
+                let leg = leg.map(|l| {
+                    let spans = l.spans.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>();
+                    (l.reached * dir, l.out, spans)
+                });
+                (leg, budget.used())
+            };
+            // up to the spine's knot, where the first step past the edge's end is asked from
+            let (before, short) = march(1.9999, 1.0, u64::MAX);
+            let (reached, _, before) = before.unwrap();
+            assert_eq!((reached, before.len()), (1.0, 2));
+            let (kept, work) = march(1.9999, 2.0, u64::MAX);
+            assert_eq!(kept, Ok((1.0, true, before.clone())));
+            let (whole, _) = march(1.5, 2.0, u64::MAX);
+            let (reached, out, spans) = whole.unwrap();
+            assert!(reached >= 1.5 && out && spans.len() > 2, "{reached}");
+            assert!(spans.starts_with(&before));
+            // the shorter steps' own share of the work among them
+            assert!(work > short + 30, "{work} {short}");
+            for grant in 1..work {
+                let spent = TraceError::Exhausted(Exhausted { limit: grant });
+                assert_eq!(march(1.9999, 2.0, grant).0, Err(spent), "{grant} of {work}");
+            }
+            assert_eq!(march(1.9999, 2.0, work).0, kept);
         }
     }
 
