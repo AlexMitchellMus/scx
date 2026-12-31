@@ -644,7 +644,7 @@ fn building_body_by_body_gives_the_bodies_of_the_import() {
         );
         let numbers: Vec<usize> = made.bodies.iter().map(|(b, _)| b.number).collect();
         assert_eq!(numbers, [0, 1]);
-        let before = opts.clone().numbering_by(Numbering::V0_8);
+        let before = opts.numbering_by(Numbering::V0_8);
         let plan = scx_step::read(&ex, &before).unwrap();
         let made = run(|cx| build_bodies(&ex, &plan.bodies[0], &before, cx));
         let numbers: Vec<usize> = made.bodies.iter().map(|(b, _)| b.number).collect();
