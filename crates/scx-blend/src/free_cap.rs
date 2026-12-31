@@ -1091,8 +1091,10 @@ pub(crate) fn end_hold(
         if !cliffs {
             return Ok(None);
         }
-        if let Some(held) = held_at_overhang(body, (v, e), others, supports, budget, stop)? {
-            return Ok(held.map(EndHold::Crowded));
+        match held_at_overhang(body, (v, e), others, supports, budget, stop)? {
+            Overhang::Not => {}
+            Overhang::Flat => return Ok(None),
+            Overhang::Curved(held) => return Ok(Some(EndHold::Crowded(held))),
         }
         return Ok(
             match holding_end_face(body, others, supports, budget, stop)? {
@@ -4173,10 +4175,20 @@ fn flat_work(body: &Brep, faces: impl IntoIterator<Item = FaceId>) -> usize {
         .sum()
 }
 
+/// The end of a round read for a flush overhang ([`held_at_overhang`]).
+#[derive(Debug, Clone, Copy)]
+enum Overhang {
+    /// None there.
+    Not,
+    /// The landing's end face is flat and holds nothing: its plane closes the end ([`walls`]).
+    Flat,
+    /// The landing's end face is curved, the surface the round is cut by, the rail on the wall run
+    /// on to it.
+    Curved(Held),
+}
+
 /// What holds the end of the round of `e` at `v` beside a flush overhang ([`flush_overhang`], row
-/// `PF13148`); the outer `None` at any other end. A flat end face holds nothing (`Some(None)`): its
-/// plane closes the end ([`walls`]). A curved one is the surface the round is cut by, the rail on the
-/// wall run on to it. The underside never holds the end: a net's surface holds the landing's side edge
+/// `PF13148`). The underside never holds the end: a net's surface holds the landing's side edge
 /// only as the plane it lies on does, along the landing.
 ///
 /// # Errors
@@ -4190,13 +4202,13 @@ fn held_at_overhang(
     supports: [FaceId; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Option<Held>>, PlanError> {
+) -> Result<Overhang, PlanError> {
     let (Some((_, ends)), Some(sides), Some(back)) = (
         corner::two_end_faces(body, others, supports),
         side_edges(body, v, e, supports),
         leaving(body, e, v),
     ) else {
-        return Ok(None);
+        return Ok(Overhang::Not);
     };
     let mut meter = Meter { budget, stop };
     match meter.pay(flat_work(body, supports.into_iter().chain(ends))) {
@@ -4218,17 +4230,17 @@ fn held_at_overhang(
             }
         };
         let Some(read) = read else {
-            return Ok(None);
+            return Ok(Overhang::Not);
         };
         *n = read;
     }
     let taus = sides.map(|(_, tau)| tau);
     let found = flush_overhang(body, v, (supports, ends), (normals, taus), -back);
     let Some(EndPlane { face, .. }) = found else {
-        return Ok(None);
+        return Ok(Overhang::Not);
     };
     if is_flat(body, face) {
-        return Ok(Some(None));
+        return Ok(Overhang::Flat);
     }
     let [(first, _), (second, _)] = sides;
     let (side, wall) = if face == ends[0] {
@@ -4236,12 +4248,12 @@ fn held_at_overhang(
     } else {
         (second, supports[0])
     };
-    Ok(Some(Some(Held {
+    Ok(Overhang::Curved(Held {
         face,
         sides: [Some(side), None],
         on: wall,
         meets: wall,
-    })))
+    }))
 }
 
 /// The end plane where one side edge is a cliff and the other a sharp edge of the round's own
@@ -10173,7 +10185,11 @@ mod tests {
                 }
             };
             let e = v.edges().find(|e| near(other(e), points[7])).unwrap().id();
-            let mut others: Vec<EdgeId> = v.edges().map(|x| x.id()).filter(|&x| x != e).collect();
+            let mut others: Vec<EdgeId> = v
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&x| x != e)
+                .collect();
             let fins: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
             for _ in 0..others.len() {
                 others.rotate_left(1);
@@ -10186,7 +10202,7 @@ mod tests {
                         .unwrap();
                     assert!(least > 0);
                     let got = read(&mut Budget::new(least), &Stop::new()).unwrap();
-                    assert!(matches!(got, Some(None)), "{got:?}");
+                    assert!(matches!(got, Overhang::Flat), "{got:?}");
                     let short = read(&mut Budget::new(least - 1), &Stop::new());
                     assert!(matches!(short, Err(PlanError::Exhausted(_))), "{short:?}");
                     let stop = Stop::new();
