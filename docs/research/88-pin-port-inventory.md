@@ -181221,6 +181221,14 @@ A plate's side moved in until its rounded corner lay under a boss's foot blend, 
 - sampled: normals read at the middle and the quarters of an edge choose what counts as a foot, a heuristic; no proof rests on them, and one read wrong leaves a foot unasked or refuses a move. retries: none. slow-downs: the look at every move, charged; a second delete and reblend where a foot is reached. Neither timed.
 - Tests: `scx-offset/tests/foot_come_under.rs`.
 
+## PF13598 as built (2026-12-31), issue #4255: a flat lip is no foot left hanging
+
+- **Was.** Since PF13159 main refused moves of flat parts without a blend that 0.10.0 built, as `Hanging` or `HangingFoot`. In a hollow between two walls that are not parallel, a ceiling that leans over one of them was read as a bevel up from it, the far wall as the wall it ends in, and the end wall as its next piece. The lip that a stopped move leaves over the first wall was then its underside.
+- **Now** the lip itself is asked. A foot stands up from the plane of its flat, so where it hangs it meets its underside in an outer edge, or a round smoothly. The ceiling goes on behind the plane of the wall and meets the lip in a hollow edge (`Read::has_underside`). What counts as a foot is as it was.
+- **Tried and dropped: telling the ceiling from a bevel.** An outer edge between two pieces fails for a bevel round a pocket's floor, whose pieces meet in hollow edges. Edges with flat and wall that run side by side fail for a bevel of uneven width: from 0.04 degrees off it was left hanging unsaid.
+- sampled: the edge with the lip is read at its middle, as the others are in PF13159. retries: none. slow-downs: none; no edge more is read.
+- Tests: `scx-offset/tests/foot_come_under.rs`, the last three.
+
 ## PF13293 as built (12-31), issue #4028: a shell is made on the work it tells
 
 - **Was.** A shell of a box with a rounded foot, open at the top, told 4601 units and needed 9156. The crossing search behind an offset's gate gave each pair of faces an even share of what was left, so a costly first pair had to fit into a small part of the limit. A pair with few units left also read poles that one with many did not, and the crease proof had half of what was left: a leaning shell told 344166 and could not be made on it.
