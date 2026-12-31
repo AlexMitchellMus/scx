@@ -345,10 +345,11 @@ fn all_give(b: &Brep, r: f64, wants: [f64; 3]) {
     }
 }
 
-/// At a crease the wall beside the plate stops, and another stands on it: what closes the round is
-/// the caller's to choose, and what stands there is kept.
+/// At a crease the wall beside the plate stops, and another stands on it. That one alone ends the round, whatever is
+/// asked: the wall beside the plate carried on, or its tangent plane, would keep a fin of the plate
+/// that no wall stands on (row `PF13029`). Until then this test held the fins.
 #[test]
-fn at_a_crease_the_choice_decides() {
+fn at_a_crease_the_wall_over_the_plate_ends_the_round() {
     let [v, _] = at_the_pick();
     let centre = Point2::new(v.x - 9.0, 63.0_f64.sqrt());
     let post = circle_then_arc(
@@ -359,10 +360,10 @@ fn at_a_crease_the_choice_decides() {
     let b = part_with(5.2, post, 40.0);
     let wall = |y: f64| centre.x + (144.0 - (y - centre.y).powi(2)).sqrt();
     let r = 4.5;
+    let want = round_to(&b, r, wall);
     let flat = round_to(&b, r, |y| tangent(y).max(wall(y)));
-    let follow = round_to(&b, r, |y| circle(y).max(wall(y)));
-    assert!(flat - follow > 0.1);
-    all_give(&b, r, [flat, follow, follow]);
+    assert!(flat - want > 0.1);
+    all_give(&b, r, [want; 3]);
 }
 
 /// The circle runs on smoothly into a flatter one, and into one that bends the other way. Neither the
@@ -388,10 +389,10 @@ fn a_round_wall_that_runs_on_flatter_is_kept_whole() {
     all_give(&b, r, [round_to(&b, r, wall); 3]);
 }
 
-/// A crease is one however slight, on either side of straight on: turned by 0.001 degrees the wall is already
-/// further off over the round than the body tells apart.
+/// The same at a crease however slight, on either side of straight on (row `PF13029`): the wall that stands over
+/// the plate ends the round, and no choice brings back the fin this test held before.
 #[test]
-fn at_a_slight_crease_the_choice_decides() {
+fn at_a_slight_crease_the_wall_over_the_plate_ends_the_round() {
     let [v, _] = at_the_pick();
     let n = (v - AXIS) * (1.0 / POST);
     for (big, turn) in [11.0, 8.0]
@@ -405,10 +406,9 @@ fn at_a_slight_crease_the_choice_decides() {
         let b = part_with(5.2, circle_then_arc(centre, end, Sense::Forward), 40.0);
         let wall = |y: f64| centre.x + (big * big - (y - centre.y).powi(2)).sqrt();
         let r = 4.0;
-        let flat = round_to(&b, r, |y| tangent(y).max(wall(y)));
-        let follow = round_to(&b, r, |y| circle(y).max(wall(y)));
-        assert!(flat - follow > 0.1);
-        all_give(&b, r, [flat, follow, follow]);
+        let want = round_to(&b, r, wall);
+        assert!(round_to(&b, r, |y| tangent(y).max(wall(y))) - want > 0.1);
+        all_give(&b, r, [want; 3]);
     }
 }
 
