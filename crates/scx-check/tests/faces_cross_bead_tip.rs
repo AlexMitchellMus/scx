@@ -4,9 +4,9 @@
 //! right triangle of legs 1.5 that shrinks to 3 % of its size at both ends, where a flat
 //! triangle of legs 0.045 closes it. Its three walls are straight across and cubic along.
 //!
-//! With proofs on, two pairs of walls stay undecided, both beside the first vertex of the edge
-//! they share: 2.8e-6 mm from it, where the walls are 0.045 wide. This holds today's answer.
-//! A change that decides them empties the list here.
+//! Two pairs of walls meet beside the first vertex of the edge they share, 2.8e-6 mm from it,
+//! where the walls are 0.045 wide. On 0.7.0 the check left both undecided with proofs on.
+//! Since 0.8.0 (PF12738) the edge's pieces are halved until they are proved.
 
 #![allow(
     missing_docs,
@@ -17,10 +17,9 @@
 )]
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
-use scx_check::{Class, Findings, Scope, Undecided, check};
+use scx_brep::{Brep, Document};
+use scx_check::{Class, Findings, Scope, check};
 use scx_num::budget::Stop;
-use scx_num::vector3d::Point3;
 
 fn read() -> Brep {
     let bytes = include_bytes!("data/bead_rounded_tip_3458.scxr");
@@ -37,37 +36,15 @@ fn full(b: &Brep, proofs: Proofs) -> Findings {
 }
 
 #[test]
-fn two_walls_beside_a_beads_rounded_tip_are_undecided_with_proofs_on() {
+fn the_walls_beside_a_beads_rounded_tip_are_decided_with_proofs_on_and_off() {
     let b = read();
     assert_eq!(b.faces().count(), 5);
-    let found = full(&b, Proofs::Prove);
-    assert_eq!(found.class, Class::Solid);
-    assert!(found.list.is_empty(), "{:?}", found.list);
-    // the leg's tip is 0.045 along each leg: up for the first pair, across for the second
-    let tips = [
-        ((0, 2), Point3::new(0.0, 0.0, 0.045)),
-        ((1, 2), Point3::new(-0.016_713_5, 0.041_784_1, 0.0)),
-    ];
-    assert_eq!(found.undecided.len(), tips.len(), "{:?}", found.undecided);
-    for (one, ((x, y), tip)) in found.undecided.iter().zip(tips) {
-        let Undecided::SsiRefused { a, b, cause } = one else {
-            panic!("{one:?}")
-        };
-        assert_eq!([*a, *b], [x, y].map(FaceId::from_raw));
-        let scx_ssi::SsiError::Unresolved { at, size } = cause else {
-            panic!("{cause:?}")
-        };
-        assert!(at.distance(tip) < 5e-6, "{at:?}");
-        assert!(size.mm() < 1e-5, "{size:?}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let found = full(&b, proofs);
+        assert_eq!(found.class, Class::Solid, "{proofs:?}");
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "{proofs:?}: {found:?}"
+        );
     }
-}
-
-#[test]
-fn the_same_bead_is_clean_without_proofs() {
-    let found = full(&read(), Proofs::Sample);
-    assert_eq!(found.class, Class::Solid);
-    assert!(
-        found.list.is_empty() && found.undecided.is_empty(),
-        "{found:?}"
-    );
 }
