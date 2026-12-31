@@ -2175,7 +2175,7 @@ fn open_from_start(
     };
     // an arc that carries a leaning chain back may carry it into the walls beside it
     let used = left.used();
-    let mut asks = walls::crossing::Asks::new(&mut left);
+    let mut asks = walls::crossing::Asks::of_sheet(&mut left);
     let mut pay = |work| walls::crossing::charge(&mut asks, work, cx.stop);
     let res = doc.resolution();
     let asked = walls::carried_back_at(profile, plane, path, res, &mut pay).and_then(|back| {

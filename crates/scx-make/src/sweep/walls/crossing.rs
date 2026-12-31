@@ -126,7 +126,7 @@ pub(in crate::sweep) enum Asked {
 pub(in crate::sweep) struct Asks<'b> {
     /// The caller's: one allowance over every run and both ways of building the sweep.
     budget: &'b mut Budget,
-    /// The most a pair of walls may take on average ([`PAIR_WORK`]).
+    /// The most a pair of walls may take on average ([`PAIR_WORK`], [`SHEET_PAIR_WORK`]).
     pair: u64,
 }
 
@@ -136,6 +136,14 @@ impl<'b> Asks<'b> {
         Self {
             budget,
             pair: PAIR_WORK,
+        }
+    }
+
+    /// Questions of an open sweep's sheet ([`turned_back`]), paid from `budget`.
+    pub(in crate::sweep) const fn of_sheet(budget: &'b mut Budget) -> Self {
+        Self {
+            budget,
+            pair: SHEET_PAIR_WORK,
         }
     }
 
@@ -362,6 +370,12 @@ const HALVINGS: usize = 4096;
 /// A pair it runs out on is undecided. Two cylinders crossing at an angle, one through the other
 /// by 2e-5 to 0.5 mm, take up to a tenth of it, the most of any crossing measured.
 const PAIR_WORK: u64 = 1 << 18;
+
+/// [`PAIR_WORK`] for a sheet a leaning chain sweeps ([`turned_back`]), where a pair not decided is built
+/// and owed, so a long search buys only the mark. Over 2,598 random chains every sheet found to cross
+/// with [`PAIR_WORK`] (213) is found with this too, 5 of them not with a quarter of it; 10 more are left
+/// undecided (178 for 168), and the question takes a ninth of the time.
+const SHEET_PAIR_WORK: u64 = 1 << 14;
 
 /// The most pairs of walls listed at once for the crossing test.
 const ASKED_AT_ONCE: usize = 4096;
@@ -1200,12 +1214,12 @@ impl<'f> Pairs<'f> {
 }
 
 /// What the crossing test finds of the pairs of walls `asked` in `body`, already paid for, and whether it decides
-/// every one of them: each pair may take [`PAIR_WORK`] on average, all of them
+/// every one of them: each pair may take the share `asks` gives it on average, all of them
 /// together what `asks` has left.
 ///
 /// # Errors
 ///
-/// [`Unsupported::CrossingWork`] where `asks`, not [`PAIR_WORK`], left one undecided;
+/// [`Unsupported::CrossingWork`] where the balance of `asks`, not a pair's share, left one undecided;
 /// [`MakeError::Stopped`].
 fn asked_of(
     body: &Brep,
@@ -1588,7 +1602,7 @@ mod tests {
             turned_back(&made, &[1], false, &mut asks, &Stop::new())
         };
         assert!(!ask(0).unwrap());
-        assert!(ask(PAIR_WORK).unwrap());
+        assert!(ask(SHEET_PAIR_WORK).unwrap());
     }
 
     /// A sheet of `n` slopes in a row, all past the place where the arc after the line carries them
@@ -1634,7 +1648,7 @@ mod tests {
             let made = crate::sweep_open(&chain, &plane, &path, &frame, &mut own.cx(&doc)).unwrap();
             let ask = |limit: u64, stop: &Stop| {
                 let mut budget = Budget::new(limit);
-                let told = turned_back(&made, &[1], false, &mut Asks::new(&mut budget), stop);
+                let told = turned_back(&made, &[1], false, &mut Asks::of_sheet(&mut budget), stop);
                 (told, budget.used())
             };
             let (told, used) = ask(u64::MAX, &Stop::new());
