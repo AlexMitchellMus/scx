@@ -52,7 +52,7 @@ mod spline;
 mod star;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, FaceId, FinishCause, LineageError, OrientationCause};
+use scx_brep::{Brep, EdgeId, FaceId, FinishCause, LineageError, OrientationCause, VertexId};
 use scx_num::units::Length;
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
@@ -112,6 +112,21 @@ pub enum DomeRefusal {
         /// The face.
         face: FaceId,
     },
+    /// An inward dome's hollow holds a loose edge in the material, one no face uses, or comes nearer
+    /// to it than the resolution.
+    HollowReachesEdge {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// As [`DomeRefusal::HollowReachesEdge`], for a loose vertex.
+    HollowReachesVertex {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// An elliptical inward dome so shallow, or so deep and narrow, that its cap would bend tighter
+    /// than the resolution: `h^2 / a` at the outline or `a^2 / h` at the apex, `a` the outline's
+    /// distance from its centroid.
+    HollowTooTight,
     /// An inward dome's hollow is larger than the material it would be cut from, so it leaves it.
     HollowLeaves,
 }
@@ -164,6 +179,13 @@ impl fmt::Display for DomeRefusal {
             Self::HollowReaches { face } => {
                 return write!(f, "the hollow would reach face {face} of the body");
             }
+            Self::HollowReachesEdge { edge } => {
+                return write!(f, "the hollow would reach the loose edge {edge} of the body");
+            }
+            Self::HollowReachesVertex { vertex } => {
+                return write!(f, "the hollow would reach the loose vertex {vertex} of the body");
+            }
+            Self::HollowTooTight => "the hollow would bend tighter than the resolution",
             Self::HollowLeaves => "the hollow would leave the body",
             Self::NotPlanar => "the face is not planar",
             Self::Holes => "the face has holes, and a dome takes one outline",
@@ -233,6 +255,9 @@ pub fn dome(
         profile,
         depth: height.mm(),
     };
+    if inward && hollow.is_too_tight(body.resolution().zone().mm()) {
+        return Err(DomeRefusal::HollowTooTight.into());
+    }
     let (told, looked) = if inward {
         cx.own_budget(|budget, cx| {
             let told = clear::swallowed(body, &hollow, budget, cx)?;
@@ -309,6 +334,8 @@ impl scx_brep::Located for DomeRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::HollowReaches { face } => face.loci(),
+            Self::HollowReachesEdge { edge } => edge.loci(),
+            Self::HollowReachesVertex { vertex } => vertex.loci(),
             Self::NotPlanar
             | Self::Holes
             | Self::NotOnSolid
@@ -317,6 +344,7 @@ impl scx_brep::Located for DomeRefusal {
             | Self::NonPositiveHeight
             | Self::NonFiniteHeight
             | Self::SphericalNeedsCircle
+            | Self::HollowTooTight
             | Self::HollowLeaves => Vec::new(),
         }
     }

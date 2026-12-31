@@ -23,12 +23,15 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeGeom, EdgeShape, FaceId, ShellRecord, VertexRecord};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve, Line};
 use scx_local::{DomeRefusal, DomeShape, LocalError, LocalRefusal, Profile, dome};
 use scx_make::{Bound, Span, block, cylinder, extrude, face};
 use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -739,10 +742,10 @@ fn a_rounded_block_is_hollowed_with_a_face_per_edge() {
     assert_eq!(raised.faces().len(), 9 + 1);
 }
 
-/// A cross of two bars 30 x 10, which its centre sees round but which is not convex: there no wall is
-/// settled in closed form, so the search meets all twelve alone. Its area is 300 + 300 - 100.
+/// A cross of two bars 30 x 10, which its centre sees round but which is not convex: each wall is as
+/// wide as its edge of the top, so the hollow meets it there alone. Its area is 300 + 300 - 100.
 #[test]
-fn a_cross_is_hollowed_where_no_wall_is_settled_in_closed_form() {
+fn a_cross_is_hollowed_though_it_is_not_convex() {
     let (b, top) = prism(
         polygon(&[
             [5.0, 5.0],
@@ -836,23 +839,244 @@ fn a_hollow_larger_than_the_body_is_refused_by_name() {
     assert_ne!(through, top);
 }
 
-/// At the depth 19 of 20 the cap is not told from the walls beside it: the body is made, right by
-/// its volume, and owes the question, on itself and in the report.
+/// At the depths 15 and 19 of 20 the full check doesn't tell the cap from the walls it is tangent to.
+/// They stand under the outline, where the hollow is inside it at every depth, so nothing is owed.
 #[test]
-fn a_hollow_not_told_from_its_walls_owes_the_question() {
+fn a_deep_hollow_between_upright_walls_owes_nothing() {
     let (b, top, area) = a_rounded_block();
     let doc = doc();
+    for h in [15.0, 19.0] {
+        let done = dome(
+            &b,
+            top,
+            mm(h),
+            DomeShape::Inward(Profile::Elliptical),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        volume_is(&done.body, area * (20.0 - 2.0 * h / 3.0));
+        assert!(done.report.warnings.is_empty(), "{h}");
+        assert!(done.body.noted().is_empty(), "{h}");
+    }
+}
+
+/// A frustum 0.1 wide at its top has no room for the strip along the outline, so the hollow is not
+/// told from the wall that leans in under it: the body is made, right by its volume, and owes the
+/// question, on itself and in the report.
+#[test]
+fn a_hollow_not_told_from_its_wall_owes_the_question() {
+    let k = scx_make::cone(
+        &plain(),
+        [mm(0.0825), mm(0.1)],
+        mm(0.2),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let doc = doc();
+    let h = 0.05;
     let done = dome(
-        &b,
-        top,
-        mm(19.0),
-        DomeShape::Inward(Profile::Elliptical),
+        &k.body,
+        k.faces.top.unwrap(),
+        mm(h),
+        DomeShape::Inward(Profile::Spherical),
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap();
-    volume_is(&done.body, area * (20.0 - 38.0 / 3.0));
+    let whole = 0.2 * PI * (0.01 + 0.00825 + 0.006_806_25) / 3.0;
+    volume_is(&done.body, whole - PI * h * (0.03 + h * h) / 6.0);
     assert!(!done.report.warnings.is_empty());
     assert!(!done.body.noted().is_empty());
+}
+
+/// Where the elliptical cap would bend tighter than the resolution it is refused: `h^2 / 10` at the
+/// cylinder's rim, `h^2 / 25` at the corners of the block 40 x 30, which are 25 from its centre. A
+/// radius of exactly the resolution stays.
+#[test]
+fn a_hollow_that_bends_tighter_than_the_resolution_is_refused() {
+    let ell = DomeShape::Inward(Profile::Elliptical);
+    let tight = Some(LocalError::Refused(LocalRefusal::Dome(
+        DomeRefusal::HollowTooTight,
+    )));
+    let c = a_tall_cylinder();
+    assert_eq!(run(&c.body, c.faces.top, 0.0099, ell).err(), tight);
+    for h in [0.01, 0.0101] {
+        volume_is(
+            &run(&c.body, c.faces.top, h, ell).unwrap(),
+            PI * (2000.0 - 200.0 * h / 3.0),
+        );
+    }
+    let b = block_at([-20.0, -15.0, 0.0], [40.0, 30.0, 20.0]);
+    let top = b
+        .faces()
+        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 19.9))
+        .unwrap()
+        .id();
+    assert_eq!(run(&b, top, 0.0158, ell).err(), tight);
+    hollow_is(
+        &b,
+        top,
+        0.0159,
+        Profile::Elliptical,
+        1200.0 * (20.0 - 0.0106),
+    );
+}
+
+/// A floor of exactly the resolution stays; one thinner is refused by the face.
+#[test]
+fn a_floor_of_exactly_the_resolution_stays_under_a_hollow() {
+    let c = a_tall_cylinder();
+    let h = 20.0 - 1e-5;
+    let made = hollow_is(
+        &c.body,
+        c.faces.top,
+        h,
+        Profile::Elliptical,
+        PI * (2000.0 - 200.0 * h / 3.0),
+    );
+    assert_eq!(made.faces().len(), 3);
+    for h in [20.0 - 0.999e-5, 20.0 - 9e-6] {
+        assert_eq!(
+            reached(&c.body, c.faces.top, h, Profile::Elliptical),
+            c.faces.bottom
+        );
+    }
+    // turned off every axis, where the same floor is a rounding over or under it
+    let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let doc = doc();
+    let mut d = c.body.edit();
+    d.transform(&turn, &doc).unwrap();
+    let turned = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let shape = DomeShape::Inward(Profile::Elliptical);
+    let done = dome(
+        &turned,
+        c.faces.top,
+        mm(h),
+        shape,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    volume_is(&done.body, PI * (2000.0 - 200.0 * h / 3.0));
+    assert!(done.report.warnings.is_empty());
+    assert!(done.report.work < 10_000, "{}", done.report.work);
+    assert_eq!(
+        reached(&turned, c.faces.top, 20.0 - 9e-6, Profile::Elliptical),
+        c.faces.bottom
+    );
+}
+
+/// A bore whose top is the resolution below the hollow, on the body as made and turned: the search
+/// has a share of the budget and ends with it, so the body is made, and owes the question where the
+/// share didn't tell.
+#[test]
+fn a_bore_the_resolution_below_a_hollow_ends_the_search() {
+    let c = a_tall_cylinder();
+    let along = Frame::new(
+        Point3::new(-20.0, 0.0, 12.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let bore = cylinder(&along, mm(2.0), mm(40.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let (body, top) = cut(&c.body, &bore.body, 20.0);
+    let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let doc = doc();
+    let mut d = body.edit();
+    d.transform(&turn, &doc).unwrap();
+    let turned = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let h = 6.0 - 1e-5;
+    let shape = DomeShape::Inward(Profile::Elliptical);
+    for b in [&body, &turned] {
+        let done = dome(b, top, mm(h), shape, &mut PlainCx::new().cx(&doc)).unwrap();
+        volume_is(&done.body, volume(b) - PI * 200.0 * h / 3.0);
+        assert!(done.report.work < 2_500_000, "{}", done.report.work);
+        for thinner in [6.0 - 9e-6, 6.0] {
+            assert_ne!(reached(b, top, thinner, Profile::Elliptical), top);
+        }
+    }
+}
+
+/// An outline of four cubics, smooth all round, and its area by Green's formula: `(x y' - y x') / 2`
+/// has the degree 5 on each, which three Gauss points integrate exactly.
+fn an_egg() -> (Vec<Segment>, f64) {
+    let arcs = [
+        [[10.0, 0.0], [10.0, 4.5], [6.0, 7.0], [1.0, 7.0]],
+        [[1.0, 7.0], [-4.0, 7.0], [-8.0, 4.5], [-8.0, 0.0]],
+        [[-8.0, 0.0], [-8.0, -4.5], [-4.0, -7.0], [1.0, -7.0]],
+        [[1.0, -7.0], [6.0, -7.0], [10.0, -4.5], [10.0, 0.0]],
+    ];
+    let mut area = 0.0;
+    for q in &arcs {
+        for (g, w) in [(-0.6_f64.sqrt(), 5.0), (0.0, 8.0), (0.6_f64.sqrt(), 5.0)] {
+            let t = 0.5 + 0.5 * g;
+            let s = 1.0 - t;
+            let at = |k: usize| {
+                s * s * s * q[0][k]
+                    + 3.0 * s * s * t * q[1][k]
+                    + 3.0 * s * t * t * q[2][k]
+                    + t * t * t * q[3][k]
+            };
+            let slope = |k: usize| {
+                3.0 * (s * s * (q[1][k] - q[0][k])
+                    + 2.0 * s * t * (q[2][k] - q[1][k])
+                    + t * t * (q[3][k] - q[2][k]))
+            };
+            area += w / 18.0 * 0.5 * (at(0) * slope(1) - at(1) * slope(0));
+        }
+    }
+    let at = |c: [f64; 2]| p(c[0], c[1]);
+    let outline = arcs
+        .iter()
+        .map(|q| Segment::Cubic {
+            start: at(q[0]),
+            c1: at(q[1]),
+            c2: at(q[2]),
+            end: at(q[3]),
+        })
+        .collect();
+    (outline, area)
+}
+
+/// Spline walls stand under their own edges of the outline as flat and round ones do, so a deep
+/// hollow between them owes nothing either.
+#[test]
+fn a_spline_outline_is_hollowed() {
+    let (outline, area) = an_egg();
+    let (b, top) = prism(outline, 20.0);
+    let doc = doc();
+    for h in [1.0, 9.0, 19.0] {
+        let shape = DomeShape::Inward(Profile::Elliptical);
+        let done = dome(&b, top, mm(h), shape, &mut PlainCx::new().cx(&doc)).unwrap();
+        volume_is(&done.body, area * (20.0 - 2.0 * h / 3.0));
+        assert!(done.report.warnings.is_empty(), "{h}");
+        assert_eq!(done.body.faces().len(), 5 + 4);
+    }
+    assert_eq!(reached(&b, top, 20.5, Profile::Elliptical), {
+        let bottom = b
+            .faces()
+            .find(|f| f.bounding_box().is_some_and(|b| b.max().z < 0.1));
+        bottom.unwrap().id()
+    });
+}
+
+/// A star of 48 points whose corners lie on circles of radius 20 and 18: neither convex nor smooth,
+/// with 96 walls. Its area is `96 x 20 x 18 sin(pi / 48) / 2`.
+#[test]
+fn a_star_of_many_points_is_hollowed() {
+    let corners: Vec<[f64; 2]> = (0..96)
+        .map(|k| {
+            let a = PI * f64::from(k) / 48.0;
+            let r = if k % 2 == 0 { 20.0 } else { 18.0 };
+            [r * a.cos(), r * a.sin()]
+        })
+        .collect();
+    let (b, top) = prism(polygon(&corners), 20.0);
+    let doc = doc();
+    let shape = DomeShape::Inward(Profile::Elliptical);
+    let done = dome(&b, top, mm(5.0), shape, &mut PlainCx::new().cx(&doc)).unwrap();
+    let area = 48.0 * 360.0 * (PI / 48.0).sin();
+    volume_is(&done.body, area * (20.0 - 10.0 / 3.0));
+    assert!(done.report.warnings.is_empty());
+    assert!(done.report.work < 100_000, "{}", done.report.work);
 }
 
 /// A void in the block, the box from (-2, -2, 13) to (2, 2, 15): its corners are at the depths 5
@@ -1353,4 +1577,144 @@ fn an_unresolved_ellipse_tip_stays_a_radius_fault() {
         )),
         "{report:?}"
     );
+}
+
+/// `body` with a loose edge from `a` to `b` and a loose vertex at `v`, in its material.
+fn with_loose(body: &Brep, line: Option<[[f64; 3]; 2]>, v: Option<[f64; 3]>) -> Brep {
+    let doc = doc();
+    let mut d = body.edit();
+    let region = body.regions().find(|r| r.is_solid()).unwrap().id();
+    let mut shell = ShellRecord::new(region);
+    if let Some(ends) = line {
+        let [a, b] = ends.map(Point3::from_array);
+        let l = Line::through(a, b).unwrap();
+        let ends = ends.map(|p| {
+            d.add_vertex(VertexRecord::new(Point3::from_array(p)))
+                .unwrap()
+        });
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(l),
+            interval: over,
+        };
+        shell
+            .wires
+            .push(d.add_edge(EdgeGeom::new(shape, ends)).unwrap());
+    }
+    if let Some(p) = v {
+        let v = d
+            .add_vertex(VertexRecord::new(Point3::from_array(p)))
+            .unwrap();
+        shell.lone_vertices.push(v);
+    }
+    d.add_shell(shell).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Loose edges and vertices in the material of the cylinder. The hollow of the depth `h` has its
+/// lowest point at `20 - h` on the axis and its cap at the depth `h sqrt(3) / 2` over the radius 5.
+#[test]
+fn a_loose_edge_or_vertex_in_the_hollow_is_refused_by_name() {
+    let c = a_tall_cylinder();
+    let ell = DomeShape::Inward(Profile::Elliptical);
+    let volume_at = |h: f64| PI * (2000.0 - 200.0 * h / 3.0);
+    // level at z = 14, from the axis to the radius 5; the middle one is under the hollow of the
+    // depth 6.1 and one end in it
+    let level = with_loose(&c.body, Some([[0.0, 0.0, 14.0], [5.0, 0.0, 14.0]]), None);
+    volume_is(&run(&level, c.faces.top, 5.9, ell).unwrap(), volume_at(5.9));
+    for h in [6.0, 6.1, 9.0, 15.0] {
+        let got = run(&level, c.faces.top, h, ell).err();
+        assert!(
+            matches!(
+                got,
+                Some(LocalError::Refused(LocalRefusal::Dome(
+                    DomeRefusal::HollowReachesEdge { .. }
+                )))
+            ),
+            "{h}: {got:?}"
+        );
+    }
+    let point = with_loose(&c.body, None, Some([5.0, 0.0, 14.0]));
+    // the cap comes to it at the depth 12 / sqrt(3)
+    let at = 12.0 / 3.0_f64.sqrt();
+    volume_is(
+        &run(&point, c.faces.top, at - 0.05, ell).unwrap(),
+        volume_at(at - 0.05),
+    );
+    for h in [at, at + 1e-6, at + 0.05, 15.0] {
+        let got = run(&point, c.faces.top, h, ell).err();
+        assert!(
+            matches!(
+                got,
+                Some(LocalError::Refused(LocalRefusal::Dome(
+                    DomeRefusal::HollowReachesVertex { .. }
+                )))
+            ),
+            "{h}: {got:?}"
+        );
+    }
+}
+
+/// A block bevelled past one corner of its top, `x + y + (20 - z) / 4 = 20` through (10, 10, 20):
+/// the bevel has only that corner of the outline. An elliptical hollow, square to the top there, is
+/// outside the bevel from the corner on.
+#[test]
+fn a_bevel_from_a_corner_of_the_outline_is_asked_too() {
+    let n = Vec3::new(1.0, 1.0, -0.25);
+    let n = *n.normalized().unwrap();
+    let x = *n.cross(Vec3::new(0.0, 0.0, 1.0)).normalized().unwrap();
+    let corner = Point3::new(10.0, 10.0, 20.0);
+    let frame = Frame::new(corner - x * 50.0 - n.cross(x) * 50.0, n, x).unwrap();
+    let past = block(
+        &frame,
+        [100.0, 100.0, 50.0].map(mm),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let (b, top) = cut(&block_at([-10.0, -10.0, 0.0], [20.0; 3]), &past, 20.0);
+    let bevel = reached(&b, top, 5.0, Profile::Elliptical);
+    assert!(b.face(bevel).unwrap().uses().all(|u| {
+        !b.face(top)
+            .unwrap()
+            .uses()
+            .any(|t| t.edge().id() == u.edge().id())
+    }));
+}
+
+/// The stop and a short budget end an inward dome as themselves, never as a refusal of the shape or
+/// a body that owes the question. The waist's walls are searched, so every step is reached.
+#[test]
+fn a_stop_and_a_short_budget_end_an_inward_dome_as_such() {
+    let k = scx_make::cone(
+        &plain(),
+        [mm(8.25), mm(10.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let top = k.faces.top.unwrap();
+    let doc = doc();
+    let sph = DomeShape::Inward(Profile::Spherical);
+    let with = |limit: u64, stopped: bool| {
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        dome(&k.body, top, mm(5.0), sph, &mut cx)
+    };
+    assert!(matches!(
+        with(u64::MAX, true).err(),
+        Some(LocalError::Stopped)
+    ));
+    let full = with(u64::MAX, false).unwrap();
+    assert!(full.report.warnings.is_empty());
+    for limit in [1, 10, 100, 1_000, 10_000] {
+        match with(limit, false) {
+            Ok(d) => assert!(d.report.warnings.is_empty(), "{limit}"),
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+        }
+    }
 }
