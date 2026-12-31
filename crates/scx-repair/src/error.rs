@@ -345,6 +345,15 @@ pub enum SewCause {
         /// The sew's gap.
         allowed: Length,
     },
+    /// Closed bodies that stand flush against each other were told apart, and their stitch was
+    /// refused, two that run through each other for instance: the lines between them stay open,
+    /// each an [`SewCause::Ambiguous`] of its own.
+    Flush {
+        /// The lowest edge left open there.
+        edge: EdgeId,
+        /// What the stitch of the bodies was refused for, in the input body's ids.
+        why: Box<scx_stitch::StitchError>,
+    },
 }
 
 impl SewCause {
@@ -355,6 +364,7 @@ impl SewCause {
         match self {
             Self::TooFar { .. } => ErrorKind::Refused,
             Self::Ambiguous { .. } | Self::Undecided { .. } => ErrorKind::Unsupported,
+            Self::Flush { why, .. } => why.kind(),
         }
     }
 
@@ -365,6 +375,7 @@ impl SewCause {
             Self::TooFar { .. } => "too_far",
             Self::Ambiguous { .. } => "ambiguous",
             Self::Undecided { .. } => "undecided",
+            Self::Flush { .. } => "flush",
         }
     }
 
@@ -389,6 +400,7 @@ impl SewCause {
                 Entity::Edge(w) => (*edge).min(*w),
                 _ => *edge,
             },
+            Self::Flush { edge, .. } => *edge,
         }
     }
 }
@@ -1499,6 +1511,9 @@ impl fmt::Display for SewCause {
                 write!(f, "{edge}: its gap from {with} is undecided: ")?;
                 bracket(f, gap, *allowed)
             }
+            Self::Flush { edge, why } => {
+                write!(f, "{edge}: the bodies that stand flush there: {why}")
+            }
         }
     }
 }
@@ -1696,6 +1711,7 @@ impl scx_brep::Located for SewCause {
             Self::TooFar { edges, .. } => edges.loci(),
             Self::Ambiguous { edge, partners } => [edge.loci(), partners.loci()].concat(),
             Self::Undecided { edge, with, .. } => [edge.loci(), with.loci()].concat(),
+            Self::Flush { edge, why } => [edge.loci(), why.loci()].concat(),
         }
     }
 }

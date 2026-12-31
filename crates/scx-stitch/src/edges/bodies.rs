@@ -12,10 +12,11 @@
 //! 3. Where that settles nothing more, two faces that lie on each other with the same outline are
 //!    told apart by choice ([`Lines::twins`]): whichever body gets which, the bodies are the same
 //!    within coincidence ([`Build::one_surface`]), or one way round is nearer by more. Each face
-//!    goes to the body whose edges it lies nearer to, and where they lie on both alike, to the one
-//!    it is turned as ([`Build::sided`]), so that a body gets its own face back. Only where that
-//!    says nothing either, faces turned over before, does the order of the sheets settle it. One
-//!    line is chosen at, and step 2 follows from it.
+//!    goes to the body whose edges it is proved to lie nearer to, and where it lies on both to
+//!    rounding, to the one it is turned as ([`Build::sided`]), so that a body gets its own face
+//!    back. Lines that tell different ways, or an edge between the two, are in doubt: nothing is
+//!    chosen there. Only where the edges are in one place and the faces were turned over before
+//!    does the order of the sheets settle it. One line is chosen at, and step 2 follows from it.
 //!
 //! A body inside another with an edge on one of its lines would be a cavity open to the outside there:
 //! that is no solid, and the sheets are not told apart ([`Build::solid`]).
@@ -28,13 +29,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
 use scx_bodyq::{BodyqError, FaceGap, face_surface_gap};
-use scx_brep::{Coincident, Entity, FinOrderError, Operand};
+use scx_brep::{Coincident, Entity, Face, FinOrderError, Operand};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent3d::Extent3d;
 use scx_num::invert::Inversion;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Length, Resolution};
-use scx_surface::{Short, same_surface};
+use scx_num::vector3d::Point3;
+use scx_surface::{Short, Surface, same_surface};
 
-use super::{Crowd, Piece, SheetEdge, Test, foot, paired, share};
+use super::{Crowd, Piece, SheetEdge, Test, foot, pair_test, paired, share};
 use crate::error::{StitchDefect, StitchError};
 use crate::stitch::Build;
 
@@ -227,7 +233,7 @@ impl Build<'_> {
                             budget.charge((all.joined.len() + pieces.len()) as u64)?;
                             if all.twins(sx, sy, sheet) {
                                 let other = [p, q].map(|k| sheet(k).unwrap_or(usize::MAX));
-                                let (sided, clear) = self.sided(
+                                let told = self.sided(
                                     &mut all,
                                     &mut alike,
                                     ([sx, sy], other),
@@ -235,8 +241,12 @@ impl Build<'_> {
                                     budget,
                                     stop,
                                 )?;
-                                // told by the distances, or the same whichever is taken
-                                if clear || self.one_surface(&mut alike, (sx, sy), budget, stop)? {
+                                // told by more than coincidence, or the same bodies within it
+                                // whichever is taken
+                                if let Some((sided, clear)) = told
+                                    && (clear
+                                        || self.one_surface(&mut alike, (sx, sy), budget, stop)?)
+                                {
                                     choice = Some(if sided {
                                         [[sx, p], [sy, q]]
                                     } else {
@@ -357,6 +367,15 @@ impl Build<'_> {
         if let Some(&one) = known.one.get(&paired(a, b)) {
             return Ok(one);
         }
+        let mut pay = |units: usize| {
+            stop.check()?;
+            budget.charge(units as u64)?;
+            Ok::<_, StitchError>(())
+        };
+        // a sheet's empty slots are passed over one by one
+        for s in [a, b] {
+            pay(1 + self.sheets.get(s).map_or(0, |b| b.face_slots()))?;
+        }
         let face = |s: usize| {
             let body = *self.sheets.get(s)?;
             let mut faces = body.faces();
@@ -374,8 +393,7 @@ impl Build<'_> {
         else {
             return Ok(false);
         };
-        let mut one =
-            fa.same_surface(fb) || same_surface(fa.surface(), fb.surface(), &xa.union(xb), zone);
+        let mut one = same_numbers(fa, fb, &xa.union(xb), zone, &mut pay)?;
         if !one {
             one = true;
             for (s, body, f, to) in [(a, ba, fa, fb), (b, bb, fb, fa)] {
@@ -413,13 +431,16 @@ impl Build<'_> {
         Ok(one)
     }
 
-    /// Which of two bodies each of two faces that lie on each other goes to: whether the sheet
+    /// Which of two bodies each of two faces with one outline goes to: whether the sheet
     /// `twins[0]` goes to the body of the sheet `other[0]` and `twins[1]` to the other's, rather
-    /// than the other way round. Read at the middle of every line the two have with those bodies:
-    /// first how near each face's edge lies to each body's, then on which side of each other the
-    /// faces have their material. And whether the distances alone tell it, one way round nearer by
-    /// more than coincidence at every such line: two faces a gap apart, which
-    /// [`stitch_within`](crate::stitch_within) pairs with the edges of both bodies.
+    /// than the other way round, and whether the distances alone tell it, by more than coincidence
+    /// at every line. `None` where it is in doubt.
+    ///
+    /// Only the lines that have an edge of all four count, each by itself ([`nearer`]). One
+    /// that tells the way decides it, and no other may tell the opposite or be in doubt. Where the
+    /// edges of all four are in one place at every such line, the faces are told by the side they
+    /// have their material on, and where that says nothing, faces turned over before, the first
+    /// goes to the first.
     fn sided(
         &self,
         all: &mut Lines,
@@ -428,7 +449,7 @@ impl Build<'_> {
         (edges, pieces): (&[SheetEdge<'_>], &[Piece]),
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(bool, bool), StitchError> {
+    ) -> Result<Option<(bool, bool)>, StitchError> {
         let sheet = |k: usize| {
             pieces
                 .get(k)
@@ -436,11 +457,10 @@ impl Build<'_> {
                 .map(|e| e.sheet)
         };
         let bodies = other.map(|s| union_find::root(&mut all.joined, s));
-        // What the way round asked for has less than the other of: distance, and faces turned
-        // against each other.
-        let (mut nearer, mut turned, mut size) = (0.0_f64, 0_i64, 0.0_f64);
-        // The least and the most a line gives of the distance.
-        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        // The way the lines tell, and whether each tells it by more than coincidence.
+        let (mut way, mut clear) = (None, true);
+        // By how many more lines the faces are turned against each other in the way asked for.
+        let mut turned = 0_i64;
         for n in 0..all.lines.len() {
             stop.check()?;
             let line = all.line(n, budget)?;
@@ -459,43 +479,35 @@ impl Build<'_> {
             let [Some(x), Some(y), Some(p), Some(q)] = at else {
                 continue;
             };
-            let mut offs = [None; 4];
-            let pairs = [(x, p, 1), (y, q, 1), (x, q, -1), (y, p, -1)];
-            for ((i, j, sign), slot) in pairs.into_iter().zip(&mut offs) {
-                let (off, far, facing) = self.beside(known, (i, j), edges, pieces, budget, stop)?;
-                *slot = off;
-                size = size.max(far);
-                turned += i64::from(sign) * i64::from(!facing);
+            let mut by = 0.0;
+            for (twin, own, others) in [(x, p, q), (y, q, p)] {
+                match nearer(known, twin, [own, others], (edges, pieces), budget, stop)? {
+                    Nearer::First(d) if way != Some(false) => (way, by) = (Some(true), by + d),
+                    Nearer::Second(d) if way != Some(true) => (way, by) = (Some(false), by + d),
+                    Nearer::Alike => {}
+                    Nearer::First(_) | Nearer::Second(_) | Nearer::Doubt => return Ok(None),
+                }
             }
-            let by = match offs {
-                [Some(a), Some(b), Some(c), Some(d)] => a + b - c - d,
-                _ => 0.0,
-            };
-            nearer += by;
-            (least, most) = (least.min(by), most.max(by));
+            clear &= by > known.zone;
+            for (i, j, sign) in [(x, p, 1), (y, q, 1), (x, q, -1), (y, p, -1)] {
+                turned += i64::from(sign) * i64::from(!self.facing(i, j, edges, pieces)?);
+            }
         }
-        // two edges in one place differ by no more than rounding there
-        let same = 1.0e-12 * (1.0 + size) * all.lines.len() as f64;
-        let sided = if nearer.abs() > same {
-            nearer < 0.0
-        } else {
-            turned <= 0
-        };
-        let clear = least <= most && (least > known.zone || most < -known.zone);
-        Ok((sided, clear))
+        Ok(Some(match way {
+            Some(first) => (first, clear),
+            None => (turned <= 0, false),
+        }))
     }
 
-    /// How far the middle of the piece `i` lies from the piece `j` of its line, how far out that
-    /// is, and whether their faces have their material on one side when the two are one edge.
-    fn beside(
+    /// Whether the faces at the pieces `i` and `j` of one line have their material on one side when
+    /// the two are one edge.
+    fn facing(
         &self,
-        known: &mut Alike,
-        (i, j): (usize, usize),
+        i: usize,
+        j: usize,
         edges: &[SheetEdge<'_>],
         pieces: &[Piece],
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<(Option<f64>, f64, bool), StitchError> {
+    ) -> Result<bool, StitchError> {
         let piece = |k: usize| {
             let p = pieces.get(k).ok_or_else(lost)?;
             Ok::<_, StitchError>((edges.get(p.edge).ok_or_else(lost)?, p))
@@ -507,22 +519,7 @@ impl Build<'_> {
         };
         // the lesser first, so that a pair reads the same whichever way it is asked
         let (keep, gone) = (piece(i.min(j))?, piece(i.max(j))?);
-        let at = keep.0.curve.point(keep.1.interval.mid());
-        let on = foot(
-            gone.0.curve,
-            at,
-            &gone.1.interval,
-            &mut known.mine,
-            budget,
-            stop,
-        )?;
-        let off = match on {
-            Ok(Inversion::Inside(f)) => Some((gone.0.curve.point(f.at) - at).length()),
-            _ => None,
-        };
-        let far = at.x.abs().max(at.y.abs()).max(at.z.abs());
-        let facing = (sense(keep.1)? == sense(gone.1)?) == self.against(keep, gone)?;
-        Ok((off, far, facing))
+        Ok((sense(keep.1)? == sense(gone.1)?) == self.against(keep, gone)?)
     }
 
     /// Whether the draft's face `f` is of a body that has an edge on a line with another's.
@@ -539,6 +536,150 @@ impl Build<'_> {
     }
 }
 
+/// Which of the pieces `to` of its line the piece `k` lies nearer to.
+///
+/// Both distances are read from the same places of `k`, [`PLACES`] of them, and count as
+/// different only by more than their own rounding. Where one is nearer, `k` is proved to lie
+/// within half the other's distance of it all along, both ways ([`pair_test`]): so its
+/// largest distance from the one is less than from the other. Without that proof, and where
+/// the places tell different ways, or `k` is as far from both but not on them, it is in doubt.
+/// [`Nearer::Alike`] is read at the places: that settles two lines, circles or conics, not two
+/// splines between them. Faces told alike are one surface within coincidence besides
+/// ([`Build::one_surface`]).
+fn nearer(
+    known: &mut Alike,
+    k: usize,
+    to: [usize; 2],
+    (edges, pieces): (&[SheetEdge<'_>], &[Piece]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Nearer, StitchError> {
+    let piece = |k: usize| {
+        let p = pieces.get(k).ok_or_else(lost)?;
+        Ok::<_, StitchError>((edges.get(p.edge).ok_or_else(lost)?, p))
+    };
+    let (it, first, second) = (piece(k)?, piece(to[0])?, piece(to[1])?);
+    let (lo, len) = (it.1.interval.min(), it.1.interval.length());
+    // The largest differences either way, and half the farther one's least distance there.
+    let mut most: [Option<(f64, f64)>; 2] = [None; 2];
+    let mut on_both = true;
+    for n in 1..=PLACES {
+        stop.check()?;
+        budget.charge(2)?;
+        let t = lo + len * f64::from(n) / f64::from(PLACES + 1);
+        let at = it.0.curve.point(t);
+        let own = size(at).max(reach(it.0.curve, t));
+        let mut far = [(0.0, 0.0); 2];
+        for ((e, p), slot) in [first, second].into_iter().zip(&mut far) {
+            let mine = &mut known.mine;
+            let Ok(foot) = foot(e.curve, at, &p.interval, mine, budget, stop)? else {
+                return Ok(Nearer::Doubt);
+            };
+            // past an end of an open conic the end is not the nearest
+            if !foot.is_inside() && matches!(e.curve, Curve::Parabola(_) | Curve::Hyperbola(_)) {
+                return Ok(Nearer::Doubt);
+            }
+            budget.charge(1)?;
+            let f = e.curve.foot_within(&p.interval, at, foot);
+            let scale = own.max(size(f.point)).max(reach(e.curve, f.at));
+            *slot = (f.distance, rounding(f.distance, scale));
+        }
+        let [(a, ea), (b, eb)] = far;
+        if !(a.is_finite() && b.is_finite()) {
+            return Ok(Nearer::Doubt);
+        }
+        on_both &= a <= ea && b <= eb;
+        for ((near, away, e), slot) in [(a, b, eb), (b, a, ea)].into_iter().zip(&mut most) {
+            let by = away - near - ea - eb;
+            if by > 0.0 && slot.is_none_or(|(d, _)| by > d) {
+                *slot = Some((by, 0.5 * (away - e)));
+            }
+        }
+    }
+    let (by, within, own) = match most {
+        [None, None] if on_both => return Ok(Nearer::Alike),
+        [Some((by, within)), None] => (by, within, first),
+        [None, Some((by, within))] => (by, within, second),
+        [None, None] | [Some(_), Some(_)] => return Ok(Nearer::Doubt),
+    };
+    let mine = &mut known.mine;
+    let (test, _) = pair_test(Proofs::Prove, it, own, within, mine, budget, stop)?;
+    Ok(match test {
+        Test::Within(_) if core::ptr::eq(own.1, first.1) => Nearer::First(by),
+        Test::Within(_) => Nearer::Second(by),
+        Test::Open(_, _, Some(spent)) => return Err(spent.into()),
+        Test::Beyond | Test::Open(_, _, None) => Nearer::Doubt,
+    })
+}
+
+/// Whether the faces `a` and `b` lie on one surface by the numbers stored for the two: the same
+/// ones, or two of one analytic kind within `zone` over `over`. `pay` is asked before each read.
+///
+/// Two splines that are not the same numbers are left to the proved gap. Any other pair is read
+/// once more, by its kind, and paid for as much again.
+fn same_numbers(
+    a: Face<'_>,
+    b: Face<'_>,
+    over: &Extent3d,
+    zone: Resolution,
+    pay: &mut impl FnMut(usize) -> Result<(), StitchError>,
+) -> Result<bool, StitchError> {
+    let mut read = 0;
+    let same = a.same_surface_by(b, |units| {
+        pay(units)?;
+        read += units;
+        Ok::<_, StitchError>(())
+    })?;
+    if same
+        || matches!(
+            (a.surface(), b.surface()),
+            (Surface::Nurbs(_), Surface::Nurbs(_))
+        )
+    {
+        return Ok(same);
+    }
+    pay(1 + read)?;
+    Ok(same_surface(a.surface(), b.surface(), over, zone))
+}
+
+/// The places of an edge [`nearer`] reads, evenly apart and none at an end.
+const PLACES: u32 = 7;
+
+/// Which of two pieces another lies nearer to ([`nearer`]).
+#[derive(Debug, Clone, Copy)]
+enum Nearer {
+    /// The first, by this much more than rounding where the two differ most.
+    First(f64),
+    /// The second, by this much.
+    Second(f64),
+    /// On both, to rounding.
+    Alike,
+    /// Not told.
+    Doubt,
+}
+
+/// The largest coordinate of `p`.
+fn size(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// The size of the terms `curve`'s point at `t` is the sum of, a spline's left out: they are as
+/// large as its points, unless its weights differ widely.
+fn reach(curve: &Curve, t: f64) -> f64 {
+    match curve {
+        Curve::Line(l) => size(l.origin()).max(t.abs() * l.direction().length()),
+        Curve::Circle(c) => size(c.frame().origin()).max(c.radius().mm()),
+        Curve::Ellipse(e) => size(e.frame().origin()).max(e.semi_x().mm().max(e.semi_y().mm())),
+        _ => 0.0,
+    }
+}
+
+/// What a distance `d` read between points of terms as large as `scale` may be off by: the
+/// rounding of the point and of the foot, and the certified foot search's own `1e-12` of it.
+fn rounding(d: f64, scale: f64) -> f64 {
+    2.0 * rounding_of_copies(scale).mm() + 1.0e-12 * d
+}
+
 /// The pairs of pieces read by [`Build::alike`], and what it reads them with.
 struct Alike {
     of: BTreeMap<(usize, usize), bool>,
@@ -548,4 +689,94 @@ struct Alike {
     within: BTreeSet<(usize, usize)>,
     zone: f64,
     mine: Budget,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::{Brep, Document};
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// A box's face on a flat net of `n` by 2 points, and the box itself.
+    fn on_a_net(n: usize) -> (Brep, Brep) {
+        let doc = Document::default();
+        let sizes = [20.0, 20.0, 10.0].map(Length::from_mm);
+        let body = made::block(&Frame::WORLD, sizes, &doc).unwrap().body;
+        let f = body.faces().next().unwrap();
+        let over = f.uv_box().unwrap();
+        let [(u0, u1), (v0, v1)] =
+            [over.x_interval(), over.y_interval()].map(|i| (i.min() - 1.0, i.max() + 1.0));
+        let u: Vec<f64> = (0..n)
+            .map(|k| u0 + (u1 - u0) * k as f64 / (n - 1) as f64)
+            .collect();
+        let points = u
+            .iter()
+            .flat_map(|&u| [v0, v1].map(|v| f.surface().point(Point2::new(u, v)).to_array()))
+            .collect();
+        // each end twice
+        let mut knots = vec![u0];
+        knots.extend(&u);
+        knots.push(u1);
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![v0, v0, v1, v1]).unwrap(),
+            Net::new(n, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let mut d = body.edit();
+        d.edit_face(f.id(), |r| r.surface = Surface::Nurbs(Arc::new(net)));
+        (d.finish(&doc).unwrap().0, body)
+    }
+
+    /// The numbers of a long net are paid for before they are read, a thousand units at the most at
+    /// a time, and a stop between two of them ends the reading there. A net and its plane are read
+    /// once more by their kinds, for as much again.
+    #[test]
+    fn a_long_net_is_paid_for_as_it_is_read() {
+        let all = |n: usize| {
+            let (net, plain) = on_a_net(n);
+            let (a, b) = (net.faces().next().unwrap(), plain.faces().next().unwrap());
+            let over = a.bounding_box().unwrap();
+            let read = |pay: &mut dyn FnMut(usize) -> Result<(), StitchError>| {
+                same_numbers(a, b, &over, Resolution::DEFAULT, &mut |n| pay(n))
+            };
+            let mut asked = Vec::new();
+            let same = read(&mut |n| {
+                asked.push(n);
+                Ok(())
+            });
+            assert!(!same.unwrap());
+            let units: usize = asked.iter().sum();
+            for (limit, enough) in [(units, true), (units - 1, false), (units / 3, false)] {
+                let mut budget = Budget::new(limit as u64);
+                let got = read(&mut |n| Ok(budget.charge(n as u64)?));
+                assert_eq!(got.is_ok(), enough, "{n}: {limit} of {units}");
+                assert!(enough || matches!(got, Err(StitchError::Exhausted { .. })));
+            }
+            for after in 0..asked.len() {
+                let (stop, mut calls) = (Stop::new(), 0);
+                let got = read(&mut |_| {
+                    calls += 1;
+                    if calls > after {
+                        stop.set();
+                    }
+                    Ok(stop.check()?)
+                });
+                assert!(matches!(got, Err(StitchError::Cancelled)), "{n}: {after}");
+                assert_eq!(calls, after + 1, "{n}");
+            }
+            (units, asked.len())
+        };
+        let ((few, _), (many, times)) = (all(4096), all(16384));
+        assert!(3 * few < many && many < 5 * few, "{few} {many}");
+        assert!(times > 3, "{times}");
+    }
 }

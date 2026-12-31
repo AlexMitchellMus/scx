@@ -36,7 +36,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Vec3;
 use scx_repair::{OnItemFailure, RepairCause, RepairError, SewCause, sew};
-use scx_stitch::{Want, gather, open_edges, stitch};
+use scx_stitch::{SolidFault, StitchError, StitchRefusal, Want, gather, open_edges, stitch};
 use scx_testkit::bodies::made;
 
 /// The zone of the gap fixtures: a 0.05 mm gap is under its ratio limit (0.1 mm).
@@ -503,5 +503,45 @@ fn a_lifted_lid_sews_only_within_the_asked_gap() {
                 "lift {lift}, gap {gap}"
             );
         }
+    }
+}
+
+/// Two boxes with four of their sides flush that run 5 into each other: told apart by their edges,
+/// and refused as solids. The sew says so before the lines it leaves open, and stops with it.
+#[test]
+fn flush_boxes_in_each_other_are_told_as_a_crossing() {
+    let d = Document::default();
+    let mut all = Vec::new();
+    for x in [0.0, 15.0] {
+        let frame = Frame::new(
+            scx_num::vector3d::Point3::new(x, 0.0, 0.0),
+            Vec3::Z,
+            Vec3::X,
+        );
+        let sizes = [20.0, 10.0, 10.0].map(Length::from_mm);
+        let made = made::block(&frame.unwrap(), sizes, &d).unwrap();
+        all.extend(sheets(&made.body, made.faces.top, 0.0, &d));
+    }
+    let faces: Vec<&Brep> = all.iter().map(|(_, b)| b).collect();
+    let body = with_cx(&d, |cx| gather(&faces, cx)).unwrap().body;
+    let crossed = |c: &SewCause| {
+        let SewCause::Flush { edge, why } = c else {
+            return false;
+        };
+        let StitchError::Refused(StitchRefusal::NotSolid { at, why, .. }) = **why else {
+            return false;
+        };
+        let known = matches!(at, Entity::Face(f) if body.face(f).is_some());
+        known && why == SolidFault::Crossing && body.edge(*edge).is_some()
+    };
+    let done = run(&body, 0.001, OnItemFailure::Skip).unwrap();
+    let causes: Vec<&SewCause> = done.report.skipped.iter().map(|s| &s.cause).collect();
+    assert!(crossed(causes[0]), "{causes:?}");
+    let open = |c: &&&SewCause| matches!(c, SewCause::Ambiguous { .. });
+    assert_eq!(causes.iter().filter(open).count(), causes.len() - 1);
+    assert_eq!(done.body.regions().filter(|r| r.is_solid()).count(), 0);
+    match run(&body, 0.001, OnItemFailure::Stop) {
+        Err(RepairError::Cause(RepairCause::Sew(c))) => assert!(crossed(&c), "{c}"),
+        other => panic!("{other:?}"),
     }
 }

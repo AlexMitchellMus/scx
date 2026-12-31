@@ -19,7 +19,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_stitch::{Left, StitchError, Stitched, Want, stitch, stitch_within};
+use scx_stitch::{
+    Left, SolidFault, StitchError, StitchRefusal, Stitched, Want, gather, sew, stitch,
+    stitch_within,
+};
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
@@ -51,6 +54,18 @@ fn stitched(sheets: &[&Brep], want: Want, proofs: Proofs) -> Result<Stitched, St
         want,
         &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
     )
+}
+
+/// The sheet and the entity `e` names as run through by another body, where it says that.
+fn crossing(e: &StitchError) -> Option<(usize, Entity)> {
+    match e {
+        StitchError::Refused(StitchRefusal::NotSolid {
+            operand,
+            at,
+            why: SolidFault::Crossing,
+        }) => Some((operand.index(), *at)),
+        _ => None,
+    }
 }
 
 /// Each solid of `b` as a body of its own ([`Brep::part`]).
@@ -260,12 +275,15 @@ fn a_missing_face_leaves_the_line_open() {
     let got = stitched(&refs(&sheets), Want::Closed, Proofs::Prove).unwrap();
     let four = |l: &&Left| matches!(l, Left::Ambiguous { partners, .. } if partners.len() == 3);
     assert_eq!(got.report.left.iter().filter(four).count(), 4);
+    // the bodies are not told apart, so none was refused
+    assert!(got.report.flush.is_none());
     assert_eq!(regions(&got.done.body), (0, 0));
     stitched(&refs(&sheets), Want::Solid, Proofs::Prove).unwrap_err();
 }
 
 /// A box inside the lower one, flush with its front and its floor: a cavity there would be open to the
-/// outside, and is no part of a solid. The sheets are left as they were.
+/// outside, and is no part of a solid. The sheets are left as they were, and what the bodies were
+/// refused for is told.
 #[test]
 fn a_box_inside_another_flush_with_two_of_its_sides_is_no_cavity() {
     let on = ([5.0, 0.0, 0.0], [10.0, 10.0, 5.0]);
@@ -274,7 +292,9 @@ fn a_box_inside_another_flush_with_two_of_its_sides_is_no_cavity() {
     let got = stitched(&refs(&sheets), Want::Closed, Proofs::Prove).unwrap();
     assert_eq!(got.report.left.len(), 4, "{:?}", got.report.left);
     assert_eq!(regions(&got.done.body), (0, 0));
-    stitched(&refs(&sheets), Want::Solid, Proofs::Prove).unwrap_err();
+    let refused = stitched(&refs(&sheets), Want::Solid, Proofs::Prove).unwrap_err();
+    assert!(crossing(&refused).is_some(), "{refused}");
+    assert_eq!(got.report.flush.as_deref(), Some(&refused));
 }
 
 /// Sheets that are asked for as sheets stay so, and the line stays open.
@@ -289,7 +309,8 @@ fn sheets_asked_for_as_sheets_are_not_told_apart() {
 
 /// Boxes that fill a part of the space twice are no two solids, though their edges tell them apart:
 /// flush on four sides and half in each other, a hair in each other, and one the half of the other.
-/// The sheets are left as they were.
+/// They are refused as crossing, and asked for as closed the sheets are left as they were with that
+/// refusal beside them. In the last the edges do not tell the two apart, and the line is open.
 #[test]
 fn flush_boxes_that_overlap_are_no_two_solids() {
     let one: Block = ([0.0, 0.0, 0.0], [20.0, 10.0, 10.0]);
@@ -304,7 +325,15 @@ fn flush_boxes_that_overlap_are_no_two_solids() {
                 let got = stitched(&refs(&sheets), Want::Closed, proofs).unwrap();
                 assert!(!got.report.left.is_empty(), "{x} {length} {proofs:?}");
                 assert_eq!(regions(&got.done.body), (0, 0), "{x} {length} {proofs:?}");
-                stitched(&refs(&sheets), Want::Solid, proofs).unwrap_err();
+                let refused = stitched(&refs(&sheets), Want::Solid, proofs).unwrap_err();
+                let told = length > 10.0;
+                assert_eq!(
+                    crossing(&refused).is_some(),
+                    told,
+                    "{x} {length}: {refused}"
+                );
+                let kept = got.report.flush.as_deref();
+                assert_eq!(kept, told.then_some(&refused), "{x} {length}");
             }
         }
     }
@@ -527,7 +556,9 @@ fn on_budget(sheets: &[&Brep], budget: u64, stop: &Stop) -> Result<Stitched, Sti
 }
 
 /// A budget too small for the two boxes is told as that, by the error or beside the edges it left
-/// undecided: at one unit less than the least that does, and at every one tried below it. The same for a stop, set before or on the way.
+/// undecided: at one unit less than the least grant that builds them, found by halving, and at the
+/// sixty tried below it. That grant is what the shares need, not the work reported: the reading of
+/// one pair may take only a part of what is left. The same for a stop, set before or on the way.
 #[test]
 fn a_short_budget_or_a_stop_is_told_and_leaves_no_open_line() {
     let two = [LOWER, ([0.0, 0.0, 10.0], [20.0, 20.0, 10.0])];
@@ -596,4 +627,197 @@ fn a_longer_row_of_boxes_pays_for_its_work() {
     };
     let (few, many) = (work(8), work(32));
     assert!(many > 4 * few && many < 16 * few, "{few} {many}");
+}
+
+/// `n` pairs of boxes of 20 by 20 by 10, one on the other, in a row from `x` down by 60: each sheet
+/// with the box it is of, the faces `turned` names of the first pair turned over. The upper box of
+/// the first pair stands `gap` over the lower.
+fn pairs(
+    n: usize,
+    x: f64,
+    gap: f64,
+    turned: impl Fn(&Brep, scx_brep::FaceId) -> bool,
+) -> Vec<(usize, Brep)> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        for upper in 0..2 {
+            let z = f64::from(upper) * (10.0 + if i == 0 { gap } else { 0.0 });
+            let b = block(([x - 60.0 * i as f64, 0.0, z], [20.0, 20.0, 10.0]));
+            let own = 2 * i + upper as usize;
+            out.extend(
+                explode(&b, |f| i == 0 && turned(&b, f))
+                    .into_iter()
+                    .map(|s| (own, s)),
+            );
+        }
+    }
+    out
+}
+
+/// Whether the face lies level.
+fn level(b: &Brep, f: scx_brep::FaceId) -> bool {
+    let z = b.face(f).unwrap().bounding_box().unwrap().z_interval();
+    z.max() - z.min() < 0.1
+}
+
+fn stitched_near(
+    sheets: &[&Brep],
+    gap: Option<f64>,
+    want: Want,
+    proofs: Proofs,
+) -> Result<Stitched, StitchError> {
+    let Some(gap) = gap else {
+        return stitched(sheets, want, proofs);
+    };
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    stitch_within(sheets, Length::from_mm(gap), want, &mut cx)
+}
+
+/// Far from the origin, two boxes a hair in each other: each face lies on its own box to the last
+/// digit and 0.000035 from the other's. Eight more pairs beside them, which touch neither, do not
+/// make it the other's, however the level faces were turned before: the boxes overlap and are
+/// refused for it.
+#[test]
+fn boxes_elsewhere_do_not_give_a_box_the_face_of_another() {
+    for n in [1, 8, 9] {
+        for turned in [true, false] {
+            let sheets = pairs(n, 8.0e6, -0.000_035, |b, f| turned && level(b, f));
+            for order in orders(sheets.len(), 3) {
+                let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k].1).collect();
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{n} pairs, turned {turned}, {proofs:?}, {order:?}");
+                    let refused = stitched_near(&list, Some(0.5), Want::Solid, proofs)
+                        .map(|got| got.report)
+                        .unwrap_err();
+                    assert!(crossing(&refused).is_some(), "{what}: {refused}");
+                    let got = stitched_near(&list, Some(0.5), Want::Closed, proofs).unwrap();
+                    assert_eq!(regions(&got.done.body), (0, 0), "{what}");
+                    assert_eq!(got.report.flush.as_deref(), Some(&refused), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Two boxes 0.000002 apart, three to eight kilometres from the origin: each comes back with its
+/// own six faces and its own 4000 mm³, with another pair beside them or without. Exchanged, each
+/// would be 0.0008 more.
+#[test]
+fn a_box_far_out_keeps_its_own_faces() {
+    for x in [3.0e6, 3.9e6, 4.1e6, 8.0e6] {
+        for n in [1, 2] {
+            for turned in [true, false] {
+                let sheets = pairs(n, x, 0.000_002, |b, f| turned && level(b, f));
+                for order in orders(sheets.len(), 3) {
+                    let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k].1).collect();
+                    let from: Vec<usize> = order.iter().map(|&k| sheets[k].0).collect();
+                    for want in [Want::Solid, Want::Closed] {
+                        for proofs in [Proofs::Prove, Proofs::Sample] {
+                            let what = format!("{x}, {n}, turned {turned}, {want:?} {proofs:?}");
+                            let got = stitched(&list, want, proofs)
+                                .unwrap_or_else(|e| panic!("{what}: {e}"));
+                            let mut of = sources(&got, &from);
+                            of.sort();
+                            // where the pair stands flush to rounding and is turned over, either may
+                            // have either's face
+                            let own = |k: usize| vec![k];
+                            if turned {
+                                assert_eq!(of[..2], [own(0), own(1)], "{what}");
+                                assert_eq!(of.len(), 2 * n, "{what}");
+                            } else {
+                                assert_eq!(of, (0..2 * n).map(own).collect::<Vec<_>>(), "{what}");
+                            }
+                            for s in solids(&got.done.body) {
+                                assert!((vol(&s) - 4000.0).abs() < 1.0e-4, "{what}: {}", vol(&s));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two boxes that run through each other, and beside them two that stand flush: the crossing is
+/// told, with its face, as it is without the two beside them. Asked for as closed, the sheets come
+/// back with the flush line open and the crossing named. The same through [`sew`], in the sewn
+/// body's own ids.
+#[test]
+fn a_crossing_is_told_beside_two_flush_boxes() {
+    let through = [LOWER, ([3.0, 4.0, 5.0], [24.0, 11.0, 17.0])];
+    let mut sheets: Vec<Brep> = Vec::new();
+    for b in through {
+        sheets.extend(explode(&block(b), |_| false));
+    }
+    let alone = stitched(&refs(&sheets), Want::Solid, Proofs::Prove).unwrap_err();
+    let place = crossing(&alone).unwrap();
+    for (at, size) in [LOWER, ([5.0, 0.0, 10.0], [10.0, 10.0, 10.0])] {
+        sheets.extend(explode(
+            &block(([at[0] + 60.0, at[1], at[2]], size)),
+            |_| false,
+        ));
+    }
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let refused = stitched(&refs(&sheets), Want::Solid, proofs).unwrap_err();
+        assert_eq!(crossing(&refused), Some(place), "{proofs:?}: {refused}");
+        let got = stitched(&refs(&sheets), Want::Closed, proofs).unwrap();
+        assert_eq!(got.report.left.len(), 4, "{:?}", got.report.left);
+        assert_eq!(got.report.flush.as_deref(), Some(&refused));
+    }
+    let doc = Document::default();
+    let one = gather(&refs(&sheets), &mut PlainCx::new().cx(&doc)).unwrap();
+    let one = one.body;
+    let refused = sew(&one, Want::Solid, &mut PlainCx::new().cx(&doc)).unwrap_err();
+    let (_, Entity::Face(f)) = crossing(&refused).unwrap() else {
+        panic!("{refused}");
+    };
+    // the face of the gathered body, one of the two that run through each other
+    assert!(
+        one.face(f)
+            .unwrap()
+            .bounding_box()
+            .unwrap()
+            .x_interval()
+            .max()
+            < 30.0
+    );
+    let sewn = sew(&one, Want::Closed, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(sewn.report.flush.as_deref(), Some(&refused));
+}
+
+/// Both of splines, in several orders: whether they close is not promised for every order (issue
+/// #3991), but what closes is right, and what does not says so. A stop on the way ends it.
+#[test]
+fn two_spline_boxes_are_right_or_refused_in_any_order() {
+    let (low, high) = (block(LOWER), block(([5.0, 0.0, 10.0], [10.0, 10.0, 10.0])));
+    let (low, high) = (flat_as_spline(&low, 1.0), flat_as_spline(&high, 2.0));
+    let mut sheets = explode(&low, |_| false);
+    sheets.extend(explode(&high, |_| false));
+    for order in orders(sheets.len(), 3) {
+        let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k]).collect();
+        match stitched(&list, Want::Solid, Proofs::Prove) {
+            Ok(got) => {
+                let mut each: Vec<f64> = solids(&got.done.body).iter().map(vol).collect();
+                each.sort_by(f64::total_cmp);
+                assert_eq!(each.len(), 2, "{order:?}");
+                let near = |v: f64, w: f64| (v - w).abs() < 1.0e-6;
+                assert!(near(each[0], 1000.0) && near(each[1], 4000.0), "{each:?}");
+            }
+            Err(e) => assert!(
+                matches!(e, StitchError::Refused(_) | StitchError::Unsupported(_)),
+                "{order:?}: {e}"
+            ),
+        }
+    }
+    let stop = Stop::new();
+    let ended = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            stop.set();
+        });
+        on_budget(&refs(&sheets), u64::MAX, &stop)
+    });
+    assert!(matches!(ended, Err(StitchError::Cancelled)), "{ended:?}");
 }

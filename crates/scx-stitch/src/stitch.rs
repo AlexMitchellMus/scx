@@ -87,8 +87,12 @@ const UNIT: u64 = 1;
 /// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)).
 /// Closed bodies that stand flush, so that faces of both leave one line alike, are told apart by
 /// their other edges, and each is stitched by itself with edges and vertices of its own (issue
-/// #3701): only where every sheet's edges close so, and otherwise the line stays open
-/// ([`Left::Ambiguous`](crate::Left)). [`stitch_within`] does the same, [`stitch_along`] does not.
+/// #3701). Where the edges do not tell every sheet's body, the line stays open
+/// ([`Left::Ambiguous`](crate::Left)). Where they do and the bodies are refused, as two that run
+/// through each other are, [`Want::Solid`] gives that refusal, and [`Want::Closed`] the sheets with
+/// the line open and the refusal in [`StitchReport::flush`]; where that stitch of all the sheets is
+/// refused itself, it gives the refusal of the bodies. [`stitch_within`] does the same,
+/// [`stitch_along`] does not.
 ///
 /// **A closed set of sheets beside a solid** (row `PF11389`), joined to none, for the same two:
 /// it is made a solid, nested ones cavities, as with no solid among the sheets. In a solid's void
@@ -221,8 +225,10 @@ pub(crate) fn stitched(
 /// [`stitched`] on `budget`, along the seams given alone where they are ([`stitch_along`]).
 ///
 /// Where the sheets are those of two or more closed bodies that stand flush against each other
-/// (issue #3701), each body's are stitched by themselves. Should that not close them all, the
-/// stitch is the one of all the sheets together.
+/// (issue #3701), the edge stage reads which sheets make each, before anything is joined, and each
+/// body's are then stitched by themselves. What that refuses is the answer of [`Want::Solid`].
+/// [`Want::Closed`] has the stitch of all the sheets together by then, its edges open there: it is
+/// the answer where the bodies are refused, and names what refused them ([`StitchReport::flush`]).
 fn stitched_on(
     sheets: &[&Brep],
     want: Want,
@@ -231,62 +237,87 @@ fn stitched_on(
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
     let mark = cx.scratch.owed_mark();
-    let flush = match stitched_by(sheets, want, along, Bodies::Ask, budget, cx)? {
+    let (flush, open) = match stitched_by(sheets, want, along, Bodies::Ask, budget, cx)? {
         Made::Stitched(s) => return Ok(*s),
-        Made::Bodies(flush) => flush,
+        Made::Bodies(flush, open) => (flush, open),
     };
-    // the reading joined nothing: what it noted is of no result
+    // what the reading noted and no body took is of no result
     drop(cx.scratch.take_owed(mark));
-    match stitched_by(sheets, want, along, Bodies::Known(&flush), budget, cx) {
-        Ok(Made::Stitched(s))
-            if s.0.report.left.is_empty()
-                && s.0.done.body.regions().any(scx_brep::Region::is_solid) =>
-        {
-            return Ok(*s);
-        }
-        // a share of the budget that ran out there is no gap between the sheets
-        Ok(Made::Stitched(s)) if let Some(spent) = s.0.report.spent() => {
-            return Err(spent.into());
-        }
+    let known = Bodies::Known(&flush);
+    let refused = match stitched_by(sheets, Want::Solid, along, known, budget, cx) {
+        Ok(Made::Stitched(s)) => return Ok(*s),
+        Ok(Made::Bodies(..)) => return Err(StitchError::Defect(StitchDefect::Draft)),
+        // a budget or a stop says nothing of the bodies, and a failure of ours is told
         Err(
             e @ (StitchError::Exhausted { .. } | StitchError::Cancelled | StitchError::Defect(_)),
         ) => return Err(e),
-        // the notes of a stitch not kept go with it
-        Ok(_) | Err(_) => drop(cx.scratch.take_owed(mark)),
-    }
-    match stitched_by(sheets, want, along, Bodies::One, budget, cx)? {
-        Made::Stitched(s) => Ok(*s),
-        Made::Bodies(_) => Err(StitchError::Defect(StitchDefect::Draft)),
+        Err(e) => e,
+    };
+    match open {
+        Some(mut s) => {
+            drop(cx.scratch.take_owed(mark));
+            s.0.report.flush = Some(Box::new(refused));
+            s.0.done.report.work = budget.used();
+            Ok(*s)
+        }
+        None => Err(refused),
     }
 }
 
 /// What [`stitched_by`] is told of the bodies the sheets make.
 #[derive(Clone, Copy)]
 enum Bodies<'a> {
-    /// Nothing: it reads them where a line needs it, and stops there ([`Made::Bodies`]).
+    /// Nothing: it reads them where a line needs it ([`Made::Bodies`]).
     Ask,
     /// The bodies read: only sheets of one are joined.
     Known(&'a Flush),
-    /// To join any two sheets that meet.
-    One,
 }
 
 /// What [`stitched_by`] made.
 enum Made {
     Stitched(Box<(Stitched, EdgeNames)>),
-    /// Nothing yet, but the bodies read.
-    Bodies(Flush),
+    /// The bodies read, and for [`Want::Closed`] the stitch of all the sheets together, where it
+    /// is not refused. [`Want::Solid`] would refuse that one for its open edges: it is not made.
+    Bodies(Flush, Option<Box<(Stitched, EdgeNames)>>),
 }
 
 /// One pass of [`stitched_on`].
 fn stitched_by(
     sheets: &[&Brep],
     want: Want,
-    (gap, seams): (Option<f64>, Option<&[Seam]>),
+    along: (Option<f64>, Option<&[Seam]>),
     bodies: Bodies<'_>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Made, StitchError> {
+    let mut flush = None;
+    let made = pass(sheets, want, along, (bodies, &mut flush), budget, cx);
+    let Some(flush) = flush else {
+        return made.and_then(|s| {
+            s.map(Made::Stitched)
+                .ok_or(StitchError::Defect(StitchDefect::Draft))
+        });
+    };
+    match made {
+        Ok(s) => Ok(Made::Bodies(flush, s)),
+        Err(
+            e @ (StitchError::Exhausted { .. } | StitchError::Cancelled | StitchError::Defect(_)),
+        ) => Err(e),
+        // The bodies by themselves may do what all the sheets together do not.
+        Err(_) => Ok(Made::Bodies(flush, None)),
+    }
+}
+
+/// [`stitched_by`]'s stitch, with the bodies it read put in `read`; `None` where they are read and
+/// [`Want::Solid`] is asked for.
+fn pass(
+    sheets: &[&Brep],
+    want: Want,
+    (gap, seams): (Option<f64>, Option<&[Seam]>),
+    (bodies, read): (Bodies<'_>, &mut Option<Flush>),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Box<(Stitched, EdgeNames)>>, StitchError> {
     let res = cx.doc.resolution();
     let n = same_document(sheets, cx)?;
     // Whether every sheet is a sheet: only then can the result be oriented. A sheet that came
@@ -385,7 +416,7 @@ fn stitched_by(
         let (body, changes) = Draft::new()
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?;
-        return Ok(Made::Stitched(Box::new((
+        return Ok(Some(Box::new((
             Stitched {
                 done: Done::new(body, changes, Report::empty(budget.used())),
                 report: StitchReport {
@@ -395,6 +426,7 @@ fn stitched_by(
                     left: Vec::new(),
                     removed,
                     inside: Vec::new(),
+                    flush: None,
                 },
             },
             BTreeMap::new(),
@@ -417,7 +449,7 @@ fn stitched_by(
             let body = |k: usize| items.get(k).and_then(|it| flush.of.get(it.operand.index()));
             body(i) == body(j)
         }
-        Bodies::Ask | Bodies::One => true,
+        Bodies::Ask => true,
     };
     let mut found = pairs(&items, budget, cx.stop)?;
     found.retain(|p| one_body(&items, p));
@@ -528,16 +560,19 @@ fn stitched_by(
     (b.gap, b.seams) = (gap, met.as_deref());
     b.given_rims = given_rims;
     b.ask_bodies =
-        matches!(bodies, Bodies::Ask) && want != Want::Sheets && sheets_only && seams.is_none();
+        (matches!(bodies, Bodies::Ask) && want != Want::Sheets && sheets_only && seams.is_none())
+            .then_some(want);
     if let Bodies::Known(flush) = bodies {
         b.bodies_of = Some(flush);
     }
     b.vertices(budget, cx.stop)?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
-    let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised)?;
-    if let Some(flush) = b.bodies.take() {
-        return Ok(Made::Bodies(flush));
+    let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised);
+    *read = b.bodies.take();
+    let edges = edges?;
+    if read.is_some() && want == Want::Solid {
+        return Ok(None);
     }
     let mut identified = identified;
     let mut joined = edges.joined;
@@ -653,7 +688,7 @@ fn stitched_by(
         warnings.sort();
         warnings.dedup();
     }
-    Ok(Made::Stitched(Box::new((
+    Ok(Some(Box::new((
         Stitched {
             done: Done::new(
                 body,
@@ -667,6 +702,7 @@ fn stitched_by(
                 left: edges.left,
                 removed,
                 inside,
+                flush: None,
             },
         },
         std::mem::take(&mut b.edge_name),
@@ -832,9 +868,9 @@ pub(crate) struct Build<'a> {
     /// A sheet's own pass ([`crate::own`]): one sheet, whose groups are its own vertices,
     /// merged in place, and whose own open edges are joined; nothing is cut.
     pub(crate) own: bool,
-    /// Whether the edge stage reads the sheets of each body where bodies stand flush against each
-    /// other (`edges/bodies.rs`), and what it read.
-    pub(crate) ask_bodies: bool,
+    /// What is wanted, where the edge stage reads the sheets of each body where bodies stand flush
+    /// against each other (`edges/bodies.rs`), and what it read.
+    pub(crate) ask_bodies: Option<Want>,
     pub(crate) bodies: Option<Flush>,
     /// The bodies, where they were read before: only sheets of one are joined.
     pub(crate) bodies_of: Option<&'a Flush>,
@@ -874,7 +910,7 @@ impl<'a> Build<'a> {
             gap: None,
             seams: None,
             own: false,
-            ask_bodies: false,
+            ask_bodies: None,
             bodies: None,
             bodies_of: None,
             proofs,

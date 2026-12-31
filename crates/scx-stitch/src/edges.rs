@@ -45,7 +45,7 @@ use crate::error::{
     EdgePending, StitchDefect, StitchError, StitchRefusal, StitchUnsupported, too_large,
 };
 use crate::points::Item;
-use crate::report::{Joined, Left, Split};
+use crate::report::{Joined, Left, Split, Want};
 use crate::stitch::{Build, Index, Seam};
 
 pub(crate) mod bodies;
@@ -1673,11 +1673,12 @@ impl<'a> Build<'a> {
             }
         }
         let crowds = self.crowds(&maybe, &tests, edges, pieces, doc, budget, stop)?;
-        if self.ask_bodies {
+        if let Some(want) = self.ask_bodies {
             let zone = doc.resolution().zone().mm();
             self.bodies =
                 self.bodies(&maybe, &tests, &crowds, edges, pieces, zone, budget, stop)?;
-            if self.bodies.is_some() {
+            // the lines stay open in this stitch, which such a caller would refuse
+            if self.bodies.is_some() && want == Want::Solid {
                 return Ok((Vec::new(), left));
             }
         }
