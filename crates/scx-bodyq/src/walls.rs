@@ -11,10 +11,10 @@
 //! [`walls_draft`]: how the walls beside a planar face lean, for a loft end that leaves the
 //! face along them.
 //!
-//! A loft end square to a planar face meets the straight extrusion of the face's outline with
-//! G1, G2 and G3 exactly; one drafted by an angle meets the outline's extrusion drafted by
-//! that angle (`scx_make::loft::LoftEnd`). So a body's face is a fit section for such an end
-//! only where the faces beside it are those walls:
+//! A loft end square to a planar face runs on along the straight extrusion of the face's
+//! outline; one drafted by an angle along the outline's extrusion drafted by that angle
+//! (`scx_make::loft::LoftEnd`). So a body's face is a fit section for such an end only where the
+//! faces beside it are those walls, within the limits here:
 //!
 //! - **square walls**: planes square to the face, cylinders whose axis runs along its normal,
 //!   and NURBS surfaces (or extrusions) that are a straight extrusion along it: each row of the
@@ -23,7 +23,8 @@
 //!   axes, at least 1) and the rounding of the net's coordinates. A net written with six
 //!   decimals is off by more: one whose every column of points stands within [`WRITTEN`] of a
 //!   line along the normal counts too, as long as no part of it leans by more than
-//!   [`MOST_LEAN`];
+//!   [`MOST_LEAN`]. That angle limits this last allowance alone: the size and the rounding let
+//!   a wall through whatever the angle;
 //! - **drafted walls**: planes, and cones whose axis runs along the face's normal, all leaning
 //!   by one angle from square (within `1e-9` radians, at most [`MOST_DRAFT`]).
 //!
@@ -65,6 +66,12 @@ const ROUNDING: f64 = 11.0 * f64::EPSILON;
 /// stand off by the root of 3 times 1e-6 at most, 1.74e-6.
 const WRITTEN: f64 = 2e-6;
 
+/// How far two weights may differ, over the smaller, and still count as one: rounding.
+const WEIGHT_ROUNDING: f64 = 1e-12;
+
+/// The points of a net read between two looks at the stop.
+const BLOCK: usize = 256;
+
 /// The tangent of the largest angle a net let through by [`WRITTEN`] alone may lean by from one
 /// row to the next: 2e-4, that of `WRITTEN` over 0.01 mm. It keeps `WRITTEN` from letting a
 /// real lean through on a low wall.
@@ -76,13 +83,16 @@ pub enum Draft {
     /// Along walls drafted by `angle` (radians, 0 for square walls): leaning outward from the
     /// face (positive) or in over it (negative) on the way out of the material, past the
     /// face. A loft end leaving the face along the drafted extrusion of its outline at that
-    /// angle meets them with G1, G2 and G3 exactly.
+    /// angle runs on along them. How smoothly depends on the walls: a spline wall told as 0 may
+    /// be off square by the limits of the [module](self), and an end carried on past it is then
+    /// off its line, by 0.02 mm after 100 mm at a lean of 2e-4. Nothing is said about how closely
+    /// the curvatures agree.
     Along {
         /// The draft, radians, within [`MOST_DRAFT`] either way.
         angle: f64,
     },
     /// Some wall is neither a straight wall square to the face nor drafted at one angle with
-    /// the rest: no loft end follows them exactly.
+    /// the rest, within the limits of the [module](self).
     Other,
 }
 
@@ -140,7 +150,7 @@ pub fn walls_draft(
                 stop.check()?;
                 budget.charge(net.points().points().len() as u64)?;
             }
-            let Some(a) = lean(w.surface(), nu, n) else {
+            let Some(a) = lean(w.surface(), nu, n, stop)? else {
                 return Ok(Draft::Other);
             };
             if a.is_nan() || a.abs() > MOST_DRAFT {
@@ -161,47 +171,65 @@ pub fn walls_draft(
 /// The lean of the wall `surface` from square to the face whose unit outward normal is `n`,
 /// read off the wall's unit outward normal `nu` where they meet; `None` for a wall that is
 /// neither a plane, a cone about `n`, nor a straight wall along `n`.
-fn lean(surface: &Surface, nu: Vec3, n: Vec3) -> Option<f64> {
+fn lean(surface: &Surface, nu: Vec3, n: Vec3, stop: &Stop) -> Result<Option<f64>, BodyqError> {
     let rise = nu.dot(n);
     let across = (nu - n * rise).length();
     let leaning = fmath::atan2(-rise, across);
     let about_n = |axis: Vec3| axis.cross(n).length() <= SQUARE_SINE * axis.length();
-    match surface {
+    Ok(match surface {
         Surface::Plane(_) => Some(leaning),
         Surface::Cone(c) => about_n(c.frame().z().as_vec()).then_some(leaning),
         Surface::Cylinder(c) => about_n(c.frame().z().as_vec()).then_some(0.0),
-        Surface::Nurbs(net) => extruded_along(net, n).then_some(0.0),
+        Surface::Nurbs(net) => extruded_along(net, n, stop)?.then_some(0.0),
         Surface::Procedural(p) => match p.definition() {
             Definition::Extrusion(e) => about_n(e.along()).then_some(0.0),
             _ => None,
         },
         _ => None,
-    }
+    })
 }
 
-/// Whether `net` is a straight extrusion along the unit `n`: along u or along v, each row its
-/// first row moved by one vector along `n`, at the same weights.
-fn extruded_along(net: &NurbsSurface<3>, n: Vec3) -> bool {
+/// Whether `net` is a straight extrusion along the unit `n`, its rows running along u or along v:
+/// [`rows_moved_along`] or [`columns_stand_along`]. The stop is asked at every [`BLOCK`] points
+/// that are copied, and before each of the two tests.
+fn extruded_along(net: &NurbsSurface<3>, n: Vec3, stop: &Stop) -> Result<bool, BodyqError> {
     let points = net.points();
     let (rows, cols) = (points.nrows(), points.ncols());
     if rows < 2 || cols < 2 {
-        return false;
+        return Ok(false);
     }
     let weight = |i: usize, j: usize| net.weights().map_or(Some(1.0), |w| w.get(i, j).copied());
     let at = |i: usize, j: usize| -> Option<(Vec3, f64)> {
         let p = points.get(i, j)?;
         Some((Vec3::new(p[0], p[1], p[2]), weight(i, j)?))
     };
-    let by_rows: Option<Vec<Vec<(Vec3, f64)>>> = (0..rows)
-        .map(|i| (0..cols).map(|j| at(i, j)).collect())
-        .collect();
-    let by_cols: Option<Vec<Vec<(Vec3, f64)>>> = (0..cols)
-        .map(|j| (0..rows).map(|i| at(i, j)).collect())
-        .collect();
-    [by_rows, by_cols]
-        .into_iter()
-        .flatten()
-        .any(|net| rows_moved_along(&net, n) || columns_stand_along(&net, n))
+    for by_u in [true, false] {
+        let (m, k) = if by_u { (rows, cols) } else { (cols, rows) };
+        let mut lines: Vec<Vec<(Vec3, f64)>> = Vec::with_capacity(m);
+        let mut read = 0_usize;
+        for i in 0..m {
+            let mut line = Vec::with_capacity(k);
+            for j in 0..k {
+                if read.is_multiple_of(BLOCK) {
+                    stop.check()?;
+                }
+                read += 1;
+                let Some(point) = (if by_u { at(i, j) } else { at(j, i) }) else {
+                    return Ok(false);
+                };
+                line.push(point);
+            }
+            lines.push(line);
+        }
+        if rows_moved_along(&lines, n) {
+            return Ok(true);
+        }
+        stop.check()?;
+        if columns_stand_along(&lines, n) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether every column of `net` (points of equal weight) stands along the unit `n`: no two of
@@ -209,30 +237,42 @@ fn extruded_along(net: &NurbsSurface<3>, n: Vec3) -> bool {
 /// or every row below, by a step that leans by [`MOST_LEAN`] at most. The line may lean by
 /// [`SQUARE_SINE`] itself, as a cylinder's axis may, which makes no room for a bow.
 ///
-/// The surface's derivative along the columns is a sum of those steps with factors that are not
-/// negative, so the wall leans by no more than the steps do anywhere, not only at its points. The
-/// heights may differ along a row: that moves points along the wall and does not bend it.
+/// Where the weights are the same down each column, the surface's derivative along the columns is
+/// a sum of those steps with factors that are not negative, so the wall leans by no more than the
+/// steps do anywhere, not only at its points. The heights may differ along a row: that moves
+/// points along the wall and does not bend it. With other weights both are false: a column that
+/// weighs more halfway up draws the outline to itself there.
+///
+/// Weights that differ by rounding, by a part `e` of the smallest of their column, move the
+/// surface by at most `e` times the net's length across, and change each step's share of the
+/// derivative by at most twice that. So twice that is taken off every limit.
 fn columns_stand_along(net: &[Vec<(Vec3, f64)>], n: Vec3) -> bool {
     let Some(first) = net.first() else {
         return false;
     };
     let across = |v: Vec3| v - n * v.dot(n);
-    let level = net.iter().all(|row| {
-        row.len() == first.len()
-            && row
-                .iter()
-                .zip(first)
-                .all(|((_, w), (_, v))| (*w - *v).abs() <= 1e-12 * v.abs().max(1.0))
-    });
+    if net.iter().any(|row| row.len() != first.len()) {
+        return false;
+    }
+    let mut apart = 0.0_f64;
+    for (j, (_, w)) in first.iter().enumerate() {
+        let column = net.iter().filter_map(|row| row.get(j));
+        let (least, most) = column.fold((*w, *w), |(a, b), (_, w)| (a.min(*w), b.max(*w)));
+        apart = apart.max((most - least) / least);
+    }
+    let Some(all) = Extent3d::hull(net.iter().flatten().map(|(p, _)| p.to_point())) else {
+        return false;
+    };
+    let slack = 2.0 * apart * diagonal(&all);
     let steps = |up: Vec3| {
         net.iter().zip(net.iter().skip(1)).all(|(low, high)| {
             low.iter().zip(high).all(|((p, _), (q, _))| {
                 let step = *q - *p;
-                across(step).length() <= MOST_LEAN * step.dot(up)
+                across(step).length() + slack <= MOST_LEAN * (step.dot(up) - slack)
             })
         })
     };
-    level
+    apart <= WEIGHT_ROUNDING
         && (steps(n) || steps(-n))
         && first.iter().enumerate().all(|(j, (base, _))| {
             let column = || {
@@ -249,12 +289,13 @@ fn columns_stand_along(net: &[Vec<(Vec3, f64)>], n: Vec3) -> bool {
                 Vec3::ZERO
             };
             let off = column().map(|d| (across(d) - lean * d.dot(n)).to_point());
-            let Some(off) = Extent3d::hull(off) else {
-                return false;
-            };
-            let off = Vec3::new(off.x_length(), off.y_length(), off.z_length());
-            off.length() <= WRITTEN
+            Extent3d::hull(off).is_some_and(|off| diagonal(&off) + slack <= WRITTEN)
         })
+}
+
+/// The length of a box's diagonal.
+fn diagonal(of: &Extent3d) -> f64 {
+    Vec3::new(of.x_length(), of.y_length(), of.z_length()).length()
 }
 
 /// Whether every row of `net` (points and weights) is its first row moved by one vector along
@@ -283,7 +324,7 @@ fn rows_moved_along(net: &[Vec<(Vec3, f64)>], n: Vec3) -> bool {
         row.len() == first.len()
             && d.cross(n).length() <= tol
             && row.iter().zip(first).all(|((p, w), (q, v))| {
-                (*w - *v).abs() <= 1e-12 * v.abs().max(1.0) && (*p - *q - d).length() <= tol
+                (*w - *v).abs() <= WEIGHT_ROUNDING * w.min(*v) && (*p - *q - d).length() <= tol
             })
     })
 }
@@ -309,7 +350,7 @@ mod tests {
     fn a_curved_wall_is_read_only_where_its_axis_is_the_faces_normal() {
         let angle = 0.3;
         let nu = Vec3::new(fmath::cos(angle), 0.0, -fmath::sin(angle));
-        let read = |s: &Surface| lean(s, nu, Vec3::Z);
+        let read = |s: &Surface| lean(s, nu, Vec3::Z, &Stop::new()).unwrap();
         let mm = Length::from_mm;
         let about = |axis: Vec3| {
             let frame = Frame::new(Point3::new(1.0, -2.0, 0.5), axis, Vec3::X).unwrap();
@@ -401,7 +442,13 @@ mod tests {
                 let weights = Net::new(m, n, weights).unwrap();
                 NurbsSurface::new(along(m), along(n), points, Some(weights)).unwrap()
             };
-            let [by_u, by_v] = [true, false].map(|by_u| extruded_along(&net(by_u), n));
+            let [by_u, by_v] = [true, false].map(|by_u| {
+                let net = net(by_u);
+                let stopped = Stop::new();
+                stopped.set();
+                assert!(extruded_along(&net, n, &stopped).is_err());
+                extruded_along(&net, n, &Stop::new()).unwrap()
+            });
             assert_eq!(by_u, by_v);
             by_u
         }
@@ -563,6 +610,47 @@ mod tests {
                 straight,
                 "{lean:e} {bow:e} reversed"
             );
+        }
+    }
+
+    /// Only the ratios of the weights shape a wall. One whose middle row weighs more in one column bows
+    /// there, whatever factor all of them share and whether its rows are level or not.
+    #[test]
+    fn a_wall_bowed_by_its_weights_is_not_straight() {
+        for slant in [0.0, 0.1] {
+            for factor in [1.0, 2.0, 1.0 + 1e-9, 0.5] {
+                for common in [1.0, 1e-14, 1e14, 1.0 / 1024.0, 1e-200] {
+                    let mut rows = Rows::up(&[0.0, 0.5, 1.0]);
+                    rows = rows.with(1, 1, |(p, w)| {
+                        p[2] += slant;
+                        *w *= factor;
+                    });
+                    rows.0.iter_mut().flatten().for_each(|(_, w)| *w *= common);
+                    for n in [Vec3::Z, -Vec3::Z] {
+                        let read = rows.straight(n);
+                        assert_eq!(read, factor == 1.0, "{slant} {factor} {common:e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Weights that differ by rounding let a wall through only where they can't lean it: over a short step
+    /// the same rounding is refused.
+    #[test]
+    fn the_rounding_of_weights_counts_against_the_lean() {
+        for (step, off, straight) in [
+            (0.5, 1e-15, true),
+            (0.5, 5e-13, true),
+            (0.5, 5e-12, false),
+            (1e-9, 0.0, true),
+            (1e-9, 5e-13, false),
+        ] {
+            let rows = Rows::up(&[0.0, step, 1.0]);
+            // not level, so that only the test of the columns can let it through
+            let rows = rows.with(2, 0, |(p, _)| p[2] += 0.1);
+            let rows = rows.with(1, 1, |(_, w)| *w *= 1.0 + off);
+            assert_eq!(rows.straight(Vec3::Z), straight, "{step:e} {off:e}");
         }
     }
 

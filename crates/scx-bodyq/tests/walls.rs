@@ -9,6 +9,8 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::Arc;
+
 use crate::continuity::refined;
 use crate::{along_common, common};
 
@@ -19,6 +21,8 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_testkit::bodies::bowed_prism;
 use scx_testkit::bodies::made::{block, cone, cut_sphere, cylinder};
@@ -396,6 +400,62 @@ fn a_plane_wall_and_its_net_differ_by_less_than_the_rounding_of_a_file() {
             }
             let alone = draft(&one, facing(&one, z)).unwrap();
             assert_eq!(alone == Draft::Other, off > 0.0, "{high} high, {off:e}");
+        }
+    }
+}
+
+// A post of radius 4 whose wall is a net with a third row halfway up, higher in every other column.
+// With the weights of a circle in it the wall is the cylinder. With twice the weight in those columns
+// it bulges to 4.284 there, though each column of points stands upright. A factor all weights share
+// changes neither.
+#[test]
+fn a_wall_that_bulges_by_its_weights_is_other_whatever_factor_they_share() {
+    let d = Document::default();
+    let post = cylinder(&world(), mm(4.0), mm(1.0), &d).unwrap();
+    let ends = [post.faces.top, post.faces.bottom];
+    let twin = common::nurbs_twin_but(&post.body, &ends);
+    let wall = twin.faces().find(|f| !ends.contains(&f.id())).unwrap();
+    let Surface::Nurbs(net) = wall.surface() else {
+        panic!("a net")
+    };
+    let up = net.elevate(ParamAxis::V, 1).unwrap();
+    let (m, k) = (up.points().nrows(), up.points().ncols());
+    assert_eq!(k, 3, "three rows up the wall");
+    let weights = up.weights().unwrap();
+    for factor in [1.0, 2.0] {
+        for common in [1.0, 1e-14, 1.0 / 1024.0] {
+            let (mut points, mut weighed) = (Vec::new(), Vec::new());
+            for i in 0..m {
+                for j in 0..k {
+                    let mut p = *up.points().get(i, j).unwrap();
+                    let mut w = *weights.get(i, j).unwrap() * common;
+                    if j == 1 && i % 2 == 1 {
+                        p[2] += 0.1;
+                        w *= factor;
+                    }
+                    points.push(p);
+                    weighed.push(w);
+                }
+            }
+            let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| up.knot_vector(a).clone());
+            let points = Net::new(m, k, points).unwrap();
+            let weighed = Net::new(m, k, weighed).unwrap();
+            let bent = NurbsSurface::new(u, v, points, Some(weighed)).unwrap();
+            let [over, high] = [bent.domain().x_interval(), bent.domain().y_interval()];
+            let half = [over.evaluate(0.125), high.evaluate(0.5)];
+            let [x, y, _] = bent.point(half, [Approach::Above; 2]).unwrap();
+            let wide = (x * x + y * y).sqrt();
+            let want = if factor == 1.0 { 4.0 } else { 4.284_271_247_46 };
+            assert!((wide - want).abs() < 1e-9, "{factor} {common:e}: {wide}");
+            let mut draft_of = twin.clone().into_draft();
+            draft_of.face_mut(wall.id()).unwrap().surface = Surface::Nurbs(Arc::new(bent));
+            let body = draft_of.finish(&d).map_err(|u| u.cause).unwrap().0;
+            for end in ends {
+                let read = draft(&body, end).unwrap();
+                let square = Draft::Along { angle: 0.0 };
+                let want = if factor == 1.0 { square } else { Draft::Other };
+                assert_eq!(read, want, "{factor} {common:e}");
+            }
         }
     }
 }
