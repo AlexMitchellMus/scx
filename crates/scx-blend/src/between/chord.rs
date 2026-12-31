@@ -6,7 +6,8 @@
 //! the chord takes in nothing of the body the one on the curve leaves alone. So the region between
 //! the two, as high as the filling, is held against the body first: against each face but the
 //! sides and the filling's ends, and, for a face that lies in an end, against its edges, since a
-//! face or a part of one that lies there would be covered. Where anything of these is near it the
+//! face or a part of one that lies there would be covered. Wires and lone vertices are held against
+//! it too: a union takes away those in the material it adds. Where anything of these is near it the
 //! curve is united as it is.
 
 use std::collections::BTreeSet;
@@ -17,6 +18,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Use};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_planar::Segment;
 use scx_surface::{Aim, Bracket, Short};
 
@@ -35,8 +37,10 @@ const CLEAR: f64 = 6.0;
 struct Others {
     /// The faces but the sides and the filling's ends.
     faces: Vec<FaceId>,
-    /// The edges of the faces in its ends, but the sides' own.
+    /// The edges of the faces in its ends, but the sides' own, and the wires.
     edges: Vec<EdgeId>,
+    /// The lone vertices.
+    points: Vec<Point3>,
 }
 
 impl Place<'_> {
@@ -122,9 +126,19 @@ impl Place<'_> {
                 faces.push(f);
             }
         }
+        // what no face bounds
+        let mut points = Vec::new();
+        work.pay(body.shell_slots() as u64)?;
+        for shell in body.shells() {
+            let (wires, lone) = (shell.wires(), shell.lone_vertices());
+            work.pay((wires.len() + lone.len()) as u64)?;
+            edges.extend(wires.map(|e| e.id()));
+            points.extend(lone.map(|v| v.point()));
+        }
         Ok(Others {
             faces,
             edges: edges.into_iter().collect(),
+            points,
         })
     }
 
@@ -182,9 +196,35 @@ impl Place<'_> {
             width: zone,
         };
         let far = |gap: Bracket| gap.exceeds(CLEAR * zone) == Some(true);
+        // how far past one of the region's sides or ends a point lies, the most of them all: below
+        // zero in it, and never more than its distance from the region
+        let past = |point: Point3| {
+            let h = self.seat.height(point);
+            let from = point - self.seat.origin;
+            let at = Point2::new(from.dot(self.seat.x), from.dot(self.seat.y));
+            let next = corners.iter().cycle().skip(1);
+            let sides = corners.iter().zip(next).map(|(p, q)| {
+                let along = *q - *p;
+                -along.cross(at - *p) / along.length()
+            });
+            let [low, high] = heights;
+            sides.fold((low - h).max(h - high), f64::max)
+        };
+        let each = 1 + corners.len() as u64;
+        for &point in &others.points {
+            work.pay(each)?;
+            if past(point) <= CLEAR * zone {
+                return Ok(false);
+            }
+        }
         for &id in &others.edges {
-            work.pay(1)?;
+            work.pay(each)?;
             let Some(edge) = body.edge(id) else { continue };
+            // a wire that touches no side of the region may lie in it whole
+            let fin = edge.fins().next();
+            if fin.is_none() && past(edge.start().point()) <= CLEAR * zone {
+                return Ok(false);
+            }
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 continue;
             };
@@ -198,8 +238,13 @@ impl Place<'_> {
                     why: Short::Precision,
                 }) => reached.gap,
                 Err(e) => {
-                    let face = edge.fins().next().ok_or(BetweenError::NoFaces)?.face;
-                    return Err(BetweenError::contact(&e, face));
+                    let of = fin.map(|f| f.face).or(region.first().copied());
+                    let e = BetweenError::contact(&e, of.ok_or(BetweenError::NoFaces)?);
+                    return match e {
+                        // no face names a wire, and one not told to be far may be near
+                        BetweenError::Clearance(_) if fin.is_none() => Ok(false),
+                        e => Err(e),
+                    };
                 }
             };
             if !far(gap) {
@@ -211,7 +256,7 @@ impl Place<'_> {
         }
         // one that touches no side of the region may lie in it whole
         for &id in &others.faces {
-            work.pay(1 + corners.len() as u64)?;
+            work.pay(each)?;
             let Some(face) = body.face(id) else { continue };
             let point = if let Some(edge) = face.uses().next().map(Use::edge) {
                 edge.start().point()
@@ -222,16 +267,7 @@ impl Place<'_> {
                 let (u, v) = (over.x_interval(), over.y_interval());
                 face.surface().point(Point2::new(u.mid(), v.mid()))
             };
-            let h = self.seat.height(point);
-            let from = point - self.seat.origin;
-            let at = Point2::new(from.dot(self.seat.x), from.dot(self.seat.y));
-            let next = corners.iter().cycle().skip(1);
-            let inside = corners
-                .iter()
-                .zip(next)
-                .all(|(p, q)| (*q - *p).cross(at - *p) >= 0.0);
-            let [low, high] = heights;
-            if inside && h >= low && h <= high {
+            if past(point) <= 0.0 {
                 return Ok(false);
             }
         }

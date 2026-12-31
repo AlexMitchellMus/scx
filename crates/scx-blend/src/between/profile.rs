@@ -32,9 +32,10 @@ use scx_surface::blend::{
 };
 use scx_surface::{Cylinder, Plane, Surface, pcurve_of};
 
-use super::BetweenError;
+use super::lid::Work;
 use super::section::{Ball, Pair, Shape, waist};
-use super::wall::Seat;
+use super::wall::{self, Seat};
+use super::{BetweenError, Budget};
 
 /// How many control points a section is read on for how far it stays off the other: its own
 /// polygon, cut in half until there are as many.
@@ -373,9 +374,54 @@ pub(super) fn radius_of_width(pair: &Pair, wide: f64, most: f64) -> Option<f64> 
 }
 
 /// `body` with the curve in place of the chord of `bow`, on which its `face` over `heights` was
-/// made: of a filling, or of what a filling is part of. `None` where the face has other edges than
+/// made: of a filling, or of what a filling is part of. Refused where the face has other edges than
 /// its four.
 pub(super) fn bent(
+    body: Brep,
+    (face, bow): (FaceId, &Bow),
+    (seat, heights): (&Seat, [f64; 2]),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, BetweenError> {
+    let before = budget.used();
+    let mut work = Work {
+        budget: &mut *budget,
+        stop: cx.stop,
+    };
+    let paid = bending_paid(&body, face, (seat, heights), &mut work);
+    cx.scratch
+        .note_charged(budget.used().saturating_sub(before));
+    paid?;
+    put_in(body, (face, bow), (seat, heights), cx).ok_or(BetweenError::Definition)
+}
+
+/// Pays for what [`put_in`] walks: the body, which is copied and finished anew, the outline of
+/// `face`, and the loops of both lids, each searched for its edge along `face`.
+fn bending_paid(
+    body: &Brep,
+    face: FaceId,
+    (seat, [low, high]): (&Seat, [f64; 2]),
+    work: &mut Work<'_>,
+) -> Result<(), BetweenError> {
+    let slots = body.face_slots() + body.edge_slots() + body.vertex_slots();
+    work.pay(slots as u64)?;
+    wall::outlines_paid(body, &[face], work.budget, work.stop)?;
+    let f = body.face(face).ok_or(BetweenError::NoFace { face })?;
+    for edge in f.uses().map(scx_brep::Use::edge) {
+        let [from, to] = [edge.start(), edge.end()].map(|v| seat.height(v.point()));
+        if (to - from).abs() > 0.5 * (high - low) {
+            // along a wall, whose use of it stays
+            continue;
+        }
+        for lid in edge.fins().map(|x| x.face).filter(|g| *g != face) {
+            wall::outlines_paid(body, &[lid], work.budget, work.stop)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`bent`], paid for. `None` where the face has other edges than its four.
+fn put_in(
     body: Brep,
     (face, bow): (FaceId, &Bow),
     (seat, heights): (&Seat, [f64; 2]),
@@ -467,4 +513,74 @@ pub(super) fn bent(
         rec.loops = vec![LoopRecord::new(uses)];
     })?;
     draft.finish(cx.doc).ok().map(|(body, _)| body)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::Document;
+    use scx_num::budget::Stop;
+    use scx_planar::Region;
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// The loops of both lids are searched for the bent edge, so each is paid for: here `n` square
+    /// holes through a block.
+    #[test]
+    fn the_loops_of_the_lids_are_paid_for() {
+        let doc = Document::default();
+        let square = |x: f64, y: f64, w: f64| {
+            let at =
+                [[0.0, 0.0], [w, 0.0], [w, w], [0.0, w]].map(|[a, b]| Point2::new(x + a, y + b));
+            let next = at.iter().cycle().skip(1);
+            at.iter()
+                .zip(next)
+                .map(|(p, q)| Segment::line(*p, *q))
+                .collect::<Vec<_>>()
+        };
+        let seat = Seat {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            x: Vec3::X,
+            y: Vec3::Y,
+            z: Vec3::Z,
+        };
+        let paid = |n: u32, limit: u64, stop: &Stop| {
+            let holes = (0..n).map(|i| square(2.0 * f64::from(i) + 1.0, 1.0, 1.0));
+            let region = Region::new(square(0.0, 0.0, 200.0), holes.collect(), doc.resolution());
+            let span = made::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+            let body = made::extrude(&region.unwrap(), &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body;
+            let side = body
+                .faces()
+                .find(|f| f.uses().all(|u| u.edge().start().point().x.abs() < 1e-9));
+            let mut budget = Budget::new(limit);
+            let mut work = Work {
+                budget: &mut budget,
+                stop,
+            };
+            let slots = body.face_slots() + body.edge_slots() + body.vertex_slots();
+            bending_paid(&body, side.unwrap().id(), (&seat, [0.0, 10.0]), &mut work)
+                .map(|()| budget.used() - slots as u64)
+        };
+        let stop = Stop::new();
+        for n in [4, 64] {
+            // the side's own four edges, and four of every loop of the two lids
+            assert_eq!(
+                paid(n, u64::MAX, &stop).unwrap(),
+                4 + 2 * 4 * (1 + u64::from(n)),
+                "{n}"
+            );
+        }
+        assert!(matches!(
+            paid(64, 600, &stop),
+            Err(BetweenError::Exhausted(_))
+        ));
+        stop.set();
+        assert!(matches!(
+            paid(4, u64::MAX, &stop),
+            Err(BetweenError::Stopped)
+        ));
+    }
 }

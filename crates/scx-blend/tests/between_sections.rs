@@ -29,10 +29,11 @@ use scx_blend::{
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_boolean::{Cut, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
-use scx_curve::{Circle, Curve};
+use scx_brep::{Brep, Document, EdgeGeom, EdgeShape, FaceId, RegionId, ShellRecord, VertexRecord};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -1074,6 +1075,141 @@ fn what_stands_between_a_section_and_its_chord_stays() {
     }
 }
 
+/// `b` with a lone vertex at `from`, or with a straight wire from there on to `to`.
+fn loose(b: &Brep, from: Point3, to: Option<Point3>) -> Brep {
+    let mut draft = b.edit();
+    let start = draft.add_vertex(VertexRecord::new(from)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    if let Some(to) = to {
+        let end = draft.add_vertex(VertexRecord::new(to)).unwrap();
+        let long = (to - from).length();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(from, (to - from) * (1.0 / long)).unwrap()),
+            interval: Extent1d::new(0.0, long).unwrap(),
+        };
+        let wire = draft.add_edge(EdgeGeom::new(shape, [start, end])).unwrap();
+        shell.wires.push(wire);
+    } else {
+        shell.lone_vertices.push(start);
+    }
+    draft.add_shell(shell).unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A lone vertex or a wire between a section and its chord is not in the filling: it stays, told as
+/// kept. One in the filling goes, and of a wire through both, what is outside the section stays.
+#[test]
+fn loose_vertices_and_wires_go_only_from_the_filling() {
+    let plain = TWO.body();
+    let [foot_x, chord] = TWO.rolled(10.0).feet[0];
+    // the tangents at the contacts meet over the middle, and a conic of 0.6 goes that share of the
+    // way to there from its chord
+    let apex = chord - (20.0 - foot_x) * foot_x / chord;
+    let on_conic = chord + 0.6 * (apex - chord);
+    let at = |y: f64, z: f64| p3(20.0, y, z);
+    for section in [conic(0.6), smooth(SmoothOrder::G2)] {
+        let asks = |b: &Brep| TWO.asks(b, &[(); 2].map(|()| (radius(10.0), section)));
+        let without = run(&plain, &asks(&plain)).unwrap();
+        for (y, stays) in [
+            (7.8, true),
+            (-7.8, true),
+            (chord, true),
+            (12.0, true),
+            (0.0, false),
+        ] {
+            let what = format!("{section:?}, a vertex at {y}");
+            let b = loose(&plain, at(y, 10.0), None);
+            let lone = |b: &Brep| -> Vec<_> {
+                let all = b.shells().flat_map(scx_brep::Shell::lone_vertices);
+                all.map(|v| (v.id(), v.point())).collect()
+            };
+            let [(id, _)] = lone(&b)[..] else {
+                panic!("{what}")
+            };
+            let out = run(&b, &asks(&b)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(out.body(), &what);
+            close(vol(out.body()), vol(without.body()), 1e-9, &what);
+            let kept: Vec<_> = out.done.changes.vertices.kept(id).into_iter().collect();
+            let found = lone(out.body());
+            assert_eq!(
+                found.iter().map(|v| v.0).collect::<Vec<_>>(),
+                kept,
+                "{what}"
+            );
+            assert_eq!(found.len(), usize::from(stays), "{what}");
+            assert!(
+                found.iter().all(|v| v.1 == at(y, 10.0)),
+                "{what}: {found:?}"
+            );
+        }
+        // each with the stretch of it that stays, by its ends' places along y and z
+        let through = matches!(section, Section::Conic { .. }).then_some([on_conic, 12.0]);
+        for (from, to, stays) in [
+            (at(7.8, 8.0), at(7.8, 12.0), Some([[7.8, 8.0], [7.8, 12.0]])),
+            (
+                at(-7.8, 8.0),
+                at(-7.8, 12.0),
+                Some([[-7.8, 8.0], [-7.8, 12.0]]),
+            ),
+            (
+                at(12.0, 8.0),
+                at(12.0, 12.0),
+                Some([[12.0, 8.0], [12.0, 12.0]]),
+            ),
+            (at(0.0, 8.0), at(0.0, 12.0), None),
+            (
+                at(0.0, 10.0),
+                at(12.0, 10.0),
+                through.map(|[a, b]| [[a, 10.0], [b, 10.0]]),
+            ),
+            (
+                at(12.0, 10.0),
+                at(0.0, 10.0),
+                through.map(|[a, b]| [[a, 10.0], [b, 10.0]]),
+            ),
+        ] {
+            let what = format!("{section:?}, a wire from {from:?} to {to:?}");
+            let b = loose(&plain, from, Some(to));
+            let wires = |b: &Brep| -> Vec<_> {
+                let all = b.shells().flat_map(scx_brep::Shell::wires);
+                all.map(|e| (e.id(), [e.start().point(), e.end().point()]))
+                    .collect()
+            };
+            let [(id, _)] = wires(&b)[..] else {
+                panic!("{what}")
+            };
+            let out = run(&b, &asks(&b)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(out.body(), &what);
+            close(vol(out.body()), vol(without.body()), 1e-9, &what);
+            let kept: Vec<_> = out.done.changes.edges.kept(id).into_iter().collect();
+            let found = wires(out.body());
+            assert_eq!(
+                found.iter().map(|w| w.0).collect::<Vec<_>>(),
+                kept,
+                "{what}"
+            );
+            let crosses = from.y != to.y;
+            assert_eq!(
+                found.len(),
+                usize::from(stays.is_some() || crosses),
+                "{what}"
+            );
+            for (_, mut ends) in found {
+                ends.sort_by(|p, q| p.y.total_cmp(&q.y).then(p.z.total_cmp(&q.z)));
+                let [p, q] = ends;
+                if let Some([a, b]) = stays {
+                    for (p, [y, z]) in [(p, a), (q, b)] {
+                        assert!((p - at(y, z)).length() < 1e-5, "{what}: {p:?}");
+                    }
+                } else {
+                    // a smooth section bows less than to where the tangents meet
+                    assert!(p.y > apex && p.y < chord && q.y == 12.0, "{what}: {ends:?}");
+                }
+            }
+        }
+    }
+}
+
 /// A wall stored as a spline copy takes every section and a chord's width as the wall itself does,
 /// one of them or both.
 #[test]
@@ -1121,7 +1257,12 @@ fn a_budget_and_a_stop_on_the_way_come_out_as_themselves() {
     };
     let plain = TWO.body();
     let y = TWO.rolled(10.0).feet[0][1] - 1.2;
-    for (b, name) in [(drawn(&plain, y, 0.4).0, "drawn"), (plain, "plain")] {
+    let wire = loose(&plain, p3(20.0, y, 8.0), Some(p3(20.0, y, 12.0)));
+    for (b, name) in [
+        (drawn(&plain, y, 0.4).0, "drawn"),
+        (wire, "a wire"),
+        (plain, "plain"),
+    ] {
         let asks = TWO.asks(&b, &[(); 2].map(|()| (radius(10.0), conic(0.6))));
         let clear = Stop::new();
         let short = |limit: u64| match within(&b, &asks, limit, &clear) {

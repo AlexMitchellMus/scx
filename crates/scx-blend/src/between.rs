@@ -952,9 +952,7 @@ impl Place<'_> {
             }
         }
         let made = self.united(body, (&clear, &sides), (&reach, &ground), budget, cx)?;
-        let (united, faces) = self
-            .bent(made, on_chord, &reach, cx)
-            .ok_or(BetweenError::Definition)?;
+        let (united, faces) = self.bent(made, on_chord, &reach, budget, cx)?;
         let mut made = Vec::with_capacity(2);
         let rounds = balls
             .iter()
@@ -1047,22 +1045,24 @@ impl Place<'_> {
 
     /// The body united with the filling, with the sections' own curves in the places of those free
     /// sides that are `on_chord`. A curve runs on the filling's side of its chord and nothing but
-    /// the filling was there ([`Self::on_chords`]), so the faces around only give way. `None` where
-    /// a face is parted.
+    /// the filling was there ([`Self::on_chords`]), so the faces around only give way. Refused
+    /// where a face is parted.
     fn bent(
         &self,
         (mut united, faces): (Done<scx_boolean::NoItems>, Vec<FaceId>),
         on_chord: [bool; 2],
         reach: &Reach,
-        cx: &Cx<'_>,
-    ) -> Option<(Done<scx_boolean::NoItems>, Vec<FaceId>)> {
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Done<scx_boolean::NoItems>, Vec<FaceId>), BetweenError> {
         let heights = [reach.lower.height, reach.upper.height];
         for ((&face, free), chord) in faces.iter().zip(&self.frees).zip(on_chord) {
             if let (Free::Curve(bow), true) = (free, chord) {
-                united.body = profile::bent(united.body, (face, bow), (&self.seat, heights), cx)?;
+                let on = (&self.seat, heights);
+                united.body = profile::bent(united.body, (face, bow), on, budget, cx)?;
             }
         }
-        Some((united, faces))
+        Ok((united, faces))
     }
 
     /// `strips` with the filling, behind a touch, no deeper than half the way from the wall to
@@ -1393,8 +1393,7 @@ fn filling(
     }
     for (f, _, free) in rounds {
         if let Free::Curve(bow) = free {
-            body = profile::bent(body, (f, bow), (seat, [from, to]), cx)
-                .ok_or(BetweenError::Definition)?;
+            body = profile::bent(body, (f, bow), (seat, [from, to]), budget, cx)?;
         }
     }
     let mut made = Filling {
