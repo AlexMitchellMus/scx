@@ -2961,7 +2961,14 @@ fn hollow_past(
     // The direct writer edits the body the cavity is made of; pieces of one opening share edges,
     // which it does not take either.
     let rims = match outer.joined {
-        None => direct(body, &other, opened, t < 0.0),
+        None => {
+            let whole = if t < 0.0 {
+                whole_rims(body, &other.body, opened, look, cx.stop)?
+            } else {
+                BTreeSet::new()
+            };
+            direct(body, &other, opened, &whole, t < 0.0)
+        }
         Some(_) => None,
     };
     let Some(rims) = rims else {
@@ -3077,6 +3084,7 @@ fn direct(
     body: &Brep,
     other: &Done<Offset>,
     opened: &BTreeSet<FaceId>,
+    whole: &BTreeSet<FaceId>,
     inward: bool,
 ) -> Option<Rims> {
     let ch = &other.changes.faces;
@@ -3115,12 +3123,7 @@ fn direct(
         if own.surface() != top.surface() || !alone {
             return None;
         }
-        let rim = if inward
-            && plain(&own)
-            && plain(&top)
-            && beside_a_net(own)
-            && same_loop((body, own), (other, top))
-        {
+        let rim = if whole.contains(&o) && plain(&own) && plain(&top) {
             Rim::Whole
         } else if plain(&own) && plain(&top) {
             // Where the cavity's face has a whole edge along the open face's own (a wall ends
@@ -3148,6 +3151,29 @@ fn direct(
         rims.insert(o, rim);
     }
     Some(rims)
+}
+
+/// The faces of `opened` that go whole ([`Rim::Whole`]) where `cavity` is taken out of `body`. Each use
+/// of the open face's loops and of the cavity's there is paid for before it is read.
+fn whole_rims(
+    body: &Brep,
+    cavity: &Brep,
+    opened: &BTreeSet<FaceId>,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut whole = BTreeSet::new();
+    for &o in opened {
+        let (Some(own), Some(top)) = (body.face(o), cavity.face(o)) else {
+            continue;
+        };
+        let uses = |f: scx_brep::Face<'_>| f.loops().map(|l| l.uses().len()).sum::<usize>();
+        pay(look, 1 + uses(own) + uses(top), stop)?;
+        if beside_a_net(own) && same_loop((body, own), (cavity, top)) {
+            whole.insert(o);
+        }
+    }
+    Ok(whole)
 }
 
 /// Whether a face across one of `own`'s edges is a blend or a spline. The Boolean traces such a face
@@ -6223,7 +6249,7 @@ mod tests {
         // A block's cavity is gated as it stands.
         assert!(matches!(gated.passed, Some(Passed::Result)));
         let other = gated.done;
-        let rims = direct(&body, &other, &opened, true).unwrap();
+        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
         let mut draft = body.edit();
         let copies = inward(
             &mut draft,
@@ -6323,7 +6349,7 @@ mod tests {
         let other = gated.done;
         let clear = crate::moved_round::beside_moved(&other.body, |_, _| true);
         assert_eq!(clear.len(), 16);
-        let rims = direct(&body, &other, &opened, true).unwrap();
+        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
         let mut draft = body.edit();
         let copies = inward(
             &mut draft,
@@ -6572,7 +6598,7 @@ mod tests {
             &[seam(&body)],
             body.resolution().zone().mm()
         ));
-        let rims = direct(&body, &other, &opened, true).unwrap();
+        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
         assert!(matches!(rims.get(&dome), Some(Rim::Band(_))));
     }
 
