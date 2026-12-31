@@ -1715,7 +1715,7 @@ impl<'a> Railed<'a> {
         }
     }
 
-    /// Whether every rail lies on the plain loft within half of [`Railed::within`] at [`FOLLOWED`] parts of
+    /// Whether every rail lies on the plain loft within half of [`Railed::within`] at the ends of [`FOLLOWED`] parts of
     /// `span` and at its `crossings`: the loft without rails follows them already.
     ///
     /// How far round its outline a rail runs by a given height is then the rail's own affair, and no
@@ -1733,7 +1733,8 @@ impl<'a> Railed<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, LoftError> {
-        let even = (0..=FOLLOWED).map(|i| f64::from(i) / f64::from(FOLLOWED));
+        // (at its ends the rails meet the sections, or the apex, a row that is one point)
+        let even = (1..FOLLOWED).map(|i| f64::from(i) / f64::from(FOLLOWED));
         for f in even.chain(crossings.iter().map(|c| c.at)) {
             pay(self.net(), budget, stop)?;
             let p = match self.placing_by(span, f, &mut |n| pay(n, budget, stop)) {
