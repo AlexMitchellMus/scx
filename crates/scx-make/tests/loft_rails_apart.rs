@@ -698,7 +698,9 @@ fn a_rail_that_runs_ahead_on_a_shallow_loft_does_not_size_it() {
                 full_clean(&body, &what);
                 let (v, want) = (volume(&body), stands.volume(high));
                 assert!((v - want).abs() < 1e-4 * want, "{what}: {v} for {want}");
-                assert_eq!(owed, [], "{what}");
+                // (what a bent loft's stations turn about is chosen by samples)
+                let bent = matches!(stands, Stands::Bent(_)).then_some(Owed::StationAxis);
+                assert_eq!(owed, Vec::from_iter(bent), "{what}");
             }
             for (by, at) in [
                 (0.009, 0.4375),
