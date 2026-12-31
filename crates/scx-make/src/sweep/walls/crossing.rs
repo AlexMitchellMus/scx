@@ -53,7 +53,7 @@
 //! the union, by the pieces and the place, until the Boolean is mended; any other section is
 //! left to it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::{line_line_closest_point, segment_point_distance};
@@ -232,8 +232,23 @@ pub(in crate::sweep) fn turned_back(
     asks: &mut Asks<'_>,
     stop: &Stop,
 ) -> Result<bool, MakeError> {
+    if back.is_empty() {
+        return Ok(true);
+    }
     let faces = &made.faces;
     let n = faces.walls.len();
+    // what stands at the corners, by the piece that leaves each
+    let mut corners: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+    for c in &faces.corners {
+        let leads = c.leads.iter().flatten().map(|f| 1 + f.len()).sum::<usize>();
+        let held = leads + c.mitre.len();
+        charge(asks, 1 + held as u64, stop)?;
+        let at = corners.entry(c.piece).or_default();
+        at.extend(c.leads.iter().flatten().flatten());
+        at.extend(&c.mitre);
+    }
+    let mut boxes = BTreeMap::new();
+    let mut told = BTreeSet::new();
     let mut decided = true;
     for &piece in back {
         // the piece beside, and the corner between by the piece that leaves it
@@ -245,14 +260,28 @@ pub(in crate::sweep) fn turned_back(
             a if a < n => Some((a, a)),
             _ => (closed && n > 1).then_some((0, 0)),
         };
-        let own = wall_faces(faces.walls.get(piece));
         for (beside, corner) in [before, after].into_iter().flatten() {
-            let mut other = wall_faces(faces.walls.get(beside));
-            for c in faces.corners.iter().filter(|c| c.piece == corner) {
-                other.extend(c.leads.iter().flatten().flatten());
-                other.extend(&c.mitre);
+            let between = corners.get(&corner).map_or(&[][..], Vec::as_slice);
+            // two arcs side by side that both carry it back, with nothing between, are asked once
+            if between.is_empty() && !told.insert((piece.min(beside), piece.max(beside))) {
+                continue;
             }
-            let asked = Back::neighbours(&made.body, (piece, beside), (&own, &other), asks, stop)?;
+            let walls = |i: usize| faces.walls.get(i);
+            let listed = |i: usize| walls(i).map_or(0, |w| w.iter().map(Vec::len).sum::<usize>());
+            let work = 1 + listed(piece) + listed(beside) + between.len();
+            charge(asks, work as u64, stop)?;
+            let own = wall_faces(walls(piece));
+            let mut other = wall_faces(walls(beside));
+            other.extend(between);
+            boxed(&made.body, own.iter().chain(&other), &mut boxes, asks, stop)?;
+            // perf: of two long chains nearly every pair is far apart, and two whose boxes are
+            // apart don't cross; a wall that has no box is asked against every other
+            let near = |a: FaceId, b: FaceId| match (boxes.get(&a), boxes.get(&b)) {
+                (Some(Some(a)), Some(Some(b))) => !Extent3d::are_disjoint(a, b, 0.0),
+                _ => true,
+            };
+            let of = (&own[..], &other[..]);
+            let asked = Back::neighbours(&made.body, (piece, beside), of, near, asks, stop)?;
             if let Asked::Meet(Met { at, .. }) = asked {
                 let Some(at) = at else {
                     decided = false;
@@ -265,9 +294,34 @@ pub(in crate::sweep) fn turned_back(
     Ok(decided)
 }
 
-/// A box holding a wall and its rim: the face's own and, for a flat wall, its edges' too, each grown
-/// by what it is off. A flat face lies in the hull of its rim, and its own box is read over its uv box,
-/// which reaches far past a wall that runs askew to its plane's axes.
+/// The box of each of `faces` that `boxes` does not hold yet ([`wall_box`]), a unit for the look and one
+/// for each edge read.
+///
+/// # Errors
+///
+/// As [`charge`].
+fn boxed<'f>(
+    body: &Brep,
+    faces: impl Iterator<Item = &'f FaceId>,
+    boxes: &mut BTreeMap<FaceId, Option<Extent3d>>,
+    asks: &mut Asks<'_>,
+    stop: &Stop,
+) -> Result<(), MakeError> {
+    for &f in faces {
+        charge(asks, 1, stop)?;
+        if boxes.contains_key(&f) {
+            continue;
+        }
+        let wall = body.face(f);
+        charge(asks, wall.map_or(0, |w| w.uses().count() as u64), stop)?;
+        boxes.insert(f, wall.and_then(wall_box));
+    }
+    Ok(())
+}
+
+/// A box holding a wall and its rim: the face's own and, for a flat wall, no more than its edges' grown by
+/// what the wall and its rim are off. A flat face lies in the hull of its rim, and its own box is read over
+/// its uv box, which reaches far past a wall that runs askew to its plane's axes.
 fn wall_box(wall: Face<'_>) -> Option<Extent3d> {
     let own = wall.bounding_box()?;
     if !matches!(wall.surface(), Surface::Plane(_)) {
@@ -278,7 +332,10 @@ fn wall_box(wall: Face<'_>) -> Option<Extent3d> {
         .map(|u| u.edge().bounding_box())
         .reduce(|a, b| Some(a?.union(b?)))
         .flatten();
-    rim.and_then(|rim| own.intersect(rim)).or(Some(own))
+    let off = wall.rim_accuracy().map_or(0.0, |a| a.length().mm());
+    rim.and_then(|rim| rim.expanded(off))
+        .and_then(|rim| own.intersect(rim))
+        .or(Some(own))
 }
 
 /// The faces of a piece's walls.
@@ -996,7 +1053,8 @@ impl<'s> Back<'s> {
 
     /// Whether the faces of the pieces `a` and `b`, neighbours at a corner, cross in `body` past
     /// the joint they share: the path comes back near itself behind a sharp corner, which
-    /// [`Self::crossed`] does not ask of neighbours. `of_a` and `of_b` are the faces of the two.
+    /// [`Self::crossed`] does not ask of neighbours. `of_a` and `of_b` are the faces of the two;
+    /// a pair `near` turns away is known not to cross, and what it might have taken is no other's.
     ///
     /// # Errors
     ///
@@ -1005,24 +1063,14 @@ impl<'s> Back<'s> {
         body: &Brep,
         (a, b): (usize, usize),
         (of_a, of_b): (&[FaceId], &[FaceId]),
+        near: impl Fn(FaceId, FaceId) -> bool,
         asks: &mut Asks<'_>,
         stop: &Stop,
     ) -> Result<Asked, MakeError> {
         let mut pairs = Pairs::of(of_a, of_b);
         let mut doubt = false;
-        // perf: of two long chains nearly every pair is far apart. Two whose boxes are apart don't
-        // cross; a pair with a wall that has no box is asked.
-        let mut boxes = BTreeMap::new();
-        for &f in of_a.iter().chain(of_b) {
-            stop.check()?;
-            boxes.insert(f, body.face(f).and_then(wall_box));
-        }
-        let near = |a: &FaceId, b: &FaceId| match (boxes.get(a), boxes.get(b)) {
-            (Some(Some(a)), Some(Some(b))) => !a.are_disjoint(b, 0.0),
-            _ => true,
-        };
         while let Some(mut asked) = pairs.next(asks, stop)? {
-            asked.retain(|(a, b)| near(a, b));
+            asked.retain(|&(a, b)| near(a, b));
             let (found, decided) = asked_of(body, &asked, asks, stop)?;
             doubt |= !decided;
             if let Some(at) = found.into_iter().find_map(|f| match f {

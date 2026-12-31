@@ -2649,7 +2649,7 @@ pub(super) fn unfolded(
 /// chain (a run is swept with such a lead), and so is a closed path's that has a corner: its first
 /// run may begin before the path's start.
 ///
-/// `pay` takes the work: a unit for each segment at each piece.
+/// `pay` takes the work: a unit for each piece, and one for each segment at each piece.
 ///
 /// # Errors
 ///
@@ -2661,8 +2661,14 @@ pub(super) fn carried_back_at(
     res: Resolution,
     pay: &mut dyn FnMut(u64) -> Result<(), MakeError>,
 ) -> Result<Vec<usize>, MakeError> {
+    // square to the path, well within what the walls take for square: nothing more is read
+    let tilt = |t: Vec3| (*plane.z() - t).length();
+    if super::placed::start_of(path).is_some_and(|(_, t)| tilt(t) <= 0.5 * G1_TANGENTS) {
+        return Ok(Vec::new());
+    }
+    pay(1 + path.joints().count() as u64)?;
     let stations = joint_stations(path)?;
-    let leans = |s: &Station| (*plane.z() - s.tangent.as_vec()).length() > G1_TANGENTS;
+    let leans = |s: &Station| tilt(s.tangent.as_vec()) > G1_TANGENTS;
     if !stations.first().is_some_and(leans) {
         return Ok(Vec::new());
     }
