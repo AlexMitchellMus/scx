@@ -1686,13 +1686,13 @@ impl Prepared<'_> {
         if self.body.resolution() != cx.doc.resolution() {
             return Err(OffsetError::OtherDocument);
         }
-        let mut ends = if self.chamfers.is_empty() && self.corner.is_empty() {
-            let ask = |i| ask(self.body, &self.faces, Request::Motion(by), i);
-            EndsPassed::read(self.body, (self.faces.len(), ask), past, cx)
-        } else {
-            EndsPassed::not_read(self.body, &self.faces, past, cx)
+        let ask = |i| ask(self.body, &self.faces, Request::Motion(by), i);
+        let mut ends = EndsPassed::read(self.body, (self.faces.len(), ask), past, cx)
+            .map_err(OffsetError::of_read)?;
+        // The blends and corners made again go with the faces, and are set aside for the move.
+        if !self.chamfers.is_empty() || !self.corner.is_empty() {
+            ends = ends.or_not_read();
         }
-        .map_err(OffsetError::of_read)?;
         let make = |cx: &mut Cx<'_>| {
             evaluate(cx, |cx| {
                 let mut noted = Vec::new();

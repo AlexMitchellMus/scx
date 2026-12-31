@@ -394,6 +394,10 @@ fn read(
                     None => Way::round(body, face, goes, zone, meter)?,
                 };
                 if let Some(way) = way {
+                    // It passes nothing.
+                    if way.stays(zone) {
+                        continue;
+                    }
                     others.push((*id, way));
                 } else {
                     found.undecided.insert(*id);
@@ -562,7 +566,7 @@ impl Found {
         meter: &mut Meter<'_>,
     ) -> Result<(), LocalError> {
         for &f in beside {
-            if !sweep.clears(body, f, meter)? {
+            if !sweep.stays() && !sweep.clears(body, f, meter)? {
                 self.undecided.insert(f);
                 self.unread_at.insert(id);
             }
@@ -1887,6 +1891,20 @@ impl EndsPassed {
     ) -> Result<Self, LocalError> {
         let ask = |i| faces.get(i).map(|&f| (f, Goes::Somewhere));
         Self::read(body, (faces.len(), ask), past, cx)
+    }
+
+    /// These for a move that is made in a way the reading does not know, with faces set aside first: where there is an end it is not
+    /// decided, and nothing is stopped or refused for it. Where none was read, there is none.
+    #[must_use]
+    pub fn or_not_read(mut self) -> Self {
+        for p in std::mem::take(&mut self.places) {
+            self.unread_at.insert(p.end.face);
+            self.unread.insert(p.end.beside);
+        }
+        self.unread.append(&mut self.beside);
+        self.apart = false;
+        self.asks.clear();
+        self
     }
 
     /// Runs `f` on what the reading and all since, and `more`, leave of the operation's budget. What it spends is charged and

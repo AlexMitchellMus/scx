@@ -1205,6 +1205,15 @@ fn a_step_lowered_by_a_translation_is_the_offset() {
     }
 }
 
+/// A plate with a rib on it, 10 wide, its foot at x = 25 rounded by 3.
+fn rib() -> Brep {
+    let both = union(
+        &slab([0.0; 3], [40.0, 40.0, 5.0]),
+        &slab([15.0, 0.0, 4.0], [25.0, 40.0, 25.0]),
+    );
+    fillet(&both, &[[25.0, 20.0, 5.0]], 3.0)
+}
+
 /// Moves that go past no end: the part, a point of the face and how far it goes out of the material.
 fn ordinary() -> Vec<(&'static str, Brep, [f64; 3], [f64; 2])> {
     let plate = || slab([0.0; 3], [40.0, 40.0, 10.0]);
@@ -1252,6 +1261,14 @@ fn ordinary() -> Vec<(&'static str, Brep, [f64; 3], [f64; 2])> {
             .fold(plate(), |b, t| cut(&b, t))
     };
     vec![
+        (
+            "side of a rib over its round",
+            rib(),
+            [25.0, 20.0, 15.0],
+            [-2.0, 2.0],
+        ),
+        ("top of a rib", rib(), [20.0, 20.0, 25.0], [-2.0, 2.0]),
+        ("plate about a rib", rib(), [35.0, 20.0, 5.0], [-1.0, 1.0]),
         ("bore", through.clone(), [25.0, 20.0, 5.0], [-2.0, 2.0]),
         (
             "plate about a bore",
@@ -1446,6 +1463,48 @@ fn a_bore_that_passes_its_ledge_is_said() {
         ] {
             assert_eq!(reach(&b, &f[..1], d), one, "twin {twin}, one by {d}");
             assert_eq!(reach(&b, &f, d), both, "twin {twin}, both by {d}");
+        }
+    }
+}
+
+/// A rib's side goes in past a bore along the rib or short of it. The bore counts, as it lies over the side; the plate's
+/// edges below do not, though the side's plane passes them as well. The same turned about the side's lower or upper edge.
+#[test]
+fn what_lies_beside_the_moved_face_is_no_end() {
+    let bore = cylinder([21.0, -5.0, 15.0], [0.0, 1.0, 0.0], 1.0, 60.0);
+    let body = cut(&rib(), &bore);
+    let f = face_at(&body, [25.0, 20.0, 20.0]);
+    let i = body.faces().position(|x| x.id() == f).unwrap();
+    let nets = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    let g = nets.faces().nth(i).unwrap().id();
+    let (turned, h) = slanted(&body, f);
+    for (form, b, f) in [
+        ("planes", &body, f),
+        ("nets", &nets, g),
+        ("slanted", &turned, h),
+    ] {
+        for (d, clear) in [
+            (2.0, true),
+            (2.999, true),
+            (3.0, false),
+            (5.0, false),
+            (6.0, false),
+        ] {
+            let told = with_cx(|cx| move_reach(b, &[f], Motion::Offset(mm(-d)), cx)).unwrap();
+            assert_eq!(told.decided(), clear, "{form}, by {d}: {told:?}");
+        }
+    }
+    for (b, form) in [(&body, "planes"), (&nets, "nets")] {
+        let f = b.faces().nth(i).unwrap().id();
+        // About the upper edge: over the bore, 10 below, the side gets 10 tan a in.
+        for (angle, clear) in [(0.1, true), (-0.1, true), (0.5, false)] {
+            let by = Motion::Rotate {
+                point: Point3::new(25.0, 0.0, 25.0),
+                axis: Vec3::new(0.0, 1.0, 0.0).normalized().unwrap(),
+                angle,
+            };
+            let told = with_cx(|cx| move_reach(b, &[f], by, cx)).unwrap();
+            assert_eq!(told.decided(), clear, "{form}, turned by {angle}: {told:?}");
         }
     }
 }

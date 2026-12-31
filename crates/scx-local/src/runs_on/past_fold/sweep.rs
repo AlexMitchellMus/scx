@@ -9,6 +9,11 @@
 //! sphere it is convex, so it is nowhere above the largest of them, and below its least along the chord by no more than they
 //! stand off the chord. Over a torus it changes no faster than the place does. A piece that these bounds leave open is halved.
 //! So a circle and its spline, and an arc drawn from another start, are read alike.
+//!
+//! **Sideways.** Over a flat neighbour a flat face sweeps what lies between its edge there and the line it gets to, and between the sides,
+//! the edges that begin at the ends of that edge. No other edge of the neighbour crosses one of these, for its outlines cross nowhere. So
+//! one that lies beside all of them, along the first edge, is not in what is swept ([`Beside`]). A straight side counts with the
+//! line it is on as far as both planes, and an arc with its circle, as the new edge may end on what continues them.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,6 +100,28 @@ impl Height {
                     // On the axis the other stands as far under its surface as its base says.
                     .then(|| self.value(other.at) + other.base)
             }
+            _ => None,
+        }
+    }
+
+    /// How far a point of the surface lies from that of `other` at most, one of the kind with an axis along its own; `None` for
+    /// others.
+    fn shift(&self, other: &Self) -> Option<f64> {
+        let off = other.at - self.at;
+        let sizes = (other.base - self.base).abs();
+        let level = self.axis.cross(other.axis).length() <= super::EFF_ZERO_RAD;
+        let same = self.axis.dot(other.axis) > 0.;
+        match (self.kind, other.kind) {
+            (Kind::Ball, Kind::Ball) => Some(off.length() + sizes),
+            (Kind::Turned { sin: 0., .. }, Kind::Turned { sin: 0., .. }) if level => {
+                Some((off - self.axis * off.dot(self.axis)).length() + sizes)
+            }
+            (Kind::Turned { sin: s, .. }, Kind::Turned { sin: t, .. })
+                if level && same && (s - t).abs() <= super::EFF_ZERO_RAD =>
+            {
+                Some(off.length() + sizes)
+            }
+            (Kind::Tube(p), Kind::Tube(q)) if level => Some(off.length() + sizes + (p - q).abs()),
             _ => None,
         }
     }
@@ -192,6 +219,26 @@ pub(super) enum Way {
     Between([Height; 2]),
 }
 
+impl Beside {
+    fn add(&mut self, p: Point3) {
+        let at = p.to_vec().dot(self.along);
+        self.from = self.from.min(at);
+        self.to = self.to.max(at);
+    }
+
+    /// Whether the curve with the control points `hull` lies beside it by more than `off`, all on one side.
+    fn clears(&self, hull: &Hull, off: f64) -> bool {
+        let at = |h: &[f64; 4]| {
+            Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3])
+                .to_vec()
+                .dot(self.along)
+        };
+        hull.iter().all(|h| h[3] > 0.)
+            && (hull.iter().all(|h| at(h) < self.from - off)
+                || hull.iter().all(|h| at(h) > self.to + off))
+    }
+}
+
 /// What moved pieces of one face sweep, and the faces that move along.
 pub(super) struct Sweep<'a> {
     way: Way,
@@ -229,8 +276,9 @@ fn known<'s>(
         scx_surface::recognize_kinds(surface, &over, within, kinds, meter.budget, meter.stop)
             .map_err(|e| BodyqError::of_surface(e, face.id()));
     match read {
-        Ok(Some(r)) if r.owed.is_empty() => Ok(Some(Cow::Owned(r.surface))),
-        Ok(_) | Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => Ok(None),
+        // What may be owed is of the side alone, and the side is asked of the body.
+        Ok(Some(r)) => Ok(Some(Cow::Owned(r.surface))),
+        Ok(None) | Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => Ok(None),
         Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
         Err(e) => Err(crate::LocalDefect::Query(e).into()),
     }
@@ -253,6 +301,42 @@ pub(super) fn told<'g>(
     }))
 }
 
+/// How far what is swept of a flat neighbour reaches along the moved edge.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    along: Vec3,
+    from: f64,
+    to: f64,
+}
+
+/// The middle and radius of the circle of which `hull` is an arc; `None` for another curve. The arc of a circle over twice the angle `a` is the
+/// rational curve of degree 2 whose two legs are alike, at `a` to the chord, with the middle weight `cos a`.
+fn circle(hull: &Hull) -> Option<(Point3, f64)> {
+    let &[[ax, ay, az, u], [bx, by, bz, v], [cx, cy, cz, w]] = hull.as_slice() else {
+        return None;
+    };
+    if u <= 0. || v <= 0. || w <= 0. {
+        return None;
+    }
+    let p = Point3::new(ax / u, ay / u, az / u);
+    let top = Point3::new(bx / v, by / v, bz / v);
+    let q = Point3::new(cx / w, cy / w, cz / w);
+    let (first, second) = ((top - p).length(), (q - top).length());
+    let middle = p + (q - p) * 0.5;
+    let high = (middle - top).length();
+    let cos = 0.5 * (q - p).length() / first;
+    let least = 1e-9;
+    let arc = (first - second).abs() <= least * first && (v / (u * w).sqrt() - cos).abs() <= least;
+    // From the corner of the legs the middle of the circle is as far as a leg over the sine.
+    let sin = high / first;
+    (arc && sin > least).then(|| {
+        (
+            top + (middle - top) * (first / sin / high),
+            first * cos / sin,
+        )
+    })
+}
+
 /// How far `goes` takes a face at most, `flat` its plane where it is flat.
 pub(super) fn travel(goes: &Goes, flat: Option<Flat>) -> Option<f64> {
     match goes {
@@ -267,6 +351,11 @@ pub(super) fn travel(goes: &Goes, flat: Option<Flat>) -> Option<f64> {
 }
 
 impl Way {
+    /// Whether it goes nowhere, or by no more than the resolution.
+    pub(super) fn stays(&self, zone: f64) -> bool {
+        matches!(self, Self::Heights { from, to, .. } if to - from <= zone)
+    }
+
     /// That of a flat face to `to`, level with it; `None` where it turns by a right angle or more.
     pub(super) fn flat((at, out): Flat, to: Flat) -> Option<Self> {
         let height = |(at, axis): Flat| Height {
@@ -344,10 +433,16 @@ impl Way {
                 (-by.length(), by.length())
             }
             Goes::Onto(surface) => {
-                let Some(d) = Height::of(surface).and_then(|to| height.to_level(&to, zone)) else {
+                let Some(target) = Height::of(surface) else {
                     return Ok(None);
                 };
-                (d.min(0.), d.max(0.))
+                if let Some(d) = height.to_level(&target, zone) {
+                    (d.min(0.), d.max(0.))
+                } else if let Some(by) = height.shift(&target) {
+                    (-by, by)
+                } else {
+                    return Ok(None);
+                }
             }
             Goes::Somewhere => return Ok(None),
         };
@@ -399,6 +494,11 @@ impl<'a> Sweep<'a> {
         })
     }
 
+    /// Whether nothing is swept.
+    pub(super) fn stays(&self) -> bool {
+        self.way.stays(self.zone)
+    }
+
     /// Whether the neighbour `f` surely has no end in what is swept: each edge of its own stays off it, or runs from the moved
     /// face out of it and stays out, or out of it and back. One that moves too may lie as far off as that goes.
     pub(super) fn clears(
@@ -407,6 +507,10 @@ impl<'a> Sweep<'a> {
         f: FaceId,
         meter: &mut Meter<'_>,
     ) -> Result<bool, LocalError> {
+        let beside = match body.face(f) {
+            Some(face) => self.beside(face, meter)?,
+            None => None,
+        };
         for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
             meter.spend(1)?;
             let e = u.edge();
@@ -420,11 +524,87 @@ impl<'a> Sweep<'a> {
                 }
             }
             let Some(more) = more else { return Ok(false) };
-            if !self.edge(e, more, meter)? {
+            if !self.edge(e, beside, more, meter)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// How far what is swept of the neighbour `face` reaches along the moved edge (module notes); `None` where that isn't told: for a
+    /// round moved face or a neighbour that is not flat, and beside a side that moves too, runs along the moved plane, or is a curve other
+    /// than an arc.
+    fn beside(
+        &self,
+        face: scx_brep::Face<'_>,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Beside>, LocalError> {
+        // The planes between which it sweeps, each by its height and how high over it.
+        let planes = match self.way {
+            Way::Heights { height, from, to } => [(height, from), (height, to)],
+            Way::Between([p, q]) => [(p, 0.), (q, 0.)],
+        };
+        if !planes.iter().all(|(h, _)| matches!(h.kind, Kind::Flat)) {
+            return Ok(None);
+        }
+        let Some((_, own, _)) = meter.flat(face)? else {
+            return Ok(None);
+        };
+        let Some(along) = own.cross(planes[0].0.axis).normalized() else {
+            return Ok(None);
+        };
+        let along = along.as_vec();
+        let mut reach = Beside {
+            along,
+            from: f64::INFINITY,
+            to: f64::NEG_INFINITY,
+        };
+        for u in face.uses() {
+            meter.spend(1)?;
+            let e = u.edge();
+            let [p, q] = [e.start(), e.end()].map(|v| v.point());
+            if self.on(e) {
+                if !super::straight(e) {
+                    return Ok(None);
+                }
+                reach.add(p);
+                reach.add(q);
+                continue;
+            }
+            if ![e.start(), e.end()]
+                .iter()
+                .any(|v| self.ends.contains(&v.id()))
+            {
+                continue;
+            }
+            if e.fins().any(|x| self.travels.contains_key(&x.face)) {
+                return Ok(None);
+            }
+            reach.add(p);
+            reach.add(q);
+            if super::straight(e) {
+                for (height, at) in planes {
+                    let (a, b) = (height.value(p) - at, height.value(q) - at);
+                    if (b - a).abs() <= super::EFF_ZERO_RAD * (q - p).length() {
+                        return Ok(None);
+                    }
+                    reach.add(p + (q - p) * (a / (a - b)));
+                }
+                continue;
+            }
+            let Some(hulls) = Self::hulls(e, meter)? else {
+                return Ok(None);
+            };
+            for hull in &hulls {
+                let Some((middle, r)) = circle(hull) else {
+                    return Ok(None);
+                };
+                // Of a circle in the neighbour's plane.
+                reach.add(middle + along * r);
+                reach.add(middle - along * r);
+            }
+        }
+        Ok((reach.from <= reach.to).then_some(reach))
     }
 
     /// Whether all that `walls`, the faces round a hole in the moved face, lead to lies short of where that one goes: a pocket in it, or a
@@ -570,7 +750,13 @@ impl<'a> Sweep<'a> {
     }
 
     /// Whether `e` has no end in what is swept ([`Sweep::clears`]).
-    fn edge(&self, e: Edge<'_>, more: f64, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+    fn edge(
+        &self,
+        e: Edge<'_>,
+        beside: Option<Beside>,
+        more: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
         let held = [e.start(), e.end()].map(|v| self.ends.contains(&v.id()));
         let Some(mut hulls) = Self::hulls(e, meter)? else {
             return Ok(false);
@@ -590,7 +776,12 @@ impl<'a> Sweep<'a> {
                 return Ok(!leaves && within == (held == [true, true]));
             };
             meter.spend(hull.len())?;
-            let swept = match self.lies(&hull, more) {
+            let lies = match beside {
+                // One that begins at the moved face is a side of what is swept.
+                Some(b) if held == [false, false] && b.clears(&hull, self.zone + more) => Lies::Off,
+                _ => self.lies(&hull, more),
+            };
+            let swept = match lies {
                 Lies::Off => {
                     // Off again after it came back.
                     if !leaves && within {
