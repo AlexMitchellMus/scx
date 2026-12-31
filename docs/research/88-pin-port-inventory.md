@@ -180802,7 +180802,8 @@ less a through hole of radius 3 at (8, 8), less one of radius 4 at (28, 15), les
 the first hole in it, and its edge at (40, 30) rounded by 5 (G2, equal area). The edits leave 10 faces in 33
 slots, 24 edges in 54 and 16 vertices in 34. The `.ids` files are lists of slots, live ids, planes,
 cylinders, uses, edge ends and points that each version made of the body in memory, not of the record.
-Regions and shells have no gap in these four bodies; `deleted_slots_and_recorded_accuracy_round_trip` has
+No live region or shell follows a gap in these four bodies (each has 5 region slots and 8 shell slots, the
+gaps after the last live one); `deleted_slots_and_recorded_accuracy_round_trip` has
 gaps in those tables, in the newest format only.
 
 ## PF12791 as built (12-30): a ball on a rod's end, a hair wider or narrower than the rod

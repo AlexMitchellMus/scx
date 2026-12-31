@@ -99,6 +99,8 @@ const ROUND_PICKS: f64 = 4.0;
 const REACH_KNOWN: f64 = 3.0;
 
 /// How far off the ends of that piece, in blend sizes, what the blend took and its faces have to stay.
+/// Where the picks have unlike sizes that is this many of the smallest at the least: the boxes round
+/// them are joined.
 const OFF_ENDS: f64 = 0.5;
 
 /// How near the narrowest and the widest wedge along a pick are read, in their cosines.
@@ -1049,9 +1051,11 @@ fn on_surfaces(body: &Brep, with: &[(FaceId, Surface)], cx: &Cx<'_>) -> Option<B
 /// *Along the edges.* A blend that ends at an open end of a pick runs on over the face there, as far
 /// as that leans. So each vertex of a pick has two picks of one ask there, and none has a setback; two
 /// that turn by an angle from straight on meet at the feet's distance over the sine of half the angle
-/// between them.
+/// between them. That takes equal setbacks: lines set back unequally from two nearly straight picks can
+/// meet much farther along.
 ///
-/// It is no proof for faces that bend: what the blend did is read afterwards ([`blended_under`]).
+/// So it allows a try and proves nothing, least of all for faces that bend: what the blend did is read
+/// afterwards ([`blended_under`]).
 ///
 /// # Errors
 ///

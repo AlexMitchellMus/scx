@@ -875,7 +875,8 @@ fn a_corner_under_the_foot_is_no_stop_at_the_plate() {
 
 /// A top turned until it is under the whole foot takes the post off and cuts into the plate. The turn from
 /// before there was a choice was refused there: made now, it says that it cuts in; asked to cut in, nothing
-/// is to be said. (With divided top edges the turn was always built, and says nothing.)
+/// is to be said. (With divided top edges over an undivided foot, as here, the turn was always built, and
+/// says nothing.)
 #[test]
 fn a_turn_under_the_whole_foot_says_that_it_cuts_in() {
     both(|_, _, cx| {
