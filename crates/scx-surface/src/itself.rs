@@ -142,7 +142,8 @@ impl<'a> Itself<'a> {
     ///
     /// [`ItselfError::Halted`]: before `parts` is asked of a cell or a pair the stop is polled and a unit
     /// charged, whether or not it is then passed over; and a unit for each piece read and each crossing
-    /// searched for. [`ItselfError::NoBox`] for a cell with no box, which is a defect.
+    /// searched for. A unit is one pair, which can invoke two callbacks (`known` or `off` of each of
+    /// its cells): a stop set in the first is heard before the next pair. [`ItselfError::NoBox`] for a cell with no box, which is a defect.
     pub fn verdict(
         &self,
         cells: &[Extent2d],

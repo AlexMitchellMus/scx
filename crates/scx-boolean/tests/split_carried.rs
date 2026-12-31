@@ -17,7 +17,7 @@ use scx_boolean::{
     split_carried,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, RegionId};
+use scx_brep::{Brep, Document, Draft, EntityKind, FaceId, RegionId};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -650,5 +650,64 @@ fn a_split_given_less_than_it_needs_runs_out_as_itself() {
             matches!(got, Err(BooleanError::Exhausted { .. })),
             "{limit} of {used}: {got:?}"
         );
+    }
+}
+
+/// `parts` in one body, with `empty` slots of deleted faces before each and `after` the last.
+fn sparse(parts: &[&Brep], empty: u32, after: u32) -> Brep {
+    let mut d = Draft::new();
+    for part in parts {
+        d.skip(EntityKind::Face, empty).unwrap();
+        d.append(part).unwrap();
+    }
+    d.skip(EntityKind::Face, after).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+#[test]
+fn a_body_with_many_deleted_faces_is_paid_for_by_its_slots() {
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let by = place.wall(&STEP, [3.0, 7.0]);
+    let run = |body: &Brep, limit: u64, stop: &Stop| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        split_carried(body, &by, &mut cx).map(|s| s.done.report.work)
+    };
+    let (free, set) = (Stop::new(), Stop::new());
+    set.set();
+    let not_solid = BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSolid));
+    let whole = run(&block, u64::MAX, &free).unwrap();
+    assert_eq!(run(&sparse(&[], 0, 0), 0, &free), Err(not_solid));
+    for n in [32_768, 262_144] {
+        // no face at all: a unit for 16 slots, before they are looked at
+        let none = sparse(&[], 0, n);
+        let price = u64::from(n) / 16;
+        for limit in [0, 6, price - 1] {
+            let got = run(&none, limit, &free);
+            assert_eq!(got, Err(BooleanError::Exhausted { limit }), "{n}");
+        }
+        assert_eq!(run(&none, price, &free), Err(not_solid));
+        assert_eq!(run(&none, u64::MAX, &set), Err(BooleanError::Cancelled));
+        // the block with the hole after its six faces, and before them
+        for (body, live_last) in [
+            (sparse(&[&block], 0, n), false),
+            (sparse(&[&block], n, 0), true),
+        ] {
+            assert_eq!(body.faces().len(), 6);
+            let last = FaceId::from_raw(u32::try_from(body.face_slots() - 1).unwrap());
+            assert_eq!(body.face(last).is_some(), live_last);
+            for limit in [0, 6, price - 1] {
+                let got = run(&body, limit, &free);
+                assert_eq!(got, Err(BooleanError::Exhausted { limit }), "{n}");
+            }
+            assert_eq!(run(&body, u64::MAX, &set), Err(BooleanError::Cancelled));
+            let work = run(&body, u64::MAX, &free).unwrap();
+            assert!(work >= whole + price, "{work}, {whole} and {n}");
+        }
+    }
+    for body in [sparse(&[&block], 0, 5_000), sparse(&[&block], 5_000, 0)] {
+        splits(place, &body, &by, [2280.0, 2040.0]);
     }
 }

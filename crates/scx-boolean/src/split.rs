@@ -191,7 +191,7 @@ const fn defect() -> BooleanError {
 /// - As [`combine`](crate::combine) otherwise: NURBS faces, pairs with no closed form, the
 ///   budget, the stop flag, defects.
 pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
-    solid(body)?;
+    solid(body.faces())?;
     same_document(body, Operand::from_raw(0), cx)?;
     match *tool {
         Tool::Surface(Surface::Plane(plane)) => by_plane(body, plane, cx),
@@ -236,8 +236,11 @@ pub fn split_carried(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Sides
     let tol = cx.doc.resolution().zone().mm();
     let proofs = cx.settings.proofs;
     cx.own_budget(|budget, cx| {
-        pay(body.faces().len() as u64, budget, cx.stop)?;
-        solid(body)?;
+        // the faces' table with its empty slots, however few of them are live
+        pay(0, budget, cx.stop)?;
+        let faces = body.faces_by(|n| pay(n as u64, budget, cx.stop))?;
+        pay(faces.len() as u64, budget, cx.stop)?;
+        solid(faces)?;
         same_document(body, Operand::from_raw(0), cx)?;
         body.read_boxes_by(|n| pay(n as u64, budget, cx.stop))?;
         let across = body.bounding_box().ok_or_else(defect)?;
@@ -419,11 +422,11 @@ fn points_in_body(
     Ok(())
 }
 
-/// Refuses a body that is not solids: every face solid on one side and void on the
+/// Refuses a body of `faces` that is not solids: every face solid on one side and void on the
 /// other, and some region solid.
-fn solid(body: &Brep) -> Result<(), BooleanError> {
+fn solid<'a>(faces: impl IntoIterator<Item = Face<'a>>) -> Result<(), BooleanError> {
     let mut any = false;
-    for f in body.faces() {
+    for f in faces {
         let front = f.shell(FaceSide::Front).region().is_solid();
         let back = f.shell(FaceSide::Back).region().is_solid();
         if front == back {
@@ -698,7 +701,8 @@ fn sheet_sides(
             _ => Ok(()),
         }
     };
-    for f in built.body.faces() {
+    // both tables are paid for by their slots: a body cut from one with many deleted faces keeps them
+    for f in (built.body).faces_by(|n| pay(n as u64, budget, stop))? {
         pay(1, budget, stop)?;
         let Some(origins) = built.changes.faces.origins(f.id()) else {
             continue;
@@ -720,11 +724,13 @@ fn sheet_sides(
         }
     }
     let (mut front, mut back) = (Vec::new(), Vec::new());
-    for r in built.body.regions() {
+    for slot in 0..built.body.region_slots() {
         pay(1, budget, stop)?;
-        if !r.is_solid() {
+        let id = u32::try_from(slot).ok().map(RegionId::from_raw);
+        let region = id.and_then(|id| built.body.region(id));
+        let Some(r) = region.filter(|r| r.is_solid()) else {
             continue;
-        }
+        };
         match side.get(&r.id()) {
             Some(true) => front.push(r.id()),
             Some(false) => back.push(r.id()),

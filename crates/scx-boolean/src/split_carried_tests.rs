@@ -7,6 +7,7 @@ use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_brep::op::{NoTrace, Scratch, Settings};
+use scx_brep::{Draft, EntityKind};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -79,4 +80,98 @@ fn the_walk_over_a_long_body_is_paid_for_and_stops() {
     let (short, long) = (walked(24), walked(96));
     // four times the walls, and what does not grow with them
     assert!(long > 3 * short && long <= 4 * short, "{short} and {long}");
+}
+
+/// The walk over the result pays for the empty slots of its faces and regions: at its end, and
+/// before a live last one.
+#[test]
+fn the_walk_over_a_result_is_paid_for_by_its_slots() {
+    let doc = Document::default();
+    let sided = |empty: u32, live_last: bool| {
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let holes = |d: &mut Draft| {
+            d.skip(EntityKind::Face, empty).unwrap();
+            d.skip(EntityKind::Region, empty).unwrap();
+        };
+        let mut body = prism(6);
+        if live_last {
+            let mut d = Draft::new();
+            holes(&mut d);
+            d.append(&body).unwrap();
+            body = d.finish(&doc).unwrap().0;
+        }
+        // past the prism on every side
+        let across = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(
+                    2,
+                    2,
+                    vec![
+                        [-40.0, 9.5, -5.0],
+                        [-40.0, 9.5, 15.0],
+                        [60.0, 9.5, -5.0],
+                        [60.0, 9.5, 15.0],
+                    ],
+                )
+                .unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        let (sheet, facing) = iso_tool::sheet(&across, doc).unwrap().unwrap();
+        let free = &mut Budget::unlimited();
+        let met = sheet_met(&body, &sheet, free, &mut cx).unwrap();
+        let made = || {
+            let free = &mut Budget::unlimited();
+            let mut built = sheet_walls(&body, &sheet, met.clone(), free, &cx).unwrap();
+            if !live_last {
+                let mut d = built.body.edit();
+                holes(&mut d);
+                built.body = d.finish(&doc).unwrap().0;
+            }
+            built
+        };
+        let built = made();
+        let slots = built.body.face_slots();
+        assert!(slots > empty as usize && built.body.region_slots() > empty as usize);
+        let last = FaceId::from_raw(u32::try_from(slots - 1).unwrap());
+        if empty > 0 {
+            assert_eq!(built.body.face(last).is_some(), live_last);
+        }
+        let run = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let sides = sheet_sides(made(), &sheet, facing, &mut budget, stop);
+            let count = sides.map(|s| (s.front.len(), s.back.len()));
+            (count, budget.used())
+        };
+        let (sides, used) = run(u64::MAX, &stop);
+        assert_eq!(sides, Ok((1, 1)));
+        assert_eq!(run(used, &stop), (Ok((1, 1)), used));
+        // as many units as there are live faces, one short of all, and what is between
+        let faces = built.body.faces().len() as u64;
+        for limit in [0, faces, used / 2, used - 1] {
+            let (sides, spent) = run(limit, &stop);
+            assert_eq!(sides, Err(BooleanError::Exhausted { limit }));
+            assert_eq!(spent, limit + 1);
+        }
+        let set = Stop::new();
+        set.set();
+        assert_eq!(run(u64::MAX, &set), (Err(BooleanError::Cancelled), 0));
+        used
+    };
+    for live_last in [false, true] {
+        let [none, some, more] = [0, 4_096, 32_768].map(|n| sided(n, live_last));
+        // a unit for 16 slots of faces and one for each of regions
+        for (used, empty) in [(some, 4_096), (more, 32_768)] {
+            let grown = used - none;
+            assert!(
+                grown.abs_diff(empty + empty / 16) <= 1,
+                "{grown} for {empty}"
+            );
+        }
+    }
 }
