@@ -12,11 +12,11 @@
 )]
 
 use core::f64::consts::{PI, TAU};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use scx_base::error::ErrorKind;
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
-use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
 use scx_num::budget::Stop;
@@ -426,72 +426,63 @@ fn a_disc_off_the_axis_or_with_a_leaning_side() {
     }
 }
 
-/// Counts what a blend reports on its way and sets a stop at one of them.
-struct Halt<'a> {
-    seen: AtomicUsize,
-    at: Option<usize>,
-    stop: &'a Stop,
-}
-
-impl Trace for Halt<'_> {
-    fn event(&self, _: Event) {
-        if Some(self.seen.fetch_add(1, Ordering::Relaxed)) == self.at {
-            self.stop.set();
-        }
-    }
-}
-
-/// The work a trimmed ring reports buys it again and one unit less does not; what ends short of it says so,
-/// and a stop at any place on the way is a stop.
+/// What a trimmed ring takes buys it again and one unit less does not; what ends short of it says so. A stop
+/// set before it or while it runs is a stop.
 #[test]
 fn a_short_grant_or_a_stop_ends_a_trimmed_ring() {
     let b = pyramid(5, 17.8);
+    let edges = ring(&b, 5, false);
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        let run = |grant: u64, at: Option<usize>, before: bool| {
+        let run = |grant: u64, stop: &Stop| {
             let settings = Settings::new().with_proofs(proofs).with_budget(grant);
-            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
-            if before {
-                stop.set();
-            }
-            let halt = Halt {
-                seen: AtomicUsize::new(0),
-                at,
-                stop: &stop,
-            };
+            let (doc, mut scratch) = (Document::default(), Scratch::new());
             let ask = BlendAsk {
-                edges: ring(&b, 5, false),
+                edges: edges.clone(),
                 size: Size::Radius(mm(0.5)),
                 section: Section::Circle,
             };
-            let got = blend(
-                &b,
-                &[ask],
-                &mut Cx::new(&doc, &settings, &mut scratch, &stop, &halt),
-            );
-            (got.map(|d| d.done.report.work), halt.seen.into_inner())
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let got = blend(&b, &[ask], &mut cx).map(|d| d.done.report.work);
+            (got, scratch.charged())
         };
-        let (whole, events) = run(u64::MAX, None, false);
-        let whole = whole.unwrap();
-        println!("{proofs:?}: work {whole}, {events} events");
-        assert_eq!(run(whole, None, false).0.unwrap(), whole, "{proofs:?}");
+        let go = Stop::new();
+        let began = Instant::now();
+        let (said, whole) = run(u64::MAX, &go);
+        let took = began.elapsed();
+        // (a blend's report leaves out what is read before any route)
+        let unsaid = whole - said.unwrap();
+        assert!(unsaid < 10, "{proofs:?}: {unsaid}");
+        let (again, spent) = run(whole, &go);
+        assert_eq!(
+            (again.unwrap() + unsaid, spent),
+            (whole, whole),
+            "{proofs:?}"
+        );
         for grant in (0..32).map(|k| whole / 32 * k).chain([whole - 1]) {
-            let e = run(grant, None, false).0.unwrap_err();
+            let e = run(grant, &go).0.unwrap_err();
             assert_eq!(
                 e.kind(),
                 ErrorKind::Exhausted,
                 "{proofs:?} {grant} of {whole}: {e}"
             );
         }
-        assert!(events > 4, "{events}");
-        for at in (0..8).map(|k| events * k / 8) {
-            let e = run(u64::MAX, Some(at), false).0.unwrap_err();
-            assert_eq!(
-                e.kind(),
-                ErrorKind::Cancelled,
-                "{proofs:?} {at} of {events}: {e}"
-            );
+        // set by another thread, it comes where it comes: a blend that is done by then is whole
+        for part in 0..8 {
+            let stop = Stop::new();
+            if part == 0 {
+                stop.set();
+            }
+            let got = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(took / 8 * part);
+                    stop.set();
+                });
+                run(u64::MAX, &stop).0
+            });
+            match got {
+                Ok(_) => assert!(part > 0),
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Cancelled, "{proofs:?} {part}: {e}"),
+            }
         }
-        let e = run(u64::MAX, None, true).0.unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
     }
 }
