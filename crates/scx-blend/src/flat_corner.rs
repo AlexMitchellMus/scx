@@ -1586,9 +1586,9 @@ pub(crate) fn nets(
             let normals = [by_vertices(f, n), by_vertices(a, n_e), by_vertices(b, n_g)];
             if overlap_on(&mut lines, asks, [e, g], normals, more) == Some(true) {
                 let mut planes = flats.round_edges(body, &all(), budget, cx)?;
-                // a plane read from a net some 100 m long leans off its corners by 5e-8 rad, and the edges put
-                // on it move by as much times their depth: whether two bands that just take the flat fit is
-                // then read off another flat. One that cannot be set on its corners stays as it was read
+                // the plane nearest a net that bulges within the tolerance stands off the net's corners, and the
+                // edges put on it move by as much: whether two bands that just take the flat fit is then read
+                // off another flat. A face that cannot be set on its corners keeps that plane
                 set_on_vertices(body, &mut planes, &mut flats, budget, cx)?;
                 return Ok(OnNets {
                     planes,
