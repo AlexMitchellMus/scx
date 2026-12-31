@@ -8531,9 +8531,11 @@ fn line_cap(
             // (row PF12262): the round ends on the end face, as beside the whole edge
             || r.beside.iter().any(|b| b.holds(k, q, tol))
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
-            || r.faces
-                .get(k)
-                .is_some_and(|f| lands_flush(body, (*f, g), d, q, tol))
+        {
+            continue;
+        }
+        if let Some(&f) = r.faces.get(k)
+            && lands_flush(body, (f, g), d, q, tol, budget, stop)?
         {
             continue;
         }
@@ -8585,24 +8587,93 @@ fn line_cap(
 /// with a face in that plane that looks back along the round (`d`): the part goes on beyond it, as
 /// under a step that stands out over the corner of the block below. The round that takes the
 /// overhang away ends flush on that face; run on past the plane it would cut the block.
-fn lands_flush(body: &Brep, (f, g): (FaceId, FaceId), d: Vec3, q: Point3, tol: f64) -> bool {
-    body.face(f).is_some_and(|x| {
-        x.uses().any(|u| {
-            let Some(e) = body.edge(u.record().edge) else {
-                return false;
-            };
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return false;
-            };
-            e.fins().map(|x| x.face).any(|h| {
-                h != f
-                    && h != g
-                    && crate::free_cap::one_wall(body, [g, h], &[])
-                    && crate::cliff::outward_at(body, h, q).is_some_and(|m| m.dot(d) > 0.0)
-            }) && crate::corner::met_on_end(curve, interval, q)
-                .is_some_and(|p| (q - p).dot(q - p) <= tol * tol)
-        })
-    })
+///
+/// The face level with it may be a net that is a plane, as an import's: it is read as that plane.
+///
+/// # Errors
+///
+/// The budget's and the stop's: each boundary is paid for before it is read.
+// perf: PF13338: one look at each edge of a rail's face, only where nothing else ends the rail; the two
+// faces' planes only at an edge the rail comes to
+fn lands_flush(
+    body: &Brep,
+    (f, g): (FaceId, FaceId),
+    d: Vec3,
+    q: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    crate::flat::pay_boundary(face, budget, stop)?;
+    for u in face.uses() {
+        let Some(e) = body.edge(u.record().edge) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        // where the edge stands first: most of a face's edges are nowhere near, and end there
+        let near = match curve.invert_within(q, Some(interval), budget, stop) {
+            Ok(foot) => curve.foot_within(interval, q, foot).distance <= tol,
+            Err(CurveError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(Halt::Stopped),
+            Err(_) => false,
+        };
+        if !near {
+            continue;
+        }
+        for h in e.fins().map(|x| x.face).filter(|h| *h != f && *h != g) {
+            if !level_with(body, [g, h], budget, stop)? {
+                continue;
+            }
+            // (which side of a net is out is read on its plane too)
+            let read = crate::flat::read_as(body, h, tol, budget, stop)?;
+            let out = read.and_then(|s| crate::cliff::outward_on(body, h, &s, q));
+            if out.is_some_and(|m| m.dot(d) > 0.0) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the faces `of` lie on one surface ([`crate::free_cap::one_wall`]), nets that are planes read as
+/// those ([`crate::flat::proved_plane`]). An approximate test, and no bound on the two faces: their planes are
+/// compared where the faces' boxes end, in rounded numbers, and how far each net is from its plane is left out.
+///
+/// # Errors
+///
+/// The budget's and the stop's: both boundaries are paid for before they are read.
+fn level_with(
+    body: &Brep,
+    of: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    for face in of.into_iter().filter_map(|x| body.face(x)) {
+        crate::flat::pay_boundary(face, budget, stop)?;
+    }
+    if crate::free_cap::one_wall(body, of, &[]) {
+        return Ok(true);
+    }
+    let [a, b] = of.map(|x| body.face(x).and_then(scx_brep::Face::bounding_box));
+    let tol = body.resolution().approx();
+    let (Some(a), Some(b), Some(acc)) = (a, b, Accuracy::new(tol)) else {
+        return Ok(false);
+    };
+    let [g, h] = of;
+    let (Some(p), Some(q)) = (
+        crate::flat::proved_plane(body, g, acc, budget, stop)?,
+        crate::flat::proved_plane(body, h, acc, budget, stop)?,
+    ) else {
+        return Ok(false);
+    };
+    let over = a.corners().into_iter().chain(b.corners());
+    let [p, q] = [p, q].map(Surface::Plane);
+    Ok(crate::free_cap::agree(&p, &q, over, tol.mm()))
 }
 
 /// Whether the rail `k` of the straight round `r` meets the end face `g`'s plane (normal `n`)
@@ -16097,6 +16168,7 @@ mod tests {
     use super::*;
 
     mod dished_top;
+    mod lands_flush;
     mod over_supports;
     mod past_piece;
     mod short_of_walls;
