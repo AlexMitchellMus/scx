@@ -16,16 +16,17 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Turn;
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{mm, vol, with_cx};
@@ -227,6 +228,11 @@ fn place() -> Frame {
 /// The part of a rim's round that is taken away, as a ring about the axis at `x`: outside the rim's
 /// round where `inside` the rim, or beside a bore.
 fn ring(x: f64, rim: f64, r: f64, inside: bool, seam: f64) -> Brep {
+    ring_over(x, rim, r, inside, seam, Turn::Full)
+}
+
+/// [`ring`] over a `turn` from its seam.
+fn ring_over(x: f64, rim: f64, r: f64, inside: bool, seam: f64, turn: Turn) -> Brep {
     let place = place();
     let out = way(&place, seam);
     let frame = Frame::new(at(&place, x, HIGH), out.cross(Vec3::Z), out).unwrap();
@@ -245,11 +251,7 @@ fn ring(x: f64, rim: f64, r: f64, inside: bool, seam: f64) -> Brep {
         Segment::line(side, corner),
     ];
     let section = Region::new(section, vec![], Document::default().resolution()).unwrap();
-    with_cx(|cx| {
-        scx_make::revolve(&section, &frame, Turn::Full, cx)
-            .unwrap()
-            .body
-    })
+    with_cx(|cx| scx_make::revolve(&section, &frame, turn, cx).unwrap().body)
 }
 
 /// The two rings the rounds take, as Booleans of their own, whichever is cut first: the second is taken
@@ -411,12 +413,94 @@ fn both_seams_start_just_past_the_crossing() {
     }
 }
 
-/// The rings' own Booleans with both seams 5e-4 mm from the crossing: the second ring is taken away whichever it
-/// is. Its common part and union are not asked for: some are built with a finding of the full check there
-/// (#1151), their volume right.
+/// The rings' own Booleans with both seams 5e-4 mm from the crossing. The rim of one round runs over the other
+/// round there, by up to 6e-5 mm and less than 3e-8 mm over it. That is a wedge whose edge the two rounds share, and
+/// the full check named a crossing of the two faces.
 #[test]
 fn both_rings_seams_start_just_past_the_crossing() {
     let (d, r) = (9.4, [0.5; 2]);
     let [u, v] = crossing(d, r);
-    check_rings_by(d, r, [u - 0.002, v - 0.005], &[BooleanOp::Subtract]);
+    check_rings(d, r, [u - 0.002, v - 0.005]);
+}
+
+/// How deep the curve two such rounds share runs into both, the first ending `past` mm (along its rail) beyond the
+/// crossing of the rails: the most, over the curve, of the least of its distances from the two rails and
+/// from that end.
+fn deep(d: f64, r: [f64; 2], past: f64) -> f64 {
+    let rails = [DISC - r[0], BORE + r[1]];
+    let start = crossing(d, r)[0].to_radians() - past / rails[0];
+    let wide = |r: f64, h: f64| (h * (2.0 * r - h)).sqrt();
+    (1..20_000)
+        .map(|n| {
+            // the drops at which the rounds are as wide as `past`, and all below
+            let s = f64::from(n) / 20_000.0 * past;
+            let h = s * s / (2.0 * r[0]);
+            let (u, v) = (wide(r[0], h), wide(r[1], h));
+            let (a, b) = (rails[0] + u, rails[1] - v);
+            let x = (d * d + a * a - b * b) / (2.0 * d);
+            let y = (a * a - x * x).sqrt();
+            u.min(v).min((fmath::atan2(y, x) - start) * rails[0])
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The two rounds as rings that do run through each other, the disc's ending a little past the crossing of
+/// the rails: they share no edge, and the curve they cross in is inside both faces as deep as that end lets it.
+/// No such pair is called clean, in either order, with the bore's seam near, on the rings and on their spline
+/// copies: 1e-3 mm deep it is found, less deep it is found or left undecided, and no crossing is named where
+/// it is within the resolution.
+#[test]
+fn rounds_that_cross_beside_their_rails_are_found() {
+    let (d, r) = (9.4, [0.5; 2]);
+    let [u, v] = crossing(d, r);
+    let slope = deep(d, r, 1e-3) / 1e-3;
+    let doc = Document::default();
+    for want in [1e-6, 5e-6, 1.1e-5, 2e-5, 5e-5, 1e-4, 3e-4, 1e-3] {
+        let past = want / slope;
+        let truth = deep(d, r, past);
+        assert!((truth - want).abs() < 0.01 * want, "{want}: {truth}");
+        let from = u - (past / (DISC - r[0])).to_degrees();
+        let part = Turn::Partial { from: 0.0, to: 0.4 };
+        let disc = ring_over(0.0, DISC, r[0], true, from, part);
+        for seam in [v + 90.0, v - 0.005, v + 0.001] {
+            let bore = ring(d, BORE, r[1], false, seam);
+            for net in [false, true] {
+                let copy = |b: &Brep| {
+                    if net {
+                        scx_bodyq::nurbs_twin(b, &[]).unwrap().body
+                    } else {
+                        b.clone()
+                    }
+                };
+                let parts = [&disc, &bore].map(|b| (round(b), copy(b)));
+                for order in [[0, 1], [1, 0]] {
+                    let mut both = Draft::new();
+                    let pair = order.map(|k| {
+                        let (face, part) = &parts[k];
+                        both.append(part).unwrap().face(*face).unwrap()
+                    });
+                    let body = both.finish(&doc).map_err(|e| e.cause).unwrap().0;
+                    let case = format!("{want:e} deep, seam {seam}, net {net}, {order:?}");
+                    let (list, open) = scx_check::faces_cross_pairs(
+                        &body,
+                        &[(pair[0], pair[1])],
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    assert!(!(list.is_empty() && open.is_empty()), "{case}: clean");
+                    assert!(want > 1e-5 || list.is_empty(), "{case}: {list:?}");
+                    assert!(want < 1e-3 || !list.is_empty(), "{case}: {open:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The face of a ring that is the round.
+fn round(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+        .unwrap()
+        .id()
 }
