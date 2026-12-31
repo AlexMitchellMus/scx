@@ -571,7 +571,7 @@ impl<'a> Course<'a> {
                     if all != Side::On {
                         return Ok(all);
                     }
-                    // every point of the stretch is within its length of the one read
+                    // every point of the stretch is within its box's diameter of the one read
                     if nearest + long <= tol {
                         continue;
                     }
