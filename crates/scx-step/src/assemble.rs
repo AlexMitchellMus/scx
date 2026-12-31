@@ -1558,7 +1558,18 @@ impl<'a> Assembler<'a> {
         }
         // The list of where each face came of.
         cx.stop.check().map_err(|_| BuildError::Cancelled)?;
-        (budget.charge(self.faces.len() as u64)).map_err(BuildError::Exhausted)?;
+        let work = self.faces.len() + self.unused_numbers.len();
+        budget.charge(work as u64).map_err(BuildError::Exhausted)?;
+        let mut before = (0, None);
+        let unused_numbers = (self.unused_numbers.iter())
+            .map(|&n| {
+                // A face of a void left out is in the body no more: the one before those.
+                for f in self.faces.get(before.0..n).into_iter().flatten() {
+                    before = (before.0 + 1, f.id.or(before.1));
+                }
+                before.1
+            })
+            .collect();
         let parts = Assembled {
             recognized: self.recognized,
             raised: self.raised,
@@ -1596,11 +1607,7 @@ impl<'a> Assembler<'a> {
                 })
                 .collect(),
             left_to_fit: self.left_to_fit,
-            unused_numbers: self
-                .unused_numbers
-                .iter()
-                .map(|&n| self.faces.get(n.checked_sub(1)?)?.id)
-                .collect(),
+            unused_numbers,
             origins: (self.faces.iter())
                 .filter_map(|f| {
                     let (place, made) = f.of;
@@ -3394,11 +3401,13 @@ impl<'a> Assembler<'a> {
             }
         }
         self.notes.extend(within);
-        turn.retain(|k| !hollow.contains(k));
-        if turn.is_empty() && hollow.is_empty() {
+        let outside = self.outside_voids(&body, shells, &turn, budget, cx)?;
+        turn.retain(|k| !hollow.contains(k) && !outside.contains(k));
+        if turn.is_empty() && hollow.is_empty() && outside.is_empty() {
             return Ok(body);
         }
         let mut draft = body.into_draft();
+        self.leave_out(&mut draft, shells, &outside, budget, stop)?;
         for &k in &turn {
             for f in self.faces.iter().filter(|f| f.shell == k) {
                 if let Some(r) = f.id.and_then(|id| draft.face_mut(id)) {
@@ -3431,6 +3440,141 @@ impl<'a> Assembler<'a> {
             .finish(self.doc)
             .map_err(|u| self.unfinished(u.cause))?;
         Ok(body)
+    }
+
+    /// The plan shells of a solid's voids that lie wholly outside it ([`hollows::voids`]), each with
+    /// its note, and a note for each void that is kept in doubt. `turn` has the shells whose faces
+    /// are the other way round than their role asks, ascending.
+    fn outside_voids(
+        &mut self,
+        body: &Brep,
+        shells: &[ShellPair],
+        turn: &[usize],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<BTreeSet<usize>> {
+        // Read as a sheet, the shells of a solid enclose nothing.
+        if self.kind == SolidOrSheet::Sheet {
+            return Ok(BTreeSet::new());
+        }
+        let (mut outer, mut voids) = (Vec::new(), Vec::new());
+        for (plan, (&pair, of)) in shells.iter().zip(&self.shells).enumerate() {
+            let turned = turn.binary_search(&plan).is_ok();
+            let (list, inward) = match of.role {
+                ShellRole::Void => (&mut voids, !turned),
+                ShellRole::Outer => (&mut outer, turned),
+                _ => continue,
+            };
+            list.push(hollows::Closed { plan, pair, inward });
+        }
+        let lie = hollows::voids(body, &outer, &voids, budget, cx)?;
+        let mut outside = BTreeSet::new();
+        let mut unasked = 0;
+        for (v, lie) in voids.iter().zip(lie) {
+            let shell = self.shell_entity(v.plan);
+            match lie {
+                hollows::Void::Kept => {}
+                hollows::Void::Unasked => unasked += 1,
+                hollows::Void::Outside => {
+                    outside.insert(v.plan);
+                    self.notes.push(Note::OutsideVoidLeftOut { shell });
+                }
+                hollows::Void::Doubt(k, why) => {
+                    if let Some(o) = outer.get(k) {
+                        let outer = self.shell_entity(o.plan);
+                        self.notes.push(Note::VoidNotInside { shell, outer, why });
+                    }
+                }
+            }
+        }
+        if let Some(o) = outer.first().filter(|_| unasked > 0) {
+            self.notes.push(Note::VoidsNotPlaced {
+                outer: self.shell_entity(o.plan),
+                voids: unasked,
+            });
+        }
+        Ok(outside)
+    }
+
+    /// Takes the plan shells `gone`, voids clear of the solid, out of `draft` and out of what is
+    /// told of the body: their faces, the edges and vertices only those use, and the space each
+    /// encloses. The number of each such face stays unused ([`Self::number_unused`]).
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`]: each face, edge and vertex of the
+    /// body is charged before any is read.
+    fn leave_out(
+        &mut self,
+        draft: &mut Draft,
+        shells: &[ShellPair],
+        gone: &BTreeSet<usize>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
+        if gone.is_empty() {
+            return Ok(());
+        }
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        let work = self.faces.len() + draft.edges().len() + draft.vertices().len();
+        budget.charge(work as u64).map_err(BuildError::Exhausted)?;
+        let mut entities = BTreeSet::new();
+        for (k, f) in self.faces.iter_mut().enumerate() {
+            if gone.contains(&f.shell)
+                && let Some(id) = f.id.take()
+            {
+                draft.remove_face(id);
+                entities.insert(f.entity);
+                self.unused_numbers.push(k);
+            }
+        }
+        self.unused_numbers.sort_unstable();
+        // Every edge and vertex of a solid is a face's, so one that no face is left on was theirs.
+        let bare: BTreeSet<EdgeId> = draft
+            .edges()
+            .filter(|e| e.fins().next().is_none())
+            .map(scx_brep::Edge::id)
+            .collect();
+        for &e in &bare {
+            draft.remove_edge(e);
+        }
+        let ends = draft.edges().flat_map(scx_brep::Edge::ends);
+        let mut used: BTreeSet<VertexId> = ends.collect();
+        used.extend(
+            draft
+                .shells()
+                .flat_map(|s| s.lone_vertices().flatten().map(scx_brep::Vertex::id)),
+        );
+        let lone: BTreeSet<VertexId> = (draft.vertices().map(scx_brep::Vertex::id))
+            .filter(|v| !used.contains(v))
+            .collect();
+        for &v in &lone {
+            draft.remove_vertex(v);
+        }
+        for pair in gone.iter().filter_map(|&k| shells.get(k)) {
+            let space = draft.remove_shell(pair.out).map(|s| s.region);
+            draft.remove_shell(pair.inside);
+            if let Some(space) = space {
+                draft.remove_region(space);
+            }
+        }
+        entities.extend(
+            self.edges
+                .iter()
+                .filter(|e| bare.contains(&e.id))
+                .map(|e| e.entity),
+        );
+        entities.extend(
+            self.vertices
+                .iter()
+                .filter(|v| lone.contains(&v.1))
+                .map(|v| v.0),
+        );
+        self.edges.retain(|e| !bare.contains(&e.id));
+        self.vertices.retain(|v| !lone.contains(&v.1));
+        self.proofs.retain(|p| !bare.contains(&p.edge()));
+        self.raised.retain(|r| !entities.contains(&r.entity));
+        Ok(())
     }
 }
 
