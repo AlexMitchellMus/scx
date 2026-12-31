@@ -1444,3 +1444,41 @@ fn rails_of_many_chords_at_two_paces_leave_the_cone_by_the_rule() {
         assert!((v - want).abs() < 1e-6 * want, "{fit:?}: {v}, not {want}");
     }
 }
+
+/// A rail that goes two sides round a tapering prism, past its corners at no simple share of its height,
+/// beside one straight up it: it bends at the edges, so it is proved there only over the shortest
+/// steps. The loft is the prism's, whichever rail comes first.
+#[test]
+fn a_rail_past_the_corners_of_a_tapering_prism_leaves_it_by_the_rule() {
+    let small = [(0.0, 8.0), (HIGH, 4.8)].map(|(z, a)| ring(&corners(a, a), 0, z, false));
+    let rail = |from: f64, by: f64| {
+        let edges = (1..4).map(|k| (f64::from(k) - from) / by);
+        let mut at: Vec<f64> = (0..=120).map(|i| f64::from(i) / 120.0).collect();
+        at.extend(edges.filter(|f| (0.0..1.0).contains(f)));
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        let corners = corners(8.0, 8.0);
+        let on = |f: f64| {
+            let u = from + by * f;
+            // (a corner is the end of the side before it)
+            let side = (u - 1e-12).floor();
+            let (a, b) = (corners[side as usize % 4], corners[(side as usize + 1) % 4]);
+            let [x, y] = [0, 1].map(|i| (a[i] + (b[i] - a[i]) * (u - side)) * (1.0 - 0.4 * f));
+            [x, y, HIGH * f]
+        };
+        let points: Vec<[f64; 3]> = at.into_iter().map(on).collect();
+        let mut knots = vec![0.0];
+        knots.extend(points.iter().map(|p| p[2]));
+        knots.push(HIGH);
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+    };
+    let want = 256.0 * HIGH / 3.0 * (1.0 + 0.6 + 0.36);
+    for rails in orders(&rail(0.55, 2.0), &rail(2.15, 1e-9)) {
+        for fit in FITS {
+            let (body, _) = built_by(LoftRules::for_new_loft(), &small, &rails, fit).unwrap();
+            full_clean(&body, "past the corners");
+            let v = volume(&body);
+            assert!((v - want).abs() < 1e-9 * want, "{fit:?}: {v}, not {want}");
+        }
+    }
+}
