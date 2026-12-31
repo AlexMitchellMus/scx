@@ -84,6 +84,14 @@ pub enum BetweenError {
     /// No ball touches both sides from outside, whatever its size: one wall stands within the
     /// other's outline, or behind the flat one.
     NoBall,
+    /// Two sides of several faces are as near to each other at two places apart as at one, within the
+    /// body's zone: which gap to fill the faces do not say.
+    TwoGaps {
+        /// The middle of each of the two gaps, half way up the first face named.
+        at: [Point3; 2],
+        /// How far apart the sides are there.
+        gap: Length,
+    },
     /// The walls stand over no common height, or a face of a flat wall has none across from it.
     Apart,
     /// The ball is too small to reach from one side to the other.
@@ -284,6 +292,7 @@ impl BetweenError {
             | Self::AskedTwice { .. }
             | Self::OtherSideOpen { .. }
             | Self::NoBall
+            | Self::TwoGaps { .. }
             | Self::Apart
             | Self::TooSmall { .. }
             | Self::RollsThrough { .. }
@@ -432,6 +441,18 @@ impl fmt::Display for BetweenError {
                  other side"
             ),
             Self::NoBall => write!(f, "no ball of any size touches both sides"),
+            Self::TwoGaps { at: [p, q], gap } => write!(
+                f,
+                "the two sides are {} mm apart at two places, ({}, {}, {}) and ({}, {}, {}): \
+                 which gap to fill is not told",
+                gap.mm(),
+                p.x,
+                p.y,
+                p.z,
+                q.x,
+                q.y,
+                q.z
+            ),
             Self::Apart => write!(f, "the two sides stand over no common height"),
             Self::TooSmall { gap, fits, .. } => {
                 let gap = gap.mm();
@@ -589,6 +610,7 @@ impl scx_brep::Located for BetweenError {
                 [edge.loci(), face.loci()].concat()
             }
             Self::NearBoth { at } | Self::Ridge { at, .. } | Self::Grazes { at, .. } => at.loci(),
+            Self::TwoGaps { at: [p, q], .. } => [p.loci(), q.loci()].concat(),
             Self::Filling(e) => e.loci(),
             Self::Make(e) => e.loci(),
             Self::Union(e) => e.loci(),

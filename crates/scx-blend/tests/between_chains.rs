@@ -16,12 +16,13 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size};
-use scx_bodyq::{Tangency, tangent_all_along};
-use scx_brep::op::Outcome;
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size, blend_between};
+use scx_bodyq::{Tangency, nurbs_twin_of, tangent_all_along};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
@@ -660,6 +661,156 @@ fn a_fillet_in_a_side() {
     }
 }
 
+/// The area in front between a boss of `radius` and a flat wall `apart` from its axis and the ball
+/// of `r`: the trapezoid under the ball's centre less the two sectors in it.
+fn beside_wall(radius: f64, apart: f64, r: f64) -> f64 {
+    let (a, x) = (radius + r, apart - r);
+    let y = ((a - x) * (a + x)).sqrt();
+    let turn = fmath::atan2(y, x);
+    x * y / 2.0 + r * y - (radius * radius * turn + r * r * (PI - turn)) / 2.0
+}
+
+/// A wall at `x = 21` and a rib at `y = 21` that leaves it in a fillet.
+fn wall_and_rib(fillet: f64) -> Outline {
+    Outline::new(&[
+        ([21.0, -30.0], 0.0),
+        ([40.0, -30.0], 0.0),
+        ([40.0, 40.0], 0.0),
+        ([-30.0, 40.0], 0.0),
+        ([-30.0, 21.0], 0.0),
+        ([21.0, 21.0], fillet),
+    ])
+}
+
+/// The three faces of [`wall_and_rib`] that look at the boss.
+fn towards_the_boss(l: &Outline, b: &Brep) -> Vec<FaceId> {
+    let faces = l.faces(b, |p| p[0] < 21.0 + 1e-6 && p[1] < 21.0 + 1e-6);
+    assert_eq!(faces.len(), 3);
+    faces
+}
+
+/// A boss of 20 is as near to a wall as to a rib that leaves it in a fillet: which of the two gaps
+/// to fill is not told, and both are named, whichever side comes first and however the walls are
+/// stored. Where one gap is narrower by more than the resolution that one is filled.
+#[test]
+fn two_gaps_as_narrow_as_each_other() {
+    let l = wall_and_rib(3.0);
+    let (r, top) = (0.6, 10.0);
+    for (dx, dy) in [
+        (0.0, 0.0),
+        (5e-6, 0.0),
+        (0.0, 5e-6),
+        (3e-5, 0.0),
+        (0.0, 3e-5),
+        (1e-3, 0.0),
+        (0.0, 1e-3),
+    ] {
+        let two = Two::new(Outline::circle([dx, dy], 20.0), l.clone());
+        let b = two.body([top; 2]);
+        let boss = two.sides[0].faces(&b, |_| true);
+        let rib = towards_the_boss(&l, &b);
+        let all = [boss.clone(), rib.clone()].concat();
+        let nets = nurbs_twin_of(&b, &all).unwrap().body;
+        for (sides, body, how) in [
+            ([boss.clone(), rib.clone()], &b, "the boss first"),
+            ([rib.clone(), boss.clone()], &b, "the rib first"),
+            ([boss, rib], &nets, "nets"),
+        ] {
+            let what = format!("off by {dx}, {dy}, {how}");
+            if dx.max(dy) > 1e-5 {
+                let narrow = 1.0 - dx.max(dy);
+                let want = 2.0 * beside_wall(20.0, 20.0 + narrow, r) * top;
+                let out = built(body, &[ask(&sides, r)], want, 1e-6, &what);
+                for m in &out.made {
+                    let round = out.body().face(m.face()).unwrap();
+                    let at = round.uses().next().unwrap().edge().start().point();
+                    assert_eq!(at.x > at.y, dx > dy, "{what}: {at:?}");
+                }
+                continue;
+            }
+            let e = refused(body, &[ask(&sides, r)]);
+            let BetweenError::TwoGaps { at: [p, q], gap } = e else {
+                panic!("{what}: {e:?}");
+            };
+            assert!((gap.mm() - 1.0).abs() < 2e-5, "{what}: {gap:?}");
+            for (p, [x, y]) in [(p, [0.0, 20.5]), (q, [20.5, 0.0])] {
+                let off = fmath::hypot(p.x - x, p.y - y);
+                assert!(off < 2e-5 && p.z > 0.0 && p.z < top, "{what}: {p:?}");
+            }
+            let text = refused(body, &[ask(&sides, r)]).to_string();
+            assert!(text.contains("two places"), "{text}");
+        }
+    }
+}
+
+/// Three gaps as narrow as each other, and two that are each as narrow all along a flat: the middle
+/// of each is named, of three the first two by where they are, whichever side comes first.
+#[test]
+fn the_middles_of_equal_gaps_are_named() {
+    let channel = Outline::new(&[
+        ([-30.0, -40.0], 0.0),
+        ([40.0, -40.0], 0.0),
+        ([40.0, 40.0], 0.0),
+        ([-30.0, 40.0], 0.0),
+        ([-30.0, 21.0], 0.0),
+        ([21.0, 21.0], 3.0),
+        ([21.0, -21.0], 3.0),
+        ([-30.0, -21.0], 0.0),
+    ]);
+    // a corner of 2 in a fillet of 1: 1 apart along both flats, from -2 to 18, and more between
+    let corners = [[-4.0, -4.0], [20.0, -4.0], [20.0, 20.0], [-4.0, 20.0]];
+    let block = Outline::new(&corners.map(|p| (p, 2.0)));
+    for (two, count, want, what) in [
+        (
+            Two::new(Outline::circle([0.0, 0.0], 20.0), channel),
+            5,
+            [[0.0, -20.5], [0.0, 20.5]],
+            "a boss in a channel",
+        ),
+        (
+            Two::new(block, wall_and_rib(1.0)),
+            3,
+            [[8.0, 20.5], [20.5, 8.0]],
+            "a block in a corner",
+        ),
+    ] {
+        let b = two.body([10.0; 2]);
+        let inner = two.sides[0].faces(&b, |_| true);
+        let outer = two.sides[1].faces(&b, |p| p[0] < 21.0 + 1e-6 && p[1].abs() < 21.0 + 1e-6);
+        assert_eq!(outer.len(), count, "{what}");
+        for sides in [[inner.clone(), outer.clone()], [outer, inner]] {
+            let e = refused(&b, &[ask(&sides, 0.6)]);
+            let BetweenError::TwoGaps { at, gap } = e else {
+                panic!("{what}: {e:?}");
+            };
+            assert!((gap.mm() - 1.0).abs() < 1e-9, "{what}: {gap:?}");
+            for (p, [x, y]) in at.iter().zip(want) {
+                assert!(fmath::hypot(p.x - x, p.y - y) < 1e-9, "{what}: {at:?}");
+            }
+        }
+    }
+}
+
+/// A box with a corner of 2 in a corner of 3, 1 apart all round it: as near all along a flat, the
+/// corner and the next flat is one gap, not several, and the filling runs round the corner.
+#[test]
+fn one_gap_round_a_corner() {
+    let l = wall_and_rib(3.0);
+    let corners = [[-4.0, -4.0], [20.0, -4.0], [20.0, 20.0], [-4.0, 20.0]];
+    let two = Two::new(Outline::new(&corners.map(|p| (p, 2.0))), l.clone());
+    let top = 10.0;
+    let b = two.body([top; 2]);
+    let boss = two.sides[0].faces(&b, |_| true);
+    let rib = towards_the_boss(&l, &b);
+    for r in [0.6, 0.8, 2.0] {
+        // the two flats are 20 long; past each the ball leaves the box on the next corner
+        let want = 40.0 + PI / 4.0 * (9.0 - 4.0) + 2.0 * beside_wall(2.0, 3.0, r);
+        for sides in [[boss.clone(), rib.clone()], [rib.clone(), boss.clone()]] {
+            built(&b, &[ask(&sides, r)], want * top, 1e-9, &format!("r {r}"));
+        }
+    }
+}
+
 /// Two rounds of different sizes, by a point near each, the sides named either way round, the
 /// faces in any order, and the body standing anywhere.
 #[test]
@@ -911,6 +1062,99 @@ fn sizes_that_do_not_fit() {
             "{apart}: {e:?}"
         );
     }
+}
+
+/// A spent budget and a stop end it as what they are: the least grant that builds is found, one unit
+/// less is short, and no smaller grant gives another refusal.
+#[test]
+fn a_stop_and_a_budget_end_a_round_beside_several_faces() {
+    let within = |b: &Brep, asks: &[BetweenAsk], limit: u64, stop: &Stop| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        blend_between(b, asks, &mut cx).map(|out| out.done.report.work)
+    };
+    let two = Two::new(
+        Outline::slot([-6.0, 5.0], [-4.0, -7.0], 4.0),
+        Outline::slot([8.0, -4.0], [7.0, 6.0], 3.5),
+    );
+    let b = two.body([12.0, 12.0]);
+    let one = vec![ask(&two.faces(&b), 5.0)];
+    // refused with the radius that fits, which is searched for
+    let small = vec![ask(&two.faces(&b), 0.5)];
+    let e = refused(&b, &small);
+    assert!(
+        matches!(e, BetweenError::TooSmall { fits: Some(_), .. }),
+        "{e:?}"
+    );
+    for (b, asks) in [(b, one)] {
+        let clear = Stop::new();
+        let short = |limit: u64| match within(&b, &asks, limit, &clear) {
+            Ok(_) => false,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                true
+            }
+        };
+        let (mut lo, mut hi) = (0, 1_u64 << 26);
+        assert!(short(lo) && !short(hi));
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if short(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        for i in 0..40 {
+            assert!(short(lo * i / 40), "{i} of 40 parts of {lo}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let e = within(&b, &asks, u64::MAX, &stop).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+        // and one set on the way, from another thread: a stop, or too late
+        for i in 0..40 {
+            let stop = Stop::new();
+            let got = std::thread::scope(|on| {
+                on.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(200 * i));
+                    stop.set();
+                });
+                within(&b, &asks, u64::MAX, &stop)
+            });
+            if let Err(e) = got {
+                assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+            }
+        }
+    }
+}
+
+/// The work grows with the faces of a side, no faster: a boss of `n` flats with rounded corners.
+#[test]
+fn the_work_grows_with_the_side() {
+    let work = |n: u32| {
+        let corners: Vec<(P, f64)> = (0..n)
+            .map(|i| {
+                let a = TAU * (f64::from(i) + 0.5) / f64::from(n);
+                ([30.0 * fmath::cos(a), 30.0 * fmath::sin(a)], 2.0)
+            })
+            .collect();
+        let reach = 30.0 * fmath::cos(PI / f64::from(n));
+        let two = Two::new(
+            Outline::new(&corners),
+            Outline::circle([reach + 13.0, 0.0], 10.0),
+        );
+        let b = two.body([8.0, 8.0]);
+        let sides = two.faces(&b);
+        assert_eq!(sides[0].len(), 2 * n as usize);
+        let want = two.area(2.0, 2.0) * 8.0;
+        let out = built(&b, &[ask(&sides, 2.0)], want, 1e-5, &format!("{n} flats"));
+        out.done.report.work as f64
+    };
+    let [few, many] = [8, 32].map(work);
+    // its corners are read against each other
+    assert!(many < 8.0 * few, "{few} {many}");
 }
 
 /// Slots, rounded boxes and bosses at random, each against its own area, or refused by name.

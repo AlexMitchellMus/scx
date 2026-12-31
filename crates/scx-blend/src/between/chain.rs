@@ -18,10 +18,11 @@
 //! that are not square to the axis ([`BetweenError::EndNotSquare`]).
 
 use core::f64::consts::TAU;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Origin, RegionId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::fmath;
@@ -39,10 +40,9 @@ use super::section::{Ball, Pair, Shape, waist};
 use super::wall::{self, Cut, CutKind, End, Floors, Level, Reach, Read, Rim, STRAY, Seat};
 use super::{
     Asked, BetweenAsk, BetweenError, Filled, Filling, LEAST_ZONES, MadeBetween, Placing,
-    definition, named_rounds, placed, prism, radius, restated, shared_edges, united,
+    definition, named_rounds, of_the_body, placed, prism, radius, restated, shared_edges, united,
 };
 use crate::MadeBlend;
-use crate::keep_features::operand_origins;
 
 /// The most two links' ways out differ where the chain runs smoothly from one to the next.
 const SMOOTH: f64 = 1e-6;
@@ -487,13 +487,14 @@ impl<'a> Reading<'a> {
         let mut stops = Vec::new();
         let mut hollow = true;
         while let Some((face, past)) = next.pop() {
+            // its outline is walked for how far it reaches and then for its edges
+            wall::outlines_paid(self.body, &[face], work.budget, work.stop)?;
             let (form, of) = self.form(face)?;
             if *solid.get_or_insert(of) != of {
                 return Err(BetweenError::TwoSolids);
             }
             hollow &= past.is_some() || matches!(form, Form::Round { hollow: true, .. });
             let f = self.body.face(face).ok_or(BetweenError::NoFace { face })?;
-            wall::outlines_paid(self.body, &[face], work.budget, work.stop)?;
             for edge in f.uses().map(scx_brep::Use::edge) {
                 let Some(at) = self.upright(&edge) else {
                     continue;
@@ -510,10 +511,12 @@ impl<'a> Reading<'a> {
                 if seen.contains(&g) {
                     continue;
                 }
-                let on = other.binary_search(&g).is_err()
-                    && self.form(g).is_ok_and(|(to, s)| {
+                let on = other.binary_search(&g).is_err() && {
+                    wall::outlines_paid(self.body, &[g], work.budget, work.stop)?;
+                    self.form(g).is_ok_and(|(to, s)| {
                         s == of && (to.out(at) - form.out(at)).length() <= SMOOTH
-                    });
+                    })
+                };
                 if on {
                     seen.insert(g);
                     next.insert(0, (g, Some(edge.id())));
@@ -749,22 +752,29 @@ struct Touching {
 }
 
 impl Gap {
+    /// The narrowest place between `chains`, the `sides` of `body` as `seat` sees them.
+    ///
+    /// # Errors
+    ///
+    /// [`BetweenError::TwoGaps`] where two places apart from each other are as narrow as each other
+    /// within the resolution: which of them is meant the faces do not say.
     fn new(
         chains: [Chain; 2],
-        seat: &Seat,
+        (body, sides, seat): (&Brep, &[Vec<FaceId>; 2], &Seat),
         zone: f64,
         work: &mut Work<'_>,
     ) -> Result<Self, BetweenError> {
         let [a, b] = &chains;
-        work.pay((a.links.len() * b.links.len()) as u64)?;
+        work.pay((a.links.len() + b.links.len()) as u64)?;
         let asked = |c: &Chain| {
             let named = c.links.iter().filter(|l| l.past.is_none());
             named.cloned().collect::<Vec<_>>()
         };
-        let mut near: Vec<(f64, [Point2; 2])> = Vec::new();
+        let mut near: Vec<Near> = Vec::new();
         let (named_a, named_b) = (asked(a), asked(b));
-        for a in &named_a {
-            for b in &named_b {
+        for (i, a) in named_a.iter().enumerate() {
+            for (k, b) in named_b.iter().enumerate() {
+                work.pay(1)?;
                 if a.form
                     .crossings(&b.form)
                     .into_iter()
@@ -773,45 +783,65 @@ impl Gap {
                 {
                     return Err(BetweenError::WallsCross);
                 }
+                let mut found = |p: Point2, q: Point2| {
+                    near.push(Near {
+                        wide: (q - p).length(),
+                        links: [i, k],
+                        at: [p, q],
+                    });
+                };
                 for p in places(a, b) {
                     let (_, q) = b.near(p);
-                    let (_, p) = a.near(q);
-                    near.push(((q - p).length(), [p, q]));
+                    found(a.near(q).1, q);
                 }
                 for q in places(b, a) {
                     let (_, p) = a.near(q);
-                    let (_, q) = b.near(p);
-                    near.push(((q - p).length(), [p, q]));
+                    found(p, b.near(p).1);
                 }
             }
         }
-        let wide = near.iter().map(|n| n.0).fold(f64::INFINITY, f64::min);
+        let wide = near.iter().map(|n| n.wide).fold(f64::INFINITY, f64::min);
         if !wide.is_finite() {
             return Err(BetweenError::NoBall);
         }
         if wide < LEAST_ZONES * zone {
             return Err(BetweenError::WallsCross);
         }
-        // two flat links side by side are as near all along: from the middle of that
-        let nearest: Vec<[Point2; 2]> = near
-            .into_iter()
-            .filter(|n| n.0 <= wide + zone)
-            .map(|n| n.1)
-            .collect();
-        let [p, q] = nearest.first().copied().ok_or(BetweenError::NoBall)?;
-        let x = (q - p) * (1.0 / (q - p).length());
-        let up = |[p, _]: &[Point2; 2]| x.cross(*p - Point2::new(0.0, 0.0));
-        let ends = [
-            nearest.iter().min_by(|a, b| up(a).total_cmp(&up(b))),
-            nearest.iter().max_by(|a, b| up(a).total_cmp(&up(b))),
-        ];
-        let [Some(low), Some(high)] = ends else {
-            return Err(BetweenError::NoBall);
-        };
-        let [p, q] = [0, 1].map(|i| {
-            let (a, b) = (*super::one(low, i), *super::one(high, i));
-            a + (b - a) * 0.5
-        });
+        near.retain(|n| n.wide <= wide + zone);
+        // side by side they are as near all along, over as many links as run so: from the middle
+        // of that
+        let mut middles = Vec::new();
+        for stretch in stretches(near, [&named_a, &named_b], (wide + zone, zone), work)? {
+            middles.push(middle(&stretch, work)?);
+        }
+        if middles.len() > 1 {
+            // the faces are walked for the height
+            let first = sides.iter().flatten().min().ok_or(BetweenError::NoFaces)?;
+            wall::outlines_paid(body, &[*first], work.budget, work.stop)?;
+            let height = height(body, *first, seat).ok_or(BetweenError::NoFaces)?;
+            work.pay(middles.len() as u64)?;
+            let mut places: Vec<Point3> = middles
+                .iter()
+                .map(|[p, q]| seat.at(*p + (*q - *p) * 0.5, height))
+                .collect();
+            // the first two by where they are, told in steps of the zone: neither the order of the
+            // faces nor the last digit counts
+            let step = |v: f64| (v / zone).round();
+            places.sort_by(|a, b| {
+                let by = |p: &Point3| [p.x, p.y, p.z].map(step);
+                let pairs = by(a).into_iter().zip(by(b));
+                pairs.fold(core::cmp::Ordering::Equal, |o, (a, b)| {
+                    o.then(a.total_cmp(&b))
+                })
+            });
+            if let [p, q, ..] = places.as_slice() {
+                return Err(BetweenError::TwoGaps {
+                    at: [*p, *q],
+                    gap: Length::from_mm(wide),
+                });
+            }
+        }
+        let [p, q] = middles.first().copied().ok_or(BetweenError::NoBall)?;
         // each faces the other there
         let faces = |links: &[Link], p: Point2, to: Vec2| {
             let near = links
@@ -911,23 +941,30 @@ impl Gap {
         let zone = self.zone;
         let [front, behind] = asked;
         let [n, m] = self.chains.each_ref().map(|c| c.links.len());
-        // the search for a radius that fits reads them some hundred times
-        work.pay((n * m) as u64 * 256)?;
+        let once = (n * m) as u64;
+        work.pay(2 * once)?;
         let apart = |f: &Touching, b: &Touching| waist(&f.ball, &b.ball) > LEAST_ZONES * zone;
-        let fits = |ask: usize| {
+        // the least radius that fits; none where the budget ends before the search does, which
+        // leaves the refusal as it is
+        let mut fits = |ask: usize| -> Result<Option<Length>, BetweenError> {
+            // it reads both balls some hundred times
+            match work.pay(256 * once) {
+                Err(BetweenError::Exhausted(_)) => return Ok(None),
+                paid => paid?,
+            }
             let at = |of: usize, r: f64| if of == ask { r } else { radius(asks, of) };
             let pair = Pair {
                 shapes: [Shape::Flat; 2],
                 apart: self.wide,
             };
-            pair.least(zone / (64.0 * f64::EPSILON), |r| {
+            let least = pair.least(zone / (64.0 * f64::EPSILON), |r| {
                 let f = self.ball(at(front, r), false, false);
                 let b = self.ball(at(behind, r), true, false);
                 f.zip(b).is_some_and(|(f, b)| apart(&f, &b))
-            })
-            .map(Length::from_mm)
+            });
+            Ok(least.map(Length::from_mm))
         };
-        let ball = |ask: usize, behind: bool| {
+        let mut ball = |ask: usize, behind: bool| {
             let r = radius(asks, ask);
             if r * f64::EPSILON * 64.0 > zone {
                 return Err(BetweenError::TooLarge { ask });
@@ -937,7 +974,7 @@ impl Gap {
                     return Err(BetweenError::TooSmall {
                         ask,
                         gap: Length::from_mm(self.wide),
-                        fits: fits(ask),
+                        fits: fits(ask)?,
                     });
                 }
                 return Err(self.stopped(r, behind));
@@ -957,7 +994,7 @@ impl Gap {
             return Err(BetweenError::RollsThrough {
                 asks: asked,
                 ask,
-                fits: fits(ask),
+                fits: fits(ask)?,
             });
         }
         let mut feet = f.ball.feet.iter().zip(&b.ball.feet);
@@ -1030,6 +1067,109 @@ impl Chain {
             || (at >= -zone || open && i == 0)
                 && (at <= link.long + zone || open && i + 1 == self.links.len())
     }
+}
+
+/// A place where a link of the one side is near one of the other: how far they are apart there, which
+/// two they are, and the point of each.
+struct Near {
+    wide: f64,
+    links: [usize; 2],
+    at: [Point2; 2],
+}
+
+/// The places `near`, all no wider than `most`, by the stretch they are in: one place, or as many as
+/// run into each other side by side. Between two stretches `sides` part by more.
+fn stretches(
+    near: Vec<Near>,
+    [a, b]: [&[Link]; 2],
+    (most, zone): (f64, f64),
+    work: &mut Work<'_>,
+) -> Result<Vec<Vec<Near>>, BetweenError> {
+    let runs_on = |u: &Near, v: &Near| {
+        let ([p, q], [to_p, to_q]) = (u.at, v.at);
+        if (to_p - p).length() <= zone && (to_q - q).length() <= zone {
+            return true;
+        }
+        let ([i, k], true) = (u.links, u.links == v.links) else {
+            return false;
+        };
+        a.get(i).zip(b.get(k)).is_some_and(|(a, b)| {
+            stays_near(a, b, [p, to_p], most) && stays_near(b, a, [q, to_q], most)
+        })
+    };
+    let mut left = near;
+    let mut out = Vec::new();
+    while let Some(first) = left.pop() {
+        // those that run into the first, or into one that does
+        let mut stretch = Vec::new();
+        let mut open = vec![first];
+        while let Some(u) = open.pop() {
+            work.pay(1 + left.len() as u64)?;
+            let (on, off) = left.into_iter().partition(|v| runs_on(&u, v));
+            left = off;
+            open.extend::<Vec<_>>(on);
+            stretch.push(u);
+        }
+        out.push(stretch);
+    }
+    Ok(out)
+}
+
+/// The middle of a stretch of places, on each side: half way between the two farthest from each
+/// other.
+fn middle(stretch: &[Near], work: &mut Work<'_>) -> Result<[Point2; 2], BetweenError> {
+    let mut ends = [stretch.first().ok_or(BetweenError::NoBall)?.at; 2];
+    let mut far = 0.0;
+    for (i, one) in stretch.iter().enumerate() {
+        work.pay((stretch.len() - i) as u64)?;
+        for other in stretch.iter().skip(i + 1) {
+            let [p, q] = [0, 1].map(|s| *super::one(&other.at, s) - *super::one(&one.at, s));
+            let off = p.length().max(q.length());
+            if off > far {
+                (far, ends) = (off, [one.at, other.at]);
+            }
+        }
+    }
+    let [low, high] = &ends;
+    Ok([0, 1].map(|i| {
+        let (a, b) = (*super::one(low, i), *super::one(high, i));
+        a + (b - a) * 0.5
+    }))
+}
+
+/// Whether `a` stays within `most` of `b` all along between its points `ends`, which do. How far a
+/// point of `a` is from the line or circle of `b`, or from an end of it, is greatest between them
+/// where the way to it is square to `a`, or nowhere.
+fn stays_near(a: &Link, b: &Link, ends: [Point2; 2], most: f64) -> bool {
+    let mut far = places(a, b);
+    if let Form::Round { centre, radius, .. } = a.form {
+        for end in b.ends {
+            let way = (end - centre) * (radius / (end - centre).length());
+            far.extend([centre + way, centre - way]);
+        }
+    }
+    let [from, to] = ends.map(|p| a.at(p));
+    let (from, to) = (from.min(to), from.max(to));
+    let near = |inside: bool| {
+        far.iter().all(|&p| {
+            let at = a.at(p);
+            // a place that is no number is not between them
+            let between = at > from && at < to;
+            let on = (0.0..=a.long).contains(&at);
+            !on || between != inside || b.near(p).0 <= most
+        })
+    };
+    near(true) || a.whole() && near(false)
+}
+
+/// A height over which `face` stands: half way up its outline.
+fn height(body: &Brep, face: FaceId, seat: &Seat) -> Option<f64> {
+    let face = body.face(face)?;
+    let heights = face.uses().map(|u| seat.height(u.edge().start().point()));
+    let [lo, hi] = heights.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], h| {
+        [lo.min(h), hi.max(h)]
+    });
+    Some(f64::midpoint(lo, hi)).filter(|h| h.is_finite())
 }
 
 /// The places of `a` one of which is the nearest to `b`, where that is no end of `b`.
@@ -1167,12 +1307,15 @@ impl Reading<'_> {
                 let along = ends_along(curve, over, self.seat.z, work.budget, work.stop)?
                     .ok_or_else(|| BetweenError::WallCut { edge: edge.id() })?
                     .map(|p| self.seat.height(p));
-                let own = match other {
-                    Some(g) => *told.entry(g).or_insert_with(|| {
+                let own = match other.map(|g| told.entry(g)) {
+                    Some(Entry::Occupied(own)) => *own.get(),
+                    Some(Entry::Vacant(own)) => {
+                        let g = *own.key();
+                        wall::outlines_paid(self.body, &[g], work.budget, work.stop)?;
                         let far = wall::extent(self.body, &[g], self.seat.origin);
-                        self.form(g)
-                            .is_ok_and(|(to, _)| link.form.is(&to, far, zone * STRAY))
-                    }),
+                        let to = self.form(g);
+                        *own.insert(to.is_ok_and(|(to, _)| link.form.is(&to, far, zone * STRAY)))
+                    }
                     None => false,
                 };
                 let kind = if own {
@@ -1284,7 +1427,12 @@ pub(super) fn fill(
     if solid_a != solid_b {
         return Err(BetweenError::TwoSolids);
     }
-    let across = Gap::new([chain_a, chain_b], &reading.seat, zone, &mut work)?;
+    let across = Gap::new(
+        [chain_a, chain_b],
+        (body, sides, &reading.seat),
+        zone,
+        &mut work,
+    )?;
     let reading = Reading {
         seat: across.seat,
         ..reading
@@ -1410,9 +1558,14 @@ pub(super) fn fill(
             contact: None,
         });
     }
+    let mut work = Work {
+        budget,
+        stop: cx.stop,
+    };
+    let changes = of_the_body(united.changes, &mut work)?;
     Ok(Filled {
         body: united.body,
-        changes: operand_origins(united.changes, |_| vec![Origin::Free]),
+        changes,
         made: out,
         warnings: united.report.warnings,
     })
