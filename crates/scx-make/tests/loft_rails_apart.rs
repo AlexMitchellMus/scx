@@ -1222,3 +1222,52 @@ fn three_rails_off_the_walls_are_asked_alike_in_every_order() {
         }
     }
 }
+
+/// By the rule the loft is matched and skinned once more, and the rails asked against it and for their way
+/// round: all of it is charged. The charge is grant enough, less of it is not, and neither that nor a
+/// stop is taken for "not on the walls" or for a refusal of the rails.
+#[test]
+fn asking_the_rails_by_the_rule_is_paid_for() {
+    let doc = Document::with_resolution(Resolution::default());
+    let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
+    let swollen = |n: u32, from: f64, by: f64, out: f64| {
+        along(n, |f| {
+            let (r, a) = (
+                8.0 * (1.0 + 4.0 * out * f * (1.0 - f)),
+                (from + by * f).to_radians(),
+            );
+            [r * fmath::cos(a), r * fmath::sin(a)]
+        })
+    };
+    // on the walls: the loft; off them: asked their way round, and refused where they pass
+    for (out, built) in [(0.0, true), (0.2, false)] {
+        let cost = |n: u32| {
+            let rails = [swollen(n, 0.0, 225.0, out), swollen(n, 100.0, 0.0, out)];
+            let ask = |mut plain: PlainCx, stop: &Stop| {
+                let cx = &mut plain.cx_stopping(&doc, stop);
+                let how = Loft::new(LoftRules::for_new_loft());
+                let made = loft_rails(&circles(), &how, &rails, RailFit::Scale, tolerance, cx);
+                (made.map(|_| ()).map_err(|e| e.kind()), plain.charged())
+            };
+            let (whole, all) = ask(PlainCx::with_budget(1 << 40), &Stop::new());
+            let want = if built {
+                Ok(())
+            } else {
+                Err(ErrorKind::Refused)
+            };
+            assert_eq!(whole, want, "{out}");
+            assert_eq!(ask(PlainCx::with_budget(all), &Stop::new()).0, want);
+            let short = (1..=12).map(|i| all * i / 13).chain([0, 1, all - 1]);
+            for grant in short {
+                let made = ask(PlainCx::with_budget(grant), &Stop::new()).0;
+                assert_eq!(made, Err(ErrorKind::Exhausted), "{out}: {grant} of {all}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(ask(PlainCx::new(), &stop).0, Err(ErrorKind::Cancelled));
+            all as f64
+        };
+        let (some, many) = (cost(720), cost(2880));
+        assert!(many < 4.5 * some, "{out}: {some} {many}");
+    }
+}
