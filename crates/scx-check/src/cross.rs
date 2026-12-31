@@ -1289,6 +1289,9 @@ pub(crate) fn run_pairs_capped(
     let mut spans = BTreeMap::new();
     // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
     let mut kept_speeds = band::KeptSpeeds::default();
+    // Where each face's uses are, gone through and paid for at its first corner that asks and kept
+    // for its other corners and pairs ([`corner::KeptUses`]).
+    let uses = Arc::default();
     // Each face's cells over each box it is asked over, and their box tree, as the general
     // intersector reads them ([`general::KeptCells`], row PF3428), kept for its other pairs.
     let mut cells = general::KeptCells::marched(march);
@@ -1336,6 +1339,7 @@ pub(crate) fn run_pairs_capped(
             &bands,
             &mut spans,
             &mut kept_speeds,
+            &uses,
             &asked,
             &mut cells,
             &mut boxes,
@@ -3362,6 +3366,7 @@ fn pair<'n, 'b: 'n>(
     bands: &cone::Cache,
     spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
+    uses: &Arc<corner::KeptUses>,
     asked: &'n AskedNets<'b>,
     cells: &mut general::KeptCells<'n>,
     boxes: &mut band::KeptBoxes,
@@ -4245,6 +4250,7 @@ fn pair<'n, 'b: 'n>(
         } = if general::in_closed_form(a.surface(), &ea, b.surface(), &eb, res, within) {
             band::Banded {
                 trims: band::Trims::of(body, &shared),
+                corner_reads: corner::KeptCorners::over(uses),
                 ..Default::default()
             }
         } else {
@@ -4272,6 +4278,7 @@ fn pair<'n, 'b: 'n>(
                 allowed,
                 refused.then_some(ia_box),
                 boxes,
+                uses,
                 lifts,
                 budget,
                 stop,
@@ -4523,7 +4530,7 @@ fn pair<'n, 'b: 'n>(
             // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
             // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
             let near = corner::least_ball(allowed).max(least);
-            let mut walk = corner::Walk::new(body, budget, stop);
+            let mut walk = corner::Walk::over(&corner_reads.uses, body, budget, stop);
             let reach = [(a, ea, 0), (b, eb, 1)]
                 .iter()
                 .filter_map(|&(f, uv, j)| {
@@ -4579,7 +4586,7 @@ fn pair<'n, 'b: 'n>(
             // its hole lies in the ball, so one face's hole is taken out where the other's is
             // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
             // the ball whole, and its passage is not read).
-            let mut walk = corner::Walk::new(body, budget, stop);
+            let mut walk = corner::Walk::over(&corner_reads.uses, body, budget, stop);
             let found = [
                 corner::hole(
                     &mut corner_reads,

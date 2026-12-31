@@ -1513,12 +1513,14 @@ pub(super) fn banded(
     allowed: f64,
     refused: Option<Extent2d>,
     kept: &mut KeptBoxes,
+    uses: &std::sync::Arc<super::corner::KeptUses>,
     lifts: Lifts,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Banded {
     let mut out = Banded {
         trims: Trims::of(body, shared),
+        corner_reads: super::corner::KeptCorners::over(uses),
         ..Banded::default()
     };
     let laid: Vec<(EdgeId, Laid<'_>)> = shared
@@ -2258,13 +2260,14 @@ fn band_of(
     let smooth = theta.abs() >= core::f64::consts::PI - crate::SMOOTH;
     // The widest ball and the ball's size at an end ([`super::corner::widest`],
     // [`super::corner::ball_size`]); an error where the budget or the stop cut the read short.
+    let uses = std::sync::Arc::clone(&corner_reads.uses);
     let widest = |v: VertexId, want: f64, budget: &mut Budget| {
-        let mut walk = Walk::new(body, budget, stop);
+        let mut walk = Walk::over(&uses, body, budget, stop);
         let read = super::corner::widest(&mut walk, faces, surfaces, bounds, v, allowed, want);
         walk.ended().map(|()| read)
     };
     let ball_size = |v: VertexId, budget: &mut Budget| {
-        let mut walk = Walk::new(body, budget, stop);
+        let mut walk = Walk::over(&uses, body, budget, stop);
         let read = super::corner::ball_size(&mut walk, faces, surfaces, bounds, v, allowed);
         walk.ended().map(|()| read)
     };
@@ -2603,7 +2606,7 @@ fn band_of(
                     return true;
                 };
                 let near = (v, super::corner::least_ball(allowed));
-                let mut walk = Walk::new(body, budget, stop);
+                let mut walk = Walk::over(&uses, body, budget, stop);
                 let want = (faces.into_iter().zip(surfaces).zip(tubes))
                     .filter_map(|((f, s), (_, _, _, runs))| {
                         let run = (*runs.get(end)?)?;
@@ -6459,6 +6462,7 @@ mod tests {
             1e-5,
             None,
             &mut KeptBoxes::default(),
+            &std::sync::Arc::default(),
             Lifts::SEARCHED,
             &mut budget,
             &Stop::new(),
@@ -6522,6 +6526,7 @@ mod tests {
             allowed,
             None,
             &mut KeptBoxes::default(),
+            &std::sync::Arc::default(),
             Lifts::SEARCHED,
             budget,
             &Stop::new(),
@@ -6697,6 +6702,7 @@ mod tests {
                 1e-5,
                 refused,
                 &mut KeptBoxes::default(),
+                &std::sync::Arc::default(),
                 Lifts::SEARCHED,
                 &mut budget,
                 &Stop::new(),

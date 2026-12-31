@@ -1,19 +1,52 @@
 // Written for solidcorex. Apache-2.0.
-//! Which uses of a face pass a vertex, read from the edges that end there and paid for.
+//! Which uses of a face pass a vertex, from a table of the face's uses that is made once and paid for.
 //!
-//! The body keeps the edges at each vertex, and where a large face's uses of an edge are. So a pass
-//! is found from the vertex, and neither face's loops are gone through for it: the work is that of
-//! the edges at the vertex, however many holes a face has elsewhere.
+//! A face's loops are gone through at the first ask of a run, a unit for every 64 loops and uses,
+//! and where its uses are is kept for the run's other vertices and pairs. An ask after that costs
+//! the same however many holes the face has.
 
 use super::{Halt, collapsed, past_collapsed};
 use crate::cross::seam;
-use scx_brep::{Brep, Edge, Face, Use, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, Loop, Use, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-/// How many edges and fins at vertices one unit of work covers, as for the entries of a rim
+/// How many edges at vertices one unit of work covers, as for the entries of a rim
 /// (`scx_brep`'s body).
 const LOOKS: u32 = 256;
+
+/// How many uses and loops of a face one unit covers when its uses are gone through once
+/// ([`KeptUses`]).
+const USES: u32 = 64;
+
+/// Where the uses of the faces asked about are, for all pairs of one run over one body: each face
+/// is gone through at its first ask, paid and with the stop asked on the way, whether or not the
+/// body has such a table of its own already. A read cut short is not kept.
+#[derive(Default)]
+pub(in crate::cross) struct KeptUses(Mutex<BTreeMap<FaceId, Arc<FaceUses>>>);
+
+impl KeptUses {
+    fn kept(&self, face: FaceId) -> Option<Arc<FaceUses>> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get(&face).map(Arc::clone)
+    }
+
+    fn keep(&self, face: FaceId, uses: &Arc<FaceUses>) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.insert(face, Arc::clone(uses));
+    }
+}
+
+/// One face's uses, each by its loop and its place there.
+#[derive(Default)]
+pub(super) struct FaceUses {
+    /// The passes through each vertex: how many up to three, and where the first two come in.
+    passes: BTreeMap<VertexId, (usize, [[usize; 2]; 2])>,
+    /// The first use of each edge in each sense.
+    edges: BTreeMap<(EdgeId, bool), [usize; 2]>,
+}
 
 /// The reads of the edges about vertices on one budget and stop. One that ended answers nothing
 /// more: whoever opened it asks [`Walk::ended`] before an answer is taken.
@@ -21,12 +54,15 @@ pub(in crate::cross) struct Walk<'w, 'b> {
     pub(super) body: &'b Brep,
     pub(super) budget: &'w mut Budget,
     pub(super) stop: &'w Stop,
+    uses: Arc<KeptUses>,
     looks: u32,
     ended: Option<Halt>,
 }
 
 impl<'w, 'b> Walk<'w, 'b> {
-    pub(in crate::cross) const fn new(
+    /// A walk that keeps where the faces' uses are in `uses`, the run's.
+    pub(in crate::cross) fn over(
+        uses: &Arc<KeptUses>,
         body: &'b Brep,
         budget: &'w mut Budget,
         stop: &'w Stop,
@@ -35,9 +71,16 @@ impl<'w, 'b> Walk<'w, 'b> {
             body,
             budget,
             stop,
+            uses: Arc::clone(uses),
             looks: 0,
             ended: None,
         }
+    }
+
+    /// A walk with nothing kept yet.
+    #[cfg(test)]
+    pub(in crate::cross) fn new(body: &'b Brep, budget: &'w mut Budget, stop: &'w Stop) -> Self {
+        Self::over(&Arc::default(), body, budget, stop)
     }
 
     /// Whether every read so far was made.
@@ -66,55 +109,85 @@ impl<'w, 'b> Walk<'w, 'b> {
         self.pay(1)
     }
 
-    /// Pays for one more edge or fin looked at: a unit before each [`LOOKS`]th.
-    fn look(&mut self) -> Option<()> {
-        self.looks += 1;
-        if self.looks < LOOKS {
+    /// Counts one more read in `reads`, and pays a unit before each `each`th.
+    fn count(&mut self, reads: &mut u32, each: u32) -> Option<()> {
+        *reads += 1;
+        if *reads < each {
             return Some(());
         }
-        self.looks = 0;
+        *reads = 0;
         self.pay(1)
+    }
+
+    /// Pays for one more edge at a vertex looked at: a unit before each [`LOOKS`]th.
+    fn look(&mut self) -> Option<()> {
+        let mut looks = self.looks;
+        let paid = self.count(&mut looks, LOOKS);
+        self.looks = looks;
+        paid
+    }
+
+    /// Where face `f`'s uses are, gone through and paid for at the run's first ask.
+    // perf: each use of a face once a run, for a face with a vertex shared by a pair that comes here.
+    fn uses(&mut self, f: Face<'b>) -> Option<Arc<FaceUses>> {
+        self.pay(0)?;
+        if let Some(kept) = self.uses.kept(f.id()) {
+            return Some(kept);
+        }
+        let read = Arc::new(self.gone_through(f.loops())?);
+        self.uses.keep(f.id(), &read);
+        Some(read)
+    }
+
+    /// Where the uses of `loops` are; `None` where the walk ended on the way.
+    pub(super) fn gone_through(
+        &mut self,
+        loops: impl Iterator<Item = Loop<'b>>,
+    ) -> Option<FaceUses> {
+        let (mut read, mut looks) = (FaceUses::default(), 0);
+        for lp in loops {
+            self.count(&mut looks, USES)?;
+            for u in lp.uses() {
+                self.count(&mut looks, USES)?;
+                let (e, at) = (u.edge(), [lp.index(), u.position()]);
+                let sense = u.sense() == Sense::Forward;
+                read.edges.entry((e.id(), sense)).or_insert(at);
+                let vertex = u.end().id();
+                if collapsed(e.shape()) || past_collapsed(u.next()).start().id() != vertex {
+                    continue;
+                }
+                let (n, firsts) = read.passes.entry(vertex).or_default();
+                if let Some(first) = firsts.get_mut(*n) {
+                    *first = at;
+                }
+                *n = (*n + 1).min(3);
+            }
+        }
+        Some(read)
+    }
+
+    /// The use of `edge` on face `f`, the first in its radial order.
+    pub(super) fn use_of(&mut self, f: Face<'b>, edge: Edge<'b>) -> Option<Use<'b>> {
+        let fin = edge.fins().find(|fin| fin.face == f.id())?;
+        let key = (edge.id(), fin.sense == Sense::Forward);
+        f.use_at(*self.uses(f)?.edges.get(&key)?)
     }
 
     /// Every pass of face `f` through `vertex`, in the order of its loops, each its out use and in
     /// use: [`pass_uses`](Walk::pass_uses)'s one pass, or where the face touches itself at the vertex,
     /// its two plain passes, neither use a seam (module doc, "A face passing twice", row `PF5356`).
-    /// `None` where it passes otherwise. The read ends at the third use that comes in.
-    // perf: the edges at the vertex and their fins, once a call.
+    /// `None` where it passes otherwise, three times or more among them.
     pub(super) fn passes(
         &mut self,
         f: Face<'b>,
         vertex: VertexId,
     ) -> Option<Vec<(Use<'b>, Use<'b>)>> {
-        self.pay(0)?;
-        let mut passes = Vec::new();
-        for e in self.body.vertex(vertex)?.edges() {
-            self.look()?;
-            if collapsed(e.shape()) {
-                continue;
-            }
-            let [start, end] = e.ends();
-            for fin in e.fins() {
-                self.look()?;
-                let into = match fin.sense {
-                    Sense::Forward => end,
-                    Sense::Reversed => start,
-                };
-                if fin.face != f.id() || into != vertex {
-                    continue;
-                }
-                let u = (e.uses_on(|x| x.id() == fin.face)).find(|u| u.sense() == fin.sense)?;
-                let w = past_collapsed(u.next());
-                if w.start().id() != vertex {
-                    continue;
-                }
-                if passes.len() == 2 {
-                    return None;
-                }
-                passes.push((w, u));
-            }
-        }
-        passes.sort_by_key(|(_, u)| (u.lp().index(), u.position()));
+        let kept = self.uses(f)?;
+        let &(n, firsts) = kept.passes.get(&vertex)?;
+        let passes: Vec<_> = (firsts.get(..n)?.iter())
+            .filter_map(|&at| f.use_at(at))
+            .map(|u| (past_collapsed(u.next()), u))
+            .collect();
         let is_seam = |x: Use<'b>| seam(x.edge(), f);
         if !passes.is_empty() && passes.iter().all(|&(w, u)| !is_seam(w) && !is_seam(u)) {
             return Some(passes);
@@ -160,11 +233,14 @@ impl<'w, 'b> Walk<'w, 'b> {
     /// one other edge, the same for both. `None` otherwise.
     pub(super) fn through(&mut self, e: Edge<'b>, vertex: VertexId) -> Option<Edge<'b>> {
         self.step()?;
-        let mut uses = e.uses();
-        if uses.len() != 2 {
+        let mut fins = e.fins();
+        if fins.len() != 2 {
             return None;
         }
-        let (fa, fb) = (uses.next()?.face(), uses.next()?.face());
+        let (fa, fb) = (
+            self.body.face(fins.next()?.face)?,
+            self.body.face(fins.next()?.face)?,
+        );
         if fa.id() == fb.id() {
             return None;
         }

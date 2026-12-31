@@ -554,7 +554,7 @@ use scx_surface::Surface;
 use super::band::{KeptSpeeds, Trims};
 use super::{Bound, Halt, box_lower, line_apart};
 use crate::gaps::{allowance, trim_bound};
-pub(super) use walk::Walk;
+pub(super) use walk::{KeptUses, Walk};
 
 #[cfg(test)]
 mod gap_piece_tests;
@@ -1146,7 +1146,7 @@ fn at_start(x: scx_brep::Use<'_>, vertex: VertexId, out: bool) -> bool {
 /// a ring through the vertex between them ([`at_start`], row `PF2850`). A vanishing face's
 /// section, an edge from the vertex to itself that face's alone ([`vanishes_at`]), is not.
 fn ring(e: Edge<'_>, vertex: VertexId) -> bool {
-    let mut faces = e.uses().map(|u| u.face().id());
+    let mut faces = e.fins().map(|fin| fin.face);
     e.start().id() == vertex
         && e.end().id() == vertex
         && matches!((faces.next(), faces.next(), faces.next()), (Some(x), Some(y), None) if x != y)
@@ -2417,6 +2417,8 @@ const FAR_SHARE: f64 = 0.9;
 pub(super) struct KeptCorners {
     ends: std::collections::BTreeMap<(EdgeId, VertexId, bool), Departure>,
     graphs: std::collections::BTreeMap<(scx_brep::FaceId, VertexId), KeptGraph>,
+    /// Where the faces' uses are, the run's ([`KeptUses`]).
+    pub(super) uses: std::sync::Arc<KeptUses>,
 }
 
 struct Departure {
@@ -2439,6 +2441,14 @@ struct KeptGraph {
 }
 
 impl KeptCorners {
+    /// Nothing kept but the run's `uses`.
+    pub(super) fn over(uses: &std::sync::Arc<KeptUses>) -> Self {
+        Self {
+            uses: std::sync::Arc::clone(uses),
+            ..Self::default()
+        }
+    }
+
     fn directions<'b>(
         &mut self,
         walk: &mut Walk<'_, 'b>,
@@ -3075,7 +3085,7 @@ fn edge_bound<'b>(
     for id in edges {
         let (edge, laid) = (body.edge(id)?, trims.laid(id));
         for (i, (side, f)) in sides.iter_mut().zip(faces).enumerate() {
-            let u = edge.uses().find(|u| u.face().id() == f.id())?;
+            let u = walk.use_of(f, edge)?;
             let t = match laid {
                 Some(t) => t.get(i)?.min(allowance(u, zone)),
                 None => trims.bound(u, zone)?,
@@ -3861,7 +3871,7 @@ pub(super) fn local<'b>(
     }
     // A pass-through vertex and a seam this near are read over (module doc, "A seam beside the vertex").
     let near = least_ball(claim + allowed);
-    let walk = &mut Walk::new(body, budget, stop);
+    let walk = &mut Walk::over(&corner_reads.uses, body, budget, stop);
     let Some(mut at) = at_vertex(walk, [a, b], [sa, sb], vertex, near, true, true) else {
         return Local::Open;
     };

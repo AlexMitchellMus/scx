@@ -5,6 +5,7 @@
 use super::two_pass_tests::{Sheet, build, fan, knots, plane};
 use super::*;
 use crate::cross::{Found, Touching, bounds, pairs, run_pairs};
+use scx_brep::{Document, Use};
 use scx_nurbs_surface::{Net, NurbsSurface};
 
 /// Where the common side of [`plates`] is cut, past the vertex at the origin.
@@ -80,52 +81,133 @@ fn ball(body: &Brep, v: VertexId, budget: &mut Budget, stop: &Stop) -> Local {
     )
 }
 
-/// A side cut three times beside the vertex is read on to its end from each face, a unit for each cut
-/// passed, and the same with four times the holes in both plates. So is the corner's ball.
+/// What going through one of [`plates`] once costs: a unit for every 64 of its loops and uses.
+fn setup(holes: u32) -> u64 {
+    u64::from((1 + 8 + 5 * holes) / 64)
+}
+
+/// A side cut three times beside the vertex is read on to its end from each face. Each face is gone
+/// through once, and after that a unit for each cut passed is the same with sixteen times the holes.
 #[test]
-fn a_cut_side_costs_its_cuts_whatever_else_bounds_the_faces() {
+fn a_cut_side_costs_its_cuts_and_each_face_once() {
     let mut balls = Vec::new();
-    for holes in [40, 160] {
+    for holes in [40, 160, 640] {
         let (body, v) = plates(holes);
         let faces = two(&body);
         assert_eq!(faces[0].uses().count(), 8 + 4 * holes as usize);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut walk = Walk::new(&body, &mut budget, &stop);
-        let on = run_on(&mut walk, faces, v, Point3::ORIGIN, REACH);
-        assert!(walk.ended().is_ok());
-        assert_eq!((on.len(), budget.charged()), (6, 6), "{holes}");
+        for paid in [2 * setup(holes) + 6, 6] {
+            let before = walk.budget.charged();
+            let on = run_on(&mut walk, faces, v, Point3::ORIGIN, REACH);
+            assert!(walk.ended().is_ok());
+            assert_eq!(on.len(), 6, "{holes}");
+            assert_eq!(walk.budget.charged() - before, paid, "{holes}");
+        }
         let mut budget = Budget::unlimited();
         let got = ball(&body, v, &mut budget, &stop);
         let Local::Ball { r, .. } = got else {
             panic!("{holes}: {got:?}")
         };
-        balls.push((r, budget.charged()));
+        balls.push((r, budget.charged() - 2 * setup(holes)));
+        // the body was not made to sort the face's uses beside it
+        assert!(!body.has_use_tables(), "{holes}");
     }
     assert_eq!(balls[0], balls[1]);
+    assert_eq!(balls[0], balls[2]);
 }
 
-/// A grant that ends at any of the cuts ends the read there, as the budget's end, and leaves the corner
-/// open; one unit more is enough.
+/// Going through a face costs the same whether or not its body has a table of its uses already, and with
+/// the use that comes in at the vertex last in its loop.
+#[test]
+fn a_face_costs_the_same_on_a_body_that_was_read() {
+    let mut top = vec![(0.0, 0.0)];
+    top.extend([(1.0, 0.0), (1.0, 1.0)]);
+    top.extend((1..640_u32).map(|k| (1.0 - f64::from(k) / 320.0, 1.0)));
+    top.extend([(-1.0, 1.0), (-1.0, 0.0)]);
+    let n = top.len() as u64;
+    let (body, v) = build(vec![sheet(plane(Vec3::Z, Vec3::X), top, Vec::new())]);
+    let f = body.faces().next().unwrap();
+    assert_eq!(f.uses().last().unwrap().end().id(), v);
+    let stop = Stop::new();
+    let read = || {
+        let mut budget = Budget::unlimited();
+        let mut walk = Walk::new(&body, &mut budget, &stop);
+        let u = walk.pass_uses(f, v).unwrap().1;
+        assert_eq!(walk.use_of(f, u.edge()).unwrap().position(), u.position());
+        (u.position(), budget.charged())
+    };
+    let cold = read();
+    assert_eq!(cold, (n as usize - 1, (1 + n) / 64));
+    assert!(!body.has_use_tables());
+    let last = f.uses().last().unwrap().edge();
+    assert_eq!(last.uses().count(), 1);
+    assert!(body.has_use_tables());
+    assert_eq!(read(), cold);
+}
+
+/// A face left after hundreds of others were removed is found and paid for like any other.
+#[test]
+fn a_face_of_a_body_with_many_faces_gone_costs_its_own_uses() {
+    // squares in a row along x, the last with its corner at the origin
+    let square = |k: u32| {
+        let x = f64::from(k) - 300.0;
+        let ring = vec![(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 1.0)];
+        sheet(plane(Vec3::Z, Vec3::X), ring, Vec::new())
+    };
+    let (body, _) = build((0..=300).map(square).collect());
+    let left = body.faces().last().unwrap();
+    let edges: Vec<_> = left.uses().map(|u| u.edge().id()).collect();
+    let corners: Vec<_> = left.uses().map(|u| u.start().id()).collect();
+    let mut d = body.clone().into_draft();
+    for f in body.faces().filter(|f| f.id() != left.id()) {
+        d.remove_face(f.id()).unwrap();
+    }
+    for e in body.edges().filter(|e| !edges.contains(&e.id())) {
+        d.remove_edge(e.id()).unwrap();
+    }
+    for v in body.vertices().filter(|v| !corners.contains(&v.id())) {
+        d.remove_vertex(v.id()).unwrap();
+    }
+    let (body, _) = d.finish(&Document::default()).unwrap();
+    let f = body.faces().next().unwrap();
+    assert_eq!(f.id(), left.id());
+    let v = f.uses().map(Use::end).find(|v| v.point() == Point3::ORIGIN);
+    let v = v.unwrap().id();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut walk = Walk::new(&body, &mut budget, &stop);
+    assert!(walk.pass_uses(f, v).is_some());
+    assert_eq!(budget.charged(), 0);
+    assert!(!body.has_use_tables());
+}
+
+/// A grant that ends while a face is gone through or at any of the cuts ends the read there, as the
+/// budget's end, and leaves the corner open; one unit more is enough.
 #[test]
 fn a_grant_that_ends_on_the_way_ends_the_read() {
-    let (body, v) = plates(4);
+    let (body, v) = plates(40);
     let stop = Stop::new();
-    for grant in 0..=6 {
+    let need = 2 * setup(40) + 6;
+    assert_eq!(need, 12);
+    for grant in 0..=need {
         let mut budget = Budget::new(grant);
         let mut walk = Walk::new(&body, &mut budget, &stop);
         run_on(&mut walk, two(&body), v, Point3::ORIGIN, REACH);
         let ended = walk.ended();
-        assert_eq!(matches!(ended, Err(Halt::Exhausted)), grant < 6, "{grant}");
+        assert_eq!(
+            matches!(ended, Err(Halt::Exhausted)),
+            grant < need,
+            "{grant}"
+        );
         // nothing more is read, nor charged
         let more = walk.passes(two(&body)[0], v).is_some();
-        assert_eq!(more, grant == 6, "{grant}");
-        assert_eq!(budget.charged(), 6.min(grant + 1));
+        assert_eq!(more, grant == need, "{grant}");
+        assert_eq!(budget.charged(), need.min(grant + 1));
     }
     let mut whole = Budget::unlimited();
     let got = ball(&body, v, &mut whole, &stop);
     assert!(matches!(got, Local::Ball { .. }), "{got:?}");
     let need = whole.charged();
-    assert!(need > 0);
     for grant in 0..=need {
         let got = ball(&body, v, &mut Budget::new(grant), &stop);
         assert_eq!(
@@ -136,11 +218,39 @@ fn a_grant_that_ends_on_the_way_ends_the_read() {
     }
 }
 
-/// A stop set before the read charges nothing; one set on the way ends it at the next vertex.
+/// A read of a face that was cut short is not kept: the next walk of the run pays for the whole.
+#[test]
+fn a_face_cut_short_is_gone_through_again() {
+    let (body, v) = plates(40);
+    let ([f, _], stop, kept) = (two(&body), Stop::new(), std::sync::Arc::default());
+    for (grant, paid) in [(1, 2), (100, setup(40)), (100, 0), (0, 0)] {
+        let mut budget = Budget::new(grant);
+        let mut walk = Walk::over(&kept, &body, &mut budget, &stop);
+        assert_eq!(walk.pass_uses(f, v).is_some(), grant != 1, "{grant}");
+        assert_eq!(budget.charged(), paid, "{grant}");
+    }
+}
+
+/// A stop set before the read charges nothing; one set while a face is gone through ends it at the next
+/// unit, and one set later at the next vertex.
 #[test]
 fn a_stop_on_the_way_ends_the_read() {
-    let (body, v) = plates(4);
+    let (body, v) = plates(160);
     let [a, _] = two(&body);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut walk = Walk::new(&body, &mut budget, &stop);
+    let mut seen = 0;
+    let loops = a.loops().inspect(|_| {
+        seen += 1;
+        if seen == 50 {
+            stop.set();
+        }
+    });
+    assert!(walk.gone_through(loops).is_none());
+    assert!(matches!(walk.ended(), Err(Halt::Cancelled)));
+    // 249 loops and uses came before the 50th loop: three units, and no fourth in the 51st
+    assert_eq!((seen, budget.charged()), (51, 3));
+
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut walk = Walk::new(&body, &mut budget, &stop);
     let (out, _) = walk.pass_uses(a, v).unwrap();
@@ -153,7 +263,7 @@ fn a_stop_on_the_way_ends_the_read() {
         .unwrap();
     assert!(walk.through(next, far).is_none());
     assert!(matches!(walk.ended(), Err(Halt::Cancelled)));
-    assert_eq!(budget.charged(), 1);
+    assert_eq!(budget.charged(), 2 * setup(160) + 1);
     let mut budget = Budget::unlimited();
     assert!(matches!(ball(&body, v, &mut budget, &stop), Local::Open));
     assert_eq!(budget.charged(), 0);
@@ -161,11 +271,11 @@ fn a_stop_on_the_way_ends_the_read() {
     assert!(matches!(found, Err(crate::CheckError::Cancelled)));
 }
 
-/// At a tip where many faces meet, the edges there and their fins are paid for, 256 to a unit, for a
-/// face that passes the tip as for one asked at a vertex it does not use.
+/// At a tip where many faces meet, a face's pass costs nothing for the others. A search of the tip for a
+/// seam pays for the edges there, 256 to a unit.
 #[test]
 fn a_tip_of_many_faces_is_paid_for() {
-    for (sides, units) in [(300_u32, 3), (1200, 14)] {
+    for (sides, units) in [(300_u32, 1), (1200, 4)] {
         let at = |k: u32| {
             let (s, c) =
                 fmath::sin_cos(core::f64::consts::TAU * f64::from(k % sides) / f64::from(sides));
@@ -189,26 +299,29 @@ fn a_tip_of_many_faces_is_paid_for() {
         for grant in [units - 1, units] {
             let mut budget = Budget::new(grant);
             let mut walk = Walk::new(&body, &mut budget, &stop);
-            let passed = walk.passes(f, tip).map(|p| p.len());
-            assert_eq!(passed, (grant == units).then_some(1), "{sides}");
+            assert_eq!(walk.passes(f, tip).map(|p| p.len()), Some(1), "{sides}");
+            assert_eq!(walk.budget.charged(), 0, "{sides}");
+            assert!(!walk.seam_ends_at(f, tip));
             assert_eq!(walk.ended().is_ok(), grant == units, "{sides}");
             assert_eq!(budget.charged(), units, "{sides}");
         }
     }
 }
 
-/// A face that passes a vertex many times is given up at the third use that comes in.
+/// A face that passes a vertex more than twice is given up, whatever comes after the third pass.
 #[test]
-fn a_third_pass_ends_the_read() {
+fn a_third_pass_is_given_up() {
     let wedges: Vec<_> = (0..600)
         .map(|k| (0.6 * f64::from(k), 0.6 * f64::from(k) + 0.3))
         .collect();
     let (body, v) = build(vec![fan(plane(Vec3::Z, Vec3::X), &wedges)]);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut walk = Walk::new(&body, &mut budget, &stop);
-    assert!(walk.passes(body.faces().next().unwrap(), v).is_none());
+    let f = body.faces().next().unwrap();
+    assert!(walk.passes(f, v).is_none());
     assert!(walk.ended().is_ok());
-    assert_eq!(budget.charged(), 0);
+    let all = (f.loops().count() + f.uses().count()) as u64;
+    assert_eq!(budget.charged(), all / 64);
 }
 
 /// A plate on `z = 0` and a face over it that share a straight side along x, cut at the origin and
