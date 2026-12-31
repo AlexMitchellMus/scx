@@ -29,13 +29,16 @@
 //!
 //! One kind of those is decided: a touch. Seen across its axis or along it, a torus's contour
 //! is circles, and an edge may touch one: two bent pipes joined in the plane where their
-//! bends begin have a seam that starts at such a point, square to it. `N` has a double root
-//! there (a triple one where two of the circles cross), which the edge's own accuracy may
-//! split into several or none, so no sign can be asked for. Where such a piece is proved to
-//! lie within `near` of one of the circles ([`Form::touches`]), nothing needs to be: the
-//! contour is within `near` of the edge all along it, so wherever it leaves the face there it
-//! leaves it at the edge. The run of leaves it is in gives its two ends as crossings (an extra
-//! split of the contour changes nothing), but for an end at the edge's own, a vertex.
+//! bends begin have a seam that starts at such a point. `N` has a double root there, or a
+//! triple one at a corner, where two of the circles cross, and the edge's own accuracy may
+//! split it into several or none, so no sign can be asked for. Where such a piece is proved to
+//! lie within `near` of one of the circles ([`Form::touches`]) none needs to be: wherever that
+//! circle leaves the face there, it leaves it within `near` of the edge. Another of the
+//! circles can cross the piece only by a corner. So a run that holds such pieces gives as
+//! crossings its two ends, the middles of the pieces by a corner and those of its monotone
+//! pieces, each no longer than half of `near`, but for what lies at the edge's own end, a
+//! vertex. More of them than there are crossings do no harm: an extra split of the contour
+//! changes nothing.
 //!
 //! The edge lies on the torus within its own accuracy, so the field is read a little off
 //! the torus: the crossings move by as much, as the planes' crossings of the closed-form
@@ -133,7 +136,7 @@ pub(crate) fn crossings(
         rest = more;
         match crossing(run, lo, hi, rim.near) {
             Holds::One(t) => out.push(t),
-            Holds::Touch(ends) => out.extend(ends.into_iter().filter(|&t| t != lo && t != hi)),
+            Holds::Touch(found) => out.extend(found),
             Holds::Nothing => {}
             Holds::Undecided => return undecided,
         }
@@ -153,14 +156,16 @@ struct Leaf {
     left: Option<bool>,
     right: Option<bool>,
     size: f64,
+    /// Whether a touching piece may lie by a corner of the contour.
+    corner: bool,
 }
 
 /// What a run of leaves holds (module docs).
 enum Holds {
     /// The one root, within `near` of this parameter.
     One(f64),
-    /// The edge touches the contour between these parameters.
-    Touch([f64; 2]),
+    /// The edge touches the contour, and may cross it by these parameters only.
+    Touch(Vec<f64>),
     /// No root, or one within `near` of the edge's end at `lo` or `hi`.
     Nothing,
     /// Not decided.
@@ -173,7 +178,11 @@ fn crossing(run: &[Leaf], lo: f64, hi: f64, near: f64) -> Holds {
         return Holds::Undecided;
     };
     if run.iter().any(|l| l.turn.is_none()) {
-        return Holds::Touch([first.a, last.b]);
+        let ends = [first.a, last.b].into_iter();
+        let inner = run.iter().filter(|l| l.corner || l.turn.is_some());
+        let inner = inner.filter(|l| l.a != lo && l.b != hi);
+        let found = ends.chain(inner.map(|l| 0.5 * (l.a + l.b)));
+        return Holds::Touch(found.filter(|&t| t != lo && t != hi).collect());
     }
     if run.iter().any(|l| l.turn != first.turn) {
         return Holds::Undecided;
@@ -320,44 +329,46 @@ impl Form {
             if lo > err || hi < -err {
                 continue;
             }
-            if lo >= -err && hi <= err {
-                // Within its rounding everywhere: along the contour, or not resolved.
-                if !self.touches(a, b, near) {
-                    return Ok(None);
-                }
-                leaves.push(Leaf {
-                    a,
-                    b,
-                    turn: None,
-                    left: None,
-                    right: None,
-                    size: self.size(a, b),
-                });
-                continue;
-            }
+            // Within its rounding everywhere: along the contour, or not resolved.
+            let lost = lo >= -err && hi <= err;
             let size = self.size(a, b);
-            if size <= 0.5 * near {
+            if lost || size <= 0.5 * near {
                 let (dlo, dhi, derr) = range(&self.dn, a, b);
-                let turn = if dlo > derr {
+                let turn = if lost {
+                    None
+                } else if dlo > derr {
                     Some(true)
                 } else if dhi < -derr {
                     Some(false)
-                } else if self.touches(a, b, near) {
+                } else {
                     None
+                };
+                let corner = if turn.is_some() {
+                    false
+                } else if let Some(corner) = self.touches(a, b, near) {
+                    corner
                 } else {
                     // `N` may touch zero here, or cross it more than once.
                     return Ok(None);
                 };
-                let (left, right) = self.ends(a, b);
-                leaves.push(Leaf {
-                    a,
-                    b,
-                    turn,
-                    left,
-                    right,
-                    size,
-                });
-                continue;
+                // By a corner the pieces are halved on, to tell where it is.
+                if !corner || size <= 0.25 * near {
+                    let (left, right) = if turn.is_some() {
+                        self.ends(a, b)
+                    } else {
+                        (None, None)
+                    };
+                    leaves.push(Leaf {
+                        a,
+                        b,
+                        turn,
+                        left,
+                        right,
+                        size,
+                        corner,
+                    });
+                    continue;
+                }
             }
             if depth >= MAX_DEPTH {
                 return Ok(None);
@@ -370,8 +381,10 @@ impl Form {
         Ok(Some(leaves))
     }
 
-    /// Whether every point of the span over `[a, b]` is proved within `near` of a point of the
-    /// contour, for a sight across the torus's axis or along it, to rounding.
+    /// `Some` where every point of the span over `[a, b]` is proved within `near` of one of the
+    /// contour's circles, for a sight across the torus's axis or along it, to rounding; and
+    /// whether the piece may come within an eighth of `near` of a corner of the contour, where
+    /// a meridian of it crosses the top or the bottom circle (`ρ̂ · d = 0` and `ρ = R`).
     ///
     /// With `θ` the angle about the axis, `φ` the one about the tube and `m` the part of the
     /// sight `d` square to the axis, the contour is where `cos φ (ρ̂(θ) · d) + sin φ da = 0`.
@@ -388,7 +401,7 @@ impl Form {
     /// the circle by a move of at most `2 x`. The coordinates are bounded by the control
     /// points' (the weights are positive): `h` and the distance from a plane are linear, `ρ` is
     /// at most their greatest and at least their least reach along one radial direction.
-    fn touches(&self, a: f64, b: f64, near: f64) -> bool {
+    fn touches(&self, a: f64, b: f64, near: f64) -> Option<bool> {
         let w = self.w.restrict(a, b, 0.0, 1.0);
         let [x, y, h] = self.p.each_ref().map(|p| {
             let p = p.restrict(a, b, 0.0, 1.0);
@@ -404,29 +417,35 @@ impl Form {
         let least = w.min_coefficient();
         let near = near - 4.0 * (self.err / least + gamma(6 * deg + 32) * size);
         if m > da.abs() {
-            let near = near - 2.0 * size * da.abs().sqrt() / m;
-            let off = most(&mut x.iter().zip(&y).map(|(x, y)| (x * d1 + y * d2) / m));
-            if 2.0 * off <= near {
-                return true;
-            }
-            let (Some(&x0), Some(&y0)) = (x.first(), y.first()) else {
-                return false;
-            };
+            let lean = 2.0 * size * da.abs().sqrt() / m;
+            let near = near - lean;
+            let off = x.iter().zip(&y).map(|(x, y)| (x * d1 + y * d2) / m);
+            let off: Vec<f64> = off.collect();
+            let (x0, y0) = (*x.first()?, *y.first()?);
             let rho0 = fmath::hypot(x0, y0);
             if rho0 <= 0.0 {
-                return false;
+                return None;
             }
-            let round = most(&mut x.iter().zip(&y).flat_map(|(x, y)| {
-                let out = (fmath::hypot(*x, *y) - self.major).max(0.0);
-                let inward = (self.major - (x * x0 + y * y0) / rho0).max(0.0);
-                [out, inward]
-            }));
-            [self.minor, -self.minor]
-                .into_iter()
-                .any(|top| most(&mut h.iter().map(|h| h - top)) + round <= near)
+            // `ρ` at most and at least
+            let (mut out, mut inward) = (0.0_f64, f64::INFINITY);
+            for (x, y) in x.iter().zip(&y) {
+                out = out.max(fmath::hypot(*x, *y));
+                inward = inward.min((x * x0 + y * y0) / rho0);
+            }
+            let round = (out - self.major).max(self.major - inward).max(0.0);
+            let along = 2.0 * most(&mut off.iter().copied()) <= near
+                || [self.minor, -self.minor]
+                    .into_iter()
+                    .any(|top| most(&mut h.iter().map(|h| h - top)) + round <= near);
+            let by = 0.125 * near + lean;
+            let corner = off.iter().any(|&v| v <= by)
+                && off.iter().any(|&v| v >= -by)
+                && inward <= self.major + by
+                && out >= self.major - by;
+            along.then_some(corner)
         } else {
             let near = near - 2.0 * self.minor * m / da.abs();
-            2.0 * most(&mut h.iter().copied()) <= near
+            (2.0 * most(&mut h.iter().copied()) <= near).then_some(false)
         }
     }
 
@@ -686,6 +705,10 @@ mod tests {
                         got.iter().all(|u| u.abs() <= reach),
                         "{d:?} {from}: {got:?}"
                     );
+                    // along the plane the meridian crosses the edge at 0, by the corner there
+                    if from == -1 && d.dot(*f.y()).abs() > 0.5 {
+                        assert!(got.iter().any(|u| u.abs() <= 1e-6), "{got:?}");
+                    }
                 }
             }
         }

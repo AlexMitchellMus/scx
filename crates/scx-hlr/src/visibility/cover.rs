@@ -392,7 +392,8 @@ impl Near<'_> {
     ) -> bool {
         let own = [p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)];
         let Some(own) = super::extent(own) else {
-            return false;
+            // no box to ask with: judged on them all
+            return covered(p, q, self.bands, less);
         };
         let found = self.index.overlapping_in(&own, 0.0, found);
         out.clear();
@@ -569,7 +570,7 @@ mod tests {
         }
         // both verdicts are met
         assert!(yes > 1000 && no > 1000, "{yes} {no}");
-        // a segment that is not finite is held by no band
+        // a segment that is not finite is judged against every band
         let bad = Point2::new(f64::NAN, 0.0);
         assert_eq!(
             near.covers(bad, bad, 0.0, &mut found, &mut out),

@@ -3061,13 +3061,12 @@ mod tests {
     }
 
     fn chord(a: [f64; 2], b: [f64; 2], sag: f64) -> Piece {
-        piece(
-            Curve2::Line {
-                start: Point2::new(a[0], a[1]),
-                end: Point2::new(b[0], b[1]),
-            },
-            sag,
-        )
+        let (start, end) = (Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+        let [x0, y0, x1, y1] = hull([start, end]);
+        Piece {
+            bounds: [x0 - sag, y0 - sag, x1 + sag, y1 + sag],
+            ..piece(Curve2::Line { start, end }, sag)
+        }
     }
 
     /// Chords of a circle of radius 5, `n` of them, moved by `dx` and turned by `turn`.
