@@ -289,6 +289,16 @@ pub enum MoveRefusal {
         /// The faces moved. After an end that went round two faces beside it, those two in the order come to.
         faces: Vec<FaceId>,
     },
+    /// The floor of a hollow would go up past the whole of a flat wall beside it and out over the chamfer or another face
+    /// behind that wall, and the body made has the floor grown past the wall's plane, where the hollow never was.
+    /// Such a floor that keeps its outline is made, and that face named
+    /// ([`WarningKind::EndRunsOn`](scx_brep::op::WarningKind::EndRunsOn)).
+    PastRim {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+        /// The face behind the wall.
+        rim: FaceId,
+    },
     /// A moved face, or one beside it, is a net, the move passes other faces, and a net that a face has to
     /// keep does not go back on the body made: the space it sweeps is made only of analytic faces, and the
     /// plain move would leave a wrong body. With geometry promotion off ([`Cx::promotes`]) every net is
@@ -1797,6 +1807,7 @@ impl scx_brep::Located for MoveRefusal {
             | Self::Touches { faces }
             | Self::SweepsOverlap { faces }
             | Self::PassesEnd { faces }
+            | Self::PastRim { faces, .. }
             | Self::PassesAsNet { faces } => faces.loci(),
             Self::PassesThrough { faces } => faces.to_vec().loci(),
             Self::WebOver { walls, face } => {

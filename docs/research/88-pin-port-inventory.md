@@ -180929,3 +180929,17 @@ beside one of them (the near round) moved, there is no edge to take that round b
 
 Before, some of these came out wrong and passed the full check: the round was made again on a sharp edge, past
 the upright, where the round that stays had the larger radius (#3790).
+
+## PF12012 as built (12-31): the face a hollow's floor stands out over is named
+
+A hollow's floor raised past the lowest place of its rim, where a chamfer, a round or a cove leads down to it, keeps the hollow's outline, so that a wedge of it stands outside over the slope (#2797). That is the body Stop gives (Brett's D211, 12-31). It was made without a word beside round walls, and over the lower level of a step. Now `EndRunsOn` names that face, as it does for a lip between flat walls (D188).
+
+- **What is read** (`scx_local` `runs_on::stands_over`), at the two public entries, on the finished body and on the warning's own grant: a side of the floor that the move made, or a piece of a wall the floor drew back along, that goes down to a face of the body given. That face looks the way the floor went and lies there below the floor's plane by the resolution or more. Whether a face is upright is no matter of an angle: it leans out where, from the rim's lowest place on it up to the floor, it is the resolution or more out, by its plane's signed direction with the rounding counted (`leans_out`). A wall a thousandth off upright is 2e-3 out after 2 of height, and named. Where the rounding leaves it open the end is `EndRunsOnUnread`. A curved face is asked the same at three places of that edge. So it does not matter which route made the body.
+- **A hollow** is a floor with walls all round, or open to one face at most, as a slot or a notch is at the part's side. A step's end, a groove open at both ends and a plate round a post are read by the corners alone, as before.
+- **Named too:** the sides of a groove that the floor closes like a dam.
+- **A floor come out whole** (no wall left ahead of it, not level with a face beside it) stands on its rim's highest place. What dips below that by the resolution is named as before, however high the floor goes: both slopes of a ridge (18726.666667, issue #3942), the lower level of a step. A level rim is climbed as one and nothing is said of it here, the foot of a countersink included.
+- **Not named:** a floor level with the foot of a slope, and one beside an upright face.
+- **Several floors in one call** share one reading of what became of the body's faces (`Went::sources`).
+- **Refused,** `MoveRefusal::PastRim`: a floor that stands out past the plane of a flat wall it has used up whole. There the replacement drops the wall, and the floor grows past the hollow's outline (a D-shaped hole becomes a round one). It is read on the operation's budget with the second stops (`refuse_spent`).
+- **As before:** between flat walls square to a chamfer the floor ends on the chamfer.
+- Tests: scx-offset `past_a_rim`, scx-local `a_floor_out_over_a_slope_is_read_on_the_budget`, `floors_raised_together_share_one_reading_of_the_body`. sampled: none. retries: none.

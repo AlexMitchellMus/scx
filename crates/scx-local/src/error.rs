@@ -761,6 +761,11 @@ impl fmt::Display for MoveRefusal {
                 "the move takes the face past the end of a wall beside it: a hole's floor, a shelf or \
                  a boss's foot or top; move it less far, or remove the hole, step or boss first",
             ),
+            Self::PastRim { .. } => f.write_str(
+                "the move takes a hollow's floor past the whole of a flat wall beside it and out over the \
+                 face behind that wall, and the floor would grow past its outline there; move it less \
+                 far, make the hollow with its final depth, or delete its faces to fill it",
+            ),
             Self::WebOver { .. } => f.write_str(
                 "two walls beside the moved face meet before they reach it, past the face they \
                  end on, and the piece of that face between them is not shown to be more than two \
