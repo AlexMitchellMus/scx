@@ -1793,7 +1793,7 @@ impl<'a> Railed<'a> {
     fn sized_at(
         &self,
         span: usize,
-        met: &[Met],
+        met: &[CrossedAt],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<LoftRefusal>, LoftError> {
@@ -1801,7 +1801,7 @@ impl<'a> Railed<'a> {
             return Ok(None);
         }
         let each = &mut |n| pay(n, budget, stop);
-        for &Met { rails, read } in met {
+        for &CrossedAt { rails, read } in met {
             for side in [-1.0, 1.0] {
                 if !self.sized_beside(span, (read, side), rails, each)? {
                     let at = read.f;
@@ -2442,7 +2442,7 @@ impl<'a> Railed<'a> {
         crossings: &[Crossed],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<Met>, LoftError> {
+    ) -> Result<Vec<CrossedAt>, LoftError> {
         let mut met = Vec::new();
         for &Crossed {
             at: f,
@@ -2463,7 +2463,7 @@ impl<'a> Railed<'a> {
                 }));
             }
             if let Some(ts) = p.met([i, j]) {
-                met.push(Met {
+                met.push(CrossedAt {
                     rails: [i, j],
                     read: Read { f, ts },
                 });
@@ -3496,12 +3496,12 @@ struct Settled {
     /// Whether they are the plain loft's rows ([`Railed::runs_along`]).
     plainly: bool,
     /// Where else two rails cross at one point.
-    met: Vec<Met>,
+    met: Vec<CrossedAt>,
 }
 
 /// Two rails that cross at one point: which, and the station there with the place of each on it.
 #[derive(Clone, Copy, Debug)]
-struct Met {
+struct CrossedAt {
     rails: [usize; 2],
     read: Read,
 }
