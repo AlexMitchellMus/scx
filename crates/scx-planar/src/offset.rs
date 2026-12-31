@@ -45,6 +45,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
+use crate::pinch::position;
 use crate::region::{Loop, Region};
 use crate::segment::Segment;
 
@@ -694,12 +695,10 @@ impl Offset {
             let smooth = t_in.dot(t_out) > 0.0 && turn.abs() <= ang_tol;
             let gap = turn * dir < 0.0;
             // Two loops' corners tip to tip, and the wedge between them more than a half turn:
-            // no corner rule says how the two tips go on past each other.
-            let pinched = |p: Point2| {
-                let by = |q: &Point2| q.x.total_cmp(&p.x).then(q.y.total_cmp(&p.y));
-                pinches.binary_search_by(by).is_ok()
-            };
-            if gap && !smooth && self.first.is_none() && pinched(a.end()) {
+            // no corner rule says how the two tips go on past each other. A loop that keeps to
+            // itself (`moving_loops`) turns a corner of its own there, as anywhere.
+            let tips = src.in_loop != src_b.in_loop && gap && !smooth;
+            if tips && self.first.is_none() && position(pinches, a.end()).is_some() {
                 self.first = Some(Event {
                     height: 0.0,
                     bracket: [0.0; 2],

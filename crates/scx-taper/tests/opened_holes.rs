@@ -531,3 +531,54 @@ fn two_points_at_an_angle_are_refused_by_name() {
         "{e}"
     );
 }
+
+/// The same with the tips on the y axis, where a zero can have either sign: refused at the
+/// touch for each sign and each order of the holes.
+#[test]
+fn two_points_at_an_angle_are_refused_for_either_zero() {
+    let res = Document::default().resolution();
+    for (a, b) in [(0.0, 0.0), (0.0, -0.0), (-0.0, 0.0), (-0.0, -0.0)] {
+        let lying = polygon(&[p(a, 20.0), p(-10.0, 18.0), p(-10.0, 22.0)]);
+        let standing = polygon(&[p(b, 20.0), p(-2.0, 30.0), p(2.0, 30.0)]);
+        for holes in [[&lying, &standing], [&standing, &lying]] {
+            let outer = polygon(&[p(-20.0, 0.0), p(20.0, 0.0), p(20.0, 40.0), p(-20.0, 40.0)]);
+            let r = Region::with_pinches(outer, holes.map(Clone::clone).to_vec(), res).unwrap();
+            let e = taper(&r, &plain(), 5.0, 0.2).unwrap_err();
+            assert!(
+                matches!(&e, TaperError::Unsupported(TaperUnsupported::CornerParts { at, .. }) if at.mm() < 1e-9),
+                "{a:?} {b:?}: {e}"
+            );
+        }
+    }
+}
+
+/// A hole drawn with its point in a corner of the plate. As the part widens the corner goes on out and the hole
+/// shrinks away from it. As it narrows the hole opens over the corner: its point, `d / sin` of half its angle down the
+/// diagonal, is past the plate's own corner, and what of the hole lies outside the plate is no material lost.
+#[test]
+fn a_hole_drawn_in_a_corner_tapers_either_way() {
+    let hole = polygon(&[p(0.0, 0.0), p(4.0, 10.0), p(10.0, 4.0)]);
+    let res = Document::default().resolution();
+    let r = Region::with_pinches(rect(40.0, 40.0), vec![hole], res).unwrap();
+    let round = 2.0 * 116.0_f64.sqrt() + 72.0_f64.sqrt();
+    // the hole's area with its sides `d` out: `P^2 / (4 A)` is the sum of its corners' cotangents
+    let grown = |d: f64| 42.0 + round * d + round * round / 168.0 * d * d;
+    let half = 0.5 * (fmath::atan(2.5) - fmath::atan(0.4));
+    let down = 1.0 + 1.0 / (fmath::sin(half) * 2.0_f64.sqrt());
+    let outside = down * (2.5 * down - down);
+    let t = fmath::tan(10f64.to_radians());
+    let wide = integral(5.0, &[], |z| square(40.0 + 2.0 * z * t) - grown(-z * t));
+    let narrow = |z: f64| square(40.0 - 2.0 * z * t) - grown(z * t) + outside * square(z * t);
+    for (t, want) in [(-t, wide), (t, integral(5.0, &[], narrow))] {
+        let made = taper(&r, &plain(), 5.0, t).unwrap();
+        let touches = usize::from(t > 0.0);
+        sound_within(
+            &made.0,
+            Point3::ORIGIN,
+            want,
+            1e-9 * want,
+            touches,
+            &format!("{t}"),
+        );
+    }
+}

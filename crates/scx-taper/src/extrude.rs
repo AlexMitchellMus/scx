@@ -601,6 +601,11 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
     let mut out = BTreeMap::new();
     for (si, st) in stages.iter().enumerate() {
         let Some((_, plan)) = &st.off else { continue };
+        // the loops that meet another at a pinch
+        let touching: BTreeSet<LoopId> = (0..st.region.pinches().len())
+            .flat_map(|k| st.region.pinch_rays(k))
+            .map(|(s, _)| s.in_loop)
+            .collect();
         for ring in 0..plan.len() {
             let Some(root) = whole_circle_piece(st, PlanRef { ring, piece: 0 }) else {
                 continue;
@@ -614,9 +619,7 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
                 continue;
             };
             // drawn touching another loop: the touch is its vertex at every height
-            let pinned = root
-                .base
-                .is_some_and(|b| st.region.pinches().contains(&b.start()));
+            let pinned = touching.contains(&root.source.in_loop);
             // the chain of stages the circle passes whole, up to the first that parts it
             let mut chain = vec![(si, root.source)];
             let mut cur = (si, PlanRef { ring, piece: 0 }, root);

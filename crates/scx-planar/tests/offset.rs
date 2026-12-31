@@ -875,3 +875,60 @@ fn an_offset_circle_keeps_its_seam() {
     assert!(close(radius, 4.0 - t, 1e-12));
     assert!(near(s.outer[0].start(), p(1.0, 2.0 + 4.0 - t), 1e-12));
 }
+
+/// Two pointed holes tip to tip at the origin, one lying along x and one standing along y, in
+/// the square of side 40 about it: each zero of the two tips with either sign, and the holes in
+/// both orders.
+fn tips_at_the_origin() -> Vec<(String, Region)> {
+    let mut out = Vec::new();
+    for signs in 0..16_u32 {
+        let zero = |bit: u32| if signs >> bit & 1 == 1 { -0.0 } else { 0.0 };
+        let lying = polygon(&[p(zero(0), zero(1)), p(-10.0, -2.0), p(-10.0, 2.0)]);
+        let standing = polygon(&[p(zero(2), zero(3)), p(-2.0, 10.0), p(2.0, 10.0)]);
+        for holes in [[&lying, &standing], [&standing, &lying]] {
+            let holes = holes.map(Clone::clone).to_vec();
+            let outer = rect(-20.0, -20.0, 20.0, 20.0);
+            let r = Region::with_pinches(outer, holes, Resolution::DEFAULT);
+            let name = format!("signs {signs:04b}, holes {}", out.len() % 2);
+            out.push((name, r.unwrap_or_else(|e| panic!("region: {e}"))));
+        }
+    }
+    out
+}
+
+/// Where two tips meet with more than a half turn of the region between them they part at once
+/// as it narrows. A zero coordinate is one number whatever its sign: the event is there for
+/// either sign and either order of the holes.
+#[test]
+fn tips_that_meet_part_whatever_the_sign_of_zero() {
+    let narrowing = Draft::new(fmath::atan(0.2)).unwrap();
+    for (name, r) in tips_at_the_origin() {
+        for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+            let o = offset(&r, narrowing, corner);
+            let e = o.first_event().unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(e.height, 0.0, "{name} {corner:?}");
+            let EventKind::Apart { at, between } = e.kind else {
+                panic!("{name} {corner:?}: {:?}", e.kind)
+            };
+            assert!(at.x == 0.0 && at.y == 0.0, "{name}: {at:?}");
+            assert_ne!(between[0].in_loop, between[1].in_loop, "{name}");
+        }
+    }
+}
+
+/// A draft of slope 0, of either sign, moves nothing: tips that meet stay as they are, with no
+/// event and both holes in every section.
+#[test]
+fn tips_that_meet_stay_under_a_draft_of_nothing() {
+    for (name, r) in tips_at_the_origin() {
+        for angle in [0.0, -0.0] {
+            for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+                let o = offset(&r, Draft::new(angle).unwrap(), corner);
+                assert!(o.first_event().is_none(), "{name} {corner:?} {angle:?}");
+                let s = o.section(1.0).unwrap();
+                assert_eq!(s.holes.len(), 2, "{name} {corner:?} {angle:?}");
+                assert_eq!(s.outer.len(), 4, "{name} {corner:?} {angle:?}");
+            }
+        }
+    }
+}
