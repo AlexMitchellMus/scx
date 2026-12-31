@@ -85258,13 +85258,16 @@ own resolution) times its least speed, down to `CONE_FINEST` (1/64) of the first
 length. The cone `end_arc` uses is the hull (`arc_hull`, the shorter way round, refused at a
 half turn or more) of the pieces' projected cones. This is sound because the chord from the
 vertex to any point of the run is a positive sum of derivatives over the pieces, so it lies in
-the conic hull of the pieces' cones. A straight edge is one piece, as before; one that turns by
-more than the rim angle is cut, also where it lies in one plane.
+the conic hull of the pieces' cones. A line is one piece, as before. Any other edge can be cut,
+also one that lies in one plane: one that turns by more than twice the rim angle always is, unless
+it is as short as a piece may be, and a straight spline is where its speed is uneven enough.
 
-Constant: `CONE_FINEST = 64`, by choice of method. No piece is cut below 1/64 of the first
-piece's length. The run can have grown far past that first piece, so one whose boxes never narrow
-(a cusp at the vertex) ends in about 64 times the run's length over the first piece's, at most
-twice that, read no wider than its one box was before. It is not a tolerance: a coarser or finer cap changes only
+Constant: `CONE_FINEST = 64`, by choice of method. A piece of 1/64 of the first piece's length or
+less is not cut again, so none is shorter than 1/128 of it but a run that is shorter as a whole.
+The run can have grown far past that first piece, so one whose boxes never narrow ends in at least
+64 and fewer than 128 pieces for each length of the first piece in it, read no wider than its one
+box was before. Of a cusp at the vertex only the pieces near it stay wide, so it ends in fewer. It
+is not a tolerance: a coarser or finer cap changes only
 how tight a cone is, never whether a cone holds the edge.
 
 Results: at V49 the ball is now proved (edge bound 1.00000005e-5 within the allowance; the
@@ -140001,7 +140004,7 @@ Built in scx's shape (one behaviour per op: the mouth route of PF2786/PF5775, no
   `a_ring_leaning_past_half_the_zone_under_a_blocks_bottom_is_cut_whole`,
   `two_stacked_rings_in_a_block_keep_their_four_fin_circle`, `scx-ssi/tests/cone_mouth.rs`.
 - t2 zzFI: `exact_generator_touch` reads the cone's heights along its axis times its sense, so a mirrored
-  cone (sense and half-angle reversed) reads the same; regression
+  cone (its frame's axis and its sense reversed, its half-angle kept) reads the same; regression
   `a_frustum_reflected_keeps_the_same_sole_link_on_a_thin_blocks_bottom` (the 3 thick block [6,12]x[0,20]x[0,3],
   the frustum as made and reflected in y = 10: four fins, no removal, the same volume; before, the reflected one
   was refused `ThinnerThanResolution`).
