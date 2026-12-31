@@ -92,9 +92,7 @@ impl<const D: usize> NurbsSurface<D> {
             (ParamAxis::U, uv.x_min(), uv.x_max()),
             (ParamAxis::V, uv.y_min(), uv.y_max()),
         ] {
-            let ks = self.knots(axis);
-            let next = ks.get(ks.partition_point(|&k| k <= lo));
-            if let Some(&knot) = next.filter(|&&k| k < hi) {
+            if let Some(&knot) = self.knots(axis).iter().find(|&&k| lo < k && k < hi) {
                 return Err(NurbsSurfaceError::Restrict(RestrictCause::Interior {
                     axis,
                     knot,
