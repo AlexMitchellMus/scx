@@ -112,7 +112,7 @@ fn a_ball_that_cannot_come_back_is_not_waved_through_at_the_end() {
         let t = crate::trace(&b, &chain, &size, Section::Circle, tol, &mut budget, &stop).unwrap();
         let past = past_the_crossing(&b, &t, r);
         let at = (tol.mm(), r);
-        let back = back_on(&b, &t, 0, [false; 2], false, at, &mut budget, &stop).unwrap();
+        let back = back_on(&b, &t, 0, None, [false; 2], false, at, &mut budget, &stop).unwrap();
         let p = plan(&b, &[ask(top.clone(), r)], tol, &mut budget, &stop).unwrap();
         let seams = p.chains()[0].seams().len();
         if fits {
