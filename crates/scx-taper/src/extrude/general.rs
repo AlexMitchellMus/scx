@@ -960,7 +960,7 @@ impl Build<'_> {
                     .at(scx_planar::circle_point(*centre, *seam, rho, 0.0), h),
             )?;
             let (f, (bottom, upper)) =
-                self.whole_circle(&p, &[t], &mut BTreeMap::new(), [None, None])?;
+                self.whole_circle(&p, (&[t], None), &mut BTreeMap::new(), [None, None])?;
             return Ok((vec![f], bottom, upper, Vec::new()));
         }
         let mut base = Vec::with_capacity(n);

@@ -11,6 +11,7 @@ repository = "https://github.com/tangency-labs/scx"
 include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
+scx-base = { path = "../scx-base", version = "=0.8.0" }
 scx-boolean = { path = "../scx-boolean", version = "=0.8.0" }
 scx-brep = { path = "../scx-brep", version = "=0.8.0" }
 scx-curve = { path = "../scx-curve", version = "=0.8.0" }
