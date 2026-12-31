@@ -4184,12 +4184,16 @@ impl Plan {
         &self.poles_gone
     }
 
-    /// The plan without the overflows `drop`, its chains' leaves as they are (row `PF12088`,
-    /// crossings not found past a join whose turn ends the rails short of them).
+    /// The plan without the overflows at the places `drop` of its list, its chains' leaves as they
+    /// are (row `PF12088`, crossings not found past a join whose turn ends the rails short of them).
     #[must_use]
-    pub(crate) fn without_overflows(mut self, drop: &[Overflow]) -> Self {
+    pub(crate) fn without_overflows(mut self, drop: &BTreeSet<usize>) -> Self {
         let rest = Arc::make_mut(&mut self.rest);
-        rest.overflows.retain(|o| !drop.contains(o));
+        let mut place = 0;
+        rest.overflows.retain(|_| {
+            place += 1;
+            !drop.contains(&(place - 1))
+        });
         self
     }
 
@@ -6763,9 +6767,10 @@ fn corner_at(
     // the crease two smooth faces open up between them, beside a wall both rounds roll on (row
     // PF12088)
     if let (CornerKind::Turn, &[a, b], &[o]) = (kind, blended.as_slice(), others.as_slice())
-        && let (Some(ra), Some(rb)) = (run_of(ctx, a), run_of(ctx, b))
+        && let Some(ra) = run_of(ctx, a, budget, stop)?
+        && let Some(rb) = run_of(ctx, b, budget, stop)?
     {
-        slight |= crate::turn::slight::beside_crease(body, v, o, [a, b], [ra, rb]);
+        slight |= crate::turn::slight::beside_crease(body, (v, o), [a, b], [ra, rb], budget, stop)?;
     }
     let sides = match (kind, blended.as_slice()) {
         (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
@@ -8377,11 +8382,29 @@ fn split_support(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
 }
 
 /// The traced run of the chains planned so far that covers `e`.
-fn run_of<'a>(ctx: &Ctx<'a>, e: EdgeId) -> Option<&'a Run> {
-    let mut runs = (ctx.chains.iter())
-        .filter_map(Planned::trace)
-        .flat_map(Trace::runs);
-    runs.find(|r| r.covers(e))
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`]: each chain and each run is paid for
+/// before it is read.
+fn run_of<'a>(
+    ctx: &Ctx<'a>,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<&'a Run>, PlanError> {
+    for planned in ctx.chains {
+        budget.charge(1)?;
+        stop.check()?;
+        for run in planned.trace().map_or(&[][..], Trace::runs) {
+            budget.charge(1)?;
+            stop.check()?;
+            if run.covers(e) {
+                return Ok(Some(run));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the two rounds of `blended` at `v` cross the split `o` of the support they share

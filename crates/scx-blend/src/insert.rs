@@ -17244,8 +17244,10 @@ fn settled_past_turns(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, InsertError> {
-    let mut drop = Vec::new();
-    for o in plan.overflows() {
+    let mut drop = BTreeSet::new();
+    for (place, o) in plan.overflows().iter().enumerate() {
+        budget.charge(1)?;
+        stop.check()?;
         let Overflow::Unsettled {
             chain,
             run,
@@ -17264,11 +17266,10 @@ fn settled_past_turns(
         let mut all = true;
         for (end, v) in open.into_iter().enumerate() {
             let Some(v) = v else { continue };
-            budget.charge(1)?;
             all = all && ends_before(body, &plan, asks, opts, (r, read), (end, v), budget, stop)?;
         }
         if all {
-            drop.push(*o);
+            drop.insert(place);
         }
     }
     Ok(if drop.is_empty() {
@@ -17303,13 +17304,20 @@ fn ends_before(
         return Ok(false);
     };
     let f = if r.covers(a) { b } else { a };
-    let Some(other) = plan
-        .chains()
-        .iter()
-        .filter_map(crate::Planned::trace)
-        .flat_map(|t| t.runs().iter())
-        .find(|x| x.covers(f))
-    else {
+    let mut other = None;
+    'chains: for c in plan.chains() {
+        budget.charge(1)?;
+        stop.check()?;
+        for x in c.trace().map_or(&[][..], |t| t.runs()) {
+            budget.charge(1)?;
+            stop.check()?;
+            if x.covers(f) {
+                other = Some(x);
+                break 'chains;
+            }
+        }
+    }
+    let Some(other) = other else {
         return Ok(false);
     };
     let Some(at) = body
@@ -17332,6 +17340,8 @@ fn ends_before(
         else {
             continue;
         };
+        budget.charge(read.len() as u64)?;
+        stop.check()?;
         if read.iter().any(|l| l.rail() == j && l.end() == end) {
             continue;
         }

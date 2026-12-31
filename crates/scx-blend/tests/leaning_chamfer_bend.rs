@@ -25,6 +25,7 @@ use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -137,7 +138,13 @@ fn round(r: f64) -> (Size, Section) {
     (Size::Radius(mm(r)), Section::Circle)
 }
 
-fn blended(b: &Brep, picks: &[EdgeId], (size, section): (Size, Section), proofs: Proofs) -> Brep {
+fn blended(b: &Brep, picks: &[EdgeId], how: (Size, Section), proofs: Proofs) -> Brep {
+    let asks = [ask(b, picks, how)];
+    with(proofs, |cx| blend(b, &asks, cx)).unwrap().done.body
+}
+
+/// `picks` with the edges that run on smoothly from them, blended by `size`.
+fn ask(b: &Brep, picks: &[EdgeId], (size, section): (Size, Section)) -> BlendAsk {
     let angles = ChainAngles {
         join: 2f64.to_radians(),
         smooth: 0.5f64.to_radians(),
@@ -147,12 +154,11 @@ fn blended(b: &Brep, picks: &[EdgeId], (size, section): (Size, Section), proofs:
     let edges = tangent_edge_chain(b, picks, &[], angles, budget, &stop)
         .unwrap()
         .edges;
-    let ask = BlendAsk {
+    BlendAsk {
         edges,
         size,
         section,
-    };
-    with(proofs, |cx| blend(b, &[ask], cx)).unwrap().done.body
+    }
 }
 
 const fn block(degrees: f64, chamfer: f64) -> Block {
@@ -214,4 +220,47 @@ fn a_chamfers_edge_on_a_turned_blocks_leaning_sides_is_rounded() {
         turned: 35.0,
     };
     holds(&b, 0.3, Proofs::Sample, 0.271_521_6);
+}
+
+/// The work charged buys the round again; a smaller grant, down to a sixteenth, and a stop end it as
+/// themselves, never as a refusal of the corner. No least grant is held: the checks of a debug build
+/// share out what is left.
+#[test]
+fn a_grant_or_a_stop_ends_the_round_as_itself() {
+    let b = Block {
+        size: [40.0, 28.0, 8.0],
+        degrees: 2.0,
+        upright: 3.0,
+        chamfer: 0.7,
+        turned: 0.0,
+    };
+    let body = b.chamfered(Proofs::Sample);
+    let asks = [ask(&body, &b.between(&body, [0.28, 1.12]), round(0.3))];
+    let within = |settings: Settings, stop: &Stop| {
+        let doc = Document::default();
+        let settings = settings.with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let made = blend(&body, &asks, &mut cx);
+        (made, scratch.charged())
+    };
+    let free = Stop::new();
+    let (made, work) = within(Settings::new(), &free);
+    let (again, _) = within(Settings::new().with_budget(work), &free);
+    let [made, again] = [made, again].map(|b| vol(&b.unwrap().done.body));
+    assert!((again - made).abs() < 1e-9, "{again} for {made}");
+    for part in [1, 4, 8, 12, 14, 15].map(|k| work / 16 * k) {
+        let short = within(Settings::new().with_budget(part), &free)
+            .0
+            .unwrap_err();
+        assert_eq!(
+            short.kind(),
+            ErrorKind::Exhausted,
+            "{part} of {work}: {short:?}"
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    let stopped = within(Settings::new(), &stop).0.unwrap_err();
+    assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{stopped:?}");
 }

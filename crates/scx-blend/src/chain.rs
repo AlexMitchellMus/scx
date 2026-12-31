@@ -874,7 +874,7 @@ fn faces_tangent(body: &Brep, pieces: &EdgePieces, at_end: bool) -> Option<Vec3>
 }
 
 /// The normal of face `f` at its point nearest `p`; `None` where it has none.
-pub(crate) fn normal_at(body: &Brep, f: FaceId, p: Point3) -> Option<Vec3> {
+fn normal_at(body: &Brep, f: FaceId, p: Point3) -> Option<Vec3> {
     let s = body.face(f)?.surface();
     let near = s
         .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())

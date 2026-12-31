@@ -1011,11 +1011,16 @@ fn opens_past(
         let [m, n] = r.n;
         radius * fmath::atan2(m.cross(n).length(), m.dot(n)) > res.zone().mm()
     };
-    for (e, ask) in blended {
-        let (Size::Radius(radius), Section::Circle) = (&ask.size, ask.section) else {
+    // both sizes before either foot: the answer is the same with the two in the other order
+    let mut radii = [0.0; 2];
+    for (radius, (_, ask)) in radii.iter_mut().zip(blended) {
+        let (Size::Radius(r), Section::Circle) = (&ask.size, ask.section) else {
             return Ok(false);
         };
-        if swings(at_v, radius.mm()) {
+        *radius = r.mm();
+    }
+    for ((e, ask), radius) in blended.into_iter().zip(radii) {
+        if swings(at_v, radius) {
             continue;
         }
         let Some((foot, t)) = foot_on_side(body, v, (e, ask), side, over, budget, stop)? else {
@@ -1024,7 +1029,7 @@ fn opens_past(
         if (curve.point(t) - foot).length() <= res.xsect().mm() {
             continue;
         }
-        if swings(&read(body, side, t, budget, stop)?, radius.mm()) {
+        if swings(&read(body, side, t, budget, stop)?, radius) {
             return Ok(true);
         }
     }
