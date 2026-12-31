@@ -12262,6 +12262,217 @@ fn a_ball_whose_seam_is_written_as_two_edges_is_kept() {
     }
 }
 
+/// [`ball_with_its_seam_twice`] as a sheet, with a half disc inside the ball standing on the first of
+/// the two edges; the disc listed first where `disc_first`.
+fn ball_with_a_disc_on_its_seam(joint: Option<usize>, turned: bool, disc_first: bool) -> Exchange {
+    let mut w = W::default();
+    let r = 5.0;
+    let ends = [r, -r].map(|x| [x, 0.0, 0.0]);
+    let [a, b] = ends.map(|p| w.vertex(p));
+    let seam = rim(&mut w, r, 0.0, joint);
+    let up = w.add(format!("EDGE_CURVE('',#{a},#{b},#{seam},.T.)"));
+    let back = if turned {
+        w.add(format!("EDGE_CURVE('',#{b},#{a},#{seam},.F.)"))
+    } else {
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{seam},.T.)"))
+    };
+    let uses = [w.oe(up, true), w.oe(back, turned)];
+    let bound = w.bound(&uses, true, true);
+    let frame = w.axis([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{frame},{})", real(r)));
+    let ball = w.face(&[bound], sphere, true);
+    let line = w.line_edge((b, ends[1]), (a, ends[0]), true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let uses = [w.oe(up, true), w.oe(line, true)];
+    let bound = w.bound(&uses, true, true);
+    let disc = w.face(&[bound], plane, true);
+    let faces = if disc_first {
+        [disc, ball]
+    } else {
+        [ball, disc]
+    };
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('ball',(#{shell}))"));
+    w.file_in(&[sheet], 0.01, false)
+}
+
+/// Another face on one of the two edges of a ball's seam does not make the ball a wall: left out as
+/// one, the half disc alone came out, without a finding. The body is not built yet (three faces
+/// round one edge), and is refused by that name.
+#[test]
+fn a_ball_with_a_half_disc_on_its_seam_is_not_left_out() {
+    for joint in [None, Some(0), Some(3)] {
+        for turned in [false, true] {
+            for disc_first in [false, true] {
+                let what = format!("{joint:?}, {turned}, {disc_first}");
+                let made = try_built(&ball_with_a_disc_on_its_seam(joint, turned, disc_first));
+                let e = made.map(|b| (counts(&b), b.notes)).expect_err(&what);
+                assert_eq!(e.name(), "step_waits_non_manifold", "{what}: {e}");
+            }
+        }
+    }
+}
+
+/// A square of side 10 beside a second one, or alone, and between them a flat face of no width: two
+/// edges on the line x = 10, no others. The second edge is written against its line where
+/// `turned`; `wrong` writes it with the other sense than it has. The flat face lies on a plane, or on a
+/// spline surface that is one.
+fn squares_with_a_wall_between(two: bool, turned: bool, wrong: bool, spline: bool) -> Exchange {
+    let mut w = W::default();
+    let at = |x: f64, y: f64| [x, y, 0.0];
+    let [a, b, c, d, e, f] = [
+        at(0.0, 0.0),
+        at(10.0, 0.0),
+        at(20.0, 0.0),
+        at(0.0, 10.0),
+        at(10.0, 10.0),
+        at(20.0, 10.0),
+    ]
+    .map(|p| (w.vertex(p), p));
+    let line = w.line_edge(b, e, true);
+    let (from, up) = (w.pt([10.0, 0.0, 0.0]), w.dir([0.0, 10.0, 0.0]));
+    let along = w.add(format!("VECTOR('',#{up},1.)"));
+    let on = w.add(format!("LINE('',#{from},#{along})"));
+    let (s, t) = if turned { (e.0, b.0) } else { (b.0, e.0) };
+    let sense = if turned == wrong { ".T." } else { ".F." };
+    let side = w.add(format!("EDGE_CURVE('',#{s},#{t},#{on},{sense})"));
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let thin = if spline {
+        let net =
+            [[0.0, 0.0], [0.0, 10.0], [20.0, 0.0], [20.0, 10.0]].map(|[x, y]| w.pt([x, y, 0.0]));
+        let [p, q, r, s] = net;
+        w.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{p},#{q}),(#{r},#{s})),.UNSPECIFIED.,.F.,.F.,.F.,\
+             (2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)"
+        ))
+    } else {
+        plane
+    };
+    let [ab, ed, da] = [(a, b), (e, d), (d, a)].map(|(p, q)| w.line_edge(p, q, true));
+    let mut outlines = vec![
+        (
+            plane,
+            vec![(ab, true), (line, true), (ed, true), (da, true)],
+        ),
+        (thin, vec![(line, false), (side, !turned)]),
+    ];
+    if two {
+        let [bc, cf, fe] = [(b, c), (c, f), (f, e)].map(|(p, q)| w.line_edge(p, q, true));
+        let square = vec![(bc, true), (cf, true), (fe, true), (side, turned)];
+        outlines.push((plane, square));
+    }
+    let faces: Vec<u64> = (outlines.into_iter())
+        .map(|(on, uses)| {
+            let uses: Vec<u64> = uses.into_iter().map(|(e, s)| w.oe(e, s)).collect();
+            let bound = w.bound(&uses, true, true);
+            w.face(&[bound], on, true)
+        })
+        .collect();
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('squares',(#{shell}))"));
+    w.file_in(&[sheet], 0.01, false)
+}
+
+/// A flat face of no width goes though it has no closed edges at its ends: between two squares and
+/// on the free border of one, on a plane and on its spline copy, also where one side is written with
+/// the wrong sense.
+#[test]
+fn a_flat_wall_without_ends_is_left_out() {
+    for two in [false, true] {
+        for turned in [false, true] {
+            for wrong in [false, true] {
+                for spline in [false, true] {
+                    let what = format!("{two}, {turned}, {wrong}, {spline}");
+                    let b = try_built(&squares_with_a_wall_between(two, turned, wrong, spline))
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    // between two squares it goes as a sliver already
+                    let gone = |n: &&Note| {
+                        matches!(n, Note::HairpinDropped { .. } | Note::SliverDropped { .. })
+                    };
+                    assert_eq!(
+                        b.notes.iter().filter(gone).count(),
+                        1,
+                        "{what}: {:?}",
+                        b.notes
+                    );
+                    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                    near(sheet_area(&b), if two { 200.0 } else { 100.0 });
+                }
+            }
+        }
+    }
+}
+
+/// A disk in a ring as [`disk_in_a_ring_with_an_open_rim`]'s, in a file of uncertainty `u`, turned
+/// by `at` round its middle; the edge over the gap is written against its curve where `turned`.
+fn disk_in_a_ring_turned(gap: f64, u: f64, at: f64, turned: bool) -> Exchange {
+    let mut w = W::default();
+    let (r, up) = (3.0, [0.0, 0.0, 1.0]);
+    let (cos, sin) = (fmath::cos(at), fmath::sin(at));
+    let turn = |[x, y]: [f64; 2]| [cos * x - sin * y, sin * x + cos * y, 0.0];
+    let round = [
+        [r, 0.0],
+        [r, r],
+        [0.0, r],
+        [-r, r],
+        [-r, 0.0],
+        [-r, -r],
+        [0.0, -r],
+        [r, -r],
+        [r, -gap],
+    ];
+    let pts = round.map(|p| w.pt(turn(p)));
+    let half = real(std::f64::consts::FRAC_1_SQRT_2);
+    let on = w.add(format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)\
+         CURVE()GEOMETRIC_REPRESENTATION_ITEM()\
+         RATIONAL_B_SPLINE_CURVE((1.,{half},1.,{half},1.,{half},1.,{half},1.))\
+         REPRESENTATION_ITEM(''))",
+        list(&pts)
+    ));
+    let [a, b, c] = [[r, 0.0], [r, -gap], [2.0 * r, 0.0]].map(|p| w.vertex(turn(p)));
+    let around = w.add(format!("EDGE_CURVE('',#{a},#{b},#{on},.T.)"));
+    let short = if turned {
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{on},.F.)"))
+    } else {
+        w.add(format!("EDGE_CURVE('',#{b},#{a},#{on},.T.)"))
+    };
+    let outer = w.circle([0.0; 3], up, turn([1.0, 0.0]), 2.0 * r);
+    let outer = w.add(format!("EDGE_CURVE('',#{c},#{c},#{outer},.T.)"));
+    let plane = w.plane([0.0; 3], up, [1.0, 0.0, 0.0]);
+    let inside = [w.oe(around, true), w.oe(short, !turned)];
+    let disk = w.bound(&inside, true, true);
+    let hole = [w.oe(short, turned), w.oe(around, false)];
+    let hole = w.bound(&hole, false, true);
+    let edge = [w.oe(outer, true)];
+    let edge = w.bound(&edge, true, true);
+    let faces = [
+        w.face(&[disk], plane, true),
+        w.face(&[edge, hole], plane, true),
+    ];
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+    w.file_in(&[sheet], u, false)
+}
+
+/// A rim open by more than the uncertainty, the edge over the gap written on its curve too: the disk
+/// is no wall, though both edges have the whole curve for their interval. Left out as one, the ring
+/// lost its hole without a finding. It is refused, for both edges then lie on one another.
+#[test]
+fn a_disk_whose_rim_is_open_past_the_uncertainty_is_no_wall() {
+    for u in [1e-5, 0.01, 0.1] {
+        for wide in [1.001, 2.0, 10.0] {
+            for (at, turned) in [(0.0, false), (0.613, true), (1.9, false)] {
+                let what = format!("{u}, {wide}, {at}, {turned}");
+                let made = try_built(&disk_in_a_ring_turned(wide * u, u, at, turned));
+                let e = made.map(|b| (counts(&b), b.notes)).expect_err(&what);
+                assert_eq!(e.name(), "step_waits_non_manifold", "{what}: {e}");
+            }
+        }
+    }
+}
+
 /// A flat disk of radius 3 in a ring of radius 6, whose common rim closes only within the
 /// uncertainty: a spline from (3, 0) round to (3, -`gap`), and a second edge on it from there
 /// back to (3, 0).
