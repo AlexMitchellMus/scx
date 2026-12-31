@@ -108,6 +108,7 @@ use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{At, FreeEnds, SectionPlane, skinned};
 use super::slices::stored;
+use super::stack::Doubt;
 use super::touches::touches;
 use super::warp::{points_of, with_points};
 use crate::Made;
@@ -498,7 +499,9 @@ pub struct LoftFaces {
     /// [`SectionMayStraddleCorner`](scx_brep::op::WarningKind::SectionMayStraddleCorner)), and those two of
     /// whose segments may cross (
     /// [`SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)) or were not told apart
-    /// ([`SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)), one a section.
+    /// ([`SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)), one a section; and a
+    /// wall between free ends on parallel planes whose samples show it running back or through itself (
+    /// [`LoftWallMayCross`](scx_brep::op::WarningKind::LoftWallMayCross)).
     pub warnings: Vec<Warning>,
 }
 
@@ -1321,7 +1324,8 @@ pub(super) struct Plan {
     /// What the match owes (`Matched::owed`); the caller with the operation's `Cx` owes each
     /// ([`Plan::owe`]).
     pub(super) owed: Vec<Owed>,
-    /// The match's warnings (`Matched::warnings`), for the loft's faces ([`LoftFaces::warnings`]).
+    /// The match's warnings (`Matched::warnings`), and what was seen of a wall kept all the same
+    /// ([`Doubt`]), for the loft's faces ([`LoftFaces::warnings`]).
     pub(super) warnings: Vec<Warning>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     pub(super) corners: Vec<usize>,
@@ -1522,7 +1526,7 @@ impl Plan {
             joins,
             crossings,
             mut owed,
-            warnings,
+            mut warnings,
             ..
         } = matched(sections, to, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
@@ -1558,17 +1562,20 @@ impl Plan {
             draft_end(ends[1], placed.len().checked_sub(1)),
         ];
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
-        let (v, plain, by_height) = if to.motions.is_empty() {
+        let ((v, plain, by_height), doubt) = if to.motions.is_empty() {
+            let again = to.again.then_some(&mut *budget);
             plain_loft(
-                &curves, &placed, apex, ends, &drafts, to.corners, across, to.again, to.rules, res,
+                &curves, &placed, apex, ends, &drafts, to.corners, across, again, to.rules, res,
                 stop,
             )?
         } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
-            skin_moving(&curves, to.motions, to.corners, budget, stop)?
+            let made = skin_moving(&curves, to.motions, to.corners, budget, stop)?;
+            (made, None)
         } else {
             return Err(LoftError::Defect(LoftDefect::Matching));
         };
         owed.extend(by_height);
+        warnings.extend(doubt.as_ref().map(Doubt::warning));
         Ok(Self {
             placed,
             runs: joins.is_some(),
@@ -1660,7 +1667,7 @@ impl Plan {
             }
         }
         let apex = self.apex.map(|a| rolled.point_back(placed.len(), a));
-        plain_loft(
+        let (made, _) = plain_loft(
             curves,
             &placed,
             apex,
@@ -1668,11 +1675,12 @@ impl Plan {
             &drafts,
             &[],
             false,
-            false,
+            None,
             self.rules,
             self.res,
             stop,
-        )
+        )?;
+        Ok(made)
     }
 
     /// The body bounded by `skin`'s walls and the plane caps of its first and last rows; with
@@ -2144,8 +2152,8 @@ pub(super) fn squares_checked(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
     Ok(())
 }
 
-/// The plain loft through `curves`, the `placed` sections and `apex`: its parameters, its skin, and
-/// what the choice of them owes.
+/// The plain loft through `curves`, the `placed` sections and `apex`: its parameters, its skin,
+/// what the choice of them owes, and what was seen against it. `again` is [`FreeEnds::again`].
 #[allow(clippy::too_many_arguments)] // (the plan's parts, before there is a plan)
 fn plain_loft(
     curves: &CompatibleCurves<3>,
@@ -2155,11 +2163,11 @@ fn plain_loft(
     drafts: &[Option<DraftEnd>; 2],
     corners: &[usize],
     across: bool,
-    again: bool,
+    again: Option<&mut Budget>,
     rules: LoftRules,
     res: f64,
     stop: &Stop,
-) -> Result<At, LoftError> {
+) -> Result<(At, Option<Doubt>), LoftError> {
     let planes: Vec<SectionPlane> = placed
         .iter()
         .map(|p| (p.origin, Some(p.n)))

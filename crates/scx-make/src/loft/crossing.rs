@@ -216,12 +216,7 @@ pub(super) fn crossing_alone(
 }
 
 /// The refusal for walls of `skin` that cross at `at`, by about `by`.
-pub(super) fn walls_cross(
-    skin: &NurbsSurface<3>,
-    at: [f64; 2],
-    how: Crossed,
-    by: f64,
-) -> LoftError {
+fn walls_cross(skin: &NurbsSurface<3>, at: [f64; 2], how: Crossed, by: f64) -> LoftError {
     match place_on(skin, at) {
         Ok(place) => LoftError::Refused(LoftRefusal::WallsCross {
             place,

@@ -5,17 +5,22 @@
 //! section. On sections about one axis it is one width `w` and one height `z` of the parameter, so
 //! the volume is the integral of `c w^2 z'`, worked out here from the slopes.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use core::f64::consts::{PI, SQRT_2};
+use core::f64::consts::{PI, SQRT_2, TAU};
 
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{LoftFault, Mm, PlainCx, Scratch, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
-use scx_make::loft::{Loft, Section, loft};
+use scx_curve::{Circle, Curve, Line};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft, loft_capped, loft_capped_loops};
+use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
@@ -193,13 +198,135 @@ fn a_wall_that_rises_all_the_way_stays() {
 /// is refused. solidcore refuses it too.
 #[test]
 fn a_rim_too_sharp_for_the_check_is_refused() {
-    let circle = |z: f64, r: f64| {
+    let sections = circles(&[[21.0, 0.0], [104.0, 9.5], [21.0, 10.0]]);
+    let doc = Document::default();
+    let refused = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap_err();
+    // Said of the wall it was seen on, and where: at the wide section, 104 from the axis or nearly.
+    let MakeError::Loft(LoftError::Refused(LoftRefusal::NoSoundWall { place, seen })) = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(seen, LoftFault::TooSharp);
+    let wide = fmath::hypot(place.x, place.y);
+    assert!(
+        (wide - 104.0).abs() < 1.0 && (place.z - 9.5).abs() < 0.1,
+        "{place:?}"
+    );
+}
+
+/// Each `[radius, height]` a circle about the z axis.
+fn circles(of: &[[f64; 2]]) -> Vec<Section> {
+    let circle = |&[r, z]: &[f64; 2]| {
         let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
         Section::new(at, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)])
     };
-    let sections = [circle(0.0, 21.0), circle(9.5, 104.0), circle(10.0, 21.0)];
+    of.iter().map(circle).collect()
+}
+
+/// The same curve by curve.
+fn sides(of: &[[f64; 2]]) -> Vec<Vec<PatchSide>> {
+    let side = |&[r, z]: &[f64; 2]| {
+        let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let circle = Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap();
+        vec![PatchSide::new(
+            Curve::Circle(circle),
+            Extent1d::new(0.0, TAU).unwrap(),
+        )]
+    };
+    of.iter().map(side).collect()
+}
+
+/// What samples show against the walls built, by the warnings.
+fn doubts(warnings: &[Warning]) -> Vec<(LoftFault, [f64; 3])> {
+    let of = |w: &Warning| match w.kind {
+        WarningKind::LoftWallMayCross { seen, at } => Some((seen, at.map(Mm::mm))),
+        _ => None,
+    };
+    warnings.iter().filter_map(of).collect()
+}
+
+/// Spaced as scx spaces curved sections (ruling D130) the wall out of the first circle runs out past
+/// the last one's plane and back to it; spaced by points on the circles it does not, so it is left
+/// as it is, and that is said once. The same of a hole, beside an outer wall nothing is seen of.
+#[test]
+fn a_wall_seen_wrong_and_kept_is_warned_of() {
     let doc = Document::default();
-    let refused = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap_err();
-    let text = refused.to_string();
-    assert!(text.contains("however they are made"), "{text}");
+    let kept = [[20.0, 0.0], [18.0, 9.5], [10.0, 10.0]];
+    let whole = loft(&circles(&kept), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+    assert!((volume_of(&whole.body) - 12_673.381_187_488).abs() < 1e-6);
+    let said = doubts(&whole.faces.warnings);
+    let [(LoftFault::PastEnd, [x, y, z])] = said[..] else {
+        panic!("{said:?}");
+    };
+    assert!(
+        z > 10.0 && z < 10.5 && fmath::hypot(x, y) < 20.0,
+        "{said:?}"
+    );
+    let capped = loft_capped(&sides(&kept), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(doubts(&capped.faces.warnings).len(), 1);
+    let [outer, hole] = [&[[50.0, 0.0], [50.0, 9.5], [50.0, 10.0]], &kept].map(|s| sides(s));
+    let loops: Vec<_> = outer.into_iter().zip(hole).map(|(a, b)| [a, b]).collect();
+    let holed = loft_capped_loops(&loops, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(doubts(&holed.faces.warnings).len(), 1);
+}
+
+/// Three polygons curve by curve: a free end that would dip leaves by a quadratic, which dips still,
+/// where [`loft`]'s leaves by a cubic, which does not. The wall stays the one it was, and is warned of;
+/// it is not made again as a third.
+#[test]
+fn a_wall_whose_end_leaves_by_a_quadratic_is_kept_and_warned_of() {
+    let doc = Document::default();
+    for (of, capped_holds, holds) in [
+        (
+            [[20.0, 0.0], [18.0, 9.5], [10.0, 10.0]],
+            7_939.111_576_768,
+            8_260.938_925_321,
+        ),
+        (
+            [[20.0, 0.0], [100.0, 0.5], [10.0, 10.0]],
+            106_262.552_024_657,
+            117_382.223_831_798,
+        ),
+    ] {
+        // Squares, their corners `r` from the axis on its x and y.
+        let corners = |[r, z]: [f64; 2]| [[r, 0.0, z], [0.0, r, z], [-r, 0.0, z], [0.0, -r, z]];
+        let ring = |at: [f64; 2]| {
+            let p = corners(at).map(|[x, y, z]| Point3::new(x, y, z));
+            let line = |i: usize| {
+                let line = Line::new(p[i], p[(i + 1) % 4] - p[i]).unwrap();
+                PatchSide::new(Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
+            };
+            (0..4).map(line).collect::<Vec<_>>()
+        };
+        let capped = loft_capped(&of.map(ring), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        let got = volume_of(&capped.body);
+        assert!((got - capped_holds).abs() < 1e-8 * got, "{of:?}: {got}");
+        assert_eq!(doubts(&capped.faces.warnings).len(), 1, "{of:?}");
+        let flat = |[r, z]: [f64; 2]| {
+            let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let p = corners([r, z]).map(|[x, y, _]| Point2::new(x, y));
+            let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+            Section::new(at, sides.collect())
+        };
+        let whole = loft(&of.map(flat), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+        let got = volume_of(&whole.body);
+        assert!((got - holds).abs() < 1e-8 * got, "{of:?}: {got}");
+        assert_eq!(doubts(&whole.faces.warnings), [], "{of:?}");
+    }
+}
+
+/// Of a waist that is thin and nowhere wrong, and of a wall made again, nothing is said.
+#[test]
+fn a_wall_not_seen_wrong_is_not_warned_of() {
+    let doc = Document::default();
+    for of in [
+        [[20.0, 0.0], [12.0, 16.0], [20.0, 160.0]],
+        [[20.0, 0.0], [10.0, 5.0], [20.0, 40.0]],
+        [[20.0, 0.0], [4.0, 2.0], [18.0, 40.0]],
+    ] {
+        let whole = loft(&circles(&of), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_eq!(doubts(&whole.faces.warnings), [], "{of:?}");
+        let capped = loft_capped(&sides(&of), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_eq!(doubts(&capped.faces.warnings), [], "{of:?}");
+    }
 }

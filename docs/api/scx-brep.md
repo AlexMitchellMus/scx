@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 855 (855 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 856 (856 with a doc comment)
 
 ### Entry-point functions
 
@@ -649,6 +649,7 @@
 | `scx_brep::op::LawUnmapped` | `enum LawUnmapped` | [op.rs](../../crates/scx-brep/src/op.rs) | Why a changing radius does not run along its edge's length (`WarningKind::LawByParameter`). |
 | `scx_brep::op::Limits` | `struct Limits` | [op.rs](../../crates/scx-brep/src/op.rs) | How much a `Scratch` keeps between passes (`Scratch::end_pass`). |
 | `Limits::DEFAULT` | `const DEFAULT: Self` | [op.rs](../../crates/scx-brep/src/op.rs) | Eight idle passes and 256 MiB: an edit session's recent rebuilds, well inside a desktop's memory. |
+| `scx_brep::op::LoftFault` | `enum LoftFault` | [op.rs](../../crates/scx-brep/src/op.rs) | What samples of a loft's wall between sections on parallel planes show against it (`WarningKind::LoftWallMayCross`, and the loft's refusal where no wall was found). |
 | `scx_brep::op::MarginFold` | `enum MarginFold` | [op.rs](../../crates/scx-brep/src/op.rs) | Why a net keeps a fold past its face (`WarningKind::MarginFolds`). |
 | `scx_brep::op::Marks` | `struct Marks` | [op.rs](../../crates/scx-brep/src/op.rs) | What one edge or vertex's records owe: every debt of its own record and (an edge's) its uses' bounds, each once (row PF7569). |
 | `Marks::of_edge` | `fn of_edge(e: crate::Edge<'_>) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | The marks of `e`: its own record's and its uses' bounds'. |

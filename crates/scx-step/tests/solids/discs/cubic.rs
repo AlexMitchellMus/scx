@@ -330,7 +330,7 @@ fn a_wide_disc_along_a_short_cubic_far_out() {
                     let known = [
                         "step_directrix_unsure",
                         "loft_back_through_end",
-                        "loft_walls_cross",
+                        "loft_no_sound_wall",
                     ];
                     assert!(known.contains(&why.name()), "{far} {wide}: {why:?}");
                 }

@@ -18,11 +18,12 @@ use scx_make::loft::{Leaves, Loft, Section, loft, loft_sheet};
 use scx_make::{MakeError, PatchSide};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 fn level(z: f64, sides: Vec<Segment>) -> Section {
     let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
@@ -175,4 +176,37 @@ fn a_column_of_no_width_is_looked_for_within_the_budget() {
     // Each curve's ends, but only the first section's of a column that has a width there, and the
     // two points of each form of the corner.
     assert!(paid("a strip", &run) > 1 + 2 * (1 + 2));
+}
+
+/// The wall between level sections is read, one spaced otherwise is read beside it, and it is made
+/// again, all from the one grant: a short one never gives the other wall, or none of the warning.
+#[test]
+fn a_wall_read_and_made_again_is_paid_for() {
+    let doc = Document::default();
+    let circle =
+        |[r, z]: [f64; 2]| level(z, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)]);
+    let run = |sections: &[Section], cx: &mut PlainCx| {
+        let made = loft(sections, &Loft::new(), &mut cx.cx(&doc))?;
+        // (which wall it is shows in its rows across; and whether it is warned of)
+        let rows = made.body.faces().filter_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some(n.points().ncols()),
+            _ => None,
+        });
+        Ok(rows.sum::<usize>() * 10 + made.faces.warnings.len())
+    };
+    // Made again; kept, and warned of; refused for its rim.
+    let squares = [square(0.0, 40.0), square(2.0, 10.0), square(40.0, 36.0)];
+    let kept = [[20.0, 0.0], [18.0, 9.5], [10.0, 10.0]].map(circle);
+    let tight = [[21.0, 0.0], [104.0, 9.5], [21.0, 10.0]].map(circle);
+    let plain = [[20.0, 0.0], [18.0, 5.0], [20.0, 10.0]].map(circle);
+    // A grid of 25 rows and at least 96 columns, its points gone over several times.
+    let least = paid("read once", &|cx| run(&plain, cx));
+    assert!(least > 25 * 96 / 64, "{least}");
+    // And one of 97 rows and four times the columns.
+    let again = paid("made again", &|cx| run(&squares, cx));
+    assert!(again > least, "{again} {least}");
+    let both = paid("kept", &|cx| run(&kept, cx));
+    assert!(both > least + 97 * 96 / 64, "{both} {least}");
+    let refused = paid("refused", &|cx| run(&tight, cx));
+    assert!(refused > least + 97 * 96 / 64, "{refused} {least}");
 }
