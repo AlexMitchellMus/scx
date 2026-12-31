@@ -3659,12 +3659,17 @@ impl Reach {
         })
     }
 
-    /// Whether they all are within `fit` of the circle of radius `r` about the centre, and of the
-    /// first arc's with what its own ends are off it counted too: the walls below end where the
-    /// arcs do, and are as far off their circles as the ends are. Arcs of one circle always are.
+    /// Whether they all are within `fit` of the circle of radius `r` about the centre, the one
+    /// that is kept, and of the first arc's with what its own ends are off it counted too: the
+    /// walls below end where the arcs do, and are as far off their circles as the ends are.
+    ///
+    /// Arcs of one circle are held to `r` as well: it comes from the run's two ends, which can
+    /// both be off the circle one way and a vertex between them the other. The second part is
+    /// then nothing more: it adds up what the ends are off two circles, and here there is one,
+    /// which every end is within `fit` of, as `least` and `most` are as far to either side of it.
     fn on(self, r: f64, fit: f64) -> bool {
         let held = self.most - r <= fit && r - self.least <= fit;
-        self.same || (held && self.head.1 + self.out <= fit)
+        held && (self.same || self.head.1 + self.out <= fit)
     }
 }
 

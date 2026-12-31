@@ -108,9 +108,52 @@ fn walls(kept: &[Kept], start: usize, held: Option<usize>) -> Vec<f64> {
                 }
                 most
             }
-            _ => panic!("no arc: {s:?}"),
+            _ => 0.0,
         })
         .collect()
+}
+
+/// `n` arcs of one circle of 10, as written, from (10, 0) to (-10, 0) or all the way round, their
+/// ends `e` outside it and inside it in turn, closed below by lines; and the same walked
+/// backwards.
+fn uneven(n: usize, closed: bool, e: f64, back: bool) -> Vec<Kept> {
+    let span = if closed { 2.0 * PI } else { PI };
+    let mut at: Vec<Point2> = (0..n + usize::from(!closed))
+        .map(|i| {
+            let r = if i % 2 == 0 { 10.0 + e } else { 10.0 - e };
+            let t = span * i as f64 / n as f64;
+            Point2::new(r * fmath::cos(t), r * fmath::sin(t))
+        })
+        .collect();
+    if !closed {
+        at.extend([Point2::new(-10.0, -10.0), Point2::new(10.0, -10.0)]);
+    }
+    let all = at.len();
+    let vtx = |i: usize| Vtx {
+        id: i % all,
+        at: at[i % all],
+    };
+    let geo = |i: usize| {
+        if i < n {
+            Geo::Arc {
+                c: Point2::new(0.0, 0.0),
+                r: 10.0,
+                ccw: !back,
+            }
+        } else {
+            Geo::Line
+        }
+    };
+    let mut kept: Vec<Kept> = (0..all)
+        .map(|i| {
+            let (a, b) = if back { (i + 1, i) } else { (i, i + 1) };
+            piece(vtx(a), vtx(b), geo(i))
+        })
+        .collect();
+    if back {
+        kept.reverse();
+    }
+    kept
 }
 
 /// Neighbours 3.9e-6 apart that end up 2e-5 apart are no one circle, wherever the loop starts,
@@ -127,6 +170,50 @@ fn small_steps_from_arc_to_arc_do_not_add_up() {
             let one = walls(&wandering(16, 1e-6), start, held);
             assert_eq!(one.len(), 1, "{start} {held:?}: {one:?}");
             assert!(one[0] <= 0.5 * ZONE, "{one:?}");
+        }
+    }
+}
+
+/// Arcs of one circle whose outer ends lie outside it and the joint between them inside: the wall
+/// through the outer ends misses the joint by twice that, so past half the resolution they are
+/// two walls, as they are drawn. From every start, both ways round, the joint held or not.
+#[test]
+fn arcs_of_one_circle_are_held_to_the_wall_that_is_kept() {
+    for e in [0.0, 2.4e-6, 2.6e-6, 4e-6, 4.9e-6] {
+        for (e, back) in [(e, false), (e, true), (-e, false), (-e, true)] {
+            let kept = uneven(2, false, e, back);
+            for start in 0..kept.len() {
+                for held in [None, Some(1)] {
+                    let made = walls(&kept, start, held);
+                    let what = format!("{e} {back} {start} {held:?}: {made:?}");
+                    let arcs = if held.is_none() && 2.0 * e.abs() <= 0.5 * ZONE {
+                        1
+                    } else {
+                        2
+                    };
+                    assert_eq!(made.len(), arcs + 3, "{what}");
+                    assert!(made.iter().all(|&off| off <= 0.5 * ZONE), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// All the way round the wall that is kept is the arcs' own circle, which is as far from every
+/// vertex as they are: one wall up to half the resolution, two or more beyond.
+#[test]
+fn a_round_in_arcs_of_one_circle_is_one_wall_while_they_fit() {
+    for (e, one) in [(0.0, true), (4e-6, true), (4.9e-6, true), (5.1e-6, false)] {
+        for (n, back) in [(2, false), (2, true), (6, false), (6, true)] {
+            let kept = uneven(n, true, e, back);
+            for start in 0..n {
+                for held in core::iter::once(None).chain((0..n).map(Some)) {
+                    let made = walls(&kept, start, held);
+                    let what = format!("{e} {n} {back} {start} {held:?}: {made:?}");
+                    assert_eq!(made.len() == 1, one, "{what}");
+                    assert!(!one || made[0] <= 0.5 * ZONE, "{what}");
+                }
+            }
         }
     }
 }

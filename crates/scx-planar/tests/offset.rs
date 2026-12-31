@@ -13,7 +13,7 @@ use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{
-    Above, Corner, Draft, EventKind, Joint, LoopId, Offset, OffsetError, PastError, Region,
+    Above, Corner, Draft, EventKind, Joint, Loop, LoopId, Offset, OffsetError, PastError, Region,
     RegionBooleanError, Segment, SegmentRef, Sense, offset, offset_charged, offset_within,
 };
 
@@ -1027,6 +1027,89 @@ fn a_joint_is_smooth_by_the_distance_of_its_moved_ends() {
     for (out, want) in [(0.0, Joint::Smooth), (1e-6, Joint::Meet)] {
         let o = offset(&round(out), draft(-30.0), Corner::Extend);
         assert_eq!(o.plan()[0].pieces[0].end.unwrap().kind, want, "{out}");
+    }
+}
+
+/// Half a round of 10 on a box, in two arcs about (0, 0): their outer ends `e` outside the circle,
+/// the joint at the top `e` inside, so both have a radius of 10. The loop starts at its segment
+/// `start`.
+fn half_round(e: f64, start: usize) -> Vec<Segment> {
+    let x = 10.0 + e;
+    let (o, top) = (p(0.0, 0.0), p(0.0, 10.0 - e));
+    let mut segs = vec![
+        Segment::arc(o, p(x, 0.0), top, Sense::Forward),
+        Segment::arc(o, top, p(-x, 0.0), Sense::Forward),
+        Segment::line(p(-x, 0.0), p(-x, -10.0)),
+        Segment::line(p(-x, -10.0), p(x, -10.0)),
+        Segment::line(p(x, -10.0), p(x, 0.0)),
+    ];
+    segs.rotate_left(start);
+    segs
+}
+
+/// `segs` walked the other way.
+fn backwards(segs: &[Segment]) -> Vec<Segment> {
+    segs.iter()
+        .rev()
+        .map(|s| match *s {
+            Segment::Line { start, end } => Segment::line(end, start),
+            Segment::Arc {
+                centre, start, end, ..
+            } => Segment::arc(centre, end, start, Sense::Reversed),
+            ref other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// Past an event two arcs of one stored circle are one wall only where the joint between them is
+/// within half the resolution of the wall that is kept, whose radius is that of the outer ends:
+/// a half round whose hole reaches its foot, and a half round hole whose foot reaches the
+/// plate's side. From every start of the loop, the joint at the top included.
+#[test]
+fn a_joint_inside_a_kept_wall_is_on_it() {
+    let half = 0.5 * Resolution::DEFAULT.zone().mm();
+    for e in [0.0, 2.4e-6, 2.6e-6, 4e-6, 4.9e-6] {
+        for start in 0..5 {
+            let hole = vec![Segment::circle(p(0.0, -7.0), 1.0, Sense::Reversed)];
+            let solid = region(half_round(e, start), vec![hole]);
+            let cut = region(
+                rect(-20.0, -12.0, 20.0, 20.0),
+                vec![backwards(&half_round(e, start))],
+            );
+            for (r, radius) in [(&solid, 9.0), (&cut, 11.0)] {
+                let what = format!("{e} from {start}, to {radius}");
+                let o = offset_within(r, draft(5.0), Corner::Extend, 16.0);
+                let h = o.first_event().unwrap().height;
+                assert!(close(h * draft(5.0).slope(), 1.0, 1e-6), "{what}: {h}");
+                let joints = o.joints_at(h).unwrap();
+                let top = joints
+                    .iter()
+                    .flatten()
+                    .find(|q| near(**q, p(0.0, radius), 1e-4))
+                    .unwrap();
+                let above = past(&o).unwrap();
+                let mut arcs = 0;
+                for s in above.iter().flat_map(|a| {
+                    let holes = a.region.holes().iter().flat_map(Loop::segments);
+                    a.region.outer().segments().iter().chain(holes)
+                }) {
+                    let Segment::Arc {
+                        centre, start, end, ..
+                    } = *s
+                    else {
+                        continue;
+                    };
+                    let from = |q: Point2| fmath::hypot(q.x - centre.x, q.y - centre.y);
+                    let kept = 0.5 * (from(start) + from(end));
+                    if close(kept, radius, 1e-4) {
+                        arcs += 1;
+                        let off = (from(*top) - kept).abs();
+                        assert!(off <= half + 1e-12, "{what}: {off}");
+                    }
+                }
+                assert_eq!(arcs, if 2.0 * e <= half { 1 } else { 2 }, "{what}");
+            }
+        }
     }
 }
 

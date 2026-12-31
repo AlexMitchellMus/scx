@@ -448,3 +448,37 @@ fn a_joint_well_out_is_still_a_corner() {
     assert_eq!(seams(1e-6), [true]);
     assert_eq!(seams(0.01), [false]);
 }
+
+/// Half a round of 10 on a box, in two arcs of one stored circle, their outer ends `e` outside it
+/// and the joint between them `e` inside, with a hole of 1 near its foot: past the height where
+/// the hole opens into the foot it builds, whether the two are one wall there or two, from every
+/// start of the outline and with the ends out either way.
+#[test]
+fn a_half_round_with_an_uneven_joint_goes_on_past_its_hole() {
+    // the walls in by `d`: half a disc and a box, less the hole's part above the foot
+    let section = |d: f64| {
+        let (r, hole) = (10.0 - d, 1.0 + d);
+        2.0 * r * r + 0.5 * PI * r * r - 0.5 * PI * hole * hole - 2.0 * cap(hole, 3.0 - d)
+    };
+    let (height, want) = (2.5, volume(2.5, 1.0, section));
+    for e in [0.0, 2.4e-6, 2.6e-6, 4e-6, 4.9e-6] {
+        for e in [e, -e] {
+            let x = 10.0 + e;
+            let (c, top) = (point([0.0, 0.0]), point([0.0, 10.0 - e]));
+            let mut outer = vec![
+                Segment::arc(c, point([x, 0.0]), top, Sense::Forward),
+                Segment::arc(c, top, point([-x, 0.0]), Sense::Forward),
+            ];
+            chain(&mut outer, &[[-x, 0.0], [-x, -10.0], [x, -10.0], [x, 0.0]]);
+            for start in 0..outer.len() {
+                let mut outer = outer.clone();
+                outer.rotate_left(start);
+                let hole = vec![Segment::circle(point([0.0, -7.0]), 1.0, Sense::Reversed)];
+                let what = format!("{e} from {start}");
+                let made = raised_with(outer, vec![hole], height, 30.0, Proofs::Prove)
+                    .unwrap_or_else(|why| panic!("{what}: {why}"));
+                right(&made, want, e.abs(), &what);
+            }
+        }
+    }
+}
