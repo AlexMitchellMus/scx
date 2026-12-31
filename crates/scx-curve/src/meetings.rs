@@ -1295,6 +1295,70 @@ mod tests {
         }
     }
 
+    /// The x axis and a zigzag over it in several passes, there and back, each moved `off` steps
+    /// from the one before, its corners `height` reaches off the axis: every piece crosses it once,
+    /// the link from pass to pass not at all. With corners past the reach each crossing is found in
+    /// Sample in either order, though the even places of the coincidence check may miss the corners.
+    /// With corners half a reach off, one pass runs along the axis: one overlap that takes them all.
+    #[test]
+    fn a_run_of_crossings_is_no_range_that_takes_or_hides_them() {
+        for (height, step, pieces, passes, off) in [
+            // corners missed within fifty reaches; the same found as such; a long run missed
+            (1.2, 5.0, 10, 2, 0.5),
+            (1.3, 5.0, 10, 2, 0.5),
+            (1.2, 15.0, 12, 3, 0.4),
+            (0.5, 20.0, 10, 1, 0.0),
+        ] {
+            let d = step * REACH;
+            let mut poles: Vec<[f64; 3]> = Vec::new();
+            for pass in 0..passes {
+                poles.extend((0..=pieces).map(|i| {
+                    let i = if pass % 2 == 0 { i } else { pieces - i };
+                    let side = if i % 2 == 0 { REACH } else { -REACH };
+                    let x = f64::from(i) + off * f64::from(pass);
+                    [x * d, height * side, 0.0]
+                }));
+            }
+            let mut want: Vec<f64> = (poles.windows(2))
+                .filter(|w| w[0][1] * w[1][1] < 0.0)
+                .map(|w| 0.5 * (w[0][0] + w[1][0]))
+                .collect();
+            want.sort_by(f64::total_cmp);
+            assert_eq!(want.len(), (passes * pieces) as usize);
+            let end = f64::from(passes * (pieces + 1) - 1);
+            let mut knots = vec![0.0];
+            knots.extend((0..passes * (pieces + 1)).map(f64::from));
+            knots.push(end);
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), poles, None).unwrap();
+            let zigzag = (Curve::Nurbs(Arc::new(n)), Extent1d::new(0.0, end).unwrap());
+            let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
+            let over = Extent1d::new(-d, f64::from(pieces + 2) * d).unwrap();
+            let axis = (Curve::Line(line), over);
+            for (x, y) in [(&axis, &zigzag), (&zigzag, &axis)] {
+                let [_, met] = both_modes(x, y);
+                if height < 1.0 {
+                    assert!(matches!(met[..], [Meeting::Overlap { .. }]), "{met:?}");
+                    continue;
+                }
+                let at: Vec<f64> = (met.iter())
+                    .filter(|m| matches!(m, Meeting::Point { .. }))
+                    .map(|m| x.0.point(m.start()).x)
+                    .collect();
+                for want in &want {
+                    assert!(
+                        at.iter().any(|x| (x - want).abs() < 1e-12),
+                        "height {height}, step {step}: no {want} in {met:?}"
+                    );
+                }
+                assert_eq!(
+                    at.len(),
+                    want.len(),
+                    "height {height}, step {step}: {met:?}"
+                );
+            }
+        }
+    }
+
     /// A line of 100 mm and a dish that cross at `x = -20` and `x = 20`, each asked over
     /// parameters near nought and near 1e5 either side of it. There a parameter's last digit is
     /// 1e-9 mm of the line, so a crossing's gap is not nought; both crossings are found all the same.
