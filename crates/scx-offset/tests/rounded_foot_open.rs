@@ -10,7 +10,8 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
@@ -285,6 +286,84 @@ fn a_turned_part_and_its_spline_copy_are_shelled_alike() {
         let made = holds(case, body, open, 0.5, PART.shelled(0.5), settings);
         assert_eq!(made.faces().count(), 42, "{case}");
     }
+}
+
+/// The part cut off flat just above its foot: the round comes in to the cut at an angle, `acos(1 - h/R)`,
+/// and moved in it stands `2 h d` off the wall's step in the square. Where that is past the tolerance
+/// there is no step, and the shell is refused by name as it was before there were any; uncut it builds.
+#[test]
+fn a_foot_cut_just_above_its_end_is_refused_by_name() {
+    let whole = PART.build();
+    for wall in [0.5, 1.5] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let open = face_at(&whole, [0.0; 3]);
+            holds("uncut", &whole, open, wall, PART.shelled(wall), &settings);
+        }
+    }
+    let (doc, mut plain) = (Document::default(), PlainCx::new());
+    for h in [2e-5, 6e-5, 9e-5] {
+        let block = scx_make::block(
+            &at([-40.0, -40.0, h]),
+            [80.0, 80.0, 30.0].map(mm),
+            &mut plain.cx(&doc),
+        );
+        let cut = boolean(
+            &whole,
+            &block.unwrap().body,
+            BooleanOp::Intersect,
+            &mut plain.cx(&doc),
+        );
+        let cut = cut.unwrap().body;
+        let open = face_at(&cut, [0.0, 0.0, h]);
+        for wall in [0.5, 1.5] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let settings = Settings::new().with_proofs(proofs);
+                let made = shelled(&cut, open, wall, (&settings, &Stop::new()));
+                assert!(
+                    matches!(&made, Err(e) if e.kind() == ErrorKind::Unsupported),
+                    "{h}, wall {wall}, {proofs:?}: {:?}",
+                    made.map(|(_, work)| work)
+                );
+            }
+        }
+    }
+}
+
+/// A stop set while leaning walls are cut with exact proofs, which takes minutes, ends the cut itself.
+#[test]
+fn a_stop_inside_the_slow_cut_ends_it() {
+    /// Sets the stop half a second into the cut.
+    struct Later<'s, 'e>(&'s std::thread::Scope<'s, 'e>, &'s Stop);
+    impl Trace for Later<'_, '_> {
+        fn event(&self, event: Event) {
+            if event == Event::Phase("shell: the cut") {
+                let stop = self.1;
+                self.0.spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    stop.set();
+                });
+            }
+        }
+    }
+    let part = Part {
+        lean: 2.0,
+        count: 1,
+        ..PART
+    };
+    let body = part.build();
+    let open = face_at(&body, [0.0; 3]);
+    let settings = Settings::new().with_proofs(Proofs::Prove);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let made = std::thread::scope(|threads| {
+        let later = Later(threads, &stop);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &later);
+        shell(&body, &[open], mm(-0.5), Join::Extend, &mut cx).map(|d| d.report.work)
+    });
+    assert!(
+        matches!(&made, Err(OffsetError::Boolean(e)) if e.kind() == ErrorKind::Cancelled),
+        "{made:?}"
+    );
 }
 
 /// What the shell charges is enough for it and one unit less is not; a stop ends it as a stop.

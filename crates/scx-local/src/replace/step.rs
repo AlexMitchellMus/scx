@@ -646,6 +646,15 @@ fn nurbs_rails(
     })
 }
 
+/// A shell's flat opening: its plane by a point and the normal away from the material, and how far the
+/// face's own normals turn from that one ([`Work::tilt`]).
+#[derive(Clone, Copy)]
+struct Flat {
+    at: Point3,
+    normal: Vec3,
+    tilt: f64,
+}
+
 /// Whether the NURBS curve `c` lies on the plane `p` (a point and its normal) within `tol`
 /// (every control point does, so its hull, which holds the curve, does too), and the normal
 /// `moved` of the planes it is carried onto is the plane's over the hull's reach, so the
@@ -1423,7 +1432,12 @@ impl Work<'_, '_> {
     /// one side (a cusp) stand at pi there, tangent as their surfaces are: the pin's
     /// `is_tangent_sector` turns them down by their inward binormals.
     fn smooth_across(&mut self, e: EdgeId) -> Result<bool, LocalError> {
-        match tangent_all_along(self.body, e, SMOOTH_ANGLE, self.budget, self.stop) {
+        self.within_angle(e, SMOOTH_ANGLE)
+    }
+
+    /// [`Self::smooth_across`], the angle proved at most `angle` all along.
+    fn within_angle(&mut self, e: EdgeId, angle: f64) -> Result<bool, LocalError> {
+        match tangent_all_along(self.body, e, angle, self.budget, self.stop) {
             Ok(t) => Ok(matches!(t, Tangency::Tangent { .. })),
             Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
             Err(BodyqError::Exhausted { limit }) => {
@@ -2158,7 +2172,7 @@ impl Work<'_, '_> {
             return Ok(());
         }
         let body = self.body;
-        let mut flats: BTreeMap<FaceId, Option<(Point3, Vec3)>> = BTreeMap::new();
+        let mut flats: BTreeMap<FaceId, Option<Flat>> = BTreeMap::new();
         for &e in changed {
             self.pay(1)?;
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -2180,7 +2194,12 @@ impl Work<'_, '_> {
                 let face = body.face(open).ok_or_else(|| absent(open.into()))?;
                 let tol = self.tol;
                 let paid = |n: u64| self.pay(usize::try_from(n).unwrap_or(usize::MAX));
-                let read = crate::loops::flat_face_by(face, tol, paid)?;
+                let read = match crate::loops::flat_face_by(face, tol, paid)? {
+                    Some((at, normal)) => {
+                        (self.tilt(face, normal)?).map(|tilt| Flat { at, normal, tilt })
+                    }
+                    None => None,
+                };
                 flats.insert(open, read);
                 read
             };
@@ -2208,6 +2227,22 @@ impl Work<'_, '_> {
         Ok(())
     }
 
+    /// How far the normals of the flat `face` turn from its plane's `normal`, proved over its trim's
+    /// box: nothing for a plane. `None` where that is not told.
+    fn tilt(&mut self, face: scx_brep::Face<'_>, normal: Vec3) -> Result<Option<f64>, LocalError> {
+        if matches!(face.surface(), Surface::Plane(_)) {
+            return Ok(Some(0.0));
+        }
+        let paid = |n: u64| self.pay(usize::try_from(n).unwrap_or(usize::MAX));
+        let Some(uv) = face.uv_box_by(paid)? else {
+            return Ok(None);
+        };
+        let range =
+            face.surface()
+                .normal_angle_over(uv, normal, &mut |_| false, self.budget, self.stop)?;
+        Ok(range.map(|[lo, hi]| hi.min(core::f64::consts::PI - lo)))
+    }
+
     /// The rails of the open edge `e` between an opening of a shell, which lies on the plane `flat`
     /// (its normal away from the material) and stays, and the face `wall` beside it, which runs
     /// smoothly into it all along and moves in (module docs): the edge itself on the opening, and
@@ -2218,7 +2253,7 @@ impl Work<'_, '_> {
         &mut self,
         e: EdgeId,
         wall: FaceId,
-        flat: (Point3, Vec3),
+        flat: Flat,
     ) -> Result<Option<[Lift; 2]>, LocalError> {
         let body = self.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -2237,7 +2272,7 @@ impl Work<'_, '_> {
                 curve: pc,
                 interval: over,
             },
-        ) = (flat.1.normalized(), on.geom())
+        ) = (flat.normal.normalized(), on.geom())
         else {
             return Ok(None);
         };
@@ -2245,17 +2280,18 @@ impl Work<'_, '_> {
         let Some(out) = on.face().surface().normal(uv, [Approach::Above; 2]) else {
             return Ok(None);
         };
-        let near = |q: Point3| (q - flat.0).dot(*z).abs() <= self.tol;
+        let off = |q: Point3| (q - flat.at).dot(*z).abs();
         let in_plane = match curve {
             Curve::Line(_) => {
-                near(curve.point(interval.min())) && near(curve.point(interval.max()))
+                off(curve.point(interval.min())).max(off(curve.point(interval.max()))) <= self.tol
             }
             Curve::Nurbs(n) => {
                 self.pay(n.points().len())?;
-                hull_on(curve, flat, flat.1, self.tol)
+                hull_on(curve, (flat.at, flat.normal), flat.normal, self.tol)
             }
             _ => conic_frame(curve).is_some_and(|(frame, r)| {
-                frame.z().cross(*z).length() * r <= self.tol && near(frame.origin())
+                // the centre's error and the tilt's reach add at one end of the conic
+                off(frame.origin()) + frame.z().cross(*z).length() * r <= self.tol
             }),
         };
         // `z` points away from the material: a wall that grows past the opening leaves no gap to it,
@@ -2268,6 +2304,22 @@ impl Work<'_, '_> {
         let Ok((slid, _)) = curve.transformed(&slide) else {
             return Ok(None);
         };
+        // Half a degree off smooth (a foot cut just above where it ends) the slid rail leaves the moved
+        // wall. That stands `by` along its own normal from each point of the edge, the rail `along` the
+        // plane's: at most `by` times the angle between the normals apart. Where that alone does not
+        // hold it to what a pcurve may stand off, the rail's own distance is asked. Else there is no
+        // step, and the edge is left to its section, or its refusal.
+        let within = body.resolution().approx().mm() / by.abs() - flat.tilt;
+        if !(within > 0.0 && within < SMOOTH_ANGLE && self.within_angle(e, within)?) {
+            let Some(wall) = self.new.get(&wall) else {
+                return Ok(None);
+            };
+            let rail = (&slid, *interval);
+            let res = body.resolution();
+            if super::line_off(rail, &[wall], res, self.budget, self.stop)?.is_none() {
+                return Ok(None);
+            }
+        }
         let kept = Lift::Radial(scx_num::math::Affine::IDENTITY, curve.clone());
         let moved = Lift::Radial(slide, slid);
         Ok(Some([kept, moved]))

@@ -97,7 +97,7 @@ use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, NoItems, ReadRepaired, Repair,
     analytic_reading, boolean, boolean_given, uncontacted, with_analytics_repaired,
 };
-use scx_brep::op::{Cx, Done, Mm, NotHonoured, Proofs, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Event, Mm, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityChanges, FaceId,
     FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId,
@@ -3551,6 +3551,10 @@ fn left_whole(
         .collect())
 }
 
+/// The phase in which the body and its offset are taken from each other: with leaning walls and exact
+/// proofs by far the longest.
+const CUT: &str = "shell: the cut";
+
 /// [`by_boolean`], with the openings the join left `whole` where there was one.
 fn cut_by(
     outer: Outer<'_>,
@@ -3587,6 +3591,7 @@ fn cut_by(
     } else {
         (other, body)
     };
+    cx.trace.event(Event::Phase(CUT));
     let done =
         boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
     if lost_cavity(body, &done.body, opened, t) {
