@@ -74,6 +74,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
 use crate::plane_strip::Between;
+use crate::seam_strip::{looked, pay};
 
 /// The length of the cross product of two unit axes within which they are parallel (the
 /// pin's `PARALLEL`).
@@ -364,9 +365,9 @@ fn laid(about: &About, found: &Bands, out: Vec3, ball: bool) -> Option<Point3> {
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] on the two faces where another face of the other
 /// operand is not proved to stay clear of the space between the bands; those of the feet.
-// perf: one surface-kind check for a face on no cone, cylinder or ball; for one on any, such a check per
-// face of the other operand; the rings read only where a wall meets a ball centred on its axis;
-// for a band, one walk of the other's face boxes about a point.
+// perf: one surface-kind check for a face on no cone, cylinder or ball; for one on any, a unit of work and
+// such a check per face of the other operand up to its own; the rings read only where a wall meets a ball
+// centred on its axis; for a band, one walk of the other's face boxes about a point.
 pub(crate) fn band_class(
     between: &mut Between<'_>,
     m: &Imprint,
@@ -430,7 +431,12 @@ struct Beside {
 }
 
 /// The pair the module's proof gives the draft face `f`, a piece of `side`'s face `mine`; `None`
-/// where the proof does not hold.
+/// where the proof does not hold. Every face of the other operand held against it is paid for before it is
+/// looked at, whatever its kind and wherever its axis.
+///
+/// # Errors
+///
+/// Out of budget, or stopped.
 fn beside(
     ops: Operands<'_>,
     m: &Imprint,
@@ -457,7 +463,9 @@ fn beside(
     // The pieces are in order of side: the other operand's alone, not past all of this one's.
     let other = side.other();
     let theirs = m.pieces.range((other, FaceId::from_raw(0))..);
-    for (&(_, g), pieces) in theirs.take_while(|(k, _)| k.0 == other) {
+    let theirs = theirs.take_while(|(k, _)| k.0 == other);
+    for (i, (&(_, g), pieces)) in theirs.enumerate() {
+        pay(i, budget, stop)?;
         let Some(wall) = ops.of(other).face(g) else {
             continue;
         };
@@ -483,7 +491,8 @@ fn beside(
                     <= 0.5 * found.apart
             };
             // the same circles bound a piece of the other surface
-            for &p in pieces {
+            for (i, &p) in pieces.iter().enumerate() {
+                pay(i, budget, stop)?;
                 if rings(m, p, &about, reach, budget, stop)?
                     .is_some_and(|[a, b]| same(&low, &a) && same(&high, &b))
                 {
@@ -534,12 +543,12 @@ fn rings(
     let Some(([(low, low_ends), (high, high_ends)], seams)) = found else {
         return Ok(None);
     };
-    let closed = |ends: &Ends| ends.values().all(|n| *n == 2);
-    let whole = closed(&low_ends)
-        && closed(&high_ends)
-        && seam_across(&seams, &low_ends, &high_ends)
-        && low.radius > 0.0
-        && high.radius > 0.0;
+    if low.radius <= 0.0 || high.radius <= 0.0 {
+        return Ok(None);
+    }
+    let ends = low_ends.values().chain(high_ends.values());
+    let open = looked(ends, budget, stop, |n| *n != 2)?;
+    let whole = !open && seam_across(&seams, &low_ends, &high_ends, budget, stop)?;
     Ok(whole.then_some([low, high]))
 }
 
@@ -559,11 +568,15 @@ fn arcs(
     let Some(([(low, low_ends), (high, high_ends)], seams)) = found else {
         return Ok(None);
     };
-    let across = seams.iter().all(|[v, w]| {
-        (low_ends.contains_key(v) && high_ends.contains_key(w))
-            || (low_ends.contains_key(w) && high_ends.contains_key(v))
-    });
-    Ok((across && low.radius > 0.0 && high.radius > 0.0).then_some([low, high]))
+    if low.radius <= 0.0 || high.radius <= 0.0 {
+        return Ok(None);
+    }
+    let astray = looked(&seams, budget, stop, |[v, w]| {
+        let up = low_ends.contains_key(v) && high_ends.contains_key(w);
+        let down = low_ends.contains_key(w) && high_ends.contains_key(v);
+        !(up || down)
+    })?;
+    Ok((!astray).then_some([low, high]))
 }
 
 /// The ends of a circle's arcs, each with how many of them end there.
@@ -592,15 +605,14 @@ fn circles(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Circles>, BooleanError> {
-    stop.check()?;
     let Some(face) = m.draft.face(f) else {
         return Ok(None);
     };
     let mut found: Vec<Arcs> = Vec::with_capacity(2);
     let mut seams: Vec<[VertexId; 2]> = Vec::new();
     let mut edges = BTreeSet::new();
-    for u in face.uses() {
-        budget.charge(1)?;
+    for (i, u) in face.uses().enumerate() {
+        pay(i, budget, stop)?;
         let Some(e) = u.edge() else {
             return Ok(None);
         };
@@ -675,32 +687,50 @@ fn circles(
 /// to one of the high circle through vertices of neither. The pin's seam is one edge; here a
 /// curve-surface contact on the seam (the ball's seam circle touching the cone at the band's
 /// middle, a tangent point) splits it in two.
-fn seam_across(seams: &[[VertexId; 2]], low: &Ends, high: &Ends) -> bool {
+///
+/// # Errors
+///
+/// Out of budget, or stopped.
+// perf: a unit of work per end of an edge, and per vertex they end in.
+fn seam_across(
+    seams: &[[VertexId; 2]],
+    low: &Ends,
+    high: &Ends,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     if seams.is_empty() {
-        return true;
+        return Ok(true);
     }
     let mut count = Ends::new();
-    for v in seams.iter().flatten() {
+    for (i, v) in seams.iter().flatten().enumerate() {
+        pay(i, budget, stop)?;
         *count.entry(*v).or_default() += 1;
     }
     let (mut lows, mut highs) = (0, 0);
-    for (v, n) in &count {
+    for (i, (v, n)) in count.iter().enumerate() {
+        pay(i, budget, stop)?;
         match (n, low.contains_key(v), high.contains_key(v)) {
             (1, true, false) => lows += 1,
             (1, false, true) => highs += 1,
             (2, false, false) => {}
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    lows == 1 && highs == 1
+    Ok(lows == 1 && highs == 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::hinged::{met, prism};
+    use crate::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Brep, Document};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::Cone;
+    use scx_testkit::bodies::made::{cylinder, sphere};
 
     const ZONE: f64 = 1e-5;
 
@@ -969,5 +999,112 @@ mod tests {
         assert!(read(Vec3::ZERO, far).1.is_none());
         let (about, found) = read(Vec3::ZERO, 1024.0);
         assert!(laid(&about, &found.unwrap(), Vec3::X, true).is_some());
+    }
+
+    /// `beside` for the wall of a rod of 1 about Z and `b`, whose faces are all told to be none of a band's:
+    /// its answer and its work with `limit` units, and the stop as it is.
+    fn against(b: &Brep, limit: u64, stop: &Stop) -> (Result<bool, BooleanError>, u64) {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::new(0.0, 0.0, -50.0), Vec3::Z, Vec3::X).unwrap();
+        let rod = cylinder(&frame, mm(1.0), mm(1.0), &doc).unwrap().body;
+        let ops = Operands { a: &rod, b };
+        let (_, m) = met(ops);
+        let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        let wall = rod.faces().find(round).unwrap().id();
+        let &[piece] = m.pieces[&(Side::A, wall)].as_slice() else {
+            panic!("the rod's wall is cut");
+        };
+        let mut budget = Budget::new(limit);
+        let found = beside(ops, &m, (Side::A, wall), piece, &mut budget, stop);
+        (found.map(|b| b.is_some()), budget.used())
+    }
+
+    /// Every face of the other operand that a wall's piece is held against is paid for before it is read, one
+    /// unit each, be it of no kind that makes a band (planes) or a ball about another axis; one unit short
+    /// and a stop come out as themselves.
+    #[test]
+    fn the_faces_a_band_is_not_beside_are_paid_for() {
+        let doc = Document::default();
+        let post = |n: u32| {
+            let at = |k: u32| {
+                let (s, c) = fmath::sin_cos(f64::from(k) * core::f64::consts::TAU / f64::from(n));
+                [100.0 + 20.0 * c, 20.0 * s]
+            };
+            prism(&(0..n).map(at).collect::<Vec<_>>(), [0.0, 5.0])
+        };
+        let balls = |n: u32| {
+            let ball = |k: u32| {
+                let at = Point3::new(10.0 + 5.0 * f64::from(k), 0.0, 0.0);
+                let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+                sphere(&frame, Length::from_mm(1.0), &doc).unwrap().body
+            };
+            let settings = Settings::new();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            (1..n).fold(ball(0), |all, k| {
+                boolean(&all, &ball(k), BooleanOp::Union, &mut cx)
+                    .unwrap()
+                    .body
+            })
+        };
+        for (b, faces) in [
+            (post(70), 72),
+            (post(280), 282),
+            (balls(10), 10),
+            (balls(40), 40),
+        ] {
+            assert_eq!(b.faces().count(), faces);
+            let work = faces as u64;
+            let whole = against(&b, u64::MAX, &Stop::new());
+            assert!(matches!(whole, (Ok(false), w) if w == work), "{whole:?}");
+            let exact = against(&b, work, &Stop::new());
+            assert!(matches!(exact, (Ok(false), w) if w == work), "{exact:?}");
+            for limit in [0, 1, work - 1] {
+                let short = against(&b, limit, &Stop::new());
+                assert!(
+                    matches!(short, (Err(BooleanError::Exhausted { .. }), w) if w == limit + 1),
+                    "{short:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let stopped = against(&b, u64::MAX, &stop);
+            assert!(
+                matches!(stopped, (Err(BooleanError::Cancelled), 0)),
+                "{stopped:?}"
+            );
+        }
+    }
+
+    /// A long run of edges from circle to circle is paid for by its ends and its corners.
+    #[test]
+    fn a_seam_in_many_parts_is_paid_for() {
+        let v = VertexId::from_raw;
+        let [low, high] = [0, 1].map(|k| Ends::from([(v(k), 2)]));
+        for n in [100_u32, 400] {
+            // 0, 2, 3 ... n + 1, 1
+            let chain: Vec<u32> = [0].into_iter().chain(2..=n).chain([1]).collect();
+            let seams: Vec<[VertexId; 2]> = chain.windows(2).map(|w| [v(w[0]), v(w[1])]).collect();
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let found = seam_across(&seams, &low, &high, &mut budget, stop);
+                (found, budget.used())
+            };
+            let work = u64::from(3 * n + 1);
+            assert!(matches!(ask(work, &Stop::new()), (Ok(true), w) if w == work));
+            let short = ask(work - 1, &Stop::new());
+            assert!(
+                matches!(short, (Err(BooleanError::Exhausted { .. }), _)),
+                "{short:?}"
+            );
+            let stop = Stop::new();
+            stop.set();
+            let stopped = ask(work, &stop);
+            assert!(
+                matches!(stopped, (Err(BooleanError::Cancelled), 0)),
+                "{stopped:?}"
+            );
+        }
     }
 }

@@ -19,6 +19,7 @@ use std::f64::consts::TAU;
 use scx_brep::{Edge, EdgeShape, Face, FaceId};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
@@ -30,6 +31,7 @@ use crate::cells::Membership;
 use crate::error::BooleanError;
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side};
+use crate::seam_strip::pay;
 
 /// Whether one of `a` and `b` is a ball and the other a cylinder or a cone.
 pub(crate) fn pair(a: &Surface, b: &Surface) -> bool {
@@ -231,8 +233,8 @@ pub(crate) fn thin_part_kept(
             Side::A => (Membership::A, tool),
             Side::B => (tool, Membership::A),
         };
-        for fin in edge.fins() {
-            budget.charge(1)?;
+        for (i, fin) in edge.fins().enumerate() {
+            pay(i, budget, stop)?;
             let faces = match l.side {
                 Side::A => [fin.face, l.face],
                 Side::B => [l.face, fin.face],
@@ -262,7 +264,8 @@ pub(crate) fn thin_part_kept(
 /// # Errors
 ///
 /// Out of budget, or stopped.
-// perf: the cuts in order round the circle; per cut, those within `reach` of it, each paid.
+// perf: the cuts in order round the circle; per cut, those within `reach` of it and one more either way,
+// each paid.
 pub(crate) fn nearest_cuts(
     on: &Circle,
     [cuts, widened]: [&mut Vec<(f64, usize)>; 2],
@@ -271,39 +274,68 @@ pub(crate) fn nearest_cuts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    /// A cut: its angle, its point, how far that is off, which list it is of and its place in it.
-    type Cut = (f64, usize, f64, (usize, usize));
+    /// A cut as it is held against the others.
+    struct Cut {
+        /// Its parameter in the first turn, which orders the cuts and is only good to the slack below.
+        angle: f64,
+        at: Point3,
+        point: usize,
+        off: f64,
+        /// Which list it is of, and its place in it.
+        place: (usize, usize),
+    }
     let mut round: Vec<Cut> = Vec::with_capacity(cuts.len() + widened.len());
+    let mut farthest = TAU;
     for (list, of) in [&*cuts, &*widened].into_iter().enumerate() {
         for (k, cut) in of.iter().enumerate() {
-            budget.charge(1)?;
-            round.push((cut.0.rem_euclid(TAU), cut.1, off(cut), (list, k)));
+            pay(k, budget, stop)?;
+            farthest = farthest.max(cut.0.abs());
+            round.push(Cut {
+                angle: cut.0.rem_euclid(TAU),
+                at: on.point(cut.0),
+                point: cut.1,
+                off: off(cut),
+                place: (list, k),
+            });
         }
     }
-    round.sort_by(|p, q| p.0.total_cmp(&q.0));
-    // a chord no longer than the reach spans no more than this; a hair over it, for its rounding
-    let half = (0.5 * reach / on.radius().mm()).min(1.0);
-    let span = 2.0 * fmath::asin(half) * (1.0 + 1e-9) + 1e-12;
+    round.sort_by(|p, q| p.angle.total_cmp(&q.angle));
+    let span = window(on, reach, farthest);
+    let n = round.len();
     let mut keep = [vec![true; cuts.len()], vec![true; widened.len()]];
     for (k, cut) in round.iter().enumerate() {
         stop.check()?;
-        let at = on.point(cut.0);
-        // on round the circle, then back
-        let up = round.iter().cycle().skip(k + 1).take(round.len() - 1);
-        let down = round.iter().rev().cycle().skip(round.len() - k);
-        let up = up.take_while(|o| (o.0 - cut.0).rem_euclid(TAU) <= span);
-        let down = down
-            .take(round.len() - 1)
-            .take_while(|o| (cut.0 - o.0).rem_euclid(TAU) <= span);
-        for other in up.chain(down) {
-            budget.charge(1)?;
-            if other.1 != cut.1 && other.2 < cut.2 && on.point(other.0).distance(at) <= reach {
-                let (list, place) = cut.3;
-                if let Some(x) = keep.get_mut(list).and_then(|l| l.get_mut(place)) {
-                    *x = false;
+        // on round the circle, then back, each way up to the first cut past the window
+        let nearer = |back: bool, budget: &mut Budget| {
+            for step in 1..n {
+                pay(step, budget, stop)?;
+                let i = if back { n - step } else { step };
+                let Some(other) = round.get((k + i) % n) else {
+                    break;
+                };
+                let gap = if back {
+                    cut.angle - other.angle
+                } else {
+                    other.angle - cut.angle
+                };
+                if gap.rem_euclid(TAU) > span {
+                    break;
                 }
-                break;
+                if other.point != cut.point
+                    && other.off < cut.off
+                    && other.at.distance(cut.at) <= reach
+                {
+                    return Ok(true);
+                }
             }
+            Ok::<_, BooleanError>(false)
+        };
+        if (nearer(false, budget)? || nearer(true, budget)?)
+            && let Some(x) = keep
+                .get_mut(cut.place.0)
+                .and_then(|l| l.get_mut(cut.place.1))
+        {
+            *x = false;
         }
     }
     for (of, keep) in [cuts, widened].into_iter().zip(keep) {
@@ -311,6 +343,21 @@ pub(crate) fn nearest_cuts(
         of.retain(|_| keep.next().unwrap_or(true));
     }
     Ok(())
+}
+
+/// The angle about the middle of `on` past which no two of its points, as they are stored, stand within
+/// `reach` of each other; their parameters are no larger than `farthest`.
+///
+/// The points as stored may stand nearer than their places on the circle by what the coordinates of both
+/// round: far from the origin that is no small part of the reach. So the chord is `reach` and twice that.
+fn window(on: &Circle, reach: f64, farthest: f64) -> f64 {
+    let (o, r) = (on.frame().origin(), on.radius().mm());
+    // a coordinate is the origin's and two terms of at most the radius, a few roundings each
+    let grain = gamma(8) * (o.x.abs() + o.y.abs() + o.z.abs() + 6.0 * r);
+    let chord = reach + 2.0 * grain;
+    // the frame's own axes are of unit length and square to a few roundings: the part of 1e-9
+    let half = (0.5 * chord / r * (1.0 + 1e-9)).min(1.0);
+    2.0 * fmath::asin(half) * (1.0 + 1e-9) + gamma(8) * farthest
 }
 
 /// The parameters at which `curve`, a ruling of the wall or a circle of the ball's own radius on it, runs
@@ -342,7 +389,7 @@ fn through(curve: &Curve, circle: &Circle) -> Option<Vec<f64>> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, reason = "literal operands")]
+    #![allow(clippy::unwrap_used, clippy::panic, reason = "literal operands")]
 
     use super::*;
     use scx_num::frame::{Frame, Sense};
@@ -383,22 +430,40 @@ mod tests {
         all.iter().filter(kept).copied().collect()
     }
 
+    /// A circle of 5 about `at`, square to Z.
+    fn circle(at: Point3) -> Circle {
+        let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap()
+    }
+
+    /// The cuts of one list.
+    type Cuts = Vec<(f64, usize)>;
+
+    /// What [`nearest_cuts`] keeps of each list and its work, held against the rule itself.
+    fn kept_of(
+        on: &Circle,
+        [cuts, widened]: [&[(f64, usize)]; 2],
+        off: &[f64],
+        reach: f64,
+    ) -> (Cuts, Cuts, u64) {
+        let (mut c, mut w) = (cuts.to_vec(), widened.to_vec());
+        let mut budget = Budget::unlimited();
+        let far = |cut: &(f64, usize)| off.get(cut.1).copied().unwrap();
+        nearest_cuts(on, [&mut c, &mut w], far, reach, &mut budget, &Stop::new()).unwrap();
+        let all: Vec<_> = cuts.iter().chain(widened).copied().collect();
+        let both: Vec<_> = c.iter().chain(&w).copied().collect();
+        assert_eq!(both, by_all(on, &all, off, reach), "{all:?}");
+        (c, w, budget.used())
+    }
+
     /// The nearest cut of each place is kept, over the circle's own joint as anywhere, and the walk pays
     /// for the cuts beside each other alone.
     #[test]
     fn one_cut_is_kept_of_each_place_round_a_circle() {
-        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-        let on = Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let on = circle(Point3::ORIGIN);
         let reach = 1e-5;
         let run = |cuts: &[(f64, usize)], widened: &[(f64, usize)], off: &[f64]| {
-            let (mut c, mut w) = (cuts.to_vec(), widened.to_vec());
-            let mut budget = Budget::unlimited();
-            let far = |cut: &(f64, usize)| off.get(cut.1).copied().unwrap();
-            nearest_cuts(&on, [&mut c, &mut w], far, reach, &mut budget, &Stop::new()).unwrap();
-            let all: Vec<_> = cuts.iter().chain(widened).copied().collect();
-            let both: Vec<_> = c.iter().chain(&w).copied().collect();
-            assert_eq!(both, by_all(&on, &all, off, reach));
-            (c, w, budget.used())
+            kept_of(&on, [cuts, widened], off, reach)
         };
         // either side of the joint, 1e-6 radians apart; and a pair a quarter on, too far apart for one place
         let cuts = [(0.0, 0), (1.5, 1), (1.500_003, 2)];
@@ -413,11 +478,68 @@ mod tests {
         // one alone, and none
         assert_eq!(run(&[(1.0, 0)], &[], &[1.0]).0.len(), 1);
         assert_eq!(run(&[], &[], &[]).2, 0);
-        // 1000 places round the circle cost one unit each
-        let many: Vec<(f64, usize)> = (0..1000_u32)
-            .map(|k| (f64::from(k) * TAU / 1000.0, k as usize))
-            .collect();
-        let (c, _, used) = run(&many, &[], &vec![0.0; 1000]);
-        assert_eq!((c.len(), used), (1000, 1000));
+        // places round the circle cost three units each: the cut, and the next one either way
+        for n in [1000_u32, 4000] {
+            let many: Vec<(f64, usize)> = (0..n)
+                .map(|k| (f64::from(k) * TAU / f64::from(n), k as usize))
+                .collect();
+            let (c, _, used) = run(&many, &[], &vec![0.0; many.len()]);
+            assert_eq!((c.len(), used), (many.len(), 3 * u64::from(n)));
+            let far = |_: &(f64, usize)| 0.0;
+            let ask = |limit: u64, stop: &Stop| {
+                let mut c = many.clone();
+                let mut budget = Budget::new(limit);
+                nearest_cuts(&on, [&mut c, &mut vec![]], far, reach, &mut budget, stop)
+            };
+            assert!(ask(used, &Stop::new()).is_ok());
+            let short = ask(used - 1, &Stop::new());
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{short:?}"
+            );
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(ask(used, &stop), Err(BooleanError::Cancelled)));
+        }
+    }
+
+    /// A long way from the origin two points of a circle are stored nearer than they lie: 1e6 out, cuts
+    /// 2.0000011e-6 radians apart on a radius of 5 are 1.00000055e-5 apart and stored 9.99996e-6 apart. They
+    /// are one place as they are stored, over the joint too, whichever of the two is nearer.
+    #[test]
+    fn cuts_far_from_the_origin_are_held_by_their_points_as_stored() {
+        let reach = 1e-5;
+        let gap = 2.000_001_1e-6;
+        let far = circle(Point3::new(0.0, 1e6, 0.0));
+        let stored = far.point(0.0).distance(far.point(gap));
+        assert!(stored < reach && gap * 5.0 > reach, "{stored:e}");
+        for (cuts, off) in [
+            ([(0.0, 0), (gap, 1)], [0.0, 1e-6]),
+            ([(gap, 0), (0.0, 1)], [0.0, 1e-6]),
+            ([(0.0, 0), (TAU - gap, 1)], [0.0, 1e-6]),
+            ([(TAU - gap, 0), (0.0, 1)], [0.0, 1e-6]),
+            ([(TAU, 0), (gap, 1)], [0.0, 1e-6]),
+        ] {
+            let (c, _, _) = kept_of(&far, [&cuts, &[]], &off, reach);
+            assert_eq!(c, [cuts[0]], "{cuts:?}");
+            // one of each list
+            let [p, q] = cuts;
+            let (c, w, _) = kept_of(&far, [&[q], &[p]], &off, reach);
+            assert_eq!((c.len(), w.len()), (0, 1), "{cuts:?}");
+        }
+        // about the bar, on circles near and far, the walk is the rule itself
+        for y in [0.0, 1e3, 1e6, 1e8] {
+            for x in [0.0, 3e5] {
+                let on = circle(Point3::new(x, y, -y));
+                for k in -40..=40 {
+                    let gap = 2e-6 * (1.0 + f64::from(k) * 1e-7);
+                    for at in [0.0, 0.7, 3.0, TAU - 1e-6] {
+                        let cuts = [(at, 0), ((at + gap).rem_euclid(TAU), 1)];
+                        kept_of(&on, [&cuts, &[]], &[0.0, 1e-6], reach);
+                        kept_of(&on, [&cuts, &[]], &[1e-6, 0.0], reach);
+                    }
+                }
+            }
+        }
     }
 }

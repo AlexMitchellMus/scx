@@ -71,6 +71,7 @@ use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::guard::height_over;
 use crate::imprint::Imprint;
 use crate::plane_strip::{Between, plane_strip_class};
+use crate::seam_strip::BLOCK;
 
 #[cfg(test)]
 mod tests;
@@ -616,7 +617,10 @@ fn classify_pieces(
         // takes the class of the material just past it (`crate::band`, the pin's
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;
-        for &f in faces {
+        for (i, &f) in faces.iter().enumerate() {
+            if i.is_multiple_of(BLOCK) {
+                stop.check()?;
+            }
             banded = band_class(&mut between, m, &owner, side, f, budget, stop)?;
             if banded.is_some() {
                 break;
