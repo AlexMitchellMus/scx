@@ -180707,3 +180707,20 @@ beside one of them (the near round) moved, there is no edge to take that round b
 
 Before, some of these came out wrong and passed the full check: the round was made again on a sharp edge, past
 the upright, where the round that stays had the larger radius (#3790).
+
+## PF13173 as built (12-31): a flat offset by Transform Face, and the round at its foot (#3891)
+
+- **Was:** `scx_local::move_faces` with `Motion::Offset` never looked for the rounds that go with a flat. A cylinder
+  or torus left behind was found by its tangency and the move refused; one stored as a net was not read as a
+  round, and the body came out with the round in its old place.
+- **Now** (`motion/offset_foot.rs`): an offset of flats that all go one way is that translation. Where every round
+  tangent to them stands in an inside corner, the rounds go along as they do for a translation, plain or on nets.
+- **Refused by name** (`TouchesBlend`), plain or on nets: a round on an outside edge beside the flat, and flats that go
+  different ways. A translation steps off a round on an outside edge; an offset does not.
+- **Nets:** the body is read by `scx_boolean::with_rounds`, so a round about an axis counts too. The look for a
+  translation (`motion/foot.rs`) reads them the same way now: beside a wall it took a torus on a net for no round
+  it could show, and refused.
+- A net proved to be none of the known surfaces is no round for an offset where it stands on an outside edge, as before.
+- sampled: none. retries: none. slow-downs: beside a net the whole body is read once more for an offset.
+- Tests: `foot_rounds.rs` (ribs with leaning walls, by the profile's area) and `s_step_rounds.rs` (step, boss and pocket,
+  five ways of storing them).

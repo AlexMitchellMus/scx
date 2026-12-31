@@ -264,7 +264,7 @@ fn a_slots_floor_takes_both_its_rounds_along_or_none() {
 
 /// `b` with every face on the net of its surface.
 fn on_nets(b: &Brep) -> Brep {
-    let faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
     (faces.into_iter()).fold(b.clone(), |b, f| with_nurbs_image(&b, f))
 }
 

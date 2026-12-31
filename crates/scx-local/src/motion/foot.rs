@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along, tangent_as_stored};
-use scx_boolean::{BooleanError, with_analytics};
+use scx_boolean::{BooleanError, with_rounds};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Circle, Curve, Curve2, CurveError};
@@ -90,7 +90,7 @@ pub(super) struct Slid {
 ///
 /// perf: one unit for each use of a moved flat face and each fin across it, and where a curved face
 /// is among them for each edge of its outline; then the tangency of each edge between the two. A body
-/// with a net there, or beside that face, is read as its planes and cylinders first, for the answer
+/// with a net there, or beside that face, is read as its planes, cylinders and tori first, for the answer
 /// alone.
 ///
 /// # Errors
@@ -123,24 +123,26 @@ pub(super) fn foot(
         return Ok(None);
     }
     // The wall a round rests on may be a net too, beside a moved plane that is none.
-    let mut nets = beside.keys().any(|&(m, r)| net(m) || net(r));
+    let mut nets: BTreeSet<FaceId> = beside.keys().flat_map(|&(m, r)| [m, r]).collect();
+    nets.retain(|&f| net(f));
     let curved: BTreeSet<FaceId> = beside.keys().map(|k| k.1).filter(|&r| !flat(r)).collect();
     for r in curved {
         for u in body.face(r).ok_or_else(|| absent(r.into()))?.uses() {
-            if nets {
-                break;
-            }
             pay(budget, cx.stop)?;
-            nets = fins(&u.edge(), budget, cx.stop)?.into_iter().any(net);
+            let across = fins(&u.edge(), budget, cx.stop)?;
+            nets.extend(across.into_iter().filter(|&f| net(f)));
         }
     }
-    let read = if nets {
-        with_analytics(body, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
-            BooleanError::Cancelled => LocalError::Stopped,
-            e => LocalError::Boolean(e),
-        })?
-    } else {
+    // A round about an axis is a torus, which only the reading for rounds writes as one (#3891).
+    let read = if nets.is_empty() {
         None
+    } else {
+        with_rounds(body, &nets, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(
+            |e| match e {
+                BooleanError::Cancelled => LocalError::Stopped,
+                e => LocalError::Boolean(e),
+            },
+        )?
     };
     let mut at = Reading::new(read.as_ref().unwrap_or(body), budget, cx);
     let zone = body.resolution().zone().mm();

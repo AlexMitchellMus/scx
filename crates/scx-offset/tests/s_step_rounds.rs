@@ -497,7 +497,7 @@ fn on_nets(b: &Brep, faces: &[FaceId]) -> Brep {
     })
 }
 
-/// Transform Face with an offset of the lower flat along its normal: its round goes along, with a wall 1 high
+/// Transform Face with an offset of the lower flat, and with the same move given as a vector: its round goes along, with a wall 1 high
 /// beside it or none, whichever of the two rounds and flats are stored as spline copies (#3891). The upper flat
 /// would leave its round behind, and is refused with it by name in every form.
 #[test]
@@ -518,15 +518,18 @@ fn a_flat_offset_by_transform_face_takes_its_round_along() {
                 for d in [-0.4, 0.4] {
                     let by = scx_local::Motion::Offset(mm(d));
                     let case = format!("{shape:?} {high} high, form {form}, by {d}");
-                    let made = with_cx(|cx| scx_local::move_faces(b, &[was[0]], by, cx))
-                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
-                    sound(&case, &made.body);
-                    let want = shape.volume(&s.moved(true, d, 0.0));
-                    assert!(
-                        (vol(&made.body) - want).abs() < 3e-4,
-                        "{case}: {} for {want}",
-                        vol(&made.body)
-                    );
+                    let level = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
+                    for by in [by, level] {
+                        let made = with_cx(|cx| scx_local::move_faces(b, &[was[0]], by, cx))
+                            .unwrap_or_else(|e| panic!("{case}, {by:?}: {e:?}"));
+                        sound(&case, &made.body);
+                        let want = shape.volume(&s.moved(true, d, 0.0));
+                        assert!(
+                            (vol(&made.body) - want).abs() < 3e-4,
+                            "{case}, {by:?}: {} for {want}",
+                            vol(&made.body)
+                        );
+                    }
                     let torn = with_cx(|cx| scx_local::move_faces(b, &[was[1]], by, cx));
                     let LocalError::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend {
                         faces,
