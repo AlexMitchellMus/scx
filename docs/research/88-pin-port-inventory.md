@@ -174581,7 +174581,7 @@ A plate's side moved in beside a boss whose foot round runs over the rounded cor
 - **Work:** one balance pays for the decision over all its faces and is noted in the scratch on every way out; a face is told once, and the uses of a face across are indexed once. A rim in n pieces costs at most 5n units.
 - A defect of a local operation is no refusal to fill the plain holes for (`holes::retried`).
 - **Narrower than the pin:** the pin has the rule at every refusal of its first try, here only `GapDoesNotClose` leads to a second.
-- **Open:** the right body. The foot has to come off first and go back last (the pin's #39443, where the foot runs over the corner alone; it refuses one over the side too). `scx_local::delete_faces` does not take such a foot off yet (`MixedLoops`, or a `LoopOrientation` defect). PF10364: where the corner does come off under a foot that stays, the foot can be left hanging over the corner's new place.
+- **The right body** of a foot blend on a cylinder over a carried corner is built since 12-30, below. The refusal stands for the others.
 - Tests: `corner_under_foot`. sampled: none. retries: none new (fewer reach `PinRetry`). slow-downs: two rail normals after a refusal, an `identify` for each curved face the round ends on.
 
 ## PF10364 as built (12-27): a boss's foot is not left hanging over a corner that follows its side
@@ -180680,3 +180680,16 @@ A plate's side moved while a boss's chamfered foot runs over the plate's rounded
 - A foot that hung before the move is not asked, as before.
 - sampled: none. retries: none. slow-downs: on this route only, one history composed for each notch and two walks of the names, charged.
 - **Tests.** `scx-offset/tests/chamfered_foot_corner.rs`; `what_is_put_back_gets_the_parts_own_names_in_paid_steps`.
+
+## PF10346 and PF10364, the right body, as built (12-30): a foot comes off first and goes back last
+
+A plate's side moves beside a boss whose foot round or foot chamfer runs out over the plate's rounded corner. The foot comes off, the corner after it, the side moves, the corner goes back and the foot last, as if it had been made after the move.
+
+- **Delete** (`scx_local` `delete::foot`, #1562). The gap of such a blend has two cycles: the post's rim, once round, and one over the flat and the faces past its edge. The flat's arcs there run round the post as a hole's rim does, which tells the blend from a rim's round with holes in it (`mouths`). The flat takes a whole circle about the post, its seam's spoke run on to it, and the other cycle closes as it would alone: a lens for two runs, a collapse for three or four. It was `MixedLoops`, or a `LoopOrientation` defect.
+- **Offset** (`blends::over`, #2681), beside `blends::behind` and by the same second delete and second reblend. The feet are read from the body before the move: a torus or cone between a plane and a cylinder square to it, which a carried round ends on, none of whose neighbours is asked. A cone's setbacks are read from its circles on the two.
+- **More than the pin:** a foot over the corner and the plate's next side too (the pin refuses it). A foot over the moved side itself stays on, as before.
+- **Not taken:** a foot whose rail is a net's arc or an ellipse wide of the circle, one on a wall that is no cylinder, and one that something besides the corner cuts (a hole or a slot through it, a rib, a second foot, a flat on the boss), which a new blend would not put back. Such a foot stays on: where it would hang the move is refused as above, and where the side moves clear of it the move builds. A side moved directly (`direct::move_faces`) leaves the foot on and names it (`Hanging`) where it would hang.
+- **Every arc:** a side that comes in under the boss cuts the foot's edge into arcs. A blend that went all the way round has no far end, so each arc of its circle is its own (`at_own_end`); the foot went back on one alone. Where the blend can't be made on all of them the move is refused with the blend's own reason (`Reblend`).
+- **Exact kinds only.** Both steps ask for a stored plane, cylinder, cone or torus. On a spline copy the foot stays on and the older routes refuse (#3876).
+- **Work.** The carried rounds, the faces beside them, a chamfer's circles and the two cycles of the gap are paid for before they are read.
+- Tests: scx-blend `delete_foot`; scx-offset `foot_over_corner`, `corner_under_foot` (four of its tests asked for a refusal and now ask for the plate's volume by hand). sampled: none. retries: none. slow-downs: a second delete and reblend where a foot runs over a carried round; elsewhere a walk of the edges beside each carried round. The walks and the readings of the feet are on one balance (`over::tests`).

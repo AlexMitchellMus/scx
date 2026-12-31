@@ -84,6 +84,7 @@ mod folding_form_wall;
 mod foot_over_a_division;
 mod foot_over_a_seam;
 mod foot_over_a_spline_seam;
+mod foot_over_corner;
 mod form_box_shell;
 mod gone_by_its_own_walls;
 mod gone_whole;

@@ -3514,7 +3514,8 @@ pub(crate) fn moved_prepared(
 }
 
 /// [`extended`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
-/// one of them that its sharp corner passes comes off first and goes back last ([`behind`]).
+/// one of them that its sharp corner passes comes off first and goes back last ([`behind`]), and so
+/// does a post's foot blend that runs out over one ([`over`]).
 fn carried_offset(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3526,11 +3527,15 @@ fn carried_offset(
 ) -> Result<Option<Gated>, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
     let open = opened(offsetting);
-    let last = behind::passed(body, &carried, &asked, open, cx)?;
+    let mut last = behind::passed(body, &carried, &asked, open, cx)?;
+    if matches!(offsetting, Offsetting::Faces) {
+        last.extend(over::feet(body, &carried, &asked, open, cx)?);
+    }
     if last.is_empty() {
         return carried_through(body, own, asks, carried, offsetting, prepare, cx);
     }
-    // perf: a second delete and a second reblend, only where the move would cross the round
+    // perf: a second delete and a second reblend, only where the move would cross the round or a
+    // foot runs over a carried one
     let mut declined = false;
     let done = follow(body, own, &last, offsetting, cx, |removed, cx| {
         let again = found(
@@ -3869,6 +3874,7 @@ mod mitre;
 mod mitred;
 mod nets;
 mod onward;
+mod over;
 mod parted;
 mod relied;
 mod resting;
@@ -4938,6 +4944,13 @@ fn at_own_end(
             _ => None,
         }
     };
+    // A blend that went all the way round (a post's foot) has no far end: every arc of its circle is its
+    // own, however many faces the edge runs out over after the move, and in whatever order (PR #3159).
+    let round = runs.iter().all(|r| matches!(r.curve, Curve::Circle(_)))
+        && runs.iter().map(|r| r.to - r.from).sum::<f64>() >= core::f64::consts::TAU - 1e-9;
+    if round && beside_own(moved, runs, e) {
+        return Some(true);
+    }
     match c.supports.map(own) {
         [Some(a), Some(b)] => (a == b).then_some(a),
         [None, None] => beside_own(moved, runs, e).then_some(true),
