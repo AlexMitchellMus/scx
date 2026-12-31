@@ -180386,3 +180386,14 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
 - **Not in it: the foot within about 6e-5 mm of the pole, or the rim within 8e-6.** Refused by name, as before (`trace_station`, `trace_stalled`, `blend_corner`).
 - **The other kernel** refuses in the same strip and then runs the blend again with the ball's axis turned away. Not taken: the crossing is handled where it is.
 - Tests: scx-blend `tests/pole_in_rim_band.rs`, each volume against an integral about the bore's axis: every tilt in steps of 5 degrees, one rim and both, round, chamfer and a chamfer of two distances, eight places of the seam, the pole beside either edge of the strip and on the rim; the bore off centre on either side of 1.49694935, with the pole in the bore and in the strip. sampled: none new. retries: none.
+
+## PF12537 as built (12-30, area-lab-short-side-1): a chamfer lands past a side shorter than its setback (issue #3223)
+
+- **The rule** (scx-blend `crease/landing.rs`). A chamfer's flat is the plane through its two feet, each its setback along its face carried on straight. Past a convex rim of a face shorter than the setback the flat runs on, away from the edge, until it comes down on the face past the rim or on one past further rims, and the fill ends there. It was refused before as wider than the side.
+- **One rule with the wall a fill is kept behind.** As the rim turns further the flat crosses the next face, carried on, before the foot instead of past it: that was built already (`line_fill_walls`). Between the two there is a turn at which the flat runs along the next face and never lands: no chamfer of that size exists, and it stays refused, naming the short side. The bound is the part's own angle, half of what the edge's two faces turn by for equal setbacks, not a set number of degrees.
+- **What is read:** rims that run along the whole edge and planes that hold its direction, on either side or both. A rim that does not, a curved face or a round stays as it was.
+
+## PF12539 as built (12-30, area-lab-short-side-1): the blends of three sides close the middle one (issue #3231)
+
+- **The rule** (scx-blend `taken_whole.rs`, "A side that closes"). Three sides in a row of a flat face are blended by one size, and at that size the middle one's rail is strictly shorter than a zone: a rib blended at half its width. The blends are then built each alone and intersected, as at a face taken whole. A little narrower and a little wider were built before by the trace and by the swallowed edges; only the size between had no route that takes a rail of one point.
+- **An end only one blend meets** is that blend's own, where its band runs out over the sides there. A round beside a side cut shorter than its band is not read and goes on as before.
