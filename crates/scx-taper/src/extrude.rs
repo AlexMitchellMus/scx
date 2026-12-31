@@ -440,19 +440,18 @@ fn plan(
 ) -> Result<Vec<Stage>, TaperError> {
     type Parent = Option<(usize, Vec<Vec<Vec<PlanRef>>>)>;
     let mut stages: Vec<Stage> = Vec::new();
-    // each region with its start, and the events just below it that follow one another within
-    // the resolution: where the first is and how many there are
-    let mut queue: VecDeque<(Region, f64, (f64, usize), Parent)> = VecDeque::new();
-    queue.push_back((region.clone(), 0.0, (0.0, 0), None));
+    // each region with its start and the number of events below it
+    let mut queue: VecDeque<(Region, f64, usize, Parent)> = VecDeque::new();
+    queue.push_back((region.clone(), 0.0, 0, None));
     // Walls that touch at a joint out by nearly the resolution can meet anew just above every
     // event there, without end. A section's events come from its walls' ends and meets, a few to
-    // a wall; more than this many within the resolution are such a touch.
+    // a wall; more than this many one above the other are taken for such a touch.
     let walls: usize = core::iter::once(region.outer())
         .chain(region.holes())
         .map(|l| l.segments().len())
         .sum();
-    let most = walls.saturating_mul(4);
-    while let Some((r, h0, (low, near), parent)) = queue.pop_front() {
+    let most = walls.saturating_mul(8);
+    while let Some((r, h0, below, parent)) = queue.pop_front() {
         cx.stop.check()?;
         let me = stages.len();
         if let Some((p, _)) = &parent
@@ -493,12 +492,7 @@ fn plan(
                             why,
                         })
                     };
-                    let run = if near > 0 && h - low <= tol {
-                        (low, near + 1)
-                    } else {
-                        (h, 1)
-                    };
-                    if run.1 > most {
+                    if below >= most {
                         return Err(past(PastError::Arrangement(RegionBooleanError::Undecided)));
                     }
                     let above = off.past(budget, cx.stop).map_err(past);
@@ -510,7 +504,7 @@ fn plan(
                         cx.stop.check()?;
                     }
                     for a in above? {
-                        queue.push_back((a.region, h, run, Some((me, a.sources))));
+                        queue.push_back((a.region, h, below + 1, Some((me, a.sources))));
                     }
                     (e.height, Top::Event)
                 }
