@@ -2481,7 +2481,8 @@ impl<'a> Railed<'a> {
     }
 
     /// How many whole rounds each rail goes more than its guided point's `rounds`, against the first
-    /// rail's, and how many that one does where its turn tells; `None` where the turns don't tell.
+    /// rail's, and how many that one does where a rail's turn tells; `None` where the turns don't tell.
+    /// The rails may come in any order: any two of them have to differ by whole rounds to a quarter.
     fn rounds_more(
         &self,
         span: usize,
@@ -2500,7 +2501,9 @@ impl<'a> Railed<'a> {
             runs.insert(made?)
         };
         let mut more = Vec::with_capacity(rounds.len());
-        let mut first = None;
+        let (mut first, mut told) = (None, None);
+        // (how far the differences stand off whole rounds: any two rails', not only against the first)
+        let [mut least, mut most] = [0.0_f64; 2];
         for ((&round, a), run) in rounds.iter().zip(&self.anchors).zip(runs.iter()) {
             let (Some(a0), Some(a1), Some(run)) = (a.get(span), a.get(span + 1), run) else {
                 return Ok(None);
@@ -2508,16 +2511,19 @@ impl<'a> Railed<'a> {
             let Some(own) = run.turn(&about.sight, [a0.t, a1.t], budget, stop)? else {
                 return Ok(None);
             };
-            let by = own / TAU * about.way - round;
-            let by = by - *first.get_or_insert(by);
-            if !by.is_finite() || (by - by.round()).abs() > 0.25 {
+            let alone = own / TAU * about.way - round;
+            let by = alone - *first.get_or_insert(alone);
+            let off = by - by.round();
+            (least, most) = (least.min(off), most.max(off));
+            if !by.is_finite() || off.abs() > 0.25 || most - least > 0.25 {
                 return Ok(None);
+            }
+            if told.is_none() && (alone - alone.round()).abs() <= 0.25 {
+                told = Some(alone.round() - by.round() + 0.0);
             }
             more.push(by.round());
         }
-        let first = first.filter(|by: &f64| (by - by.round()).abs() <= 0.25);
-        let first = first.map(|by| by.round() + 0.0);
-        Ok((more.len() == rounds.len()).then_some((more, first)))
+        Ok((more.len() == rounds.len()).then_some((more, told)))
     }
 
     /// Of each rail that goes half round `span` or more by `ways` (`rounds`, `half`), that way or the other,
@@ -3676,7 +3682,7 @@ impl Outline {
 }
 
 /// How many whole rounds each rail goes more than its guided point, against the first rail's, and how many
-/// the first does where its turn tells ([`Railed::rounds_more`]).
+/// the first does where a rail's turn tells ([`Railed::rounds_more`]).
 type RoundsMore = (Vec<f64>, Option<f64>);
 
 /// Two rails whose guided points meet: how far across the span, and which.

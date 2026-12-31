@@ -1172,3 +1172,53 @@ fn a_long_rail_off_the_walls_is_not_sent_the_short_way_by_the_rule() {
         }
     }
 }
+
+/// Three rails off the walls give the same answer in every order, by the rule: a loft of the same volume,
+/// or a refusal of the same name.
+#[test]
+fn three_rails_off_the_walls_are_asked_alike_in_every_order() {
+    let swollen = |[from, by]: [f64; 2]| {
+        let at = |i: u32| {
+            let f = f64::from(i) / 360.0;
+            let (r, a) = (
+                8.0 * (1.0 + 0.8 * f * (1.0 - f)),
+                (from + by * f).to_radians(),
+            );
+            [r * fmath::cos(a), r * fmath::sin(a), HIGH * f]
+        };
+        polyline((0..=360).map(at).collect())
+    };
+    let six = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for turns in [
+        [[0.0, 225.0], [100.0, 0.0], [300.0, 0.0]],
+        [[0.0, 170.0], [90.0, 170.0], [200.0, 170.0]],
+        [[0.0, 200.0], [61.0, 200.0], [180.0, 200.0]],
+        [[0.0, 0.0], [110.0, 40.0], [230.0, 75.0]],
+    ] {
+        let three = turns.map(swollen);
+        for fit in FITS {
+            let answers = six.map(|order| {
+                let made = built_by(rule, &circles(), &order.map(|i| three[i].clone()), fit);
+                made.map(|(body, _)| volume(&body))
+            });
+            for (order, answer) in six.iter().zip(&answers) {
+                let alike = match (answer, &answers[0]) {
+                    (Ok(v), Ok(first)) => (v - first).abs() < 1e-3 * first,
+                    (Err(LoftError::Refused(e)), Err(LoftError::Refused(first))) => {
+                        core::mem::discriminant(e) == core::mem::discriminant(first)
+                    }
+                    _ => false,
+                };
+                assert!(alike, "{turns:?} {fit:?} {order:?}: {answers:?}");
+            }
+        }
+    }
+}
