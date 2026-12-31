@@ -48,16 +48,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FirstUses, LoopRecord, Origin,
-};
+use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Origin};
 use scx_num::extent1d::Extent1d;
 use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::{
-    Crossing, Resolved, Stretch, absent, chained, cut_at, rerouted, unwritten, use_tangent,
+    Crossing, Resolved, Stretch, absent, add_derived_face, chained, combine_done, cut_at, rerouted,
+    stretch_use, use_tangent, write_fitted_pcurves,
 };
 
 use crate::error::{LocalDefect, LocalError};
@@ -96,14 +95,7 @@ pub(crate) fn resolve_loops_crossing_themselves(
             left.push(f);
             continue;
         };
-        made = Some(match made {
-            None => next,
-            Some(was) => {
-                let changes = was.changes.then(next.changes, &next.body, |o| o);
-                let work = was.report.work.saturating_add(next.report.work);
-                Done::new(next.body, changes, Report::empty(work))
-            }
-        });
+        made = Some(combine_done(made, next));
     }
     // A rebuilt face changes its neighbours' edges: what was read before is not kept.
     if made.is_some() {
@@ -342,52 +334,7 @@ fn resolve_face(
     }
 
     // 4. Cut: the walls across each lens met along their section.
-    let mut work = Work {
-        body,
-        new: BTreeMap::new(),
-        res,
-        tol: res.xsect().mm(),
-        budget: &mut budget,
-        stop,
-        calls: 0,
-        off_trims: BTreeMap::new(),
-        balls: BTreeMap::new(),
-        largest: None,
-        carry: None,
-        given: BTreeMap::new(),
-        images: BTreeMap::new(),
-        touching: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
-        wide: BTreeMap::new(),
-        no_wide: false,
-        owed: Vec::new(),
-        traced: Vec::new(),
-        feet: crate::feet::Feet::default(),
-        first: FirstUses::default(),
-        sampled: None,
-        fits: BTreeMap::new(),
-        definitions: Vec::new(),
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        proposed: None,
-        grown: None,
-        riding: BTreeMap::new(),
-        rounds: BTreeMap::new(),
-        noded: Vec::new(),
-        unplaced: None,
-        doubted: BTreeSet::new(),
-        barred: crate::replace::same_sense::Barred::default(),
-        turns: BTreeMap::new(),
-        node_runs: Vec::new(),
-        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
-        held: crate::delete::Held::WORLD,
-        open: BTreeSet::new(),
-        inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
-        cut: BTreeSet::new(),
-        distances: crate::delete::Distances::Automatic,
-    };
+    let mut work = Work::new(body, res, &mut budget, stop);
     let corners = work.work_box(&BTreeSet::new())?;
     let tol = work.tol;
     // One section a pair of walls, whose pieces each lens across them reads (two lenses
@@ -486,20 +433,22 @@ fn resolve_face(
     work.note_traces(&mut draft);
     let mut written: Vec<FaceId> = vec![f];
     for (k, lp) in kept.iter().enumerate() {
-        let uses: Vec<EdgeUse> = lp
-            .iter()
-            .map(|s| EdgeUse::new(s.edge, s.sense, unwritten()))
-            .collect();
+        let uses: Vec<EdgeUse> = lp.iter().map(stretch_use).collect();
         if k == 0 {
             draft
                 .edit_face(f, |rec| rec.loops = vec![LoopRecord::new(uses)])
                 .ok_or_else(|| absent(f.into()))?;
         } else {
-            let rec = FaceRecord::new(surface.clone(), record.sides, vec![LoopRecord::new(uses)]);
-            let new = draft.add_face(rec)?;
-            if draft.derive(new, Origin::Face(f)).is_err() {
+            let Some(new) = add_derived_face(
+                &mut draft,
+                surface.clone(),
+                record.sides,
+                vec![LoopRecord::new(uses)],
+                f,
+            )?
+            else {
                 return Ok(None);
-            }
+            };
             written.push(new);
         }
     }
@@ -510,12 +459,7 @@ fn resolve_face(
         draft.remove_edge(*e);
     }
     for g in written.into_iter().chain(walls_met) {
-        draft
-            .write_pcurves_fitting(g, cx.doc, cx.settings.proofs, &mut budget, stop)
-            .map_err(|e| match stop.check() {
-                Err(_) => LocalError::Stopped,
-                Ok(()) => LocalDefect::Pcurves(e).into(),
-            })?;
+        write_fitted_pcurves(&mut draft, g, cx, &mut budget, stop)?;
     }
     let (made, changes) = draft
         .finish(cx.doc)
