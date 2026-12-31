@@ -119,6 +119,7 @@ use crate::corner::{
     TakenWhole, classify_within,
 };
 use crate::crease::CreaseError;
+use crate::crease::rising::Rise;
 use crate::earlier_cut::{self, CutEdges};
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::flat::Halt;
@@ -135,7 +136,7 @@ use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
 use crate::rollover::normal_at;
 use crate::setback::flat_on::normal_inside;
-use crate::straight_on::{noted, reading, within_budget};
+use crate::straight_on::{left as rest, noted, reading, within_budget};
 use crate::strip::{StripRail, Stripped, beside, carried_on, rail_of};
 use crate::strip_end::leaving;
 use crate::strip_inside::{AskedEdge, Room, Straight, Stretches, flat_inside};
@@ -3859,11 +3860,77 @@ fn step_styled(
     // left, and all of it is in the report
     let since = cx.scratch.charged();
     let mut read = 0;
-    let made = step_read(body, asks, opts, (since, &mut read), cx);
+    let made = step_whole(body, asks, opts, (since, &mut read), cx);
     if made.is_err() {
         cx.scratch.note_unreported(read);
     }
     made
+}
+
+/// [`step_read`] on the body with the splits out that part a level top at an end that rises
+/// ([`crate::crease::rising::whole`]), drawn again after.
+///
+/// # Errors
+///
+/// The blend's, a split that can't be taken out or drawn again, a spent budget and a stop.
+// perf: PF12983: the edges at the picks' ends; only where one ends at other than three edges the ends read once
+// more; only where a split top rises a merge and an imprint
+fn step_whole(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (since, read): (u64, &mut u64),
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let parted = counted((since, &mut *read), cx, |b, cx| {
+        for &e in asks.iter().flat_map(|a| &a.edges) {
+            spend(b, cx.stop)?;
+            for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+                let mut edges = 0;
+                for _ in (body.vertex(v).into_iter())
+                    .flat_map(scx_brep::Vertex::edges)
+                    .take(4)
+                {
+                    spend(b, cx.stop)?;
+                    edges += 1;
+                }
+                if edges != 3 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    })?;
+    if !parted {
+        return step_read(body, asks, opts, (since, read), cx);
+    }
+    let found = counted((since, &mut *read), cx, |b, cx| {
+        let ends = crate::ends::asked(body, asks, opts, crate::ends::Openings::Read, b, cx)?;
+        let mut up = rises(body, asks, &ends, crate::EndStyle::stops, b, cx)?;
+        up.retain(|r| !r.splits.is_empty());
+        let Some(first) = up.first().map(|r| r.face) else {
+            return Ok(None);
+        };
+        let back = crate::crease::rising::whole(body, asks, (&up, first), b, cx)?;
+        Ok(Some(back))
+    })?;
+    let Some((back, old)) = found else {
+        return step_read(body, asks, opts, (since, read), cx);
+    };
+    let mut left = rest(since, cx);
+    let crate::split_back::PutBack { on, floors, may_go } = back;
+    let mut ends = Vec::new();
+    let mut made =
+        crate::split_back::restore(on.changes, (&floors, &old), may_go, &mut left, cx, |cx| {
+            let now = cx.scratch.charged();
+            let mut made = step_read(&on.body, &on.asks, opts, (now, read), cx)?;
+            ends = std::mem::take(&mut made.ends);
+            Ok(made)
+        })?;
+    made.ends = ends;
+    within_budget(since, cx)?;
+    made.done.report.work = cx.scratch.charged().saturating_sub(since);
+    Ok(made)
 }
 
 /// [`step_styled`], begun at `since`; `read` is left with the work of its readings of the ends.
@@ -3945,10 +4012,19 @@ fn step_read(
         })?;
     }
     // the rule of each end is settled here, before anything is built
-    let built = match &first {
+    let mut built = match &first {
         Some(ends) if own.ends.stops() => crate::ends::built(ends)?,
         _ => Vec::new(),
     };
+    // a run-on up a top that rises beside the end is joined to the blend that stops there
+    let up = counted((since, &mut *read), cx, |b, cx| {
+        rises(body, asks, &built, |s| s == crate::EndStyle::RunOn, b, cx)
+    })?;
+    if !up.is_empty() {
+        for (_, style) in built.iter_mut().filter(|(x, _)| x.rises) {
+            *style = crate::EndStyle::Square;
+        }
+    }
     let runs = |(_, s): &&(crate::BlendEnd, crate::EndStyle)| *s == crate::EndStyle::RunOn;
     let on = built.iter().filter(runs).find(|(x, _)| !over(x));
     if on.is_some()
@@ -3974,9 +4050,42 @@ fn step_read(
         }
         done
     };
+    let done = if up.is_empty() {
+        done
+    } else {
+        let stated = done.done.report.work;
+        let join = |cx: &mut Cx<'_>| {
+            let mut left = cx.budget();
+            crate::crease::rising::join(&up, body, done, &mut left, cx)
+        };
+        noted(since, cx, join, |m| {
+            m.done.report.work.saturating_sub(stated)
+        })?
+    };
     let ends = match first {
         Some(ends) => ends,
         None => counted((since, &mut *read), cx, asked)?,
+    };
+    // each end says what it did beside a top that rises: by the style asked, the rule before says nothing
+    let beside = counted((since, &mut *read), cx, |b, cx| {
+        rises(body, asks, &ends, crate::EndStyle::stops, b, cx)
+    })?;
+    // where the slope starts at the end itself the blend above went on up it
+    let past: Vec<Rise> = (beside.iter())
+        .filter(|r| r.from_end && !up.iter().any(|x| (x.edge, x.v) == (r.edge, r.v)))
+        .cloned()
+        .collect();
+    let done = if past.is_empty() {
+        done
+    } else {
+        let stated = done.done.report.work;
+        let stop = |cx: &mut Cx<'_>| {
+            let mut left = cx.budget();
+            crate::crease::rising::stopped(&past, body, done, &mut left, cx)
+        };
+        noted(since, cx, stop, |m| {
+            m.done.report.work.saturating_sub(stated)
+        })?
     };
     let wide = if opts.end_at.is_empty() && opts.ends == crate::EndStyle::Square {
         counted((since, &mut *read), cx, |b, cx| widening(&ends, b, cx))?
@@ -4026,12 +4135,63 @@ fn step_read(
         done.done.report.warnings.extend(stopped);
         done.done.report.warnings.sort();
     }
+    if !beside.is_empty() {
+        let ran = |r: &Rise| up.iter().any(|x| (x.edge, x.v) == (r.edge, r.v));
+        let said = beside.iter().map(|r| r.said(ran(r)));
+        done.done.report.warnings.extend(said);
+        done.done.report.warnings.sort();
+    }
     if !as_before && let Some(idle) = crate::ends::unchanged(asks, opts, &ends) {
         done.done.report.warnings.push(idle);
         done.done.report.warnings.sort();
     }
     done.ends = crate::ends::records(ends, &done.made);
     Ok(done)
+}
+
+/// Those of `ends` whose level top rises beside them and whose style `of` takes
+/// ([`crate::crease::rising`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF12983: each such end read once more, and nothing where none rises
+fn rises(
+    body: &Brep,
+    asks: &[BlendAsk],
+    ends: &[(crate::BlendEnd, crate::EndStyle)],
+    of: impl Fn(crate::EndStyle) -> bool,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Rise>, InsertError> {
+    let mut out = Vec::new();
+    let mut flats = crate::flat::Flats::default();
+    let mut found = Vec::new();
+    for (x, style) in ends {
+        spend(budget, cx.stop)?;
+        if x.rises && of(*style) {
+            found.push(x);
+        }
+    }
+    if found.is_empty() {
+        return Ok(out);
+    }
+    let mut picked: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
+    for ask in asks {
+        for &e in &ask.edges {
+            spend(budget, cx.stop)?;
+            picked.entry(e).or_insert(ask);
+        }
+    }
+    for x in found {
+        if let Some(ask) = picked.get(&x.edge) {
+            let at = (x.edge, x.piece, x.vertex);
+            out.extend(crate::crease::rising::at(
+                body, ask, at, &mut flats, budget, cx,
+            )?);
+        }
+    }
+    Ok(out)
 }
 
 /// [`reading`] of the ends, its work added to `read` whether or not it gives an answer.
@@ -8781,6 +8941,12 @@ fn rest_since(
     Ok(left)
 }
 
+/// Whether the blend of `opts` stops at the end `at` ([`crate::plan::Plan::stops_at`]).
+fn stops_at(opts: &BlendOptions, at: (EdgeId, VertexId)) -> bool {
+    let own = crate::ends::own_style(&opts.end_at, at);
+    opts.ends.stops() && own.is_none_or(|x| x == crate::EndStyle::Square)
+}
+
 /// [`blend_uncut`] past the routes chosen before the blend whose turns are blends of their own.
 /// `charged` is the count in the scratch from which a route chosen after a refusal is charged.
 fn blend_beside_openings(
@@ -8807,7 +8973,13 @@ fn blend_beside_openings(
     // perf: PF7443: on two or more picks, the faces at their free ends; at two that face each
     // other on flat walls, the forms of the faces about the slot; where the route is taken, the
     // fill's Booleans, the blend on the filled part and the cut
-    let (slots, high) = crate::past_opening::slot::slots(body, asks, &mut forms, spent, cx)?;
+    let (slots, high) = crate::past_opening::slot::slots(
+        body,
+        (asks, &|e, v| stops_at(opts, (e, v))),
+        &mut forms,
+        spent,
+        cx,
+    )?;
     // an end whose blend passes the end face on a side that goes on under it (row PF12084)
     // perf: PF12084: `ledge_ends`'s own; where the route is taken, two Booleans for the notch, the
     // blend and the union; after an ordinary blend whose end could not be read, its faces' edges
@@ -21673,7 +21845,7 @@ pub(crate) fn not_on(read: Result<bool, scx_bodyq::BodyqError>) -> Result<bool, 
 /// # Errors
 ///
 /// A spent budget, a stop, or a bend not read.
-fn concave_foot(
+pub(crate) fn concave_foot(
     body: &Brep,
     g: EdgeId,
     size: f64,
@@ -25839,7 +26011,7 @@ pub(crate) fn spend(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError>
 }
 
 /// [`spend`] of `n` units at once.
-fn spend_units(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), InsertError> {
+pub(crate) fn spend_units(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), InsertError> {
     stop.check().map_err(|_| InsertError::Stopped)?;
     Ok(budget.charge(n)?)
 }

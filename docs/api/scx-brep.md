@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 871 (871 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 872 (872 with a doc comment)
 
 ### Entry-point functions
 
@@ -661,6 +661,7 @@
 | `Hit::work` | `const fn work(&self) -> u64` | [op.rs](../../crates/scx-brep/src/op.rs) | The work the entry's fill charged. |
 | `Hit::charge` | `fn charge<E>(self, charge: impl FnOnce(u64) -> Result<(), E>) -> Result<V, E>` | [op.rs](../../crates/scx-brep/src/op.rs) | Charges the recorded work with `charge` (the caller's budget, with its stop check and any allowance) and then gives the answer. |
 | `scx_brep::op::LawUnmapped` | `enum LawUnmapped` | [op.rs](../../crates/scx-brep/src/op.rs) | Why a changing radius does not run along its edge's length (`WarningKind::LawByParameter`). |
+| `scx_brep::op::LeftUnderRise` | `enum LeftUnderRise` | [op.rs](../../crates/scx-brep/src/op.rs) | What a blend that stops below a rising top leaves (`WarningKind::BlendStoppedUnderRise`). |
 | `scx_brep::op::Limits` | `struct Limits` | [op.rs](../../crates/scx-brep/src/op.rs) | How much a `Scratch` keeps between passes (`Scratch::end_pass`). |
 | `Limits::DEFAULT` | `const DEFAULT: Self` | [op.rs](../../crates/scx-brep/src/op.rs) | Eight idle passes and 256 MiB: an edit session's recent rebuilds, well inside a desktop's memory. |
 | `scx_brep::op::LoftFault` | `enum LoftFault` | [op.rs](../../crates/scx-brep/src/op.rs) | What samples of a loft's wall between sections on parallel planes show against it (`WarningKind::LoftWallMayCross`, and the loft's refusal where no wall was found). |
