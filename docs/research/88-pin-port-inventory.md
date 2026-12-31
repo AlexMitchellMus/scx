@@ -181439,3 +181439,11 @@ Tests: `post_in_groove`.
 - The ridge below the disc of the issue's pyramid: its faces go on past curved lines, not straight ones. Refused (`trace_roll_on`); the pin refuses it as well. PF13441 (#4156).
 - Chamfers between spline copies by `AsBefore`, as before.
 - A post whose foot has unlike radii edge by edge: the third foot edge is refused (`blend_face_closes_to_point`), before any upright is asked.
+
+## Issue 3647 again, as built (12-31): a rail along its wall's own net states the wall's distance
+
+- **What was slow.** A round along the end rim of a spline wall took 5 to 11 times the work of 0.9.0, build and check together. Since #3647 its rail is the wall's own line, and `net_rails` added the distance between the round's fit and that line, 3.3e-6 to 4.9e-6 mm on the rims read, to the bound of the *wall's* use, which measured 1.3e-13 to 1.7e-13. The check then found half of the pair's allowance used and measured both images in pieces (`fitted`, `Images::of`).
+- **Change.** `support_line` still proves that distance within the fit's tolerance, but no longer hands it on. The wall's use states its own gap. The round's use states the round's, which the insert measured and recorded there already. scx-check is unchanged.
+- **Cost**, build and check, instructions, 0.9.0 / 0.10.0 / now: the corpus case `15858-round-spline-loft-equal-sections-rim` 1.326 G / 14.944 G / 1.307 G; four more rims 1.145 / 10.64 / 1.109, 1.435 / 15.5 / 1.416, 3.432 / 17.5 / 3.407, 1.534 / 17.1 / 1.516. The 1,047 cases of the cost list: 0.999 of 0.9.0 in all, every status as on 0.10.0; against 0.10.0 two move by more than 2 %, both down.
+- **Left.** A body that 0.10.0 made and that was saved keeps the bound it was given, and its check stays slow. `wall_copy` and `foot_copy` add their distance to the support's use in the same way; not looked into.
+- Tests: scx-blend `tests/rail_on_own_net_line.rs`: five rims, both ways up; the bounds under Sample and Prove, the volume by hand, the check within 20,000 units. sampled: none new. retries: none. slow-downs: none.
