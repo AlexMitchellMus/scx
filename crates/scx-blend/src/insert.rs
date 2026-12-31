@@ -12455,6 +12455,7 @@ mod ring;
 mod run_on_image;
 mod seam_exit;
 mod seam_foot;
+mod seam_rail;
 mod seam_run;
 mod shut_in;
 

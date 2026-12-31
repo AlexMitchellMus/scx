@@ -7577,7 +7577,7 @@ impl Ctx<'_> {
     ///
     /// The line lies off the round's face `net`, where the row is `on_net`, by no more than the fit's
     /// tolerance at the same parameter. That is proved here and not handed on: it is the round's use
-    /// of the edge that stands so far off, and the insert measures and records it there. Added to the
+    /// of the edge that stands so far off, and the insert reads that use's gap itself. Added to the
     /// support's use it stated a gap that use does not have, and the body check measured the two
     /// faces' images against each other for it (a loft's rim 11 times the work).
     ///

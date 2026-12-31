@@ -13,11 +13,10 @@
 //! parts it from the rest. The seam is not moved, and the blend is not split at it.
 
 use super::{
-    BlendFace, EdgeId, FaceId, FaceRail, FacingCrest, Insert, InsertError, Point3, VertexId, spend,
+    BlendFace, EdgeId, FaceId, FaceRail, FacingCrest, Insert, InsertError, Point3, VertexId,
+    seam_rail, spend,
 };
-use scx_brep::seam::{
-    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges,
-};
+use scx_brep::seam::{Bound, Contacts, Found, Met, SeamEdge, Stand, Turn, Unread, seam_edges};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
@@ -242,18 +241,18 @@ impl Insert<'_> {
         spend(budget, self.stop)?;
         let over = r.over();
         let sampled = f.sampled().is_some();
-        let on_wall = OnWall {
-            curve: r.curve(),
-            pcurve: r.on_support(),
-            over,
-            gap: match r.bound() {
-                None => Bound::Unknown,
-                Some(b) if sampled => Bound::Sampled(b),
-                Some(b) => Bound::Proved(b),
-            },
-            held: [None; 2],
+        let mut on_wall = seam_rail::on_wall(f, r);
+        let first = piece.piece.meets(&on_wall, budget, self.stop);
+        // perf: a rail whose gap nobody has read is measured against its curve, by proof, and read
+        // once more: a closed form on a net, read before as if it lay on the wall to rounding
+        let read = match first {
+            Ok(first @ Met::Undecided(_)) if matches!(on_wall.gap, Bound::Unknown) => {
+                seam_rail::measured(&piece.piece, &mut on_wall, budget, self.stop)
+                    .map(|again| again.unwrap_or(first))
+            }
+            first => first,
         };
-        let (found, owed) = match piece.piece.meets(&on_wall, budget, self.stop) {
+        let (found, owed) = match read {
             Ok(Met::Miss) => return Ok(Some(Reading { owed: None })),
             Ok(Met::Contacts(c)) => (c, None),
             Ok(Met::Undecided(u)) => {
