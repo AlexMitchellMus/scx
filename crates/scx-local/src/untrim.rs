@@ -416,7 +416,7 @@ fn seam_start(
         let pad = tol * period / wide.into_iter().fold(f64::INFINITY, f64::min);
         let long = b - a + 2.0 * pad;
         // a pole on the hole gives no finite pad
-        if !(long < period) {
+        if !long.is_finite() || long >= period {
             return Ok(None);
         }
         let start = (a - pad - from).rem_euclid(period);
