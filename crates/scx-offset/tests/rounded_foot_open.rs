@@ -495,13 +495,15 @@ fn a_stop_in_the_middle_of_the_direct_shell_ends_it() {
 }
 
 /// Open at the smooth foot and at the top, whose edges are sharp: the foot goes whole and the top keeps
-/// a ring.
+/// a ring. On leaning sides, whose rounds at the foot's corners are blends.
 #[test]
 fn a_smooth_opening_and_a_sharp_one_are_opened_together() {
-    let body = PART.build();
+    let part = Part { lean: -2.0, ..PART };
+    let body = part.build();
     let (foot, top) = (face_at(&body, [0.0; 3]), face_at(&body, [0.0, 0.0, HIGH]));
     for wall in [0.5, 1.5] {
-        let want = PART.shelled(wall) - wall * PART.area(wall, 0.5 * HIGH);
+        let plate = gauss(HIGH - wall, HIGH, 4, |z| part.area(wall, z));
+        let want = part.shelled(wall) - plate;
         for proofs in BOTH {
             for open in [[foot, top], [top, foot]] {
                 let settings = Settings::new().with_proofs(proofs);
@@ -525,10 +527,11 @@ fn a_smooth_opening_and_a_sharp_one_are_opened_together() {
 }
 
 /// The opening goes and its edges stay: each is the body's own, between the wall outside it and the
-/// cavity's step, and no edge of the result is said to be a copy of it on the opening's plane.
+/// cavity's step. On leaning sides, whose rounds at the foot's corners are blends.
 #[test]
 fn a_smooth_opening_goes_whole_and_leaves_its_edges() {
-    let body = PART.build();
+    let part = Part { lean: -2.0, ..PART };
+    let body = part.build();
     let open = face_at(&body, [0.0; 3]);
     let rim: Vec<_> = body.face(open).unwrap().uses().map(|u| u.edge()).collect();
     assert_eq!(rim.len(), 8);
@@ -538,8 +541,8 @@ fn a_smooth_opening_goes_whole_and_leaves_its_edges() {
             &body,
             open,
             wall,
-            PART.shelled(wall),
-            &Settings::new(),
+            part.shelled(wall),
+            &Settings::new().with_proofs(Proofs::Sample),
         );
         assert!(made.face(open).is_none());
         for e in &rim {

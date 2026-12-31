@@ -3059,7 +3059,8 @@ enum Rim {
     Band(Band),
     /// A flat face whose whole outline runs smoothly into the walls (a foot rounded all round, row
     /// `PF13179`): the cavity's loop on it is the body's own, edge for edge ([`same_loop`]), so the
-    /// face goes and the cavity's walls end on the body's edges.
+    /// face goes and the cavity's walls end on the body's edges. Taken beside a blend or a spline only
+    /// ([`beside_a_net`]); else the Boolean cuts it.
     Whole,
 }
 
@@ -3114,7 +3115,12 @@ fn direct(
         if own.surface() != top.surface() || !alone {
             return None;
         }
-        let rim = if inward && plain(&own) && plain(&top) && same_loop((body, own), (other, top)) {
+        let rim = if inward
+            && plain(&own)
+            && plain(&top)
+            && beside_a_net(own)
+            && same_loop((body, own), (other, top))
+        {
             Rim::Whole
         } else if plain(&own) && plain(&top) {
             // Where the cavity's face has a whole edge along the open face's own (a wall ends
@@ -3142,6 +3148,22 @@ fn direct(
         rims.insert(o, rim);
     }
     Some(rims)
+}
+
+/// Whether a face across one of `own`'s edges is a blend or a spline. The Boolean traces such a face
+/// against the cavity's, which with exact proofs takes a minute and more on leaning sides. Between
+/// planes, cylinders and tori it has closed forms, and is quicker than asking the written rim's faces
+/// whether they cross: 0.10 s against 0.15 s on a box of 60 x 40 x 20.
+fn beside_a_net(own: scx_brep::Face<'_>) -> bool {
+    own.uses().any(|u| {
+        (u.edge().uses()).any(|x| {
+            x.face().id() != own.id()
+                && matches!(
+                    x.face().surface(),
+                    Surface::Nurbs(_) | Surface::Procedural(_)
+                )
+        })
+    })
 }
 
 /// Whether the one loop of the open face `own` of `body` and that of the cavity's face `top` run
