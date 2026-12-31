@@ -20,7 +20,9 @@ use scx_offset::OffsetError;
 use scx_surface::Plane;
 
 use crate::blunt_end::with;
-use crate::sc_b11::{at, block, circle, cut, extrude_in, face_at, inside, mm, sound, vol, with_cx};
+use crate::sc_b11::{
+    at, block, circle, cut, extrude_in, face_at, fillet, inside, mm, sound, vol, with_cx,
+};
 
 const TWO: f64 = PI / 90.0;
 const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
@@ -178,13 +180,59 @@ fn a_rings_walls_draft_and_move_as_the_ring() {
     }
 }
 
-/// Neither records one inside: the open box none, the two boxes and the box round a cavity two
-/// shells each.
+/// A move the solid is refused, the sheet is refused for the same cause: the top of a rounded box
+/// alone and with each side, taken up and across.
 #[test]
-fn a_sheet_without_one_inside_is_refused_as_before() {
+fn a_refused_move_names_the_solids_cause() {
+    let rounds = [[20.0, 10.0, 10.0], [20.0, 20.0, 5.0]];
+    let box_ = fillet(&cube(), &rounds, 2.0);
+    let by = Motion::Translate(Vec3::new(-7.0, 0.0, 9.0));
+    for (solid, side) in [(&box_, 1.0), (&mirrored(&box_), -1.0)] {
+        let sheet = hollowed(solid);
+        let top = face_at(solid, [side * 9.0, 9.0, 10.0]);
+        let walls = [[0.0, 9.0], [20.0, 9.0], [9.0, 0.0], [9.0, 20.0]]
+            .map(|[x, y]| face_at(solid, [side * x, y, 4.0]));
+        let picks = walls.map(|wall| vec![top, wall]);
+        let mut refused = 0;
+        for picks in picks.into_iter().chain([vec![top]]) {
+            for proofs in BOTH {
+                let offset = |b: &Brep| {
+                    with(proofs, |cx| {
+                        scx_offset::direct::move_faces(b, &picks, by, cx).err()
+                    })
+                };
+                let local =
+                    |b: &Brep| with(proofs, |cx| scx_local::move_faces(b, &picks, by, cx).err());
+                let (own, twin) = (offset(&sheet), offset(solid));
+                assert_eq!(format!("{own:?}"), format!("{twin:?}"), "{side} {picks:?}");
+                refused += usize::from(twin.is_some());
+                let (own, twin) = (local(&sheet), local(solid));
+                assert_eq!(own, twin, "{side} {picks:?}");
+                refused += usize::from(twin.is_some());
+            }
+        }
+        assert!(refused > 0, "{side}: nothing refused");
+    }
+}
+
+/// Neither records one inside: the open box none, the two boxes and the box round a cavity two
+/// shells each. A draft and an offset ask for a side of material and are refused; a straight move
+/// of the open box's wall asks for none.
+#[test]
+fn a_sheet_without_one_inside_has_no_material_side() {
     let solid = cube();
     let lid = face_at(&solid, [9.0, 9.0, 10.0]);
     let open = with_cx(|cx| remove_faces(&solid, &[lid], cx).unwrap().done.body);
+    let face = face_at(&open, [20.0, 9.0, 4.0]);
+    let along = Step::Move(Motion::Translate(Vec3::X));
+    for moved in made(&open, face, along, Proofs::Prove) {
+        let (moved, ..) = moved.unwrap();
+        assert_eq!((moved.faces().len(), moved.regions().len()), (5, 1));
+        let there = moved
+            .vertices()
+            .filter(|v| (v.point().x - 21.0).abs() < 1e-9);
+        assert_eq!(there.count(), 4);
+    }
     let far = block([50.0, 0.0, 0.0], [5.0; 3]);
     let two = with_cx(|cx| compound(&[&solid, &far], cx.doc).unwrap().0);
     let hollow = cut(&solid, &block([5.0, 5.0, 3.0], [4.0; 3]));

@@ -3,14 +3,17 @@
 
 use crate::brep::Brep;
 use crate::id::RegionId;
-use crate::record::FaceSide;
 
 impl Brep {
     /// The region a closed sheet in one piece encloses: every face lies between one shell of the
     /// outside and one shell of another empty region, as the faces of a solid with its material taken
-    /// out do. `None` for any other body, most at their first face. `charge` is asked for each face
-    /// before it is read, and for the shells before the last test. [`Draft::turn_over`](crate::Draft::turn_over)
-    /// asks the same before it says that thickening `Out` stays outside: the two change together.
+    /// out do. `None` for any other body: at once for a solid's one region of material, and most
+    /// others at their first face. [`Draft::turn_over`](crate::Draft::turn_over) asks the same before
+    /// it says that thickening `Out` stays outside: the two change together.
+    ///
+    /// `charge` is asked for 1 before each slot of the face table and then of the shell table is
+    /// read, an empty one too, and for each empty slot of the region table before the inside's.
+    /// Only the records are read: no index of the body is built.
     ///
     /// # Errors
     ///
@@ -19,27 +22,47 @@ impl Brep {
         &self,
         mut charge: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Option<RegionId>, E> {
+        let t = self.tables();
+        let two = t.regions.live() == 2;
+        if two {
+            // (slot 0 is the outside's)
+            for slot in 1..t.regions.slots() {
+                match t.regions.at(slot) {
+                    Some((_, r)) if r.solid => return Ok(None),
+                    Some(_) => break,
+                    None => charge(1)?,
+                }
+            }
+        }
         let mut one = None;
-        for f in self.faces() {
+        for slot in 0..t.faces.slots() {
             charge(1)?;
-            let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s));
-            let (out, within) = match [front, back].map(|s| s.region().is_outside()) {
-                [true, false] => (front, back),
-                [false, true] => (back, front),
+            let Some((_, f)) = t.faces.at(slot) else {
+                continue;
+            };
+            let sides = f.sides.map(|s| (s, t.shells.get(s).map(|r| r.region)));
+            let [(front, Some(a)), (back, Some(b))] = sides else {
+                return Ok(None);
+            };
+            let sides = match [a, b].map(|r| r == RegionId::OUTSIDE) {
+                [true, false] => (front, back, b),
+                [false, true] => (back, front, a),
                 _ => return Ok(None),
             };
-            let sides = (out.id(), within.id(), within.region().id());
             if *one.get_or_insert(sides) != sides {
                 return Ok(None);
             }
         }
-        let Some((_, _, region)) = one else {
+        let Some((_, within, region)) = one.filter(|_| two) else {
             return Ok(None);
         };
         // (the region has no other shell: a sheet within this one would be left out of the solid)
-        charge(self.shells().len())?;
-        let whole = self.regions().len() == 2
-            && (self.region(region)).is_some_and(|r| !r.is_solid() && r.shells().count() == 1);
-        Ok(whole.then_some(region))
+        for slot in 0..t.shells.slots() {
+            charge(1)?;
+            if (t.shells.at(slot)).is_some_and(|(s, r)| r.region == region && s != within) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(region))
     }
 }

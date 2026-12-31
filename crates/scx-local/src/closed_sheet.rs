@@ -16,9 +16,10 @@ use crate::error::{LocalDefect, LocalError};
 /// a closed sheet that records its inside.
 ///
 /// Only the regions' kinds are written: every face, edge and vertex keeps its id on the way in and
-/// out, so what `op` reports names the sheet's own. Any other body goes to `op` as it is, with
-/// nothing charged where it holds material or parts no space from the outside, and so does a sheet
-/// that does not finish as a solid. Called within itself it does nothing more, as the body then
+/// out, so what `op` reports names the sheet's own. Any other body goes to `op` as it is, and so does
+/// a sheet that does not finish as a solid. A body of one region beside the outside is charged for
+/// what is read of it, which is nothing for a solid but the empty slots before its region; a body of
+/// more regions, or of none, is charged nothing. Called within itself it does nothing more, as the body then
 /// holds material.
 ///
 /// # Errors
@@ -32,13 +33,15 @@ pub fn with_sheet_filled<K, E>(
     op: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, E>,
 ) -> Result<Done<K>, E> {
     // (an open sheet has no region but the outside)
-    let parts = body.regions().len() > 1 && !body.regions().any(scx_brep::Region::is_solid);
-    if !parts || body.resolution() != cx.doc.resolution() {
+    if body.regions().len() != 2 || body.resolution() != cx.doc.resolution() {
         return op(body, cx);
     }
     let mut budget = cx.budget();
     let solid = filled(body, &mut budget, cx);
     let spent = budget.used();
+    if spent == 0 && matches!(solid, Ok(None)) {
+        return op(body, cx);
+    }
     cx.scratch.note_charged(spent);
     let made = solid.map_err(&own).and_then(|solid| {
         let Some(solid) = solid else {
@@ -68,8 +71,11 @@ fn filled(sheet: &Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<Option<Brep>
         budget.charge(n as u64).map_err(CurveError::from)?;
         Ok::<(), LocalError>(())
     })?;
+    let Some(region) = region else {
+        return Ok(None);
+    };
     let mut draft = sheet.edit();
-    let Some(record) = region.and_then(|r| draft.region_mut(r)) else {
+    let Some(record) = draft.region_mut(region) else {
         return Ok(None);
     };
     record.solid = true;
