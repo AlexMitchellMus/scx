@@ -28,7 +28,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
 use super::{
-    Bound, Ins, NewLoop, Plan, Reach, Run, bound_use, closed_near, collapse, extend, pierced,
+    Bound, Ins, NewLoop, Plan, Reach, Run, bound_use, closed_near, collapse, extend, pay, pierced,
     placed, rail_of, rail_sense, runs_of, shared_ok, spoke_growth, taken_before,
 };
 use crate::error::{LocalDefect, LocalError};
@@ -43,11 +43,13 @@ pub(super) fn close(
     plan: &mut Plan,
 ) -> Result<Option<Reach>, LocalError> {
     let [a, b] = cycles else { return Ok(None) };
+    pay(work, faces.len())?;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     for (rim, open) in [(a, b), (b, a)] {
-        let Some(foot) = read(work, faces, rim, open)? else {
+        let Some(foot) = read(work, &gone, rim, open)? else {
             continue;
         };
-        let Some(ring) = ring(work, faces, &foot, plan)? else {
+        let Some(ring) = ring(work, &gone, &foot, plan)? else {
             return Ok(None);
         };
         // The flat's outline first: what it moves, the post's seam does not touch.
@@ -67,15 +69,18 @@ struct Foot {
 }
 
 /// `rim` and `open` as a post's rim and the outline past the flat's edge; `None` where they are not.
+///
+/// **Cost.** A unit a bound of `rim`, and where it is a rim one a bound of `open`, each paid before
+/// its cycle is read.
 fn read(
-    work: &Work<'_, '_>,
-    faces: &[FaceId],
+    work: &mut Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
     rim: &[Bound],
     open: &[Bound],
 ) -> Result<Option<Foot>, LocalError> {
     let body = work.body;
-    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let Some((first, rest)) = rail_of(body, &gone, rim)? else {
+    pay(work, rim.len())?;
+    let Some((first, rest)) = rail_of(body, gone, rim)? else {
         return Ok(None);
     };
     let post = body
@@ -93,6 +98,7 @@ fn read(
     if pierced::round(body, rim, period)?.is_none() {
         return Ok(None);
     }
+    pay(work, open.len())?;
     let Some(runs) = runs_of(open) else {
         return Ok(None);
     };
@@ -176,23 +182,24 @@ struct Ring {
 /// rim's side of a cone's tip, or the post's seam does not run on to it.
 fn ring(
     work: &mut Work<'_, '_>,
-    faces: &[FaceId],
+    gone: &BTreeSet<FaceId>,
     foot: &Foot,
     plan: &Plan,
 ) -> Result<Option<Ring>, LocalError> {
     let body = work.body;
-    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let (rim, _) = &foot.rim;
     let rail = bound_use(body, rim)?;
     let corner = body
         .vertex(rim.from)
         .ok_or_else(|| absent(rim.from.into()))?;
     let from = corner.point();
-    let off: Vec<EdgeId> = corner
-        .edges()
-        .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
-        .map(scx_brep::Edge::id)
-        .collect();
+    let mut off = Vec::new();
+    for e in corner.edges() {
+        pay(work, 1)?;
+        if !e.fins().any(|f| gone.contains(&f.face)) {
+            off.push(e.id());
+        }
+    }
     let corners = work.work_box(&BTreeSet::new())?;
     let NewCurve::Pieces(pieces, _) = work.section(rail.edge, rim.face, foot.flat, &corners)?
     else {
@@ -306,5 +313,107 @@ impl Ring {
         plan.touched.extend([rim.face, foot.flat]);
         plan.apart.insert(foot.flat, None);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::super::slide::tests::{Step, with_errors};
+    use super::super::{Distances, bounds, planning};
+    use super::*;
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// A boss on a block, the block's top, and the boss's wall.
+    fn post(doc: Document) -> (Brep, FaceId, FaceId) {
+        let at = |x: f64, z: f64| Frame::new(Point3::new(x, x, z), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let block = scx_make::block(
+            &at(0.0, 0.0),
+            [40.0, 40.0, 10.0].map(mm),
+            &mut PlainCx::new().cx(&doc),
+        );
+        let boss = scx_make::cylinder(
+            &at(20.0, 9.0),
+            mm(5.0),
+            mm(11.0),
+            &mut PlainCx::new().cx(&doc),
+        );
+        let (block, boss) = (block.unwrap().body, boss.unwrap().body);
+        let body = boolean(
+            &block,
+            &boss,
+            BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        );
+        let body = body.unwrap().body;
+        let on = |f: &scx_brep::Face<'_>| match f.surface() {
+            Surface::Plane(p) => p.frame().origin().z == 10.0 && p.frame().z().z.abs() > 0.5,
+            _ => false,
+        };
+        let top = body.faces().find(on).unwrap().id();
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let wall = wall.unwrap().id();
+        (body, top, wall)
+    }
+
+    /// Both cycles of a gap are paid for before they are read, a unit a bound: the work grows with
+    /// them, the exact grant is enough, one unit less is not, and a stop ends the reading where it
+    /// comes. A cycle that is no rim costs its own bounds alone.
+    #[test]
+    fn a_foot_s_cycles_are_paid_for_before_they_are_read() {
+        let doc = Document::default();
+        let (body, top, wall) = post(doc);
+        let res = doc.resolution();
+        let across = |gone: FaceId| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let of = (res, res.xsect().mm());
+            let work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
+            bounds(&work, &BTreeSet::from([gone])).unwrap().0
+        };
+        let of = |gone: FaceId, on: FaceId| *across(gone).iter().find(|b| b.face == on).unwrap();
+        let rim = [of(top, wall)];
+        let side = *across(top).iter().find(|b| b.face != wall).unwrap();
+        for n in [100, 400] {
+            let mut open = vec![of(wall, top); n];
+            open.push(side);
+            let run = |limit: u64, at: Option<u64>, swapped: bool| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let steps = at.map(|k| (Step::Charged(k), LocalError::Stopped));
+                let out = with_errors(&stop, steps.into_iter().collect(), || {
+                    let of = (res, res.xsect().mm());
+                    let mut work = planning(&body, of, &mut budget, &stop, Distances::Automatic);
+                    let gone = BTreeSet::from([top]);
+                    let (a, b) = (&rim[..], &open[..]);
+                    let (a, b) = if swapped { (b, a) } else { (a, b) };
+                    read(&mut work, &gone, a, b).map(|f| f.map(|f| f.flat))
+                });
+                (out, budget.used())
+            };
+            let whole = n as u64 + 2;
+            let (out, used) = run(whole, None, false);
+            assert!(matches!(out, Ok(Some(f)) if f == top), "{out:?}");
+            assert_eq!(used, whole);
+            let (out, used) = run(whole, None, true);
+            assert!(matches!(out, Ok(None)), "{out:?}");
+            assert_eq!(used, whole - 1);
+            for limit in [0, 1, whole - 1] {
+                let out = run(limit, None, false).0;
+                assert!(format!("{out:?}").contains("Exhausted"), "{limit}: {out:?}");
+            }
+            for at in [0, 1, 65] {
+                let (out, used) = run(whole, Some(at), false);
+                assert!(matches!(out, Err(LocalError::Stopped)), "{at}: {out:?}");
+                assert_eq!(used, at);
+            }
+        }
     }
 }

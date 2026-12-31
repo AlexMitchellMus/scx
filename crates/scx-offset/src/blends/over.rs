@@ -18,8 +18,9 @@ use scx_blend::Chamfer;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -58,18 +59,25 @@ fn feet_on(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Carried>, OffsetError> {
     let mut near: BTreeSet<FaceId> = BTreeSet::new();
-    for c in carried
-        .iter()
-        .filter(|c| !matches!(c.route, Route::Moved(_) | Route::Stays(_)))
-    {
+    // the carried rounds, and with them the faces they lie between: one corner's
+    let (mut rounds, mut corner) = (BTreeSet::new(), BTreeSet::new());
+    for c in carried {
+        feet::pay((&mut *balance, cx.stop))?;
+        rounds.insert(c.face);
+        corner.insert(c.face);
+        corner.extend(c.supports);
+        if matches!(c.route, Route::Moved(_) | Route::Stays(_)) {
+            continue;
+        }
         let beside = feet::beside(body, c.face, (&mut *balance, cx.stop))?;
         near.extend(beside.into_iter().filter(|g| !c.supports.contains(g)));
     }
-    near.retain(|g| {
-        !asked.contains_key(g) && !open.contains(g) && carried.iter().all(|c| c.face != *g)
-    });
     let mut out = Vec::new();
     for g in near {
+        feet::pay((&mut *balance, cx.stop))?;
+        if asked.contains_key(&g) || open.contains(&g) || rounds.contains(&g) {
+            continue;
+        }
         let Some(surface) = body.face(g).map(scx_brep::Face::surface) else {
             continue;
         };
@@ -85,12 +93,9 @@ fn feet_on(
         // Whole but for the corner: a hole through the foot, a slot, a rib or another foot across it,
         // or a flat on the post, is not put back by a new blend, and the foot stays on as before.
         let cut = |on: [FaceId; 2]| {
-            let corner = |f: &FaceId| {
-                carried
-                    .iter()
-                    .any(|c| c.face == *f || c.supports.contains(f))
-            };
-            beside.iter().any(|f| !on.contains(f) && !corner(f))
+            beside
+                .iter()
+                .any(|f| !on.contains(f) && !corner.contains(f))
         };
         let read = match surface {
             Surface::Torus(t) => {
@@ -108,7 +113,7 @@ fn feet_on(
                     _ => None,
                 }
             }
-            _ => chamfer(body, g, &beside),
+            _ => chamfer(body, g, &beside, (&mut *balance, cx.stop))?,
         };
         if let Some((supports, size, section)) = read.filter(|r| !cut(r.0)) {
             out.push(Carried {
@@ -142,19 +147,28 @@ fn stands(body: &Brep, on: [FaceId; 2]) -> bool {
 
 /// The cone `g` as a chamfer between a plane and a cylinder about its axis, two of the faces
 /// `beside` it, its setbacks read from its circles on them; `None` where it is no such chamfer.
+/// A unit an edge.
+///
+/// # Errors
+///
+/// [`feet::pay`]'s.
 fn chamfer(
     body: &Brep,
     g: FaceId,
     beside: &BTreeSet<FaceId>,
-) -> Option<([FaceId; 2], AskSize, Section)> {
-    let face = body.face(g)?;
+    (balance, stop): (&mut Budget, &Stop),
+) -> Result<Option<([FaceId; 2], AskSize, Section)>, OffsetError> {
+    let Some(face) = body.face(g) else {
+        return Ok(None);
+    };
     let Surface::Cone(cone) = face.surface() else {
-        return None;
+        return Ok(None);
     };
     let axis = cone.frame().z().as_vec();
     // the circles about the axis, each with the face across it
-    let mut rims: Vec<(FaceId, scx_num::vector3d::Point3, f64)> = Vec::new();
+    let mut rims: BTreeMap<FaceId, (Point3, f64)> = BTreeMap::new();
     for u in face.uses() {
+        feet::pay((&mut *balance, stop))?;
         let edge = u.edge();
         let EdgeShape::Curve {
             curve: Curve::Circle(c),
@@ -167,22 +181,31 @@ fn chamfer(
             continue;
         }
         for n in edge.fins().filter(|n| n.face != g) {
-            if rims.iter().all(|r| r.0 != n.face) {
-                rims.push((n.face, c.frame().origin(), c.radius().mm()));
-            }
+            rims.entry(n.face)
+                .or_insert_with(|| (c.frame().origin(), c.radius().mm()));
         }
     }
+    Ok(setbacks(body, beside, axis, &rims))
+}
+
+/// The chamfer's supports and setbacks from its circles `rims` about `axis`, by the face across each.
+fn setbacks(
+    body: &Brep,
+    beside: &BTreeSet<FaceId>,
+    axis: Vec3,
+    rims: &BTreeMap<FaceId, (Point3, f64)>,
+) -> Option<([FaceId; 2], AskSize, Section)> {
     let on = |plane: bool| {
-        let mut found = rims.iter().filter(|r| {
-            beside.contains(&r.0)
-                && match body.face(r.0).map(scx_brep::Face::surface) {
+        let mut found = rims.iter().filter(|(f, _)| {
+            beside.contains(f)
+                && match body.face(**f).map(scx_brep::Face::surface) {
                     Some(Surface::Plane(_)) => plane,
                     Some(Surface::Cylinder(_)) => !plane,
                     _ => false,
                 }
         });
-        let one = found.next()?;
-        found.next().is_none().then_some(*one)
+        let (&f, &(at, r)) = found.next()?;
+        found.next().is_none().then_some((f, at, r))
     };
     let ((flat, at, wide), (wall, up, narrow)) = (on(true)?, on(false)?);
     if !stands(body, [flat, wall]) {
@@ -213,9 +236,7 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
-    use scx_num::budget::Stop;
     use scx_num::frame::Frame;
-    use scx_num::vector3d::{Point3, Vec3};
 
     use super::*;
 
@@ -232,8 +253,8 @@ mod tests {
         (made, scratch.charged())
     }
 
-    /// `body` with a round of `r` on its edge whose middle is nearest `p`.
-    fn rounded(body: &Brep, p: [f64; 3], r: f64, cx: &mut Cx<'_>) -> Brep {
+    /// `body` with the blend `of` on its edge whose middle is nearest `p`.
+    fn blended(body: &Brep, p: [f64; 3], of: (Size, Section), cx: &mut Cx<'_>) -> Brep {
         let p = Point3::new(p[0], p[1], p[2]);
         let off = |e: &scx_brep::Edge<'_>| {
             let x = e.bounding_box().unwrap();
@@ -242,67 +263,87 @@ mod tests {
         let edge = body.edges().min_by(|a, b| off(a).total_cmp(&off(b)));
         let ask = BlendAsk {
             edges: vec![edge.unwrap().id()],
-            size: Size::Radius(mm(r)),
-            section: Section::Circle,
+            size: of.0,
+            section: of.1,
         };
         blend(body, &[ask], cx).unwrap().done.body
     }
 
-    /// The walks and the readings of the feet are on one balance: what they charge together is
-    /// enough, and one unit less is not.
+    /// A plate 40 x 40 x 10 with its corner at (40, 40) rounded 8, and a boss of radius 5 whose foot,
+    /// a round or a chamfer of 1.3, runs out over that corner.
+    fn part(round: bool, limit: u64) -> Brep {
+        on(limit, |cx| {
+            let at = |x, z| Frame::new(Point3::new(x, x, z), Vec3::Z, Vec3::X).unwrap();
+            let plate = scx_make::block(&at(0.0, 0.0), [40.0, 40.0, 10.0].map(mm), cx).unwrap();
+            let radius = |r| (Size::Radius(mm(r)), Section::Circle);
+            let plate = blended(&plate.body, [40.0, 40.0, 5.0], radius(8.0), cx);
+            let boss = scx_make::cylinder(&at(33.4, 9.0), mm(5.0), mm(11.0), cx).unwrap();
+            let body = boolean(&plate, &boss.body, BooleanOp::Union, cx).unwrap();
+            let foot = if round {
+                radius(1.3)
+            } else {
+                (Size::Chamfer(Chamfer::Equal(mm(1.3))), Section::Chord)
+            };
+            blended(&body.body, [33.4, 33.4, 10.0], foot, cx)
+        })
+        .0
+    }
+
+    /// The walks and the readings of a foot, round or chamfer, are on one balance: what they charge
+    /// together is enough, no smaller grant is, and each one short is an exhausted budget. A stop set
+    /// before is a stop. A round named twice is walked twice.
     #[test]
     fn the_feet_are_read_on_one_budget() {
         let whole = Settings::new().budget().remaining();
-        // a plate 40 x 40 x 10, its corner at (40, 40) rounded 8, the foot of a boss 1.3 over it
-        let (body, _) = on(whole, |cx| {
-            let at = |x, z| Frame::new(Point3::new(x, x, z), Vec3::Z, Vec3::X).unwrap();
-            let plate = scx_make::block(&at(0.0, 0.0), [40.0, 40.0, 10.0].map(mm), cx).unwrap();
-            let plate = rounded(&plate.body, [40.0, 40.0, 5.0], 8.0, cx);
-            let boss = scx_make::cylinder(&at(33.4, 9.0), mm(5.0), mm(11.0), cx).unwrap();
-            let body = boolean(&plate, &boss.body, BooleanOp::Union, cx).unwrap();
-            rounded(&body.body, [33.4, 33.4, 10.0], 1.3, cx)
-        });
-        let corner = body
-            .faces()
-            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(8.0)))
-            .unwrap()
-            .id();
-        let (sides, _) = on(whole, |cx| {
-            feet::beside(&body, corner, (&mut cx.budget(), cx.stop)).unwrap()
-        });
-        let upright = |f: &FaceId| {
-            outward_plane(body.face(*f).unwrap()).is_some_and(|(_, n)| n.z.abs() < 0.5)
-        };
-        let sides: Vec<FaceId> = sides.into_iter().filter(upright).collect();
-        let [a, b] = sides[..] else {
-            unreachable!("the corner lies between two sides: {sides:?}")
-        };
-        let round = Carried {
-            face: corner,
-            supports: [a, b],
-            size: AskSize::Radius(mm(8.0)),
-            section: Section::Circle,
-            route: Route::Reblend,
-            linked: false,
-            picked: false,
-            stretches: None,
-        };
-        let asked = BTreeMap::from([(a, mm(0.4))]);
-        let read = |limit| {
-            on(limit, |cx| {
-                let found = feet(
-                    &body,
-                    std::slice::from_ref(&round),
-                    &asked,
-                    &BTreeSet::new(),
-                    cx,
-                );
-                found.map(|f| f.len())
-            })
-        };
-        let (found, charged) = read(whole);
-        assert_eq!(found.unwrap(), 1);
-        assert_eq!(read(charged).0.unwrap(), 1);
-        assert!(matches!(read(charged - 1).0, Err(OffsetError::Exhausted)));
+        for by_round in [true, false] {
+            let body = part(by_round, whole);
+            let corner = body
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(8.0)))
+                .unwrap()
+                .id();
+            let (sides, _) = on(whole, |cx| {
+                feet::beside(&body, corner, (&mut cx.budget(), cx.stop)).unwrap()
+            });
+            let upright = |f: &FaceId| {
+                outward_plane(body.face(*f).unwrap()).is_some_and(|(_, n)| n.z.abs() < 0.5)
+            };
+            let sides: Vec<FaceId> = sides.into_iter().filter(upright).collect();
+            let [a, b] = sides[..] else {
+                unreachable!("the corner lies between two sides: {sides:?}")
+            };
+            let round = |route| Carried {
+                face: corner,
+                supports: [a, b],
+                size: AskSize::Radius(mm(8.0)),
+                section: Section::Circle,
+                route,
+                linked: false,
+                picked: false,
+                stretches: None,
+            };
+            let asked = BTreeMap::from([(a, mm(0.4))]);
+            let read = |limit, carried: &[Carried], stopped: bool| {
+                on(limit, |cx| {
+                    if stopped {
+                        cx.stop.set();
+                    }
+                    let found = feet(&body, carried, &asked, &BTreeSet::new(), cx);
+                    found.map(|f| f.len())
+                })
+            };
+            let one = [round(Route::Reblend)];
+            let (found, charged) = read(whole, &one, false);
+            assert_eq!(found.unwrap(), 1);
+            assert_eq!(read(charged, &one, false).0.unwrap(), 1);
+            for limit in 0..charged {
+                let short = read(limit, &one, false).0;
+                assert!(matches!(short, Err(OffsetError::Exhausted)), "{limit}");
+            }
+            let stopped = read(whole, &one, true).0;
+            assert!(matches!(stopped, Err(OffsetError::Stopped)));
+            let two = [round(Route::Reblend), round(Route::Reblend)];
+            assert!(read(whole, &two, false).1 > charged);
+        }
     }
 }
