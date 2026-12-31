@@ -63,7 +63,7 @@ pub(crate) mod sector;
 mod sheet;
 pub(crate) mod star;
 
-pub(crate) use saddle::{clear_of_faces, star_clear_of_faces};
+pub(crate) use saddle::clear_of_faces;
 pub(crate) use sheet::{FillSheet, sheet, star_sheet};
 
 /// The setback patches' degree from their round to the interior: twice the order and one.

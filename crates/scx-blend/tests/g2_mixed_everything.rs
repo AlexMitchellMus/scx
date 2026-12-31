@@ -1032,3 +1032,53 @@ fn sequential_chained_fillets_on_tower() {
         }
     }
 }
+
+#[test]
+fn unimodal_g2_4_2_1_tower_uses_radial_star_on_both_corners() {
+    let body = fillet_tower();
+    let e_base_front = edge_at(&body, p(0.0, -20.0, 20.0));
+    let e_base_right = edge_at(&body, p(20.0, 0.0, 20.0));
+    let e_base_vert = edge_at(&body, p(20.0, -20.0, 0.0));
+    let e_foot_front = edge_at(&body, p(0.0, -10.0, 20.0));
+    let e_foot_right = edge_at(&body, p(10.0, 0.0, 20.0));
+    let e_tower_vert = edge_at(&body, p(10.0, -10.0, 28.3));
+
+    let asks = [
+        BlendAsk {
+            edges: vec![e_base_front, e_foot_right],
+            size: Size::Radius(mm(4.0)),
+            section: G2_UNI,
+        },
+        BlendAsk {
+            edges: vec![e_foot_front, e_base_vert],
+            size: Size::Radius(mm(1.0)),
+            section: G2_UNI,
+        },
+        BlendAsk {
+            edges: vec![e_tower_vert, e_base_right],
+            size: Size::Radius(mm(2.0)),
+            section: G2_UNI,
+        },
+    ];
+    let res = run_blend(&body, &asks, &mvs_opts())
+        .expect("4:2:1 Unimodal G2 tower must succeed with Order2Fill::MinimumVariation");
+    check_solid(&res.done.body, "unimodal_4_2_1_tower");
+    assert_eq!(res.fills().len(), 2, "expected 2 corner fills");
+    let val6 = res
+        .done
+        .body
+        .vertices()
+        .filter(|v| {
+            res.done
+                .body
+                .edges()
+                .filter(|e| e.start().id() == v.id() || e.end().id() == v.id())
+                .count()
+                == 6
+        })
+        .count();
+    assert_eq!(
+        val6, 2,
+        "both the convex 4:2:1 corner and the mixed 1:4:2 corner must produce 6-patch radial stars"
+    );
+}

@@ -661,6 +661,7 @@ struct StarCache {
 /// Entry point for the `2n`-patch radial star G2 fill.
 pub(crate) fn star_fill_g2(
     sides: &[FillSide],
+    vertex: Point3,
     tolerance: f64,
     work: &mut Work<'_>,
 ) -> Result<PlanarFill, FillError> {
@@ -676,6 +677,20 @@ pub(crate) fn star_fill_g2(
     let min_fc = round_fc.iter().copied().min().unwrap_or(0);
     let has_g3 = min_fc >= 4;
     let mixed_with_circle = min_fc == 2;
+    let (mut min_chord, mut max_chord) = (f64::INFINITY, 0.0_f64);
+    for side in sides {
+        if let (Some(a), Some(b)) = (side.section.first(), side.section.last())
+            && a[3].abs() > 1.0e-12
+            && b[3].abs() > 1.0e-12
+        {
+            let pa = Vec3::new(a[0] / a[3], a[1] / a[3], a[2] / a[3]);
+            let pb = Vec3::new(b[0] / b[3], b[1] / b[3], b[2] / b[3]);
+            let c = (pb - pa).length();
+            min_chord = min_chord.min(c);
+            max_chord = max_chord.max(c);
+        }
+    }
+    let strongly_asymmetric = min_chord > 1.0e-9 && max_chord / min_chord > 1.5;
     let mut cache: Option<StarCache> = None;
 
     if is_mixed {
@@ -697,12 +712,13 @@ pub(crate) fn star_fill_g2(
             (ALPHA_TIGHT, 3, MIXED_W2, 0.0, 0.6),
         ] {
             match star_fill_g2_one(
-                sides, &round_fc, tolerance, work, alpha, fc, w2, w3, s_q_reg, false, false,
-                &mut cache,
+                sides, &round_fc, vertex, tolerance, work, alpha, fc, w2, w3, s_q_reg, false,
+                false, &mut cache,
             ) {
                 Err(FillError::Planar(
                     why @ (PlanarFillRefusal::NetTurnsBack
                     | PlanarFillRefusal::MayFold
+                    | PlanarFillRefusal::ReachesFace
                     | PlanarFillRefusal::NoInteriorMap),
                 )) => {
                     last = Err(refuse(why));
@@ -722,7 +738,20 @@ pub(crate) fn star_fill_g2(
     // equal-radius G2 corners remain bit-for-bit identical; adaptive fine-grid refinement and
     // exact-G2 (`fc=3`) / stronger-stabilizer candidates run only if those do not certify.
     let mut fallback: Option<PlanarFill> = None;
-    let candidates: &[(f64, usize, f64, f64, f64, bool)] = if has_g3 {
+    let candidates: &[(f64, usize, f64, f64, f64, bool)] = if has_g3 && strongly_asymmetric {
+        // Strongly asymmetric unequal-radius corners (e.g. 4:2:1): O(v^4) plane matching
+        // over-constrains the smallest rail, so try exact G2 (3 plane cols) with adaptive QP
+        // first before spending time on fc=4 candidates.
+        &[
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, CONVEX_W3, 0.25, true),
+            (ALPHA_FUSION, 3, CONVEX_W2, CONVEX_W3, 0.25, true),
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_FUSION, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_TIGHT, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_FUSION, 4, CONVEX_W2, CONVEX_W3, 0.5, true),
+            (ALPHA_MIN_BEND, 4, CONVEX_W2, CONVEX_W3, 0.5, true),
+        ]
+    } else if has_g3 {
         &[
             (ALPHA_MIN_BEND, 4, 1.0, 0.0, 0.12, false),
             (ALPHA_TIGHT, 4, 1.0, 0.0, 0.12, false),
@@ -769,7 +798,7 @@ pub(crate) fn star_fill_g2(
     let mut last_err = PlanarFillRefusal::NoInteriorMap;
     for &(alpha, fc, w2, w3, s_q_reg, refine_qp) in candidates {
         match star_fill_g2_one(
-            sides, &round_fc, tolerance, work, alpha, fc, w2, w3, s_q_reg, refine_qp, true,
+            sides, &round_fc, vertex, tolerance, work, alpha, fc, w2, w3, s_q_reg, refine_qp, true,
             &mut cache,
         ) {
             Ok(fill) if fill.shaped => return Ok(fill),
@@ -791,6 +820,7 @@ pub(crate) fn star_fill_g2(
 fn star_fill_g2_one(
     sides: &[FillSide],
     round_fc: &[usize],
+    vertex: Point3,
     tolerance: f64,
     work: &mut Work<'_>,
     alpha: f64,
@@ -870,6 +900,7 @@ fn star_fill_g2_one(
     let scale_w = (sum_len / n as f64).max(1.0e-9);
     let inv_scale = 1.0 / scale_w;
     let tol_local = tolerance * inv_scale;
+    let vertex_local = Point3::ORIGIN + (vertex - origin_w) * inv_scale;
 
     let local: Vec<FillSide> = shifted
         .iter()
@@ -2146,6 +2177,260 @@ fn star_fill_g2_one(
         true
     };
 
+    // Shared ker(B)-projected linear inequality builder (`sum_j c_j * Q_j . dir >= rhs`
+    // in homogeneous coordinates) + dual-QP solver, used by both the one-convexity
+    // curvature-certification QP and the mixed-convexity same-side face-clearance QP.
+    let w_orig = w_sol.clone();
+    let push_q_row = |terms: &[(usize, f64)],
+                      dir: Vec3,
+                      rhs_v: f64,
+                      p_c: &mut Vec<Vec<f64>>,
+                      d_vec: &mut Vec<f64>| {
+        let d_arr = dir.to_array();
+        let mut crow = vec![0.0_f64; n_w];
+        let mut base = 0.0_f64;
+        for &(idx, coef) in terms {
+            if coef.abs() <= 1.0e-15 {
+                continue;
+            }
+            if let Some(v) = var_of[idx] {
+                let rt_u = &rt_u_of[v * k_null..(v + 1) * k_null];
+                for c in 0..3 {
+                    let dc = d_arr[c] * coef;
+                    if dc == 0.0 {
+                        continue;
+                    }
+                    base += dc * val_star_of[c][v];
+                    let dst = &mut crow[c * k_null..(c + 1) * k_null];
+                    for (slot, &rv) in dst.iter_mut().zip(rt_u) {
+                        *slot += dc * rv;
+                    }
+                }
+            } else {
+                for c in 0..3 {
+                    base += d_arr[c] * coef * fixed_pts[idx][c];
+                }
+            }
+        }
+        let cw0: f64 = crow.iter().zip(&w_orig).map(|(a, x)| a * x).sum();
+        let mut p = crow;
+        for qb in &q_b {
+            let dot: f64 = p.iter().zip(qb).map(|(a, q)| a * q).sum();
+            for (pi, &qi) in p.iter_mut().zip(qb) {
+                *pi -= dot * qi;
+            }
+        }
+        let pnorm: f64 = p.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if pnorm > 1.0e-12 {
+            p_c.push(p);
+            d_vec.push(rhs_v - base - cw0);
+        }
+    };
+
+    let solve_ker_b_qp = |p_c: &[Vec<f64>], d_vec: &[f64]| -> Option<Vec<f64>> {
+        let m_ineq = p_c.len();
+        if m_ineq == 0 {
+            return None;
+        }
+        let mut g_mat = vec![0.0_f64; m_ineq * m_ineq];
+        let mut tr = 0.0_f64;
+        for ii in 0..m_ineq {
+            for jj in ii..m_ineq {
+                let dot: f64 = p_c[ii].iter().zip(&p_c[jj]).map(|(a, b)| a * b).sum();
+                g_mat[ii * m_ineq + jj] = dot;
+                g_mat[jj * m_ineq + ii] = dot;
+            }
+            tr += g_mat[ii * m_ineq + ii];
+        }
+        let ridge = 1.0e-10 * (tr / m_ineq as f64).max(1.0);
+        for ii in 0..m_ineq {
+            g_mat[ii * m_ineq + ii] += ridge;
+        }
+        let g_qp = Matrix::from_row_major(m_ineq, m_ineq, g_mat).ok()?;
+        let g_lin: Vec<f64> = d_vec.iter().map(|&v| -v).collect();
+        let mut eye = vec![0.0_f64; m_ineq * m_ineq];
+        for ii in 0..m_ineq {
+            eye[ii * m_ineq + ii] = 1.0;
+        }
+        let eye_m = Matrix::from_row_major(m_ineq, m_ineq, eye).ok()?;
+        let zero_rhs = vec![0.0_f64; m_ineq];
+        let rows = DenseRows::new(&eye_m, &zero_rhs)?;
+        let res = dual_qp(&g_qp, &g_lin, &rows, 1.0e-11).ok()?;
+        let QpOutcome::Solved(lam) = res.outcome else {
+            return None;
+        };
+        let mut w_try = w_orig.clone();
+        for (li, p) in lam.iter().zip(p_c) {
+            if *li != 0.0 {
+                for (wi, &pi) in w_try.iter_mut().zip(p) {
+                    *wi += li * pi;
+                }
+            }
+        }
+        Some(w_try)
+    };
+
+    // Mixed-convexity corners: if an asymmetric radius ratio causes the unconstrained MVS
+    // surface to dip slightly past a same-convexity floor/ceiling face (e.g. a base plane
+    // shared by two concave rounds of unequal radius), project the minimum-energy correction
+    // onto ker(B) via the dual QP so spoke C2 and face/round G2 stay exact.
+    let mut cleared_local = false;
+    if !check_convex {
+        if saddle::star_clear_of_faces(&local, &nets, vertex_local, tol_local, work)? {
+            cleared_local = true;
+        } else {
+            let conv_sides = local
+                .iter()
+                .enumerate()
+                .map(|(m, s)| Ok(s.face.distance(nets[2 * m].first(1.0, 0.0)?.0) < 0.0))
+                .collect::<Result<Vec<bool>, FillError>>()?;
+            let mut same_faces: Vec<(usize, Vec3, f64)> = Vec::new();
+            for f in 0..n {
+                let before = conv_sides[(f + n - 1) % n];
+                let after = conv_sides[f];
+                if before == after {
+                    let d_in = local[f].face.normal * if after { -1.0 } else { 1.0 };
+                    let f_off = (local[f].face.point - Point3::ORIGIN).dot(d_in);
+                    same_faces.push((f, d_in, f_off));
+                }
+            }
+            if !same_faces.is_empty() {
+                const MIX_GRID: usize = 16;
+                let b_mix: Vec<Vec<f64>> = (0..=MIX_GRID)
+                    .map(|t| bern_val(deg, t as f64 / MIX_GRID as f64))
+                    .collect();
+                let margin = (4.0 * tol_local).max(1.0e-5);
+                let mut p_c: Vec<Vec<f64>> = Vec::new();
+                let mut d_vec: Vec<f64> = Vec::new();
+                let mut cur_nets = nets.clone();
+                for _round in 0..8 {
+                    let mut round_cands: Vec<(f64, Vec<(usize, f64)>, Vec3, f64)> = Vec::new();
+                    for &(_f, d_in, f_off) in &same_faces {
+                        for (k, net) in cur_nets.iter().enumerate() {
+                            for bu in &b_mix {
+                                for bv in &b_mix {
+                                    let mut h = [0.0_f64; 4];
+                                    for i in 0..=deg {
+                                        let bi = bu[i];
+                                        for j in 0..=deg {
+                                            let a = bi * bv[j];
+                                            let pt = net.pts[i * dp1 + j];
+                                            for c in 0..4 {
+                                                h[c] += a * pt[c];
+                                            }
+                                        }
+                                    }
+                                    let w0 = h[3];
+                                    if w0 < 1.0e-6 {
+                                        continue;
+                                    }
+                                    let dist = Vec3::new(h[0] / w0, h[1] / w0, h[2] / w0).dot(d_in)
+                                        - f_off;
+                                    if dist < 0.0 {
+                                        let inv_w = 1.0 / w0;
+                                        let mut terms = Vec::with_capacity(per_quad);
+                                        for i in 0..=deg {
+                                            for j in 0..=deg {
+                                                let a = bu[i] * bv[j] * inv_w;
+                                                if a > 1.0e-12 {
+                                                    terms.push((q_idx(k, i, j), a));
+                                                }
+                                            }
+                                        }
+                                        round_cands.push((dist, terms, d_in, f_off + margin));
+                                    }
+                                }
+                            }
+                            for i in 0..=deg {
+                                for j in 0..=deg {
+                                    let idx = q_idx(k, i, j);
+                                    if var_of[idx].is_none() {
+                                        continue;
+                                    }
+                                    let pt = net.pts[i * dp1 + j];
+                                    let w0 = pt[3];
+                                    if w0 < 1.0e-6 {
+                                        continue;
+                                    }
+                                    let dist = Vec3::new(pt[0] / w0, pt[1] / w0, pt[2] / w0)
+                                        .dot(d_in)
+                                        - f_off;
+                                    if dist < -0.5 * tol_local {
+                                        round_cands.push((
+                                            dist,
+                                            vec![(idx, 1.0 / w0)],
+                                            d_in,
+                                            f_off + margin,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if round_cands.is_empty() {
+                        break;
+                    }
+                    round_cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let before_len = p_c.len();
+                    for (_dist, terms, d_in, rhs) in round_cands.into_iter().take(24) {
+                        if p_c.len() >= 160 {
+                            break;
+                        }
+                        push_q_row(&terms, d_in, rhs, &mut p_c, &mut d_vec);
+                    }
+                    if p_c.len() == before_len {
+                        break;
+                    }
+                    let Some(w_try) = solve_ker_b_qp(&p_c, &d_vec) else {
+                        break;
+                    };
+                    let nets_try = build_nets_from_w(&w_try);
+                    if !saddle::star_faces_one_way(&local, &nets_try, work)? {
+                        break;
+                    }
+                    cur_nets = nets_try;
+                    // Only run the full subdivision certificate once all grid samples are non-negative.
+                    let grid_clear = same_faces.iter().all(|&(_f, d_in, f_off)| {
+                        cur_nets.iter().all(|net| {
+                            b_mix.iter().all(|bu| {
+                                b_mix.iter().all(|bv| {
+                                    let mut h = [0.0_f64; 4];
+                                    for i in 0..=deg {
+                                        let bi = bu[i];
+                                        for j in 0..=deg {
+                                            let a = bi * bv[j];
+                                            let pt = net.pts[i * dp1 + j];
+                                            for c in 0..4 {
+                                                h[c] += a * pt[c];
+                                            }
+                                        }
+                                    }
+                                    h[3] < 1.0e-6
+                                        || Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3])
+                                            .dot(d_in)
+                                            >= f_off - tol_local
+                                })
+                            })
+                        })
+                    });
+                    if grid_clear
+                        && saddle::star_clear_of_faces(
+                            &local,
+                            &cur_nets,
+                            vertex_local,
+                            tol_local,
+                            work,
+                        )?
+                    {
+                        nets = cur_nets;
+                        cleared_local = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     if check_convex
         && !shaped
         && face_cols >= 3
@@ -2155,7 +2440,6 @@ fn star_fill_g2_one(
         // second fundamental form II(k, u, v) along each failing principal curvature direction
         // (plus `d_in >= 1e-4` along `off_row` so `n >= 0` holds up to v = 1), iterating active-set
         // rounds symmetrically across all 2n quads until `certify::certified_convex` proves K >= 0.
-        let w_orig = w_sol.clone();
         let conv_flags = side_convexities(&local);
         let f_dists: Vec<(Vec3, f64)> = (0..n)
             .map(|f| {
@@ -2168,54 +2452,6 @@ fn star_fill_g2_one(
                 (d_in, (local[f].face.point - Point3::ORIGIN).dot(d_in))
             })
             .collect();
-
-        // Linear constraint row `sum_j c_j * Q_j . dir >= rhs` expressed directly in `w`
-        // (homogeneous coordinates, so NO extra division by `weights[idx]`!).
-        let push_q_row = |terms: &[(usize, f64)],
-                          dir: Vec3,
-                          rhs_v: f64,
-                          p_c: &mut Vec<Vec<f64>>,
-                          d_vec: &mut Vec<f64>| {
-            let d_arr = dir.to_array();
-            let mut crow = vec![0.0_f64; n_w];
-            let mut base = 0.0_f64;
-            for &(idx, coef) in terms {
-                if coef.abs() <= 1.0e-15 {
-                    continue;
-                }
-                if let Some(v) = var_of[idx] {
-                    let rt_u = &rt_u_of[v * k_null..(v + 1) * k_null];
-                    for c in 0..3 {
-                        let dc = d_arr[c] * coef;
-                        if dc == 0.0 {
-                            continue;
-                        }
-                        base += dc * val_star_of[c][v];
-                        let dst = &mut crow[c * k_null..(c + 1) * k_null];
-                        for (slot, &rv) in dst.iter_mut().zip(rt_u) {
-                            *slot += dc * rv;
-                        }
-                    }
-                } else {
-                    for c in 0..3 {
-                        base += d_arr[c] * coef * fixed_pts[idx][c];
-                    }
-                }
-            }
-            let cw0: f64 = crow.iter().zip(&w_orig).map(|(a, x)| a * x).sum();
-            let mut p = crow;
-            for qb in &q_b {
-                let dot: f64 = p.iter().zip(qb).map(|(a, q)| a * q).sum();
-                for (pi, &qi) in p.iter_mut().zip(qb) {
-                    *pi -= dot * qi;
-                }
-            }
-            let pnorm: f64 = p.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if pnorm > 1.0e-12 {
-                p_c.push(p);
-                d_vec.push(rhs_v - base - cw0);
-            }
-        };
 
         const GRID_COARSE: usize = 12;
         const GRID_REFINE: usize = 16;
@@ -2457,50 +2693,10 @@ fn star_fill_g2_one(
                     }
                 }
             }
-            let m_ineq = p_c.len();
-            if m_ineq == 0 || (round > 0 && added == 0) {
+            if p_c.is_empty() || (round > 0 && added == 0) {
                 break;
             }
-            let mut g_mat = vec![0.0_f64; m_ineq * m_ineq];
-            let mut tr = 0.0_f64;
-            for ii in 0..m_ineq {
-                for jj in ii..m_ineq {
-                    let dot: f64 = p_c[ii].iter().zip(&p_c[jj]).map(|(a, b)| a * b).sum();
-                    g_mat[ii * m_ineq + jj] = dot;
-                    g_mat[jj * m_ineq + ii] = dot;
-                }
-                tr += g_mat[ii * m_ineq + ii];
-            }
-            let ridge = 1.0e-10 * (tr / m_ineq as f64).max(1.0);
-            for ii in 0..m_ineq {
-                g_mat[ii * m_ineq + ii] += ridge;
-            }
-            let Ok(g_qp) = Matrix::from_row_major(m_ineq, m_ineq, g_mat) else {
-                break;
-            };
-            let g_lin: Vec<f64> = d_vec.iter().map(|&v| -v).collect();
-            let mut eye = vec![0.0_f64; m_ineq * m_ineq];
-            for ii in 0..m_ineq {
-                eye[ii * m_ineq + ii] = 1.0;
-            }
-            let Ok(eye_m) = Matrix::from_row_major(m_ineq, m_ineq, eye) else {
-                break;
-            };
-            let zero_rhs = vec![0.0_f64; m_ineq];
-            let Some(rows) = DenseRows::new(&eye_m, &zero_rhs) else {
-                break;
-            };
-            if let Ok(res) = dual_qp(&g_qp, &g_lin, &rows, 1.0e-11)
-                && let QpOutcome::Solved(lam) = res.outcome
-            {
-                let mut w_try = w_orig.clone();
-                for (li, p) in lam.iter().zip(&p_c) {
-                    if *li != 0.0 {
-                        for (wi, &pi) in w_try.iter_mut().zip(p) {
-                            *wi += li * pi;
-                        }
-                    }
-                }
+            if let Some(w_try) = solve_ker_b_qp(&p_c, &d_vec) {
                 let nets_try = build_nets_from_w(&w_try);
                 if saddle::star_faces_one_way(&local, &nets_try, work)? {
                     let ok = check_star_convex(&nets_try, e_axis, work)?;
@@ -2553,6 +2749,9 @@ fn star_fill_g2_one(
     let surfaces: Vec<_> = nets.iter().map(HomNet::surface).collect::<Result<_, _>>()?;
     if surfaces.iter().any(scx_surface::net_turns_back) {
         return Err(refuse(PlanarFillRefusal::NetTurnsBack));
+    }
+    if !cleared_local && !saddle::star_clear_of_faces(sides, &nets, vertex, tolerance, work)? {
+        return Err(refuse(PlanarFillRefusal::ReachesFace));
     }
 
     Ok(PlanarFill {

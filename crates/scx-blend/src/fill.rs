@@ -95,7 +95,7 @@ use crate::planar_fill::mvs::mvs_fill_g2;
 use crate::planar_fill::star::star_fill_g2;
 use crate::planar_fill::{
     FacePlane, FillSheet, FillSide, FillTopology, HomNet, PlanarFillRefusal, Work, certify,
-    clear_of_faces, planar_fill, sheet, star_clear_of_faces, star_sheet,
+    clear_of_faces, planar_fill, sheet, star_sheet,
 };
 use crate::runout::outward;
 use crate::setback::piece::{Chart, CornerPiece, Holds, OtherEdge, section_trace};
@@ -1979,7 +1979,7 @@ fn order2_fill_at(
         // asked for by the caller: its refusal is the corner's, never the planar fill instead
         Order2Fill::MinimumVariation => {
             let fill = if sides.len() >= 3 && sides.iter().all(|s| s.section.len() >= 3) {
-                star_fill_g2(&sides, tolerance, work)?
+                star_fill_g2(&sides, vertex, tolerance, work)?
             } else {
                 mvs_fill_g2(&sides, tolerance, work)?
             };
@@ -1995,9 +1995,8 @@ fn order2_fill_at(
         FillTopology::SetbackAndInterior => {
             clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)?
         }
-        FillTopology::RadialStar => {
-            star_clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)?
-        }
+        // `star_fill_g2` already certified `star_clear_of_faces` before returning `Ok`.
+        FillTopology::RadialStar => true,
     };
     if !clear {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));
@@ -2016,10 +2015,55 @@ fn order2_fill(
     needs_exact(plan, asks, corner, opts)?;
     let v = corner.vertex();
     let asked = corner.blended().iter().any(|&e| opts.asked(e, v).is_some());
-    let (hole, fill) = match order2_fill_at(body, plan, asks, corner, opts, work) {
-        Err(FillError::Planar(PlanarFillRefusal::MinimumVariationNotCertified))
-            if opts.order2_fill == Order2Fill::MinimumVariation && !asked =>
-        {
+    // When no setback was explicitly asked at a strongly asymmetric unequal-radius corner
+    // (e.g. r=[4, 2, 1]), the default `max(1.5*r, least + 0.25*r)` leaves the smallest edge
+    // pinched right next to a wide pullback (e.g. 0.25 mm vs 4.0 mm). Pre-balancing the
+    // pinched edge to `0.5 * max_pb` avoids wasting seconds certifying an unsolvable sliver.
+    let initial_opts: std::borrow::Cow<'_, BlendOptions> =
+        if opts.order2_fill == Order2Fill::MinimumVariation && !asked {
+            let base = hole(body, plan, asks, corner, opts, true, work.budget, work.stop)?;
+            let mut min_pb = f64::INFINITY;
+            let mut max_pb = 0.0_f64;
+            for s in &base.setbacks {
+                let pb = (s.chosen.mm() - s.least.mm()).max(0.0);
+                min_pb = min_pb.min(pb);
+                max_pb = max_pb.max(pb);
+            }
+            if max_pb > 3.0 * min_pb.max(1.0e-9) {
+                let target_pb = 0.5 * max_pb;
+                let mut balanced = opts.clone();
+                balanced.setbacks.retain(|sb| {
+                    !(sb.vertex == Some(v) && base.setbacks.iter().any(|s| s.edge == sb.edge))
+                });
+                for (s, sec) in base.setbacks.iter().zip(&base.sections) {
+                    let r = match sec.form {
+                        SectionForm::Arc { radius, .. } => radius.mm(),
+                        _ => 0.0,
+                    };
+                    let (room, _) = room_and_cut(body, plan, asks, opts, s.edge, v)
+                        .map_err(HoleError::Setback)?;
+                    let cap = (room - 0.25 * r).max(s.chosen.mm());
+                    let dist = s.chosen.mm().max(s.least.mm() + target_pb).min(cap);
+                    balanced.setbacks.push(crate::SetBack {
+                        edge: s.edge,
+                        vertex: Some(v),
+                        distance: Length::from_mm(dist),
+                    });
+                }
+                std::borrow::Cow::Owned(balanced)
+            } else {
+                std::borrow::Cow::Borrowed(opts)
+            }
+        } else {
+            std::borrow::Cow::Borrowed(opts)
+        };
+    let (hole, fill) = match order2_fill_at(body, plan, asks, corner, &initial_opts, work) {
+        Err(FillError::Planar(
+            first_why @ (PlanarFillRefusal::MinimumVariationNotCertified
+            | PlanarFillRefusal::ReachesFace
+            | PlanarFillRefusal::NetTurnsBack
+            | PlanarFillRefusal::MayFold),
+        )) if opts.order2_fill == Order2Fill::MinimumVariation && !asked => {
             // When no setback was explicitly asked at an unequal-radius or tight corner, the
             // rule's default `max(1.5*r, least + 0.25*r)` can leave the smallest edge pinched
             // right next to a wide pullback (e.g. 0.375 mm vs 7.0 mm on r=[1.5, 5, 8]).
@@ -2083,9 +2127,7 @@ fn order2_fill(
                     Err(e) => return Err(e),
                 }
             }
-            found.ok_or(FillError::Planar(
-                PlanarFillRefusal::MinimumVariationNotCertified,
-            ))?
+            found.ok_or(FillError::Planar(first_why))?
         }
         other => other?,
     };
