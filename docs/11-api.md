@@ -258,7 +258,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-field`](api/scx-field.md) | 1 | Field graph v1 and scalar extensions v2. | 71 |
 | [`scx-forms-model`](api/scx-forms-model.md) | 1 | A Forms control cage as plain data (PF2556), on scx-num only, so an application can build, edit and refine a cage without linking scx's NURBS, surface or topology crates: | 102 |
 | [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 412 |
-| [`scx-p21`](api/scx-p21.md) | 1 | solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure. | 257 |
+| [`scx-p21`](api/scx-p21.md) | 1 | solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure. | 258 |
 | [`scx-profile`](api/scx-profile.md) | 1 | solidcorex layer 0b: loose profile data and loose sketch planes (docs/07 §11, PF1589). | 55 |
 | [`scx-threads`](api/scx-threads.md) | 1 | Screw threads: the standards' numbers for a thread, as data (row `PF97`, research 88). | 1140 |
 | [`scx-curve`](api/scx-curve.md) | 2 | solidcorex layer 2: the analytic curves as plain data (research 63 §3). | 679 |
@@ -304,7 +304,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-hybrid`](api/scx-hybrid.md) | 12 | Revisioned solid adapters for external field nodes. | 106 |
 | [`scx-paths`](api/scx-paths.md) | 12 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 126 |
 | [`scx-prismatic`](api/scx-prismatic.md) | 12 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 79 |
-| [`scx-step`](api/scx-step.md) | 12 | STEP import and export of solids and sheets, on `scx_p21`. | 937 |
+| [`scx-step`](api/scx-step.md) | 12 | STEP import and export of solids and sheets, on `scx_p21`. | 940 |
 | [`scx-surfacing`](api/scx-surfacing.md) | 12 | Surfacing features: fair, fill and bridge (research 88 PT31, PT32 and PT37; research 89). | 85 |
 | [`scx-cadir`](api/scx-cadir.md) | 13 | The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study). | 32 |
 | [`scx-iges`](api/scx-iges.md) | 13 | IGES 5.3 import and export of solids and sheets (research 88 PT20 and PT24, ported from the pin's `iges_out.rs` and `iges_in.rs`). | 33 |
