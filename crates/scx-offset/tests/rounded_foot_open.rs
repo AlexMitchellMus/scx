@@ -199,10 +199,18 @@ fn opens(part: Part, wall: f64, faces: usize, modes: &[Proofs]) {
 
 /// `b` turned and moved.
 fn turned(b: &Brep) -> Brep {
-    let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 2.0), 0.7).unwrap();
+    let axis = Vec3::new(1.0, 2.0, 2.0);
+    placed(
+        b,
+        &Affine::rotation(Point3::new(1.0, 2.0, 3.0), axis, 0.7).unwrap(),
+    )
+}
+
+/// `b` placed by `to`.
+fn placed(b: &Brep, to: &Affine) -> Brep {
     let doc = Document::default();
     let mut d = b.edit();
-    d.transform(&turn, &doc).unwrap();
+    d.transform(to, &doc).unwrap();
     d.finish(&doc).unwrap().0
 }
 
@@ -269,7 +277,7 @@ fn an_outward_wall_ends_on_the_plane_of_the_foot() {
     assert!(made.vertices().all(|v| v.point().z > -1e-5));
 }
 
-/// Turned in space, and on exact spline copies of its faces, read as what they are or not.
+/// Turned in space, mirrored, and on exact spline copies of its faces, read as what they are or not.
 #[test]
 fn a_turned_part_and_its_spline_copy_are_shelled_alike() {
     let body = PART.build();
@@ -277,7 +285,9 @@ fn a_turned_part_and_its_spline_copy_are_shelled_alike() {
     let own = Settings::new().with_proofs(Proofs::Sample);
     let plain = own.with_geometry_promotion_disabled(true);
     let nets = on_nets(&body);
+    let mirror = Affine::reflection(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 2.0)).unwrap();
     for (case, body, settings) in [
+        ("mirrored", &placed(&body, &mirror), &own),
         ("turned", &turned(&body), &own),
         ("a copy", &nets, &own),
         ("a copy, read as it is", &nets, &plain),
@@ -455,6 +465,62 @@ fn leaning_sides_are_shelled_open_with_exact_proofs() {
     for (lean, foot) in [(2.0, 2.0), (-2.0, 4.0)] {
         let part = Part { lean, foot, ..PART };
         opens(part, 0.5, 42, &[Proofs::Prove]);
+    }
+}
+
+/// A stop set half a second into a shell that is written directly ends it as a stop: leaning sides with
+/// exact proofs, the slowest of these, take some seconds.
+#[test]
+fn a_stop_in_the_middle_of_the_direct_shell_ends_it() {
+    let part = Part {
+        lean: -2.0,
+        foot: 4.0,
+        ..PART
+    };
+    let body = part.build();
+    let open = face_at(&body, [0.0; 3]);
+    let settings = Settings::new().with_proofs(Proofs::Prove);
+    let stop = Stop::new();
+    let made = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            stop.set();
+        });
+        shelled(&body, open, 0.5, (&settings, &stop)).map(|(_, work)| work)
+    });
+    assert!(
+        matches!(&made, Err(e) if e.kind() == ErrorKind::Cancelled),
+        "{made:?}"
+    );
+}
+
+/// Open at the smooth foot and at the top, whose edges are sharp: the foot goes whole and the top keeps
+/// a ring.
+#[test]
+fn a_smooth_opening_and_a_sharp_one_are_opened_together() {
+    let body = PART.build();
+    let (foot, top) = (face_at(&body, [0.0; 3]), face_at(&body, [0.0, 0.0, HIGH]));
+    for wall in [0.5, 1.5] {
+        let want = PART.shelled(wall) - wall * PART.area(wall, 0.5 * HIGH);
+        for proofs in BOTH {
+            for open in [[foot, top], [top, foot]] {
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = shell(&body, &open, mm(-wall), Join::Extend, &mut cx)
+                    .unwrap()
+                    .body;
+                let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+                assert!(
+                    report.is_clean() && report.class == Class::Solid,
+                    "{report:?}"
+                );
+                let got = vol(&made);
+                assert!((got - want).abs() < 1e-4, "{wall}: {got} for {want}");
+                assert!(made.face(foot).is_none());
+                assert_eq!(made.face(top).unwrap().loops().count(), 2);
+            }
+        }
     }
 }
 
