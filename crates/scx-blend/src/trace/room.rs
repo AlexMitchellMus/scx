@@ -865,8 +865,18 @@ pub(crate) fn oblique_reach(at: [f64; 2], [reach, radius]: [f64; 2], tol: f64) -
 /// The edges at a vertex, or the control points of one, read for a unit.
 const BLOCK: usize = 256;
 
-/// Whether `curve` over `[t0, t1]` is a line within `tol`. A spline pays a unit for each [`BLOCK`] of its
-/// control points before they are read, the stop looked at first each time.
+/// Before reading `at` of a row of edges or control points: at the start of each [`BLOCK`] the stop is
+/// looked at, and a unit is paid for each but the first, which the trace's own work covers. So a common
+/// edge, with its few sides, costs no more than before.
+fn pay_block(at: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    if at.is_multiple_of(BLOCK) {
+        pay(u64::from(at > 0), budget, stop)?;
+    }
+    Ok(())
+}
+
+/// Whether `curve` over `[t0, t1]` is a line within `tol`. A spline's control points are paid by
+/// [`pay_block`].
 fn runs_straight(
     curve: &scx_curve::Curve,
     [t0, t1]: [f64; 2],
@@ -878,9 +888,9 @@ fn runs_straight(
     };
     let mut read = 0_usize;
     let line = curve.line_within_paid(over, tol, || {
-        let first = read.is_multiple_of(BLOCK);
+        let at = read;
         read += 1;
-        if first { pay(1, budget, stop) } else { Ok(()) }
+        pay_block(at, budget, stop)
     })?;
     Ok(line.is_some())
 }
@@ -891,7 +901,7 @@ fn runs_straight(
 ///
 /// The second is `0` too where `e` itself is not straight: the line it would be told from is not its rail's.
 ///
-/// A unit for each 256 edges at `v` and for each 256 of an edge's control points, paid before they are read.
+/// The edges at `v` and the control points of one are paid by [`pay_block`].
 ///
 /// # Errors
 ///
@@ -906,8 +916,6 @@ fn past_oblique(
 ) -> Result<[f64; 2], Halt> {
     // the pin's `EFF_ZERO_RAD` (1e-4 degrees)
     const LEAST: f64 = 1.0e-4 * core::f64::consts::PI / 180.0;
-    /// The control points of a side read for a unit.
-    const BLOCK: usize = 256;
     // the pin's `MIN_SLOPE_SIN`
     const MIN_SLOPE_SIN: f64 = 1.0e-3;
     let straight = |x: EdgeId, budget: &mut Budget| match crate::chain::curve_of(body, x) {
@@ -936,9 +944,7 @@ fn past_oblique(
     };
     let mut most = [0.0_f64; 2];
     for (i, side) in vertex.edges().enumerate() {
-        if i % BLOCK == 0 {
-            pay(1, budget, stop)?;
-        }
+        pay_block(i, budget, stop)?;
         let id = side.id();
         let [a, b] = side.ends();
         if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
@@ -1428,11 +1434,8 @@ mod tests {
             };
             let mut free = Budget::unlimited();
             let got = read(&mut free, &Stop::new()).unwrap();
-            // a unit for each vertex: that much is enough, and one less is not
-            assert_eq!(free.used(), 2);
-            assert!(read(&mut Budget::new(2), &Stop::new()).is_ok());
-            let short = read(&mut Budget::new(1), &Stop::new());
-            assert!(matches!(short, Err(Halt::Exhausted(_))), "{short:?}");
+            // a few edges are within the trace's own work
+            assert_eq!(free.used(), 0);
             let stop = Stop::new();
             stop.set();
             let mut unread = Budget::unlimited();
@@ -1447,7 +1450,8 @@ mod tests {
         }
     }
 
-    /// A spline of 600 control points on a line: a unit for each 256 readings, its ends one of them.
+    /// A spline of 600 control points on a line: 601 readings with its ends, a unit for each 256 past the
+    /// first.
     #[test]
     fn a_long_spline_is_paid_while_it_is_read() {
         let points: Vec<_> = (0..600).map(|i| [f64::from(i), 0.0, 0.0]).collect();
@@ -1461,8 +1465,8 @@ mod tests {
             |budget: &mut Budget, stop: &Stop| runs_straight(&line, over, 1e-9, (budget, stop));
         let mut free = Budget::unlimited();
         assert!(read(&mut free, &Stop::new()).unwrap());
-        assert_eq!(free.used(), 3);
-        let mut short = Budget::new(2);
+        assert_eq!(free.used(), 2);
+        let mut short = Budget::new(1);
         assert!(matches!(
             read(&mut short, &Stop::new()),
             Err(Halt::Exhausted(_))
@@ -1470,7 +1474,7 @@ mod tests {
         let stop = Stop::new();
         stop.set();
         assert!(matches!(read(&mut free, &stop), Err(Halt::Stopped)));
-        assert_eq!(free.used(), 3);
+        assert_eq!(free.used(), 2);
     }
 
     /// t2 1221zzRL: a span whose ends both lie inside but whose rail leaves between them is
