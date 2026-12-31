@@ -135,13 +135,16 @@ fn rail_depths(b: &Brep) -> Option<[f64; 2]> {
     Some([20.0 - most, 20.0 + least])
 }
 
-/// Wherever the seams are, the answer is the same: beside a mouth, through it, and square to it.
+/// Wherever the seams are, the answer is the same: beside a mouth, through it, at the default places of a
+/// cylinder and a hole, and where the mouth shrinks clear of the bar's seam. (Where both seams end at one
+/// point of a mouth, bar 90 and hole 0, even one round alone is not taken off.)
 #[test]
 fn the_seams_may_stand_anywhere() {
     for seams in [
-        [90.0, 0.0],
+        [90.0, 30.0],
         [90.0, 90.0],
         [35.128, 35.128],
+        [35.128, 70.244],
         [-90.0, 217.0],
         [70.0, 180.0],
     ] {

@@ -8,6 +8,7 @@
 //! Which of its two ends is which is told by the way it runs ([`same_end`]); no curve is compared
 //! with another.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Changes, Edge, EdgeId, FaceId, VertexId};
@@ -38,9 +39,10 @@ struct Lines {
 
 impl Ended {
     /// Reads the seams at each of `carried` that shares both its supports with another, and follows
-    /// the edges between the two supports from where they end now. A round is left out, not told,
-    /// where a seam of it was cut or is gone, where its seams end on two lines or on none, and where
-    /// another round has the same line. A unit is paid for each round, and for each use, vertex and
+    /// the edges between the two supports from where they end now. A seam that was cut or is gone, or
+    /// that ends on no such edge now (a mouth that shrank clear of it), tells nothing. A round is left
+    /// out, not told, where no seam tells, where two of them end on two lines, and where another round
+    /// has the same line. A unit is paid for each round, and for each use, vertex and
     /// edge before it is looked at.
     ///
     /// # Errors
@@ -68,18 +70,14 @@ impl Ended {
         for c in carried {
             pay((budget, stop))?;
             let several = sharing.get(&key(c)).is_some_and(|n| *n > 1);
-            let Some(ends) = several
-                .then(|| seams_end(body, (moved, changes), c, (budget, stop)))
-                .transpose()?
-                .flatten()
-            else {
+            if !several {
                 continue;
-            };
-            let mut on: BTreeSet<Option<usize>> = BTreeSet::new();
-            for v in ends {
-                on.insert(lines.follow((moved, changes), key(c), v, (budget, stop))?);
             }
-            if let (Some(Some(line)), true) = (on.first(), on.len() == 1)
+            let mut on: BTreeSet<usize> = BTreeSet::new();
+            for v in seams_end(body, (moved, changes), c, (budget, stop))? {
+                on.extend(lines.follow((moved, changes), key(c), v, (budget, stop))?);
+            }
+            if let (Some(line), true) = (on.first(), on.len() == 1)
                 && own.insert(c.face, *line).is_none()
             {
                 *rounds.entry(*line).or_default() += 1;
@@ -121,19 +119,18 @@ impl Ended {
     }
 }
 
-/// Where the seams of `c`'s supports that ended at `c` end now; `None` where there is none, or one of
-/// them is not told.
+/// Where the seams of `c`'s supports that ended at `c` end now, those that are still whole.
 fn seams_end(
     body: &Brep,
     (moved, changes): (&Brep, &Changes),
     c: &Carried,
     (budget, stop): (&mut Budget, &Stop),
-) -> Result<Option<BTreeSet<VertexId>>, OffsetError> {
-    let Some(face) = body.face(c.face) else {
-        return Ok(None);
-    };
+) -> Result<BTreeSet<VertexId>, OffsetError> {
     let mut seen: BTreeSet<VertexId> = BTreeSet::new();
     let mut ends: BTreeSet<VertexId> = BTreeSet::new();
+    let Some(face) = body.face(c.face) else {
+        return Ok(ends);
+    };
     for u in face.uses() {
         for v in u.edge().ends() {
             pay((budget, stop))?;
@@ -149,14 +146,11 @@ fn seams_end(
                 let now = moved
                     .edge(id)
                     .filter(|_| changes.edges.split_of(id).is_none());
-                let Some(w) = now.and_then(|now| same_end(body, &seam, v, moved, &now)) else {
-                    return Ok(None);
-                };
-                ends.insert(w);
+                ends.extend(now.and_then(|now| same_end(body, &seam, v, moved, &now)));
             }
         }
     }
-    Ok((!ends.is_empty()).then_some(ends))
+    Ok(ends)
 }
 
 impl Lines {
@@ -174,18 +168,20 @@ impl Lines {
             return Ok(Some(*line));
         }
         let line = self.count;
-        if !self.sides.contains_key(&supports) {
-            let mut sides = BTreeMap::new();
-            for (i, s) in supports.into_iter().enumerate() {
-                sides.insert(s, i);
-                for f in changes.faces.split_of(s).iter().flat_map(|cut| &cut.pieces) {
-                    pay((budget, stop))?;
-                    sides.insert(*f, i);
+        let sides = match self.sides.entry(supports) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(new) => {
+                let mut sides = BTreeMap::new();
+                for (i, s) in supports.into_iter().enumerate() {
+                    sides.insert(s, i);
+                    for f in changes.faces.split_of(s).iter().flat_map(|cut| &cut.pieces) {
+                        pay((budget, stop))?;
+                        sides.insert(*f, i);
+                    }
                 }
+                new.insert(sides)
             }
-            self.sides.insert(supports, sides);
-        }
-        let side = |f: FaceId| self.sides.get(&supports)?.get(&f).copied();
+        };
         let mut some = false;
         let mut open = vec![from];
         while let Some(v) = open.pop() {
@@ -196,7 +192,7 @@ impl Lines {
             }
             for e in at.edges() {
                 pay((budget, stop))?;
-                let mut fins = e.fins().map(|n| side(n.face));
+                let mut fins = e.fins().map(|n| sides.get(&n.face).copied());
                 let (a, b, none) = (fins.next(), fins.next(), fins.next());
                 let between = matches!((a, b), (Some(Some(a)), Some(Some(b))) if a != b);
                 if between && none.is_none() {
@@ -293,7 +289,7 @@ mod tests {
                 let on: BTreeSet<FaceId> = e.fins().map(|n| n.face).collect();
                 on.len() == 2 && on.into_iter().all(round_wall)
             })
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         let ask = BlendAsk {
             edges: mouths,
