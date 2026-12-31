@@ -2038,31 +2038,11 @@ impl<'a> Railed<'a> {
                 .collect();
             &straight
         };
-        let n = self.pieces as f64;
-        let mut met: Vec<Crossed> = Vec::new();
-        for (i, (ai, &di)) in self.anchors.iter().zip(ways).enumerate() {
-            for (j, (aj, &dj)) in self.anchors.iter().zip(ways).enumerate().skip(i + 1) {
-                let (Some(pi), Some(pj)) = (ai.get(span), aj.get(span)) else {
-                    continue;
-                };
-                let (a, b) = (pi.u - pj.u, di - dj);
-                if b == 0.0 {
-                    continue;
-                }
-                let (lo, hi) = if b > 0.0 { (a, a + b) } else { (a + b, a) };
-                let mut k = (lo / n).floor();
-                while k * n <= hi {
-                    pay(1, budget, stop)?;
-                    let at = (k * n - a) / b;
-                    if at > 0.0 && at < 1.0 && (self.closed || k == 0.0) {
-                        met.push(Crossed { at, rails: [i, j] });
-                    }
-                    k += 1.0;
-                }
-            }
-        }
-        met.sort_by(|a, b| a.at.total_cmp(&b.at));
-        Ok(met)
+        let guided: Vec<(f64, f64)> = (self.anchors.iter().zip(ways))
+            .filter_map(|(a, &d)| Some((a.get(span)?.u, d)))
+            .collect();
+        let around = self.closed.then_some(self.pieces as f64);
+        guided_meet(&guided, around, &mut || pay(1, budget, stop))
     }
 
     /// Checks that at each of `crossings` the two rails ask for one point, within
@@ -3070,6 +3050,43 @@ struct Settled {
     crossings: Vec<Crossed>,
 }
 
+/// Where points that each begin at a `u` and go evenly on by a way meet, two by two: on a loop of
+/// length `around`, or on a line where it is `None`. In order of how far along; `each` is asked
+/// before every one is listed, as whole rounds make any number of them.
+fn guided_meet(
+    guided: &[(f64, f64)],
+    around: Option<f64>,
+    each: &mut dyn FnMut() -> Result<(), LoftError>,
+) -> Result<Vec<Crossed>, LoftError> {
+    let mut met: Vec<Crossed> = Vec::new();
+    for (i, &(ui, di)) in guided.iter().enumerate() {
+        for (j, &(uj, dj)) in guided.iter().enumerate().skip(i + 1) {
+            each()?;
+            let (a, b) = (ui - uj, di - dj);
+            if b == 0.0 {
+                continue;
+            }
+            let (lo, hi) = if b > 0.0 { (a, a + b) } else { (a + b, a) };
+            // (on a line only where they are the same)
+            let n = around.unwrap_or(1.0);
+            let mut k = around.map_or(0.0, |n| (lo / n).floor());
+            while k * n <= hi {
+                each()?;
+                let at = (k * n - a) / b;
+                if at > 0.0 && at < 1.0 {
+                    met.push(Crossed { at, rails: [i, j] });
+                }
+                if around.is_none() {
+                    break;
+                }
+                k += 1.0;
+            }
+        }
+    }
+    met.sort_by(|a, b| a.at.total_cmp(&b.at));
+    Ok(met)
+}
+
 /// How the rails go round a closed loop across a span ([`turns`]).
 #[derive(Debug, PartialEq)]
 enum Turns {
@@ -3938,6 +3955,33 @@ mod tests {
             ),
             "{undecided:?}"
         );
+    }
+
+    /// Two points that meet on every round: each meeting is paid for before it is listed, so a grant
+    /// one short and a stop set half way end the listing there.
+    #[test]
+    fn meetings_are_paid_for_as_they_are_listed() {
+        let guided = [(0.5, 4000.0), (0.0, 0.0)];
+        let list = |grant: u64, halt: Option<u64>| {
+            let (mut budget, stop) = (Budget::new(grant), Stop::new());
+            let met = super::guided_meet(&guided, Some(4.0), &mut || {
+                if halt == Some(budget.used()) {
+                    stop.set();
+                }
+                super::pay(1, &mut budget, &stop)
+            });
+            (met.map(|m| m.len()), budget.used())
+        };
+        let (met, all) = list(u64::MAX, None);
+        assert_eq!(met.expect("listed"), 1000);
+        assert_eq!(list(all, None).0.expect("listed"), 1000);
+        assert!(matches!(
+            list(all - 1, None).0,
+            Err(super::LoftError::Exhausted(_))
+        ));
+        let (met, used) = list(u64::MAX, Some(all / 2));
+        assert!(matches!(met, Err(super::LoftError::Stopped(_))));
+        assert_eq!(used, all / 2 + 1);
     }
 
     /// Every order of `0..n`.

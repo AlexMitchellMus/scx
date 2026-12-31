@@ -273,6 +273,63 @@ mod tests {
         }
     }
 
+    /// A weight common to all control points is no part of the curve, nor of its turn.
+    #[test]
+    fn a_common_weight_changes_no_turn() {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        for n in [1, 6] {
+            let curve = helix(0.0, 60.0 * n as f64, n, 1);
+            for weight in [1.0, 1e-170, 1e-165, 1e160, 1e167] {
+                let weights = Some(vec![weight; n + 1]);
+                let knots = curve.knot_vector().clone();
+                let curve = NurbsCurve::new(knots, curve.points().to_vec(), weights);
+                let run = Pieces::of(&curve.expect("a curve"), budget, stop)
+                    .expect("runs")
+                    .expect("clamped");
+                let turned = run.turn(&sight(), [0.0, n as f64], budget, stop);
+                let turned = turned.expect("runs").expect("off the line").to_degrees();
+                assert!(
+                    (turned - 60.0 * n as f64).abs() < 1e-9,
+                    "{weight} {n}: {turned}"
+                );
+            }
+        }
+    }
+
+    /// Whether a line comes too near the middle to turn about it is told by how near it comes, one
+    /// resolution, and not by how many chords it is drawn in.
+    #[test]
+    fn a_line_beside_the_middle_is_told_the_same_however_it_is_cut() {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let sight = Sight::between(Point3::ORIGIN, Point3::new(0.0, 0.0, 30.0), Vec3::Z, 1e-5)
+            .expect("a line");
+        for (beside, told) in [
+            (4.9e-6, false),
+            (5.1e-6, false),
+            (7.5e-6, false),
+            (9.9e-6, false),
+            (1.01e-5, true),
+            (2e-5, true),
+        ] {
+            for n in 1..=7_usize {
+                let at = |i: usize| {
+                    let f = i as f64 / n as f64;
+                    [-8.0 + 16.0 * f, beside, 30.0 * f]
+                };
+                let mut knots = vec![0.0];
+                knots.extend((0..=n).map(|i| i as f64));
+                knots.push(n as f64);
+                let knots = KnotVector::new(1, knots).expect("knots");
+                let line = NurbsCurve::new(knots, (0..=n).map(at).collect(), None);
+                let run = Pieces::of(&line.expect("a line"), budget, stop)
+                    .expect("runs")
+                    .expect("clamped");
+                let turned = run.turn(&sight, [0.0, n as f64], budget, stop);
+                assert_eq!(turned.expect("runs").is_some(), told, "{beside} {n}");
+            }
+        }
+    }
+
     /// Every piece is paid for before it is read: four times the chords cost four times as much, the
     /// exact grant is enough, one less is not, and a stop comes out as a stop.
     #[test]

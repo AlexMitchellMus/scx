@@ -22,8 +22,9 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 const HIGH: f64 = 30.0;
 const FITS: [RailFit; 2] = [RailFit::Scale, RailFit::Stretch];
@@ -420,16 +421,134 @@ fn rails_that_cross_at_one_point_keep_the_loft() {
     }
 }
 
-/// Two rails on the walls themselves, the first over by the square of the height. A rail guides the
-/// point that lies as far round the outline as the height goes, so the two guide one point 0.4 of
-/// the way up while they are 5.44 and 1.6 from the middle of the side: refused, as passing rails
-/// are off the walls.
+/// Two rails on the walls themselves, the first over by the square of the height. They pass each
+/// other at 0.4 of the way up by the outline's pace, 5.44 and 1.6 from the middle of the side; but
+/// the prism runs along both already, so it is the loft.
 #[test]
-fn rails_that_pass_unevenly_on_the_walls_are_refused() {
+fn rails_that_pass_unevenly_on_the_walls_keep_the_prism() {
     let a = along(64, |f| [-8.0 + 16.0 * f * f, -8.0]);
-    for rails in orders(&a, &line([0.0, -8.0], [-4.0, -8.0])) {
-        let e = built(&squares(), &rails, RailFit::Scale).unwrap_err();
-        assert_eq!(e.name(), "loft_rails_meet_apart", "{e:?}");
+    for fit in FITS {
+        for rails in orders(&a, &line([0.0, -8.0], [-4.0, -8.0])) {
+            let (body, _) = built(&squares(), &rails, fit).unwrap();
+            full_clean(&body, "unevenly on the walls");
+            let v = volume(&body);
+            assert!((v - 7680.0).abs() < 1e-6 * 7680.0, "{v}");
+        }
+    }
+}
+
+/// `curve`'s points taken as the ends of cubic pieces.
+fn as_cubics(curve: &NurbsCurve<3>) -> NurbsCurve<3> {
+    let p = curve.points();
+    let (mut knots, mut points) = (vec![0.0; 4], vec![p[0]]);
+    for (i, w) in p.windows(2).enumerate() {
+        let at = |t: f64| [0, 1, 2].map(|k| w[0][k] + (w[1][k] - w[0][k]) * t);
+        points.extend([at(1.0 / 3.0), at(2.0 / 3.0), w[1]]);
+        knots.extend([(i + 1) as f64; 3]);
+    }
+    knots.push((p.len() - 1) as f64);
+    NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+}
+
+/// How far the walls of `body` stand off the axis at least and at most, read on a grid.
+fn off_the_axis(body: &Brep) -> [f64; 2] {
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for face in body.faces() {
+        let Surface::Nurbs(wall) = face.surface() else {
+            continue;
+        };
+        let d = wall.domain();
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let at = |lo: f64, hi: f64, k: u32| lo + (hi - lo) * f64::from(k) / 40.0;
+                let uv = [at(d.x_min(), d.x_max(), i), at(d.y_min(), d.y_max(), j)];
+                let p = wall.point(uv, [Approach::Above; 2]).unwrap();
+                let off = fmath::hypot(p[0], p[1]);
+                (least, most) = (least.min(off), most.max(off));
+            }
+        }
+    }
+    [least, most]
+}
+
+/// A helix that crosses a rail straight up the same cylinder, once or on its second round: the
+/// cylinder runs along both, so it is the loft, wherever round it they begin (a quarter of the
+/// circle or none, the places a drilled hole's seam stands at), the other way round, and with the
+/// chords written as cubics. By the volume alone a wall 1.7 out and one 0.2 in were 6 per cent off.
+#[test]
+fn a_helix_across_a_straight_rail_leaves_the_cylinder() {
+    let cylinder = core::f64::consts::PI * 64.0 * HIGH;
+    let seams = [0.6131_f64, 1.226, 1.9].map(f64::to_degrees);
+    for (by, stays) in [(135.0, 90.0), (585.0, 270.0)] {
+        let mut pairs = Vec::new();
+        for turn in [0.0, 30.0, 45.0, 90.0, 180.0].into_iter().chain(seams) {
+            pairs.push((helix(turn, by), helix(turn + stays, 0.0)));
+        }
+        pairs.push((helix(0.0, -by), helix(-stays, 0.0)));
+        pairs.push((as_cubics(&helix(0.0, by)), as_cubics(&helix(stays, 0.0))));
+        for (i, (a, b)) in pairs.iter().enumerate() {
+            for (fit, rails) in FITS.into_iter().zip(orders(a, b)) {
+                let what = format!("{by} past {stays}, {i}, {fit:?}");
+                let (body, _) = built(&circles(), &rails, fit).unwrap();
+                full_clean(&body, &what);
+                let v = volume(&body);
+                assert!((v - cylinder).abs() < 1e-4 * cylinder, "{what}: {v}");
+                let [least, most] = off_the_axis(&body);
+                assert!(least > 7.999 && most < 8.001, "{what}: {least} {most}");
+            }
+        }
+    }
+}
+
+/// Off the walls the loft has without rails, a crossing keeps its loft where the stations beside it
+/// are known without it. Rails on walls that swell by a fifth, evenly about their middle, size the
+/// loft by that: the prism's 7680 times the mean of (1 + 0.8 f (1 - f))^2. A helix swollen so past
+/// a rail that swells too crosses it as well, but runs at another pace than the points of the circle
+/// it guides, and beside the crossing the loft would be as large as the two happen to draw apart.
+#[test]
+fn rails_that_cross_off_the_walls_do_not_size_the_loft() {
+    // the cubic x = (a + (b - a) f) s, y = -8 s, z = 30 f with s = 1 + 0.8 f (1 - f)
+    let on_wall = |a: f64, b: f64| {
+        let m = b - a;
+        let power = [
+            [a, -8.0, 0.0],
+            [m + 0.8 * a, -6.4, HIGH],
+            [0.8 * (m - a), 6.4, 0.0],
+            [-0.8 * m, 0.0, 0.0],
+        ];
+        let sum = |w: [f64; 4]| [0, 1, 2].map(|k| (0..4).map(|i| w[i] * power[i][k]).sum::<f64>());
+        let points = vec![
+            sum([1.0, 0.0, 0.0, 0.0]),
+            sum([1.0, 1.0 / 3.0, 0.0, 0.0]),
+            sum([1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0]),
+            sum([1.0; 4]),
+        ];
+        let knots = [[0.0; 4], [1.0; 4]].concat();
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+    };
+    // the mean of (1 + 0.8 f (1 - f))^2: 1 + 1.6 / 6 + 0.64 / 30
+    let swollen = 7680.0 * (1.0 + 1.6 / 6.0 + 0.64 / 30.0);
+    for rails in orders(&on_wall(-8.0, 8.0), &on_wall(0.0, -4.0)) {
+        let (body, _) = built(&squares(), &rails, RailFit::Scale).unwrap();
+        full_clean(&body, "swollen walls");
+        let v = volume(&body);
+        assert!((v - swollen).abs() < 1e-3 * swollen, "{v}");
+    }
+    let round = |from: f64, by: f64| {
+        along(360, move |f| {
+            let (r, t) = (8.0 + 6.4 * f * (1.0 - f), (from + by * f).to_radians());
+            [r * fmath::cos(t), r * fmath::sin(t)]
+        })
+    };
+    for fit in FITS {
+        for rails in orders(&round(0.0, 135.0), &round(90.0, 0.0)) {
+            let e = built(&circles(), &rails, fit).unwrap_err();
+            let LoftError::Refused(LoftRefusal::RailsCross { span, at, .. }) = e else {
+                panic!("{e:?}");
+            };
+            assert_eq!(span, 0);
+            assert!((at - 2.0 / 3.0).abs() < 1e-3, "{at}");
+        }
     }
 }
 
