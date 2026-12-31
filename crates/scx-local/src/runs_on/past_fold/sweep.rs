@@ -88,14 +88,14 @@ impl Height {
     }
 
     /// The height at which all of the surface of `other`, a round one, lies; `None` where it lies at no one height.
-    fn to_level(&self, other: &Self, zone: f64) -> Option<f64> {
+    fn to_level(self, other: Self, zone: f64) -> Option<f64> {
         let off = other.at - self.at;
         let slant = self.axis.cross(other.axis).length();
         match (self.kind, other.kind) {
-            (Kind::Ball, Kind::Ball) => (off.length() <= zone).then(|| other.base - self.base),
+            (Kind::Ball, Kind::Ball) => (off.length() <= zone).then_some(other.base - self.base),
             (Kind::Tube(p), Kind::Tube(q)) => {
                 (off.length() <= zone && slant * (p + self.base) <= zone && (p - q).abs() <= zone)
-                    .then(|| other.base - self.base)
+                    .then_some(other.base - self.base)
             }
             (Kind::Turned { sin: s, .. }, Kind::Turned { sin: t, .. }) => {
                 let side = self.axis.dot(other.axis).signum();
@@ -139,7 +139,7 @@ impl Height {
             Kind::Flat => h,
             Kind::Turned { cos, sin } => off * cos - h * sin,
             Kind::Ball => v.length(),
-            Kind::Tube(major) => (off - major).hypot(h),
+            Kind::Tube(major) => scx_num::fmath::hypot(off - major, h),
         };
         d - self.base
     }
@@ -162,8 +162,9 @@ impl Height {
         if a <= 0. || steep <= 0. {
             return ends;
         }
-        let near = (c / a - (b / a).powi(2)).max(0.).sqrt();
-        let t = -b / a - along * near / steep.sqrt();
+        let mid = b / a;
+        let near = (c / a - mid * mid).max(0.).sqrt();
+        let t = -mid - along * near / steep.sqrt();
         if t > 0. && t < 1. {
             ends.min(self.value(p + d * t))
         } else {
@@ -444,7 +445,7 @@ impl Way {
                 let Some(target) = Height::of(surface) else {
                     return Ok(None);
                 };
-                if let Some(d) = height.to_level(&target, zone) {
+                if let Some(d) = height.to_level(target, zone) {
                     (d.min(0.), d.max(0.))
                 } else if let Some(by) = height.shift(&target) {
                     (-by, by)
@@ -468,7 +469,7 @@ impl Way {
                     to: t,
                 },
             ) => {
-                height.to_level(h, zone).is_some_and(|d| d.abs() <= zone)
+                height.to_level(*h, zone).is_some_and(|d| d.abs() <= zone)
                     && (from - f).abs() <= zone
                     && (to - t).abs() <= zone
             }
@@ -572,7 +573,7 @@ impl<'a> Sweep<'a> {
         for u in face.uses() {
             meter.spend(1)?;
             let e = u.edge();
-            let [p, q] = [e.start(), e.end()].map(|v| v.point());
+            let [p, q] = [e.start(), e.end()].map(scx_brep::Vertex::point);
             if self.on(e) {
                 if !super::straight(e) {
                     return Ok(None);
@@ -789,7 +790,9 @@ impl<'a> Sweep<'a> {
         };
         // From the moved face on, the next piece last.
         if held == [false, true] {
-            hulls.iter_mut().for_each(|h| h.reverse());
+            for h in &mut hulls {
+                h.reverse();
+            }
         } else {
             hulls.reverse();
         }
