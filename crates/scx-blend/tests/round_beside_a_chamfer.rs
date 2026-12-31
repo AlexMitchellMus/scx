@@ -359,3 +359,134 @@ fn a_chamfer_that_ends_on_the_picked_edge() {
     }
     assert!(built > 0);
 }
+
+/// The part of `ring` at least `by` to the left of its own side from corner `k` of `of`.
+fn cut_beside(ring: &[P], of: &[P], k: usize, by: f64) -> Vec<P> {
+    let (a, b) = (of[k], of[(k + 1) % of.len()]);
+    let u = unit(a, b);
+    let side = |p: P| u[0] * (p[1] - a[1]) - u[1] * (p[0] - a[0]) - by;
+    let mut out = Vec::new();
+    for (&p, &q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        let (s, t) = (side(p), side(q));
+        if s >= 0.0 {
+            out.push(p);
+        }
+        if s * t < 0.0 {
+            let f = s / (s - t);
+            out.push([p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])]);
+        }
+    }
+    out
+}
+
+/// The volume of the plate on `outline`, 2 thick, with the top edge from corner `i` chamfered `c` and
+/// the one from corner `j` rounded `r`, over 2, so that the round ends on the bottom: its level
+/// sections, the outline cut beside each of the two sides, added up by Simpson's rule.
+fn by_sections(outline: &[P], (i, c): (usize, f64), (j, r): (usize, f64)) -> f64 {
+    let half = |h: f64| (r * r - h * h).max(0.0).sqrt();
+    let area = |z: f64| {
+        let left = cut_beside(outline, outline, i, (z - (2.0 - c)).max(0.0));
+        let left = cut_beside(&left, outline, j, half(r - 2.0) - half(z + r - 2.0));
+        let turns = left.iter().zip(left.iter().cycle().skip(1));
+        0.5 * turns.map(|(p, q)| p[0] * q[1] - p[1] * q[0]).sum::<f64>()
+    };
+    // `z = lo + (hi - lo) (1 - (1 - s)^2)` takes the root out of the round's end on the top
+    let over = |lo: f64, hi: f64| {
+        let n = 4000;
+        let at = |k: i32| {
+            let b = 1.0 - f64::from(k) / f64::from(n);
+            area(lo + (hi - lo) * (1.0 - b * b)) * 2.0 * b * (hi - lo)
+        };
+        let inner = (1..n).map(|k| if k % 2 == 1 { 4.0 } else { 2.0 } * at(k));
+        (at(0) + at(n) + inner.sum::<f64>()) / (3.0 * f64::from(n))
+    };
+    over(0.0, 2.0 - c) + over(2.0 - c, 2.0)
+}
+
+/// A plate 2 thick on `outline`, 1.5 off the top edge from corner `i` and a round of 3 on the one from
+/// corner `j`: [`by_sections`] in both modes and pick orders, on the plate and its spline copy.
+fn plate_right(outline: &[P], i: usize, j: usize) {
+    let sides = outline.iter().zip(outline.iter().cycle().skip(1));
+    let body = extrude_xy(sides.map(|(&a, &b)| line(a, b)).collect(), vec![], 0.0, 2.0);
+    let want = by_sections(outline, (i, 1.5), (j, 3.0));
+    let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+    let twin = scx_bodyq::nurbs_twin_of(&body, &all).unwrap().body;
+    let middle = |k: usize| {
+        let (a, b) = (outline[k], outline[(k + 1) % outline.len()]);
+        [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 2.0]
+    };
+    for (nets, body) in [(false, &body), (true, &twin)] {
+        for (proofs, flip) in [
+            (Proofs::Sample, false),
+            (Proofs::Sample, true),
+            (Proofs::Prove, false),
+            (Proofs::Prove, true),
+        ] {
+            let mut asks = vec![
+                BlendAsk {
+                    edges: vec![edge_at(body, middle(i))],
+                    size: Size::Chamfer(Chamfer::Equal(mm(1.5))),
+                    section: Section::Chord,
+                },
+                BlendAsk {
+                    edges: vec![edge_at(body, middle(j))],
+                    size: Size::Radius(mm(3.0)),
+                    section: Section::Circle,
+                },
+            ];
+            if flip {
+                asks.reverse();
+            }
+            let why = format!("{outline:?} {i} {j} nets {nets} {proofs:?} {flip}");
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(body, &asks, &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("{why}: {e:?}"));
+            let out = made.done.body;
+            let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.is_clean(), "{why}: {:?}", found.list);
+            let v = vol(&out);
+            assert!((v - want).abs() < 2e-6, "{why}: {v}, by sections {want}");
+        }
+    }
+}
+
+/// The round's edge on the top runs into the picked line at its narrow end. At the first width
+/// rounding puts that end just outside the line, at the second just inside: the first body was
+/// 0.242600 short, in both modes.
+#[test]
+fn a_round_that_ends_on_the_chamfers_line() {
+    for (w, want) in [
+        (3.046_209_242_345_563, 459.654_135_437),
+        (3.046_21, 459.654_180_656),
+        (3.046_309_242_345_563, 459.660_103_705),
+        (3.046_409_242_345_563, 459.666_071_979),
+    ] {
+        let outline = [[0.0, 0.0], [30.0, 0.0], [30.0, w], [0.0, w + 12.0]];
+        let v = by_sections(&outline, (0, 1.5), (2, 3.0));
+        assert!((v - want).abs() < 1e-8, "{w}: {v} {want}");
+        plate_right(&outline, 0, 2);
+        plate_right(&outline, 2, 0);
+    }
+}
+
+/// The two edges lean to one another by about 45 degrees and more. At 30.01 the body was 0.062118
+/// short.
+#[test]
+fn at_any_lean() {
+    for lean in [29.99, 30.01, 30.1, 31.0, 45.0] {
+        let outline = [[0.0, 0.0], [30.0, 0.0], [30.0, 4.0], [0.0, 4.0 + lean]];
+        plate_right(&outline, 0, 2);
+    }
+    plate_right(&[[0.0, 0.0], [30.0, 0.0], [30.0, 5.0], [0.0, 41.0]], 0, 2);
+}
+
+/// The side at the narrow end leans outward, and the round comes under the chamfer's foot only past
+/// the end of the picked edge. The bodies were 0.083856 and 0.101801 short.
+#[test]
+fn under_the_foot_only_past_the_edges_end() {
+    let outline = |w: f64| [[0.0, 0.0], [30.0, 0.0], [36.0, w], [0.0, w + 12.0]];
+    plate_right(&outline(2.4), 0, 2);
+    plate_right(&outline(3.0), 2, 0);
+}
