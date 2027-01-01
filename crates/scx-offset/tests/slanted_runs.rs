@@ -171,7 +171,9 @@ fn on_nets(body: &Brep) -> Brep {
 
 /// Run `i` of the wall moved by `d` and run `j` of the roof by `e`, out of the bar, on the bar and on the
 /// pocket of its shape, flat and with `nets` on nets too, both modes, in either order: by hand. The runs go
-/// on past the folds ([`PastEnd::AsBefore`]): to stop there is the default, and not built round two faces.
+/// on past the folds ([`PastEnd::AsBefore`]): to stop there is the default, and not built round two faces. In
+/// each row a run that moves goes past the end of a run beside it, where stopping leaves another volume: that is
+/// refused by name.
 fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool) {
     let (want, corners) = by_hand(lines(wall, i), lines(roof, j));
     let bar = bar(wall, roof);
@@ -192,6 +194,15 @@ fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool)
                 for asks in [[(f, i.1), (g, j.1)], [(g, j.1), (f, i.1)]] {
                     let said = format!("{on} {into} {p:?} {asks:?}");
                     let asks = asks.map(|(f, d)| (f, Length::from_mm(into * d)));
+                    if on == "flat" {
+                        let stop = run(p, |cx| {
+                            let on = PastEnd::Stop;
+                            let made = offset_faces_with(&body, &asks, Join::Extend, on, cx);
+                            made.map(|m| vol(&m.body)).map_err(|e| format!("{e:?}"))
+                        });
+                        let named = matches!(&stop, Err(e) if e.contains("PastFold"));
+                        assert!(named, "{said}: {stop:?}");
+                    }
                     let made = run(p, |cx| {
                         let on = PastEnd::AsBefore;
                         let made = offset_faces_with(&body, &asks, Join::Extend, on, cx);
