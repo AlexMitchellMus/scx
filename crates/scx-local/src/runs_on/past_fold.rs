@@ -24,6 +24,9 @@
 //! **An opening is no end.** A notch through the moved face and the bevel beside it has walls that end at its roof, under the
 //! bevel. They bound the notch, not the move: the bevel does, on both sides of it ([`End::opens`]).
 //!
+//! **Faces that move together** go at the same time, each by the same part of its way. Where a neighbour reaches up to one of them,
+//! it goes along with that one, and a fold that comes up there as a valley ends nothing ([`End::taken_along`]).
+//!
 //! **A drawn line is no fold.** Pieces of one plane that meet along an edge are one neighbour, and so are the edges
 //! of the moved face with them. What they end at is one place, however many pieces it is in.
 //!
@@ -48,7 +51,7 @@ use super::{
 use crate::{Motion, MoveRefusal, PastEnd};
 use scx_bodyq::BodyqError;
 use scx_brep::op::{LeftAtEnd, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, Entity};
+use scx_brep::{Brep, EdgeId, Entity, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -503,6 +506,12 @@ fn read(
                 if end.bends_away(u.edge(), meter)? != Some(false) {
                     continue;
                 }
+                // The sides of the strip that lie along a face that moves too, all the way.
+                let [begins, ends] = &sides;
+                let along = [(before, run.from, begins), (after, run.to, ends)];
+                let along = along.map(|(beside, corner, turned)| {
+                    (beside.moves && turned.is_none()).then_some((beside, corner))
+                });
                 let (outline, line) = outline([run.from, run.to, b, a], sides);
                 let strip = Strip {
                     from: (at, out),
@@ -520,6 +529,9 @@ fn read(
                     _ => None,
                 };
                 for place in places {
+                    if end.taken_along(&place, along, meter)? {
+                        continue;
+                    }
                     if end.taken_by_others(&place, &pieces, &flats, &targets, meter)?
                         || end.taken_by_a_piece(
                             &place,
@@ -714,7 +726,7 @@ impl<'a> Pieces<'a> {
             }
             return Ok(all);
         }
-        let mut from: BTreeMap<scx_brep::VertexId, Vec<scx_brep::Use<'a>>> = BTreeMap::new();
+        let mut from: BTreeMap<VertexId, Vec<scx_brep::Use<'a>>> = BTreeMap::new();
         // Which way round the outer loops go.
         let mut round = 0.;
         for f in faces() {
@@ -1687,6 +1699,59 @@ impl<'a> End<'a> {
             found.places.push(p);
         }
         Ok(())
+    }
+
+    /// Whether the neighbour goes along with a face that moves too, so that `place` is no end of it. `along` are such faces, each with the
+    /// corner at which the strip's side along it begins.
+    ///
+    /// All move at the same time, each by the same part of its way. So the strip's side runs on that face as it
+    /// moves, and the neighbour reaches up to it. Where the side begins past the plane of the fold, over it as the moved face goes out and
+    /// under it as it goes in, the fold begins at an inside corner of the neighbour. The side can come to it there alone, and has
+    /// the neighbour beside it before and after. The fold's line farther on is only crossed where the neighbour has grown
+    /// over it. Where the side begins short of that plane, it goes past a ridge, and that is an end.
+    fn taken_along(
+        &self,
+        place: &Place,
+        along: [Option<(&Run, Point3)>; 2],
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let Some((at, out)) = place.plane.filter(|_| place.near) else {
+            return Ok(false);
+        };
+        for (beside, corner) in along.into_iter().flatten() {
+            if (corner - at).dot(out) * self.way <= self.zone {
+                continue;
+            }
+            let mut joins: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+            for &id in &place.edges {
+                meter.spend(1)?;
+                for v in self.body.edge(id).into_iter().flat_map(Edge::ends) {
+                    joins.entry(v).or_default().push(id);
+                }
+            }
+            // From the corners on that face, along the fold with all its pieces.
+            let mut todo = Vec::new();
+            for f in beside.faces.iter().filter_map(|&f| self.body.face(f)) {
+                for u in f.uses() {
+                    meter.spend(1)?;
+                    todo.extend(joins.remove(&u.start().id()).into_iter().flatten());
+                }
+            }
+            let mut left = place.edges.clone();
+            while let Some(id) = todo.pop() {
+                meter.spend(1)?;
+                if !left.remove(&id) {
+                    continue;
+                }
+                for v in self.body.edge(id).into_iter().flat_map(Edge::ends) {
+                    todo.extend(joins.remove(&v).into_iter().flatten());
+                }
+            }
+            if left.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether other moved faces take all that would stay at `place`: every corner of the faces past the end that is not
