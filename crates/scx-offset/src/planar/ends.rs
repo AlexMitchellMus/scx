@@ -255,22 +255,21 @@ impl<'b> Front<'b> {
                 let own = (g.h - self.me.h) * self.way;
                 // where an asked tread goes itself
                 let goes = own + g.d * self.way;
-                // In the moved face's plane from the start: nothing passes it, and it stays. What a cut leaves of
-                // it with no stock under it would hang loose: that is for `held`.
-                if own.abs() <= self.tol {
-                    if self.way > 0.0 {
-                        continue;
-                    }
-                    if self.stock_under(face, own, budget, stop)? {
-                        stood = true;
-                        continue;
-                    }
+                // In the moved face's plane from the start: nothing passes it, and it stays.
+                let beside = own.abs() <= self.tol;
+                if beside && self.way > 0.0 {
+                    continue;
                 }
                 if level <= own + self.tol
                     && goes < self.travel - self.tol
                     && !self.stands_on(own, g.d)
                     && self.takes(gap, face, own, budget, stop)?
                 {
+                    // What a cut leaves of it with no stock under it would hang loose: that is for `held`.
+                    if beside && self.stock_under(face, own, budget, stop)? {
+                        stood = true;
+                        continue;
+                    }
                     let (stands, walls) = self.stands(face, own, &round)?;
                     match self.held(face, own, &round, budget, stop)? {
                         Some(tops) => hung.extend(tops),

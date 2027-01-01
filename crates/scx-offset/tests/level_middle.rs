@@ -86,6 +86,13 @@ fn parts() -> Vec<Part> {
         let pocket = slab([50.0, 40.0, 6.0], [60.0, 60.0, 20.0]);
         drawn(&cut(&plate(), &pocket), &[[40.0, 40.0, 50.0, 60.0]])
     };
+    // The cut face is a step at the foot of a wall.
+    let shelf = || {
+        drawn(
+            &union(&plate(), &slab([0.0; 3], [20.0, 100.0, 30.0])),
+            &[MID],
+        )
+    };
     let tunnel = slab([45.0, -5.0, 4.0], [55.0, 105.0, 7.0]);
     vec![
         part("outer up", one(), &[(OUT, 2.0)], 19200.0, &[ON]),
@@ -206,6 +213,49 @@ fn parts() -> Vec<Part> {
             drawn(&cut(&plate(), &tunnel), &[MID]),
             &[(OUT, -2.0)],
             -19200.0,
+            &[ON],
+        ),
+        part(
+            "outer and middle down",
+            one(),
+            &[(OUT, -2.0), (ON, -2.0)],
+            -20000.0,
+            &[],
+        ),
+        part(
+            "outer down, middle half as far",
+            one(),
+            &[(OUT, -2.0), (ON, -1.0)],
+            -19600.0,
+            &[],
+        ),
+        part(
+            "a boss beside the middle, down",
+            half(),
+            &[(OUT, -2.0)],
+            -19200.0,
+            &[[45.0, 50.0, 10.0], [55.0, 50.0, 15.0]],
+        ),
+        part(
+            "a pit beside the middle, down",
+            pit(),
+            &[(OUT, -2.0)],
+            -19200.0,
+            &[[45.0, 50.0, 10.0], [55.0, 50.0, 6.0]],
+        ),
+        part(
+            "down, a pit beside the middle is passed",
+            pit(),
+            &[(OUT, -6.0)],
+            -9600.0 * 6.0 - 200.0 * 2.0,
+            &[[45.0, 50.0, 10.0]],
+        ),
+        part("beside a wall, up", shelf(), &[(OUT, 2.0)], 15200.0, &[ON]),
+        part(
+            "beside a wall, down",
+            shelf(),
+            &[(OUT, -2.0)],
+            -15200.0,
             &[ON],
         ),
         part(
