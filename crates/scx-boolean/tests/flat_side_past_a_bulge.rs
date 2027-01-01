@@ -650,3 +650,57 @@ fn a_block_that_starts_past_the_flat_side_shares_the_strip_to_its_knot() {
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// A wall with a flat side from y = -3 to 3 that dips `d` past the same plane farther on, over a few hundredths of
+/// a millimetre about y = 10.5, and a block against that plane with a window whose side stands in the dip:
+/// the two faces share the strip, and the window's edges in the dip bound nothing of it. The results hold what
+/// they do by hand, but for the dip; a union may be refused where the two bodies touch along a line.
+#[test]
+fn a_dip_beside_a_strip_gets_no_stretch_by_the_strip() {
+    let mut wrong = Vec::new();
+    for d in [1e-7, 4e-7, 3e-6] {
+        let c = 0.5;
+        let top = (4.0 * d + c) / 3.0;
+        let poles = [
+            [8.0, -1.5],
+            [8.0, 1.5],
+            [8.0, 4.5],
+            [8.0 - c, 7.5],
+            [8.0 + top, 10.5],
+            [8.0 - c, 13.5],
+            [5.0, 20.0],
+            [-8.0, 20.0],
+            [-8.0, 0.0],
+            [-8.0, -9.0],
+            [6.0, -7.5],
+            [8.0, -4.5],
+        ];
+        let plate = block([8.0, -12.0, -2.0], [12.0, 25.0, 14.0]);
+        let window = block([7.0, 10.5, 3.0], [13.0, 11.5, 9.0]);
+        let plate = result(&plate, &window, BooleanOp::Subtract, Proofs::Prove).unwrap();
+        let (body, held) = (12.0 * section_area(&poles), 4.0 * (37.0 * 16.0 - 6.0));
+        for start in [0, 2, 4, 8] {
+            let tube = tube(&poles, start);
+            for (a, b, op, want) in [
+                (&tube, &plate, BooleanOp::Union, body + held),
+                (&plate, &tube, BooleanOp::Union, body + held),
+                (&tube, &plate, BooleanOp::Subtract, body),
+                (&plate, &tube, BooleanOp::Subtract, held),
+            ] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    match combined(a, b, op, proofs) {
+                        Ok(got) if (got - want).abs() <= 1e-5 => {}
+                        Err(e) if op == BooleanOp::Union && e.contains("NonManifold") => {}
+                        got => wrong.push(
+                            format!("{d:e} {start} {op:?} {proofs:?} want {want}: {got:?}")
+                                .chars()
+                                .take(300)
+                                .collect::<String>(),
+                        ),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}

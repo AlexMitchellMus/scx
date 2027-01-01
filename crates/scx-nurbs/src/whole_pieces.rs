@@ -2,6 +2,10 @@
 //! The polynomial pieces of a curve, whatever knots and seam it was given: a knot that parts nothing (one
 //! put in to cut the curve, or a closed curve's seam between two of its knots) leaves the polynomial on
 //! its two sides one. What is read off a piece's Bézier points is then the same for every such copy.
+//!
+//! That two spans are one polynomial is read to a rounding, and at a high degree or beside a large
+//! coordinate much hides in it: a piece's points prove nothing of the curve. They say which spans belong
+//! together. What the curve does over a span is proved by the span's own points ([`OfSpan::own`]).
 
 use std::ops::Range;
 
@@ -11,9 +15,27 @@ use crate::bezier_net::{Hb, at, spans, split_at};
 /// The spans of a curve, each with the points of the whole polynomial piece it is a part of.
 #[derive(Debug, Clone)]
 pub struct WholePieces {
-    /// Each span of positive length, in order, and its piece in `nets`.
-    spans: Vec<([f64; 2], usize)>,
+    spans: Vec<Span>,
     nets: Vec<Vec<Hb>>,
+}
+
+/// A span of positive length: its ends, its own points, and its piece in [`WholePieces::nets`].
+#[derive(Debug, Clone)]
+struct Span {
+    ends: [f64; 2],
+    own: Vec<Hb>,
+    piece: usize,
+}
+
+/// The Bézier points, homogeneous, that a span of a curve is read by.
+#[derive(Debug, Clone, Copy)]
+pub struct OfSpan<'a> {
+    /// The span's own, with the bounds of their rounding: the span lies in their hull.
+    pub own: &'a [Hb],
+    /// Those of the whole piece the span is a part of, the same for each of its spans, and how far the
+    /// points of each of those spans, carried on over the piece, may be from them. An estimate by
+    /// the largest coordinate, no bound.
+    pub whole: &'a [Hb],
 }
 
 /// A piece: its ends, its points, and its spans.
@@ -43,9 +65,13 @@ impl WholePieces {
                 .collect(),
         };
         let mut out: Vec<Piece> = Vec::new();
-        let mut ends = Vec::new();
+        let mut all: Vec<Span> = Vec::new();
         for (i, (a, b, net)) in spans(c.knots(), p, &net).into_iter().enumerate() {
-            ends.push([a, b]);
+            all.push(Span {
+                ends: [a, b],
+                own: net.clone(),
+                piece: 0,
+            });
             let joined = (out.last()).and_then(|l| Some((joined(p, l, [a, b], &net)?, l.ends[0])));
             match (joined, out.last_mut()) {
                 (Some((net, from)), Some(last)) => {
@@ -65,10 +91,9 @@ impl WholePieces {
             let next = [last.ends[1], last.ends[1] + (first.ends[1] - first.ends[0])];
             wrapped = joined(p, last, next, &first.net);
         }
-        let mut at = vec![0; ends.len()];
         for (k, piece) in out.iter().enumerate() {
-            if let Some(at) = at.get_mut(piece.of.clone()) {
-                at.fill(k);
+            for span in all.get_mut(piece.of.clone()).into_iter().flatten() {
+                span.piece = k;
             }
         }
         let mut nets: Vec<Vec<Hb>> = out.into_iter().map(|p| p.net).collect();
@@ -76,25 +101,29 @@ impl WholePieces {
             first.clone_from(&net);
             *last = net;
         }
-        Self {
-            spans: ends.into_iter().zip(at).collect(),
-            nets,
-        }
+        Self { spans: all, nets }
     }
 
-    /// The Bézier points, homogeneous, of the whole piece that holds the span about the parameter `t`,
-    /// with the bounds of their rounding: more than the span's own where it is a part of the piece.
-    /// `None` outside the curve.
+    /// The points of the span that holds `[from, to]`. The span is told by `from`, which belongs to the
+    /// span it starts: between two knots one step apart no number lies, and a middle taken there is one
+    /// of the two. `None` outside the curve, and where `to` is past the span's end.
     #[must_use]
-    pub fn about(&self, t: f64) -> Option<&[Hb]> {
-        let k = self.spans.partition_point(|([_, b], _)| *b <= t);
-        let ([a, _], net) = self.spans.get(k)?;
-        (*a <= t).then(|| self.nets.get(*net).map(Vec::as_slice))?
+    pub fn over(&self, [from, to]: [f64; 2]) -> Option<OfSpan<'_>> {
+        let k = self.spans.partition_point(|s| s.ends[1] <= from);
+        let span = self.spans.get(k)?;
+        let [a, b] = span.ends;
+        (a <= from && from <= to && to <= b).then_some(())?;
+        Some(OfSpan {
+            own: &span.own,
+            whole: self.nets.get(span.piece)?,
+        })
     }
 }
 
 /// The points over both of the piece `one` and the span `net` over `[b, c]` after it, where the two are one
-/// polynomial.
+/// polynomial to their rounding. With each goes how far the points of either part, carried on, may be from
+/// it ([`OfSpan::whole`]): what the two may differ by where they are compared, and what is in the parts
+/// already, as much larger as a carried point's shares are together.
 fn joined(p: usize, one: &Piece, [b, c]: [f64; 2], net: &[Hb]) -> Option<Vec<Hb>> {
     let [a, _] = one.ends;
     let (low, high) = (b - a, c - b);
@@ -121,7 +150,7 @@ fn joined(p: usize, one: &Piece, [b, c]: [f64; 2], net: &[Hb]) -> Option<Vec<Hb>
         out
     };
     // the longer is carried on, by no more than its own length: the shorter's rounding would grow
-    let both = if low >= high {
+    let mut both = if low >= high {
         carried(&mut one.net.iter(), whole / low)
     } else {
         let mut back = carried(&mut net.iter().rev(), whole / high);
@@ -143,7 +172,26 @@ fn joined(p: usize, one: &Piece, [b, c]: [f64; 2], net: &[Hb]) -> Option<Vec<Hb>
             })
     };
     let (x, y) = split_at(&both, (p, 0), true, b, (a, c));
-    (same(&x, &one.net) && same(&y, net)).then_some(both)
+    if !(same(&x, &one.net) && same(&y, net)) {
+        return None;
+    }
+    let grown = scx_num::fmath::powi(2.0 * (whole / low.max(high)) - 1.0, steps);
+    let doubt: [f64; 4] = core::array::from_fn(|k| {
+        // one number throughout is carried on as it is
+        let first = both.first().map_or(f64::NAN, |(h, _)| at(h, k));
+        if all().all(|(h, _)| at(h, k) == first) {
+            return 0.0;
+        }
+        let held = (one.net.iter().chain(net)).map(|(_, e)| at(e, k));
+        grown * (room.get(k).copied().unwrap_or(f64::NAN) + held.fold(0.0, f64::max))
+    });
+    if !doubt.iter().all(|e| e.is_finite()) {
+        return None;
+    }
+    for (_, e) in &mut both {
+        *e = doubt;
+    }
+    Some(both)
 }
 
 #[cfg(test)]
@@ -167,7 +215,7 @@ mod tests {
     fn read(c: &NurbsCurve<3>) -> Vec<Vec<Hb>> {
         let pieces = WholePieces::new(c);
         [0.4, 1.9, 2.6]
-            .map(|t| pieces.about(t).unwrap().to_vec())
+            .map(|t| pieces.over([t, t]).unwrap().whole.to_vec())
             .to_vec()
     }
 
@@ -213,7 +261,7 @@ mod tests {
             assert_eq!(pieces(0.0, far).nets.len(), 1, "{far}");
             let bent = pieces(1e-9, far);
             assert_eq!(bent.nets.len(), 2, "{far}");
-            let heights = |t: f64| bent.about(t).unwrap().iter().map(|(h, _)| h[2]);
+            let heights = |t: f64| bent.over([t, t]).unwrap().whole.iter().map(|(h, _)| h[2]);
             assert!(heights(0.5).all(|z| z == 0.0), "{far}");
             assert!(heights(1.5).any(|z| z == 1e-9), "{far}");
         }
@@ -261,7 +309,7 @@ mod tests {
             let curve = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
             let pieces = WholePieces::new(&curve);
             for t in [0.5 * (1.0 - s), 6.0 - 0.5 * s] {
-                let got = pieces.about(t).unwrap();
+                let got = pieces.over([t, t]).unwrap().whole;
                 assert_eq!(got.len(), 3);
                 for ((h, _), w) in got.iter().zip([a, b, c]) {
                     assert!(
@@ -270,7 +318,48 @@ mod tests {
                     );
                 }
             }
-            assert!(pieces.about(6.5).is_none() && pieces.about(-0.1).is_none());
+            assert!(pieces.over([6.5; 2]).is_none() && pieces.over([-0.1; 2]).is_none());
         }
+    }
+
+    /// Two spans that are one polynomial to the rounding of a large coordinate alone: the piece says how little
+    /// it tells, and each span keeps its own points, exact here. A span is told by its lower end, also
+    /// where no number lies between its two.
+    #[test]
+    fn a_span_keeps_its_own_points_beside_its_pieces() {
+        let heights = |i: usize| if i == 18 { 1e6 + 1e-3 } else { 1e6 };
+        let mut knots = vec![0.0; 13];
+        knots.extend([1.0; 12]);
+        knots.extend([2.0; 13]);
+        let points = (0..25).map(|i| [i as f64, 0.0, heights(i)]).collect();
+        let c = NurbsCurve::new(KnotVector::new(12, knots).unwrap(), points, None).unwrap();
+        let pieces = WholePieces::new(&c);
+        assert_eq!(pieces.nets.len(), 1);
+        for (k, span) in [[0.0, 1.0], [1.0, 2.0], [1.25, 1.5]]
+            .into_iter()
+            .enumerate()
+        {
+            let of = pieces.over(span).unwrap();
+            let from = if k == 0 { 0 } else { 12 };
+            for (i, (h, e)) in of.own.iter().enumerate() {
+                assert!(h[2] == heights(from + i) && e[2] <= 1e-8, "{span:?} {i}");
+            }
+            assert!(of.whole.iter().all(|(h, e)| {
+                (h[2] - 1e6).abs() <= e[2] && e[2] > 1e-3 && e[1] == 0.0 && e[3] == 0.0
+            }));
+        }
+        assert!(pieces.over([0.5, 1.5]).is_none() && pieces.over([1.0, 2.5]).is_none());
+
+        let (a, b) = (1.0 + f64::EPSILON, 1.0 + 2.0 * f64::EPSILON);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, a, b, 2.0, 2.0]).unwrap();
+        let points = [1.0, 1.0, 0.0, 0.0].map(|z| [0.0, 0.0, z]).to_vec();
+        let pieces = WholePieces::new(&NurbsCurve::new(knots, points, None).unwrap());
+        let own = |span| {
+            let of = pieces.over(span).unwrap();
+            [0, 1].map(|i| of.own[i].0[2])
+        };
+        assert_eq!(own([0.0, a]), [1.0, 1.0]);
+        assert_eq!(own([a, b]), [1.0, 0.0]);
+        assert_eq!(own([b, 2.0]), [0.0, 0.0]);
     }
 }

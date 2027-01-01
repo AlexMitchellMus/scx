@@ -1003,7 +1003,12 @@ fn asked_box(
     let loose = match f.surface() {
         Surface::Cone(_) => true,
         Surface::Cylinder(_) if against_plane => charted(f),
-        Surface::Nurbs(_) if against_plane => splined(f),
+        Surface::Nurbs(_) if against_plane => match splined(f, budget, stop) {
+            Ok(splined) => splined,
+            Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
+            // as a spent enclosure's ([`enclosed_box`])
+            Err(_) => return Ok(None),
+        },
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
@@ -1055,16 +1060,24 @@ fn pair_box(
 }
 
 /// Whether a use of `f` has a pcurve whose box may pass its range: a spline of degree 2 or more.
-fn splined(f: Face<'_>) -> bool {
-    f.uses().any(|u| {
-        matches!(
-            u.geom(),
-            UseGeom::Pcurve {
-                curve: Curve2::Nurbs(n),
-                ..
-            } if n.degree() > 1
-        )
-    })
+// perf: a unit for each use up to the first such, for each pair of a net and a plane.
+fn splined(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<bool, Halt> {
+    const BLOCK: usize = 1024;
+    for (i, u) in f.uses().enumerate() {
+        if i % BLOCK == 0 && stop.is_set() {
+            return Err(Halt::Cancelled);
+        }
+        budget.charge(1).map_err(|_| Halt::Exhausted)?;
+        if let UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            ..
+        } = u.geom()
+            && n.degree() > 1
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a use of `f` has its pcurve read through the chart.
@@ -12876,6 +12889,60 @@ mod tests {
             asked_box(wall, true, &mut all, &stop),
             Err(CheckError::Cancelled)
         ));
+    }
+
+    /// A net whose rims are lines keeps its box against a plane, and the look at its rims is paid for, a unit
+    /// a use, and stops.
+    #[test]
+    fn a_net_with_line_rims_pays_for_the_look_at_them() {
+        let (around, up) = (
+            vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        );
+        let section = [
+            [3.0, 0.0],
+            [3.0, 3.0],
+            [-3.0, 3.0],
+            [-3.0, -3.0],
+            [3.0, -3.0],
+            [3.0, 0.0],
+        ];
+        let points = (section.iter())
+            .flat_map(|&[x, y]| [0.0, 2.0].map(|z| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(2, around).unwrap(),
+            KnotVector::new(1, up).unwrap(),
+            scx_nurbs_surface::Net::new(6, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let cap = |z: f64, up: Vec3| Frame::new(Point3::new(0.0, 0.0, z), up, Vec3::X).unwrap();
+        let doc = Document::default();
+        let body =
+            scx_testkit::bodies::net_tube(&net, [cap(0.0, -Vec3::Z), cap(2.0, Vec3::Z)], &doc)
+                .unwrap()
+                .finish(&doc)
+                .unwrap()
+                .0;
+        let wall = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let uses = wall.uses().count() as u64;
+        let stop = Stop::new();
+        let mut exact = Budget::new(uses);
+        assert_eq!(
+            asked_box(wall, true, &mut exact, &stop).unwrap(),
+            wall.uv_box()
+        );
+        assert_eq!(exact.used(), uses);
+        let mut short = Budget::new(uses - 1);
+        assert_eq!(asked_box(wall, true, &mut short, &stop).unwrap(), None);
+        stop.set();
+        let got = asked_box(wall, true, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(CheckError::Cancelled)));
     }
 
     /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and

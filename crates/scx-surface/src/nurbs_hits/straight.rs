@@ -10,7 +10,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier_net::Hb;
-use scx_nurbs::whole_pieces::WholePieces;
+use scx_nurbs::whole_pieces::{OfSpan, WholePieces};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
@@ -41,6 +41,47 @@ struct Carried {
 /// The stretch over both `a` and `b`.
 const fn joined([a, b]: [f64; 2], [c, d]: [f64; 2]) -> [f64; 2] {
     [a.min(c), b.max(d)]
+}
+
+/// Whether the span `of` a ruling lies on the line `l`, and is straight: `None` where it doesn't lie on it.
+///
+/// It does where each of its own Bézier points is within `tol` of the line, its rounding added: the span lies in
+/// their hull. It is straight where they are, to their rounding. Neither holds where the polynomial piece the
+/// span is a part of is told not to be so, and the answer is the same wherever a knot or the seam parts the
+/// piece. The piece only takes away: by its points alone nothing is proved of the span
+/// ([`OfSpan::whole`]). `None` for a weight that is not positive.
+fn lies_on(l: &Line, tol: f64, of: OfSpan<'_>) -> Option<bool> {
+    let d = l.direction();
+    let place = |([x, y, z, w], _): &Hb| Point3::new(x / w, y / w, z / w);
+    // how far from its place a point may be by its bounds
+    let doubt = |([x, y, z, w], [ex, ey, ez, ew]): &Hb| {
+        let least = w - ew;
+        if least.is_nan() || least <= 0.0 {
+            return f64::INFINITY;
+        }
+        let [x, y, z] = [(x, ex), (y, ey), (z, ez)].map(|(q, e)| (e + (q / w).abs() * ew) / least);
+        Vec3::new(x, y, z).length()
+    };
+    if !(of.whole.iter().chain(of.own)).all(|([_, _, _, w], _)| *w > 0.0) {
+        return None;
+    }
+    let far = (of.own.iter().map(place)).fold(0.0_f64, |m, p| {
+        m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
+    });
+    let fine = BEND_ROUNDINGS * f64::EPSILON * far;
+    let off = |h: &Hb| (place(h) - l.origin()).cross(d).length() / d.length();
+    if (of.whole.iter()).any(|h| off(h) - doubt(h) > tol)
+        || !(of.own.iter()).all(|h| off(h) + doubt(h) + fine <= tol)
+    {
+        return None;
+    }
+    let straight = |points: &[Hb]| {
+        let from = place(points.first()?);
+        let way = (place(points.last()?) - from).normalized()?;
+        let near = |h: &Hb| (place(h) - from).cross(*way).length() <= fine + doubt(h);
+        Some(points.iter().all(near))
+    };
+    Some(straight(of.own) == Some(true) && straight(of.whole) == Some(true))
 }
 
 impl Search<'_> {
@@ -212,9 +253,9 @@ impl Search<'_> {
 
     /// The straight `piece` of the line `l`, whose foot on it is `uv`, with the spans of the surface
     /// beside it that the line, carried on past its own ends, lies on within `tol` though they are not
-    /// straight: whole spans of the ruling through the foot, one after the other for as long as every
-    /// Bézier point of the polynomial piece the span is a part of is within `tol` of the line, and through
-    /// the seam of a closed surface. What is `near` counts as touching. Without a `piece` the spans
+    /// straight: whole spans of the ruling through the foot, one after the other for as long as
+    /// each lies on the line by its own Bézier points and by those of its polynomial piece ([`lies_on`]), and
+    /// through the seam of a closed surface. What is `near` counts as touching. Without a `piece` the spans
     /// about the foot alone, the one that holds it first. `None` where there are none.
     ///
     /// A plane along the sweep of such a wall shares these spans with it by the same rule (`scx-ssi`,
@@ -334,10 +375,8 @@ impl Search<'_> {
     }
 
     /// The stretch of the line `l` between the places nearest the `ends` of a span of the ruling along
-    /// `along`, where every Bézier point of the polynomial piece of the ruling that holds the span, one of
-    /// its `pieces`, is within `tol` of the line: the span lies in their hull. And whether that piece is
-    /// straight, to the rounding of its points. `None` where a point is farther off, or a weight is not
-    /// positive.
+    /// `along`, where the span lies on the line, and whether it is straight ([`lies_on`]). `pieces` are the
+    /// ruling's.
     fn held_span(
         &self,
         l: &Line,
@@ -345,33 +384,11 @@ impl Search<'_> {
         pieces: &WholePieces,
         ends: [Point2; 2],
     ) -> Option<(Extent1d, bool)> {
-        let [a, b] = ends.map(|uv| match along {
+        let span = ends.map(|uv| match along {
             ParamAxis::U => uv.x,
             ParamAxis::V => uv.y,
         });
-        let d = l.direction();
-        let least = self.tol * d.length();
-        let points = pieces.about(0.5 * (a + b))?;
-        let place = |([x, y, z, w], _): &Hb| Point3::new(x / w, y / w, z / w);
-        for h in points {
-            let ([_, _, _, w], _) = h;
-            if w.is_nan() || *w <= 0.0 {
-                return None;
-            }
-            let off = (place(h) - l.origin()).cross(d).length();
-            if off.is_nan() || off > least {
-                return None;
-            }
-        }
-        let far = (points.iter().map(place)).fold(0.0_f64, |m, p| {
-            m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
-        });
-        let fine = BEND_ROUNDINGS * f64::EPSILON * far;
-        let from = place(points.first()?);
-        let way = (place(points.last()?) - from).normalized();
-        let straight = way.is_some_and(|way| {
-            (points.iter()).all(|h| (place(h) - from).cross(*way).length() <= fine)
-        });
+        let straight = lies_on(l, self.tol, pieces.over(span)?)?;
         let [(a, _), (b, _)] = [self.nearest_on(l, ends[0])?, self.nearest_on(l, ends[1])?];
         Some((Extent1d::new(a.min(b), a.max(b))?, straight))
     }
@@ -467,5 +484,78 @@ impl Search<'_> {
             weights.transpose().ok()?,
         )
         .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::cast_precision_loss
+    )]
+    use super::*;
+    use scx_nurbs::NurbsCurve;
+
+    /// A curve of the degree `p` over the spans between the `ends`, a point a millimetre along x, with these
+    /// `heights`.
+    fn curve(p: usize, heights: &[f64], ends: &[f64]) -> NurbsCurve<3> {
+        let spans = ends.len() - 1;
+        assert_eq!(heights.len(), p * spans + 1);
+        let mut knots = vec![ends[0]];
+        for &t in ends {
+            knots.extend(core::iter::repeat_n(t, p));
+        }
+        knots.push(ends[spans]);
+        let points = (heights.iter().enumerate())
+            .map(|(i, z)| [i as f64, 0.0, *z])
+            .collect();
+        NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, None).unwrap()
+    }
+
+    /// The spans of the curve that lie on the line at the height `up`, along x or against it.
+    fn on(c: &NurbsCurve<3>, ends: &[f64], up: f64, way: f64) -> Vec<Option<bool>> {
+        let l = Line::new(Point3::new(0.0, 0.0, up), Vec3::new(way, 0.0, 0.0)).unwrap();
+        let pieces = WholePieces::new(c);
+        (ends.windows(2))
+            .map(|w| lies_on(&l, 1e-5, pieces.over([w[0], w[1]]).unwrap()))
+            .collect()
+    }
+
+    /// Two spans that are one polynomial only to the rounding of a large height, or of a high degree: the
+    /// second bends off the line by many tolerances, `0.001 * 924 / 4096` and `C(31, 15) / 2^31` in its middle.
+    /// The first lies on the line and the second doesn't, the curve run either way.
+    #[test]
+    fn a_span_that_bends_within_the_rounding_of_its_piece_does_not_lie_on_the_line() {
+        for (p, up, bent, bend) in [(12, 1e6, 18, 1e-3), (31, 0.0, 46, 1.0)] {
+            let mut heights = vec![up; 2 * p + 1];
+            heights[bent] += bend;
+            let ends = [0.0, 1.0, 2.0];
+            for way in [1.0, -2.0] {
+                assert_eq!(
+                    on(&curve(p, &heights, &ends), &ends, up, way),
+                    [Some(true), None],
+                    "{p}"
+                );
+                let back: Vec<f64> = heights.iter().rev().copied().collect();
+                assert_eq!(
+                    on(&curve(p, &back, &ends), &ends, up, way),
+                    [None, Some(true)],
+                    "{p}"
+                );
+            }
+        }
+    }
+
+    /// Two knots one step apart: the span between them starts a millimetre off the line, and the one after them
+    /// lies on it.
+    #[test]
+    fn a_span_between_two_knots_a_step_apart_is_read_by_itself() {
+        let ends = [0.0, 1.0 + f64::EPSILON, 1.0 + 2.0 * f64::EPSILON, 2.0];
+        let c = curve(1, &[1.0, 1.0, 0.0, 0.0], &ends);
+        assert_eq!(on(&c, &ends, 0.0, 1.0), [None, None, Some(true)]);
+        let ends = [0.0, 1.0 - 2.0 * f64::EPSILON, 1.0 - f64::EPSILON, 2.0];
+        let c = curve(1, &[0.0, 0.0, 1.0, 1.0], &ends);
+        assert_eq!(on(&c, &ends, 0.0, 1.0), [Some(true), None, None]);
     }
 }

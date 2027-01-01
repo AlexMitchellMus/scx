@@ -1720,10 +1720,12 @@ fn lean(sweep: &Sweep<'_>, n: Vec3) -> f64 {
 }
 
 /// The runs of whole spans of `sweep`'s generator inside `[a, b]` (cut at the range's ends
-/// where those are the extent's) whose polynomial piece (`pieces`, of the generator) has all its
-/// Bézier points within `room` of the plane `(n, p0)` (positive weights: the span lies in their hull).
-/// They are the same wherever the wall's seam or a knot put into it lies; the net's own points about a
-/// span are not, and the same wall would lie along the plane farther or less far. A polynomial or rational span
+/// where those are the extent's) whose own Bézier points are within `room` of the plane `(n, p0)`, rounding
+/// added (positive weights: the span lies in their hull), and whose polynomial piece (`pieces`, of the
+/// generator) is told to have none farther off. The first is the proof. The second takes spans away alone: by
+/// the piece the strips are the same wherever the wall's seam or a knot put into it lies, where by
+/// each span's own points the same wall would lie along the plane farther or less far. Where the piece's points
+/// are too rough to tell, the spans' own decide. A polynomial or rational span
 /// within the plane over a stretch is within it everywhere, so a stretch of the generator
 /// in the plane is whole spans. `None` for a weight that is not positive, and for a span that
 /// the rounding of the coordinates leaves in doubt.
@@ -1757,8 +1759,8 @@ fn lying(
         if s >= t {
             continue;
         }
-        let (mut within, mut may) = (true, true);
-        for ([x, y, z, w], [ex, ey, ez, ew]) in pieces.about(0.5 * (s + t))? {
+        // how far off the plane a point is, and the rounding of that
+        let height = |([x, y, z, w], [ex, ey, ez, ew]): &Hb| {
             let least = w - ew;
             if least.is_nan() || least <= 0.0 {
                 return None;
@@ -1777,7 +1779,23 @@ fn lying(
                 n.abs() * (stored + (*e + q.abs() * ew) / least)
             })
             .sum();
-            let h = n.dot(q - p0).abs();
+            Some((n.dot(q - p0).abs(), slack))
+        };
+        let of = pieces.over([s, t])?;
+        let mut off = false;
+        for q in of.whole {
+            let ([_, _, _, w], _) = q;
+            if w.is_nan() || *w <= 0.0 {
+                return None;
+            }
+            off |= height(q).is_some_and(|(h, slack)| h - slack > room);
+        }
+        if off {
+            continue;
+        }
+        let (mut within, mut may) = (true, true);
+        for q in of.own {
+            let (h, slack) = height(q)?;
             within &= h + slack <= room;
             may &= h <= room + slack;
         }

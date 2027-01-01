@@ -2774,3 +2774,86 @@ fn a_strip_goes_on_to_the_faces_side_where_the_wall_is_within_the_tolerance_all_
         }
     }
 }
+
+/// The runs of whole spans of the wall over `c` in the plane at the height `up` ([`super::lying`]), to 1e-5.
+fn runs_of(c: &NurbsCurve<3>, up: f64) -> Option<Vec<[f64; 2]>> {
+    let d = c.domain();
+    let wall = super::Sweep {
+        generator: c,
+        along: Vec3::Y,
+        u: [d.min(), d.max()],
+        v: [0.0, 1.0],
+        v_at: 0.0,
+        off: 0.0,
+        held: 0.0,
+        read: 0.0,
+        swapped: false,
+        net: None,
+    };
+    let pieces = super::WholePieces::new(c);
+    let at = (Vec3::Z, Point3::new(0.0, 0.0, up));
+    super::lying(&wall, &pieces, at, 1e-5, wall.u)
+}
+
+/// A curve of the degree `p` over the spans between the `ends`, through a corner at each, and the same run
+/// backwards over `[0, last - t]`.
+fn cornered(p: usize, points: &[[f64; 3]], ends: &[f64]) -> [NurbsCurve<3>; 2] {
+    let last = ends[ends.len() - 1];
+    let made = |points: Vec<[f64; 3]>, ends: Vec<f64>| {
+        let mut knots = vec![ends[0]];
+        for &t in &ends {
+            knots.extend(std::iter::repeat_n(t, p));
+        }
+        knots.push(last);
+        NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, None).unwrap()
+    };
+    [
+        made(points.to_vec(), ends.to_vec()),
+        made(
+            points.iter().rev().copied().collect(),
+            ends.iter().rev().map(|t| last - t).collect(),
+        ),
+    ]
+}
+
+/// A flat span and one that bends off the plane by many tolerances, the two one polynomial to the rounding of a
+/// height of 1 km or of the degree 31: only the flat one is in the plane. The bend's middle is
+/// `0.001 * 924 / 4096` off it, and `C(31, 15) / 2^31`. With the flat span after the bent one, before it,
+/// and before it through the wall's seam, where a third span is off the plane.
+#[test]
+fn a_span_that_bends_within_the_rounding_of_its_piece_is_not_in_the_plane() {
+    for (p, up, bent, bend) in [(12, 1e6, 18, 1e-3), (31, 0.0, 46, 1.0)] {
+        let mut points: Vec<[f64; 3]> = (0..=2 * p).map(|i| [i as f64, 0.0, up]).collect();
+        points[bent][2] += bend;
+        let [forth, back] = cornered(p, &points, &[0.0, 1.0, 2.0]);
+        assert_eq!(runs_of(&forth, up), Some(vec![[0.0, 1.0]]), "{p}");
+        assert_eq!(runs_of(&back, up), Some(vec![[1.0, 2.0]]), "{p}");
+
+        // the bent span first, then the way round, then the flat one up to the seam
+        let n = p as f64;
+        let mut ring: Vec<[f64; 3]> = points[p..].to_vec();
+        for i in 1..p {
+            ring.push([2.0 * n - 2.0 * i as f64, 0.0, up + 5.0]);
+        }
+        ring.extend_from_slice(&points[..=p]);
+        let [forth, back] = cornered(p, &ring, &[0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(runs_of(&forth, up), Some(vec![[2.0, 3.0]]), "{p}, seam");
+        assert_eq!(runs_of(&back, up), Some(vec![[0.0, 1.0]]), "{p}, seam");
+    }
+}
+
+/// Two knots one step apart on a polyline: it falls a millimetre to the plane between them, and lies in the plane
+/// from the second one on alone.
+#[test]
+fn a_span_between_two_knots_a_step_apart_is_not_read_as_the_next() {
+    let points = [
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+    ];
+    let (a, b) = (1.0 + f64::EPSILON, 1.0 + 2.0 * f64::EPSILON);
+    let [forth, back] = cornered(1, &points, &[0.0, a, b, 2.0]);
+    assert_eq!(runs_of(&forth, 0.0), Some(vec![[b, 2.0]]));
+    assert_eq!(runs_of(&back, 0.0), Some(vec![[0.0, 2.0 - b]]));
+}

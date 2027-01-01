@@ -13594,9 +13594,13 @@ fn stretch(
     Ok(span.map(|s| (s, by_strip)))
 }
 
-/// Whether the face of the stretch `s` shares a region with a face beside the stretch's edge (`coincident`, in
-/// the pairs' order or any other): it lies along that region's side.
-// perf: a unit for each coincident pair, for each stretch read by its strip.
+/// Whether the stretch `s` lies at a region its face shares with a face beside its edge (`coincident`, in the
+/// pairs' order or any other): an end of it or its middle is at the region's outline, or inside. That the
+/// two faces share one somewhere is not enough: a wall with a strip may dip a hair into the same plane
+/// elsewhere, and the edges there bound nothing ([`goes_on_along_the_face`]). A region not known by its outline
+/// answers for no stretch.
+// perf: for each stretch read by its strip a unit for each coincident pair, and for each region of the edge's own
+// pairs one for each corner.
 fn bounds_a_strip(
     ops: Operands<'_>,
     coincident: &[Coincidence],
@@ -13604,18 +13608,63 @@ fn bounds_a_strip(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
+    const BLOCK: usize = 1024;
     stop.check()?;
-    budget.charge(coincident.len() as u64)?;
     let Some(edge) = ops.of(s.side).edge(s.edge) else {
         return Ok(false);
     };
-    Ok(edge.fins().any(|f| {
-        let pair = match s.side {
-            Side::A => [f.face, s.face],
-            Side::B => [s.face, f.face],
-        };
-        coincident.iter().any(|c| c.faces == pair)
-    }))
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return Ok(false);
+    };
+    let at = [s.t.min(), s.t.mid(), s.t.max()].map(|t| curve.point(t));
+    let mine = usize::from(s.side == Side::B);
+    // the stretch's place and the strip's corner are each off by as much
+    let reach = s.read + ops.a.resolution().zone().mm();
+    for block in coincident.chunks(BLOCK) {
+        stop.check()?;
+        budget.charge(block.len() as u64)?;
+        for c in block {
+            if c.faces.get(1 - mine) != Some(&s.face)
+                || !edge.fins().any(|f| c.faces.get(mine) == Some(&f.face))
+            {
+                continue;
+            }
+            for region in &c.shared {
+                let SharedRegion::Polygon(o) = region else {
+                    continue;
+                };
+                stop.check()?;
+                budget.charge(o.on_a.len() as u64)?;
+                if [(&ops.a, c.faces[0], &o.on_a), (&ops.b, c.faces[1], &o.on_b)]
+                    .into_iter()
+                    .filter_map(|(of, f, outline)| Some((of.face(f)?, outline)))
+                    .any(|(f, outline)| at_region(f.surface(), outline, &at, reach))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether one of the points `at` is within `reach` of the region with the `outline` on `on`: of a side of it, read
+/// by its chord, or on a plane inside it. On a bent surface a side that is no chord is not told.
+fn at_region(on: &Surface, outline: &[Point2], at: &[Point3], reach: f64) -> bool {
+    if let Surface::Plane(p) = on {
+        let (f, o) = (p.frame(), p.frame().origin());
+        return at.iter().any(|q| {
+            let d = *q - o;
+            let uv = Point2::new(d.dot(*f.x()), d.dot(*f.y()));
+            outline.len() > 2 && crate::classify::within_convex(outline, uv, reach)
+        });
+    }
+    let sides = outline.iter().zip(outline.iter().cycle().skip(1));
+    sides.into_iter().any(|(&a, &b)| {
+        let (a, b) = (on.point(a), on.point(b));
+        at.iter()
+            .any(|q| scx_num::line::nearest_on_segment(*q, a, b).0.distance(*q) <= reach)
+    })
 }
 
 /// Whether one of the points `ends` is within `near` of an end of a span of the edge `line`: the spans
@@ -19353,6 +19402,31 @@ mod goes_on_tests {
             stop.set();
             let got = ask(&mut Budget::unlimited(), &stop);
             assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod at_region_tests {
+    use super::*;
+
+    /// A strip 2 wide on a plane turned in space: a stretch at its corner, along its side or inside is at it, one a
+    /// millimetre along the same plane or a little past the reach is not.
+    #[test]
+    fn a_stretch_is_at_a_strip_only_where_it_reaches_it() {
+        let o = Point3::new(1.0, 2.0, 3.0);
+        let frame = Frame::new(o, Vec3::X, Vec3::Y).unwrap();
+        let on = Surface::Plane(scx_surface::Plane::new(frame));
+        let mut outline =
+            [[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [0.0, 2.0]].map(|[x, y]| Point2::new(x, y));
+        for _ in 0..2 {
+            let told = |x: f64, y: f64| {
+                let q = o + Vec3::Y * x + Vec3::Z * y;
+                at_region(&on, &outline, &[q + Vec3::Y * 50.0, q], 1e-5)
+            };
+            assert!(told(0.0, 0.0) && told(3.0, 2.0) && told(1.0, 1.0) && told(5.0 + 9e-6, 2.0));
+            assert!(!told(6.0, 2.0) && !told(5.0 + 1.1e-5, 1.0) && !told(3.0, -1.0));
+            outline.reverse();
         }
     }
 }

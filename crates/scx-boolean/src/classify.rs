@@ -2974,7 +2974,7 @@ fn in_band(
 
 /// Whether `q` lies inside the convex polygon `poly`, or within `reach` of its rim (a plane's
 /// uv is in mm).
-fn within_convex(poly: &[Point2], q: Point2, reach: f64) -> bool {
+pub(crate) fn within_convex(poly: &[Point2], q: Point2, reach: f64) -> bool {
     let turn: f64 = poly
         .iter()
         .zip(poly.iter().cycle().skip(1))
