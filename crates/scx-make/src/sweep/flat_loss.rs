@@ -2183,7 +2183,7 @@ mod tests {
 
     use super::super::cornered::{Curved, curved, cut_flat_wrong};
     use super::super::walls::crossing::Asks;
-    use super::{FILLS, InPlane, Outline, POLL, Told, told as judge};
+    use super::{FILLS, InPlane, Lies, Outline, POLL, Taken, Told, told as judge};
     use crate::error::{MakeError, Unsupported};
     use crate::frames::{Path, Piece};
 
@@ -2287,6 +2287,37 @@ mod tests {
         ];
         for path in line_and_quarter() {
             assert_eq!(told(&path, &region(ring(&tongue), vec![])), Told::Lost(0));
+        }
+    }
+
+    fn taken(points: &[[f64; 2]], stray: f64) -> Taken {
+        let points = points.iter().map(|&[x, y]| Vec2::new(x, y)).collect();
+        Taken::Outline { points, stray }
+    }
+
+    /// A disc of radius 0.01 whose middle is 0.00988 inside a side of the outline crosses it, wherever the
+    /// outline is: 1e13 from the origin too, where the nearest point itself is known to 0.002.
+    #[test]
+    fn a_disc_across_a_side_is_unsure_far_from_the_origin() {
+        for far in [0.0, 1e13] {
+            let four = [[0.0, 0.0], [1.0, 3.0], [-2.0, 4.0], [-3.0, 1.0]];
+            let cut = taken(&four.map(|q| q.map(|x| x + far)), 1e-4);
+            let p = Vec2::new(0.5 + far, 1.53125 + far);
+            assert!(cut.lies(p, 0.01) == Lies::Unsure, "{far:e}");
+            assert!(cut.lies(p, 0.009) == Lies::In, "{far:e}");
+        }
+    }
+
+    /// Of a side whose length squared is past the largest double nothing is known.
+    #[test]
+    fn a_disc_beside_a_side_past_all_squares_is_unsure() {
+        let most = 1e308;
+        let cut = taken(
+            &[[-2.0, -1.0], [most, -1.0], [most, most], [-2.0, most]],
+            0.0,
+        );
+        for e in [0.5, 3.0] {
+            assert!(cut.lies(Vec2::ZERO, e) == Lies::Unsure, "{e}");
         }
     }
 
