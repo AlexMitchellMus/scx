@@ -757,6 +757,58 @@ fn the_rule_before_follows_a_split_top_beside_an_end_asked_to_stop() {
     }
 }
 
+/// An L whose arm rises and falls away from the corner alike, its level faces in two at the corner: the end above keeps
+/// the rule before, which followed the slope there, also beside an end below that is asked to stop (#3610).
+#[test]
+fn a_split_top_is_followed_beside_an_end_asked_to_stop() {
+    let top = rise(2.7, 0.6);
+    let last = top[2];
+    let ring = [
+        [-18.0, -12.0],
+        [0.0, -12.0],
+        [2.7, -12.0],
+        [last[0], -last[1]],
+        last,
+        [2.7, 12.0],
+        [0.0, 12.0],
+        [-18.0, 12.0],
+    ];
+    let arm = pulled(&ring, [-11.0, 0.0]);
+    let square = [[-18.0, -12.0], [0.0, -12.0], [0.0, 12.0], [-18.0, 12.0]];
+    let other = pulled(&square, [0.0, 21.0]);
+    let body = under(Proofs::Prove, |cx| {
+        boolean(&arm, &other, BooleanOp::Union, cx)
+    });
+    let body = body.unwrap().body;
+    let whole = measured(&body);
+    let edge = upright(&body);
+    let ends = body.edge(edge).unwrap().ends();
+    for (k, vertex) in ends.into_iter().enumerate() {
+        for round in [true, false] {
+            let opts = BlendOptions {
+                end_at: vec![EndAt {
+                    edge,
+                    vertex,
+                    style: EndStyle::Square,
+                }],
+                ..BlendOptions::default()
+            };
+            let on = under_top(&top, depth(round), SIZE);
+            let want = whole + on + under_top_to(&top, round, 12.0);
+            for proofs in PROOFS {
+                let what = format!("end {k} stops, round {round}, {proofs:?}");
+                let made = under(proofs, |cx| {
+                    blend_with(&body, &[ask(&body, round)], &opts, cx)
+                });
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}")).done.body;
+                clean(&made, proofs, &what);
+                let v = measured(&made);
+                assert!((v - want).abs() < 1e-5, "{what}: {v}, not {want}");
+            }
+        }
+    }
+}
+
 /// A top that falls ends the blend sooner whatever is asked: nothing stands above it, and nothing is said.
 #[test]
 fn a_top_that_falls_ends_the_blend_sooner() {

@@ -4557,6 +4557,7 @@ fn past_bends(
     let tol = cx.doc.resolution().approx().mm();
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| &a.edges).copied().collect();
     let mut bends = Vec::new();
+    // (not charged: a few reads at each end of an edge whose blend is paid for already)
     for &e in &picked {
         cx.stop.check()?;
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
