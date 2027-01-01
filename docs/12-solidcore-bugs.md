@@ -11234,6 +11234,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
 - Row: none.
 
+### `slots-that-cross-at-an-angle-shelled-too-thin`
+
+**A block with two slots that cross at an angle is shelled with a wall that is too thin, called valid.**
+- Input: a block 60 x 50 x 20 less two slots given by centre, length, width and turn: (16, 25), 22 x 9, 90 degrees, right through, and (18, 22), 26 x 3, 60 degrees, floor at 8; shelled inward by 1, the top open. A block 30.5 x 24.5 x 20.5 with (16, 14), 18 x 2, 255 degrees, floor at 11.5, and (17.2, 8.2), 15 x 6, 60 degrees, right through; the same wall.
+- Truth, each slot made larger by the wall all round: 8429.879260 and 3690.341469.
+- solidcore (pin ad0b97bd24, every fix on, run): 8426.053940 and 3670.202246, check clean. With no face open both are refused (`EdgeVanishes`).
+- Why: a strip of a wall between a corner that stands in and one that stands out closes before the wall is reached, and is counted on, turned round.
+- scx: the truth in both, open or closed, the full check clean (#2899).
+- Evidence: scx-offset `tests/shell_crossing_slots.rs`.
+
 ### `bowed-wall-far-from-the-origin-is-square`
 
 **A spline wall that bows is told as square to a face when the body lies far from the origin.**
