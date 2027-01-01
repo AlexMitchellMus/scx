@@ -1,0 +1,594 @@
+// Written for solidcorex. Apache-2.0.
+//! The parts of a face that go at once when a flat face beside it is moved (row `PF13033`, issue
+//! #3743), for the warning [`WarningKind::PartOfFaceGone`].
+//!
+//! A bore's wall leaves the rim of a flat end through a shallow groove, and past the groove stands a
+//! crest. Moved in by less than the groove is deep, the end still meets the wall in the groove and the
+//! crest stays. Moved in farther, it meets the wall only past the crest, and the part is cut off flat there.
+//! That body is right, and the wall is still a face of it, so neither
+//! [`FaceUsedUp`](WarningKind::FaceUsedUp) nor another warning told of the crest.
+//!
+//! **What is read.** An edge of the body given that starts at a corner of the moved face, and the corner
+//! of the finished body that it starts at now. Between the two is what the move took off the edge. Its
+//! height is measured along the way the face went. Where that only rises, the face swept over the edge
+//! bit by bit. Where it falls back from the highest place so far by the resolution or more and then rises
+//! past that place again, the face came to the place, and with the next bit of its way all of the edge up
+//! to where it is as high again went at once. That stretch is a part gone: the height of the place is how far the
+//! face had gone, and the stretch's lowest point is the crest. A lower fall behind the same place
+//! belongs to the same part. Going out instead of in, it is a hollow beside the face that is filled.
+//!
+//! So nothing depends on which route built the body, on how often the face's plane meets the wall, or on
+//! whether the crest stood out past the face as it was: one in a deep groove, lower than the face, goes the
+//! same way.
+//!
+//! **Once for each part.** A drawn wall has an edge at each side, and each shows the same crest. The
+//! parts of two edges that share a face are one, the first along the one with the first along the
+//! other. It is named by the face that most of its edges bound, a bent one before a flat one.
+//!
+//! **Not told**, and the move is as it was:
+//! - what no edge at a corner of the moved face shows: a bump in the middle of a wall;
+//! - an edge that is closed, and a moved face that turns or is not flat;
+//! - a line, and a conic: it meets a plane twice at most, so no part past a turn is left to come to.
+//!
+//! Where a face of the edge is moved as well, the corner is taken to stand over the nearest point of the
+//! old edge, and how far the face had gone is not given.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_base::union_find::Sets;
+use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind};
+use scx_brep::{Brep, Edge, EdgeShape, Entity, FaceId, FaceSide, Use, VertexId};
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
+use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::error::LocalError;
+use crate::left_standing::Goes;
+
+/// How many steps over a body's lists one unit of work pays for.
+const LONG: u32 = 64;
+
+/// The part of the resolution by which a height read may be off.
+const FINE: f64 = 1.0 / 64.0;
+
+/// The caller's budget and stop. A plain step over a list is a 64th of a unit.
+struct Meter<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    steps: u32,
+}
+
+impl Meter<'_> {
+    /// Pays `work` units before they are done.
+    fn pay(&mut self, work: u64) -> Result<(), LocalError> {
+        self.stop.check().map_err(|_| LocalError::Stopped)?;
+        Ok(self.budget.charge(work).map_err(CurveError::Exhausted)?)
+    }
+
+    /// One step over a list.
+    fn step(&mut self) -> Result<(), LocalError> {
+        self.steps += 1;
+        if self.steps < LONG {
+            return Ok(());
+        }
+        self.steps = 0;
+        self.pay(1)
+    }
+}
+
+/// A part of an edge that went at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Gone {
+    /// How far the face had gone.
+    after: f64,
+    /// The point of it farthest back against the face's way.
+    at: Point3,
+}
+
+fn along(v: Vec3<Ivl>, n: Vec3) -> Ivl {
+    v.x * Ivl::from(n.x) + v.y * Ivl::from(n.y) + v.z * Ivl::from(n.z)
+}
+
+/// The parts of `c` between the parameters `from` and `to`, in that order, that go at once under a plane
+/// that leaves the point at `from` along the unit vector `way` ([module](self)).
+///
+/// Over a piece the slope along `way` has one sign, or the piece lies within [`FINE`] of `zone`; what is
+/// neither is halved. So the places read miss the highest and the lowest by no more than that each, and a
+/// fall that comes short of `zone` by no more than twice that counts: none of `zone` is missed.
+/// Each piece is paid for before it is read, by the spans of the curve it meets.
+fn parts(
+    c: &Curve,
+    [from, to]: [f64; 2],
+    way: Vec3,
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Gone>, LocalError> {
+    let start = c.point(from);
+    let mut gone = Vec::new();
+    let mut most = 0.0;
+    let mut low: Option<Gone> = None;
+    let mut here = from;
+    // the ends of the pieces still to read, the next one last
+    let mut ends = vec![to];
+    while let Some(&end) = ends.last() {
+        let (a, b) = (here.min(end), here.max(end));
+        if a < b {
+            meter.pay(u64::try_from(c.spans_over(a, b)).unwrap_or(u64::MAX))?;
+            let over = c.enclose_jet_over(a, b);
+            let [d] = over.d;
+            let slope = along(d, way);
+            let p = over.point;
+            let lies = along(Vec3::new(p.x, p.y, p.z), way);
+            let middle = 0.5 * (here + end);
+            let sure = slope.lo >= 0.0 || slope.hi <= 0.0 || lies.hi - lies.lo <= FINE * zone;
+            if !sure && middle > a && middle < b {
+                ends.push(middle);
+                continue;
+            }
+        }
+        ends.pop();
+        here = end;
+        let at = c.point(end);
+        let h = (at - start).dot(way);
+        if h >= most {
+            gone.extend(
+                low.take()
+                    .filter(|l| most - l.after >= (1.0 - 2.0 * FINE) * zone)
+                    .map(|l| Gone {
+                        after: most,
+                        at: l.at,
+                    }),
+            );
+            most = h;
+        } else if low.is_none_or(|l| h < l.after) {
+            // until it is known to go, `after` holds its own height
+            low = Some(Gone { after: h, at });
+        }
+    }
+    Ok(gone)
+}
+
+/// An edge at a corner of a moved face, in the body given.
+struct Side<'b> {
+    edge: Edge<'b>,
+    curve: &'b Curve,
+    run: Extent1d,
+    /// The parameter at the corner.
+    from: f64,
+}
+
+/// The edges at the corners of `face` that are none of its own and may turn back ([module](self)).
+fn sides<'b>(
+    body: &'b Brep,
+    face: FaceId,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Side<'b>>, LocalError> {
+    let mut sides = Vec::new();
+    let Some(face) = body.face(face) else {
+        return Ok(sides);
+    };
+    let (mut own, mut corners) = (BTreeSet::new(), BTreeSet::<VertexId>::new());
+    for edge in face.uses().map(Use::edge) {
+        meter.step()?;
+        own.insert(edge.id());
+        corners.extend(edge.ends());
+    }
+    for v in corners {
+        let Some(corner) = body.vertex(v) else {
+            continue;
+        };
+        for edge in corner.edges() {
+            meter.step()?;
+            let [start, end] = edge.ends();
+            if own.contains(&edge.id()) || start == end {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            if !matches!(curve, Curve::Nurbs(_)) || curve.as_line().is_some() {
+                continue;
+            }
+            let from = if start == v {
+                interval.min()
+            } else {
+                interval.max()
+            };
+            sides.push(Side {
+                edge,
+                curve,
+                run: *interval,
+                from,
+            });
+        }
+    }
+    Ok(sides)
+}
+
+/// A point of the flat face `id` and its normal out of the material; `None` where it is not flat or has
+/// material on both sides or none.
+fn flat(
+    body: &Brep,
+    id: FaceId,
+    meter: &mut Meter<'_>,
+) -> Result<Option<(Point3, Vec3)>, LocalError> {
+    let Some(face) = body.face(id) else {
+        return Ok(None);
+    };
+    let [front, back] =
+        [FaceSide::Front, FaceSide::Back].map(|s| face.shell(s).region().is_solid());
+    if front == back {
+        return Ok(None);
+    }
+    let read = match face.surface() {
+        s @ Surface::Nurbs(_) => {
+            let res = body.resolution();
+            scx_boolean::analytic_reading(s, res, meter.budget, meter.stop)
+                .map_err(LocalError::Boolean)?
+                .map(|r| r.surface)
+        }
+        s => Some(s.clone()),
+    };
+    let Some(Surface::Plane(p)) = read else {
+        return Ok(None);
+    };
+    let z = p.frame().z().as_vec();
+    Ok(Some((p.frame().origin(), if back { z } else { -z })))
+}
+
+/// The parameter on the edge of `side` over which the corner of `made` stands that the edge starts at
+/// now: of the ends of what is left of the edge the nearest along it. `None` where nothing is left, or
+/// where no end lies on the plane through `q` across `way`, and on the edge itself where that is `still`.
+fn now<K>(
+    made: &Done<K>,
+    side: &Side<'_>,
+    (q, way, still): (Point3, Vec3, bool),
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<f64>, LocalError> {
+    let mut nearest: Option<f64> = None;
+    for id in made.changes.edges.kept(side.edge.id()) {
+        let Some(left) = made.body.edge(id) else {
+            continue;
+        };
+        let off = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+        for v in left.ends() {
+            meter.pay(1)?;
+            let Some(v) = made.body.vertex(v) else {
+                continue;
+            };
+            let tol = 2.0 * zone + off(left.accuracy()) + off(v.accuracy());
+            let p = v.point();
+            if (p - q).dot(way).abs() > tol {
+                continue;
+            }
+            let found = side
+                .curve
+                .invert_within(p, Some(&side.run), meter.budget, meter.stop)?;
+            let foot = found.foot();
+            if still && foot.distance > tol {
+                continue;
+            }
+            let t = foot.at.clamp(side.run.min(), side.run.max());
+            if nearest.is_none_or(|n| (t - side.from).abs() < (n - side.from).abs()) {
+                nearest = Some(t);
+            }
+        }
+    }
+    Ok(nearest)
+}
+
+/// A part gone as one edge shows it.
+struct Shown {
+    faces: BTreeSet<FaceId>,
+    /// Which one it is along the edge.
+    nth: usize,
+    gone: Gone,
+    still: bool,
+}
+
+/// The warnings for the parts that the edges at the face `by` show, one for each part.
+fn told(
+    body: &Brep,
+    by: FaceId,
+    shown: &[Shown],
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Warning>, LocalError> {
+    let mut sets = Sets::default();
+    let mut first: BTreeMap<(FaceId, usize), usize> = BTreeMap::new();
+    for (i, s) in shown.iter().enumerate() {
+        sets.add(i);
+        for &f in &s.faces {
+            meter.step()?;
+            sets.join(i, *first.entry((f, s.nth)).or_insert(i));
+        }
+    }
+    let mut groups: BTreeMap<usize, Vec<&Shown>> = BTreeMap::new();
+    for (i, s) in shown.iter().enumerate() {
+        meter.step()?;
+        groups.entry(sets.root(i)).or_default().push(s);
+    }
+    let mut out = Vec::new();
+    for group in groups.values() {
+        let mut bounds: BTreeMap<FaceId, usize> = BTreeMap::new();
+        for &f in group.iter().flat_map(|s| &s.faces) {
+            meter.step()?;
+            *bounds.entry(f).or_default() += 1;
+        }
+        let bent = |f: FaceId| {
+            body.face(f)
+                .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
+        };
+        let face = bounds
+            .iter()
+            .max_by_key(|&(&f, &n)| (n, bent(f), core::cmp::Reverse(f)))
+            .map(|(&f, _)| f);
+        // the first to go; of two that go together the one at the least place
+        let key = |s: &Shown| [s.gone.after, s.gone.at.x, s.gone.at.y, s.gone.at.z];
+        let least = group.iter().min_by(|a, b| {
+            let pairs = key(a).into_iter().zip(key(b));
+            pairs.fold(core::cmp::Ordering::Equal, |o, (a, b)| {
+                o.then(a.total_cmp(&b))
+            })
+        });
+        let (Some(face), Some(least)) = (face, least) else {
+            continue;
+        };
+        let at = least.gone.at;
+        out.push(Warning {
+            entity: Entity::Face(face),
+            kind: WarningKind::PartOfFaceGone {
+                at: [at.x, at.y, at.z].map(Mm::new),
+                after: group
+                    .iter()
+                    .all(|s| s.still)
+                    .then(|| Mm::new(least.gone.after)),
+                by,
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// The warnings of [`say_part_gone`].
+fn read<K>(
+    made: &Done<K>,
+    body: &Brep,
+    asks: &[(FaceId, Goes)],
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Warning>, LocalError> {
+    let zone = body.resolution().zone().mm();
+    let mut picked: BTreeMap<FaceId, &Goes> = BTreeMap::new();
+    let mut together = true;
+    for (f, goes) in asks {
+        meter.step()?;
+        picked.insert(*f, goes);
+        together &= match (goes, asks.first()) {
+            (Goes::By(a), Some((_, Goes::By(b)))) => a == b,
+            _ => false,
+        };
+    }
+    // the body carried whole by one vector leaves nothing behind
+    if together && picked.len() == body.faces().len() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for (&id, goes) in &picked {
+        meter.step()?;
+        if !body.face(id).is_some_and(|f| goes.may_travel(f, zone)) {
+            continue;
+        }
+        let sides = sides(body, id, meter)?;
+        if sides.is_empty() {
+            continue;
+        }
+        meter.pay(1)?;
+        let Some((at, normal)) = flat(body, id, meter)? else {
+            continue;
+        };
+        let Some(travel) = goes.travel(at, normal).filter(|t| t.abs() > zone) else {
+            continue;
+        };
+        let way = normal * travel.signum();
+        let goal = at + normal * travel;
+        let mut shown = Vec::new();
+        for side in &sides {
+            meter.pay(1)?;
+            let faces: BTreeSet<FaceId> = side.edge.fins().map(|f| f.face).collect();
+            // taken along whole, the edge keeps its corner
+            let along = |f: &FaceId| match (picked.get(f), goes) {
+                (Some(Goes::By(a)), Goes::By(b)) => a == b,
+                _ => false,
+            };
+            if faces.iter().all(along) {
+                continue;
+            }
+            let still = !faces.iter().any(|f| picked.contains_key(f));
+            let Some(to) = now(made, side, (goal, way, still), zone, meter)? else {
+                continue;
+            };
+            let gone = parts(side.curve, [side.from, to], way, zone, meter)?;
+            shown.extend(gone.into_iter().enumerate().map(|(nth, gone)| Shown {
+                faces: faces.clone(),
+                nth,
+                gone,
+                still,
+            }));
+        }
+        out.extend(told(body, id, &shown, meter)?);
+    }
+    Ok(out)
+}
+
+/// Says on `made` each part of a face of `body` that went at once as a flat face of `asks` was moved, while
+/// the rest of it stays ([`WarningKind::PartOfFaceGone`]), for the public entry of an operation. What a step
+/// of it said of its own body is taken off: this reads the whole.
+///
+/// The work is paid from the operation's budget and is in the report. It is none where no spline edge but the
+/// face's own comes to a corner of a moved face, save a unit for each 64 edges looked at, and where
+/// the whole body is carried by one vector, save one for each 64 faces.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] and a spent budget.
+pub fn say_part_gone<K>(
+    mut made: Done<K>,
+    body: &Brep,
+    asks: &[(FaceId, Goes)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let mut budget = cx.budget();
+    budget.record(made.report.work);
+    let before = budget.used();
+    // perf: each spline edge at a corner of a moved flat face is read once over what the move took of it.
+    let found = read(
+        &made,
+        body,
+        asks,
+        &mut Meter {
+            budget: &mut budget,
+            stop: cx.stop,
+            steps: 0,
+        },
+    );
+    let work = budget.used() - before;
+    cx.scratch.note_charged(work);
+    let found = found?;
+    made.report = made.report.plus_work(work);
+    let step = |w: &Warning| matches!(w.kind, WarningKind::PartOfFaceGone { .. });
+    made.report.warnings.retain(|w| !step(w));
+    if !found.is_empty() {
+        made.report.warnings.extend(found);
+        made.report.warnings.sort();
+    }
+    Ok(made)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A curve that is at the height `heights[i]` over `i`, straight between, or with these for the control
+    /// points of one piece.
+    fn curve(heights: &[f64], degree: usize) -> Curve {
+        let points: Vec<[f64; 3]> = (0_u32..)
+            .zip(heights)
+            .map(|(i, &h)| [f64::from(i), 0.0, h])
+            .collect();
+        let last = u32::try_from(heights.len() - degree).unwrap();
+        let mut knots = vec![0.0; degree];
+        knots.extend((0..=last).map(f64::from));
+        knots.extend(vec![f64::from(last); degree]);
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    fn gone(c: &Curve, way: [f64; 2], up: Vec3) -> Vec<Gone> {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut meter = Meter {
+            budget: &mut budget,
+            stop: &stop,
+            steps: 0,
+        };
+        parts(c, way, up, 1e-5, &mut meter).unwrap()
+    }
+
+    /// The same to what the reading may be off, twice.
+    fn alike(found: &[(f64, f64)], want: &[(f64, f64)]) {
+        assert_eq!(found.len(), want.len(), "{found:?} for {want:?}");
+        for (f, w) in found.iter().zip(want) {
+            let off = (f.0 - w.0).abs().max((f.1 - w.1).abs());
+            assert!(off < 3.2e-7, "{found:?} for {want:?}");
+        }
+    }
+
+    /// What goes along a curve straight between `heights`, the same from its other end and turned over.
+    fn zigzag(heights: &[f64]) -> Vec<(f64, f64)> {
+        #[allow(clippy::cast_precision_loss)]
+        let last = (heights.len() - 1) as f64;
+        let of = |heights: &[f64], way, up| -> Vec<(f64, f64)> {
+            let gone = gone(&curve(heights, 1), way, up);
+            gone.iter().map(|g| (g.after, g.at.z)).collect()
+        };
+        let found = of(heights, [0.0, last], Vec3::Z);
+        let back: Vec<f64> = heights.iter().rev().copied().collect();
+        alike(&of(&back, [last, 0.0], Vec3::Z), &found);
+        let down: Vec<f64> = heights.iter().map(|h| -h).collect();
+        let down = of(&down, [0.0, last], -Vec3::Z);
+        alike(
+            &down.iter().map(|&(a, z)| (a, -z)).collect::<Vec<_>>(),
+            &found,
+        );
+        found
+    }
+
+    #[test]
+    fn a_part_goes_where_the_edge_falls_back_and_rises_again() {
+        alike(&zigzag(&[0.0, 1.0, 2.0, 3.0]), &[]);
+        alike(&zigzag(&[0.0, 1.0, -2.0, 3.0]), &[(1.0, -2.0)]);
+        // lower than the start or not
+        alike(&zigzag(&[0.0, 1.0, 0.5, 3.0]), &[(1.0, 0.5)]);
+        // a second groove not as deep as the first adds no part, a deeper one does
+        let falls = [0.0, 1.0, -2.0, 0.5, -3.0, 3.0];
+        alike(&zigzag(&falls), &[(1.0, -3.0)]);
+        let falls = [0.0, 1.0, -2.0, 1.5, -1.0, 3.0];
+        alike(&zigzag(&falls), &[(1.0, -2.0), (1.5, -1.0)]);
+        // it never comes as high again: the face has not passed it
+        alike(&zigzag(&[0.0, 1.0, -2.0]), &[]);
+        // a fall thinner than the resolution is none, one of just that is
+        alike(&zigzag(&[0.0, 1.0, 1.0 - 0.9e-5, 3.0]), &[]);
+        for fall in [1e-5, 1.1e-5] {
+            alike(&zigzag(&[0.0, 1.0, 1.0 - fall, 3.0]), &[(1.0, 1.0 - fall)]);
+        }
+    }
+
+    /// The height is `3 t (1 - t) (1 - 2 t) + t^3`, its slope `3 - 18 t + 21 t^2`, zero at
+    /// `(9 -+ sqrt 18) / 21`.
+    #[test]
+    fn a_bent_edge_is_read_to_its_turns() {
+        let c = curve(&[0.0, 1.0, -1.0, 1.0], 3);
+        let height = |t: f64| 3.0 * t * (1.0 - t) * (1.0 - 2.0 * t) + t * t * t;
+        let root = 18.0_f64.sqrt();
+        let (top, foot) = ((9.0 - root) / 21.0, (9.0 + root) / 21.0);
+        let [one] = gone(&c, [0.0, 1.0], Vec3::Z)[..] else {
+            panic!()
+        };
+        assert!((one.after - height(top)).abs() < 1.6e-7, "{one:?}");
+        assert!((one.at.z - height(foot)).abs() < 1.6e-7, "{one:?}");
+    }
+
+    #[test]
+    fn a_reading_is_paid_for_and_stops() {
+        let c = curve(&[0.0, 1.0, -1.0, 1.0], 3);
+        let read = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let mut meter = Meter {
+                budget: &mut budget,
+                stop,
+                steps: 0,
+            };
+            let found = parts(&c, [0.0, 1.0], Vec3::Z, 1e-5, &mut meter);
+            (found, budget.used())
+        };
+        let (whole, used) = read(u64::MAX, &Stop::new());
+        assert_eq!(whole.unwrap().len(), 1);
+        assert!(read(used, &Stop::new()).0.is_ok());
+        for grant in 0..used {
+            let spent = read(grant, &Stop::new()).0.unwrap_err();
+            assert!(spent.spent(), "{grant} of {used}: {spent}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(read(used, &stop).0, Err(LocalError::Stopped)));
+    }
+}

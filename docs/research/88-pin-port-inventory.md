@@ -182169,3 +182169,17 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
   - Spline copies with the seam under the boss are mostly refused, and so are most rounds under `Proofs::Prove` and sizes just past touching.
   - An oval rim that passes the foot twice is refused at some places of the foot's seam; solidcore builds it.
 - Tests: `rim_over_post_seam.rs`. sampled: no new kind. retries: none. slow-downs: not timed.
+
+## PF13033 as built (2027-01-01): a crest that goes with a flat end is named (#3743)
+
+**Seen.** A bore's wall leaves a flat end through a groove 0.0048 deep and comes down to a crest 1.018 past the end's plane. The end moved in by 0.1 cuts the part off flat, crest and all: 23158.2947. That body is right (#1241: the edit is built, and a warning says what was used up and where). No warning said it.
+
+**Said now.** `WarningKind::PartOfFaceGone`, by `offset_faces` and both `move_faces`: the wall, the crest's top, how far the end had gone when it went (0.0048), and the moved face. Bodies are as before: the reading comes after the body is made and writes the report alone.
+
+**How it is known** (`scx_local::part_gone`). The place search doesn't know: with the near meetings gone it takes the one that is left. So the finished body is read. An edge at a corner of the moved face gives the stretch that the move took off it. Where the height along the way falls back by the resolution or more and then rises past the same place again, that piece went at once. It is the same for a hollow filled by an end moved out, and for a crest lower than the end was. How many times the plane meets the wall doesn't come into it: beside a crest that stays under the end, its plane meets the wall once before the move and once after.
+
+**Beside the others.** `FaceUsedUp` is a face with nothing left, `PieceGone` a separate piece of the body. This is a part of a face that stays. Place and distance are as in `FaceUsedUp` (`at`, `after`, the distance without a sign).
+
+**Not told.** A bump in the middle of a wall that no edge at a corner of the end shows; a closed edge; an end that turns. With a face of the edge moved as well, the distance is not given.
+
+Tests: scx-offset `part_gone`, volumes, turns and places by hand.

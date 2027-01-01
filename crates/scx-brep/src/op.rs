@@ -1811,6 +1811,25 @@ pub enum WarningKind {
         /// How many faces it had.
         faces: usize,
     },
+    /// A part of the face went at once while the rest of it stays: a flat face beside it was moved past
+    /// the place where the two last met near their edge, and now meets it farther on (row `PF13033`,
+    /// issue #3743). A bore's flat end moved in past the shallow groove beside it takes off the crest that
+    /// stands past the groove; moved out past the top of a ridge beside it, it fills the hollow behind. The
+    /// body is right: it is cut off, or filled, flat. The entity is the face, of the body given. One
+    /// warning for each such part, read at the corners of the moved face; where walls side by side lose one
+    /// together it names one of them, the one with the most edges there.
+    ///
+    /// A face of which nothing is left is [`FaceUsedUp`](WarningKind::FaceUsedUp) instead.
+    PartOfFaceGone {
+        /// The point of the part that stood farthest back against the moved face's way, on an edge of the
+        /// body given: the top of the crest, x, y and z.
+        at: [Mm; 3],
+        /// How far the moved face had gone when the part went, in or out: by less than that it stays. Read to
+        /// a 64th of the resolution. `None` where a face at that edge was moved as well.
+        after: Option<Mm>,
+        /// The moved face, an id of the body given.
+        by: FaceId,
+    },
     /// A Boolean's two operands touch along a line at the entity, a face of one of them, and the
     /// result does not join them there: a long wall leaning a hair from a flat face is within the
     /// coincidence of it over a part of its length only, and the solids are built as standing
