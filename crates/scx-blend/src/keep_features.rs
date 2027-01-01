@@ -7247,7 +7247,9 @@ fn opened_void(
         let on: Vec<FaceId> = on.iter().flat_map(|&m| to.faces.kept(m)).collect();
         let far = scx_local::Motion::Offset(Length::from_mm(out));
         let next = step(since, cx, |cx| {
-            scx_local::move_faces(moved.as_ref().unwrap_or(&void.body), &on, far, cx)
+            // A step of the blend's own, no move that a user asked for.
+            let how = scx_local::PastEnd::AsBefore;
+            scx_local::move_faces_with(moved.as_ref().unwrap_or(&void.body), &on, far, how, cx)
         })
         .map_err(|e| refuse(KeepError::Mouth(e)))?;
         spent += next.report.work;
@@ -7467,8 +7469,12 @@ fn open_beside(
     let (rise, end) = (low, fill.max(0.0) + past);
     let run = |from: &Brep, ends: &[FaceId], by: f64, cx: &mut Cx<'_>| {
         let far = scx_local::Motion::Offset(Length::from_mm(by));
-        step(since, cx, |cx| scx_local::move_faces(from, ends, far, cx))
-            .map_err(|e| refuse(KeepError::Mouth(e)))
+        // A step of the blend's own, no move that a user asked for.
+        let how = scx_local::PastEnd::AsBefore;
+        step(since, cx, |cx| {
+            scx_local::move_faces_with(from, ends, far, how, cx)
+        })
+        .map_err(|e| refuse(KeepError::Mouth(e)))
     };
     let first = run(&cut, &on, rise, cx)?;
     let low = op(since, &first.body, body, BooleanOp::Subtract, cx)

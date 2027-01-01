@@ -758,6 +758,22 @@ impl fmt::Display for MoveRefusal {
             }
             Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
+            Self::PastFold { way, cause, .. } => {
+                let (chosen, other) = if *way == crate::PastEnd::CutThrough {
+                    ("cut through to the next face", "stop there")
+                } else {
+                    ("stop there", "cut through to the next face")
+                };
+                write!(
+                    f,
+                    "the moved face goes past the end of a face beside it, and to {chosen}, as chosen, is not built; the \
+                     other choices are to {other}, or, for a feature saved without one, to make it as before"
+                )?;
+                match cause {
+                    Some(cause) => write!(f, " ({cause})"),
+                    None => Ok(()),
+                }
+            }
             Self::PassesAsNet { .. } => f.write_str(
                 "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and a face \
                  of the body it makes can't be put back on the NURBS surface it came from",

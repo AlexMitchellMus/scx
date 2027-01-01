@@ -757,7 +757,10 @@ fn the_boss_read_obeys_the_callers_limits() {
         let (b, lid, _) = on_plate(cube, cx);
         let by = turn(0., 60_f64.to_radians());
         let mut low = PlainCx::with_budget(16);
-        let limited = move_faces_with(&b, &[lid], by, AtPlate::Stop, &mut low.cx(cx.doc));
+        // As before there was a choice past an end: that one reads no ends first.
+        let how =
+            scx_local::MoveOptions::from(AtPlate::Stop).past_end(scx_local::PastEnd::AsBefore);
+        let limited = move_faces_with(&b, &[lid], by, how, &mut low.cx(cx.doc));
         assert!(
             matches!(limited, Err(LocalError::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { face }))) if face == lid)
         );

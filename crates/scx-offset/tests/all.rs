@@ -395,6 +395,7 @@ mod stands_beside_rounds;
 mod step_fillet;
 mod step_frames;
 mod step_landing;
+mod stops_at_an_end;
 mod swallowed_hollow;
 mod swallowed_post;
 mod swept_bar_shell;

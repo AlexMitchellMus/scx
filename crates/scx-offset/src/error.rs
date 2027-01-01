@@ -1304,6 +1304,22 @@ impl OffsetError {
         Self::of_spent(e.kind()).unwrap_or(Self::Local(e))
     }
 
+    /// Whether a move that this refused may still be made so that it stops ([`scx_local::EndsPassed::open`]).
+    pub(crate) fn may_stop(&self) -> Option<Vec<FaceId>> {
+        match self {
+            Self::Local(e) => scx_local::EndsPassed::open(e),
+            // It goes out through the part's far side; or the request itself is wrong, which no other construction cures.
+            Self::NoRoom { .. }
+            | Self::OtherDocument
+            | Self::Faces(
+                OffsetFacesError::NoFace { .. }
+                | OffsetFacesError::Repeated { .. }
+                | OffsetFacesError::Interior { .. },
+            ) => None,
+            _ => matches!(self.kind(), ErrorKind::Refused | ErrorKind::Unsupported).then(Vec::new),
+        }
+    }
+
     /// Whether this is a change of topology the join cannot follow: the routes that take
     /// another way past one ([`OffsetUnsupported::TopologyChanges`], or walls that touch)
     /// read it so.

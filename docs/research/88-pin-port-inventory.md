@@ -181216,6 +181216,24 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **Open:** path sweeps, canals, tapered walls, `BlendNet::from_parts` and `finish` take neither yet. Reading the numbers charges nothing.
 - Tests: scx-record `tests/blend.rs`, `tests/offset.rs`, `tests/corrupt.rs`; ours is `a_standing_support_ends_on_a_spent_budget_and_on_a_stop`. sampled: none. retries: none. slow-downs: a list longer than 1,024 is moved as it grows.
 
+## PF12145, PF13035, PF13043 and PF12965 as built, the first slice (2026-12-31): a move past the end of the face beside (issues #3183, #3737, #3764, #3673)
+
+- **The rule** (Brett's D211 and D212). A flat face moved past the place where a face beside it ends stops there by default: what it takes or adds is bounded by the planes beside it, run on. What stays, stock or a gap, is said by `StoppedAtEnd`. To cut through to the next face is a choice (`PastEnd`), and a feature saved before keeps its shape (`AsBefore`, what a record without the choice reads as). All three calls answer alike: `offset_faces`, the direct moves, `scx_local::move_faces`. #2689's bar follows the rule: 473.92 for a new move, 384 cut through and as before.
+- **What 0.8.0 did.** Which of the two came out hung on the call, on planes or splines, on the slope past the fold and on whether a line was drawn on a face; nothing was said, and several were refused with `PassesEnd`.
+- **The reading** (`scx-local/src/runs_on/past_fold.rs`), before anything is built. The moved face takes a strip of each face beside it, from the edge they share to where the moved plane cuts the neighbour's, its sides on the planes before and after. An end of the neighbour inside that strip counts where something is left past it: the part rises over the neighbour's plane there, or falls under it as the move adds. Where it does not, the faces are followed over the strip to one that comes back over the plane. Pieces of one plane are one face.
+- **The body for `Stop`** is made on the route of the space swept (`swept.rs`), for spline copies on their planes with the splines put back.
+- **Not built in this slice.** `Stop` round two faces, as for two moved faces side by side, is refused by `PastFold`, and the message names the other choices. Beside a curved face, for a round face and for one that turns, no end is stopped at. The neighbour's own edges are read against what the moved face sweeps (`past_fold/sweep.rs`), and a rim passed whole at one height, or a dimple that closes by itself, leaves nothing. An upright wall that ends leaves what lies ahead of it: the ring under a counterbore, the stock under a pocket's floor, the gap over a boss. Each is told by a point of the body given (`sweep/rims.rs`, `Ledge`), and there is no exception for the walls of a hole in the moved face, as rows PF8476 and PF8492 had; those hold for a saved move and for the cut through. What stays open is made as before, with the warning `EndNotDecided` at the moved face and the neighbours in `Report::unread`. A saved move gives no warning at such an end.
+- **Climbed whole.** A slope that has gone out past all of an upright step beside it, into the open, stands on its own footprint; it says nothing, as where the step ends all at once.
+- **Not told in the result.** Where the point of what stays can't be classified in the body made, nothing is claimed: `EndNotDecided`, with the neighbour in `unread`.
+- **Arcs.** The sideways bound takes a rational curve for an arc only to the rounding of its corners. A weight 9e-10 off puts a curve of radius 100000 outside its circle by 2e-5.
+- **Within the resolution of the neighbour's end** a move that was refused stays refused: to stop there would leave a wall thinner than a body has.
+- `perf:` a move that stops where it went on before is made twice, on one grant.
+- **Cut through** in this slice is the move as 0.8.0 made it, asked at one point past each fold whether the piece there is gone. Where it is not, the move is refused by name (`PastFold`). It is never made the other way in its place.
+- **Asked before the move**: `move_reach`, the same reading, with the way at which it begins to apply, the faces that would have to go along and how far, and the faces at which it was not decided.
+- `perf:` one walk over the outline of each moved face, and over the edges of a neighbour that it draws along; the faces past an end only where one is.
+- The pin has no such choice; its answers at these places hang on its route.
+- Tests: `scx-offset/tests/stops_at_an_end.rs`.
+
 ## PF13173 as built (12-31): a flat offset by Transform Face, and the round at its foot (#3891)
 
 - **Was:** `scx_local::move_faces` with `Motion::Offset` never looked for the rounds that go with a flat. A cylinder

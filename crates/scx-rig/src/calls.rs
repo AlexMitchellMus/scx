@@ -393,6 +393,17 @@ fn at_plate(v: &Value) -> Read<scx_local::AtPlate> {
         .ok_or_else(|| format!("at_plate: {v:?}").into())
 }
 
+/// What a moved face does past the end of one beside it, by the name of the choice. A call taken before there
+/// was one holds that.
+fn past_end(v: &Value) -> Read<scx_local::PastEnd> {
+    if is_null(v) {
+        return Ok(scx_local::PastEnd::AsBefore);
+    }
+    v.as_str()
+        .and_then(|code| scx_local::PastEnd::from_code(Some(code)))
+        .ok_or_else(|| format!("past_end: {v:?}").into())
+}
+
 fn is_null(v: &Value) -> bool {
     matches!(v, Value::Null)
 }
@@ -943,15 +954,17 @@ impl Loaded {
                     };
                     asks.push((FaceId::from_raw(id(fv, "face")?), mm(dv, "distance")?));
                 }
-                scx_offset::offset_faces(self.body("body")?, &asks, join(o)?, &mut cx)
+                let past = past_end(get(o, "past_end"))?;
+                scx_offset::offset_faces_with(self.body("body")?, &asks, join(o)?, past, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
             }
             Op::MoveFaces => {
                 let by = self.motion(get(o, "motion"))?;
-                let at = at_plate(get(o, "at_plate"))?;
+                let how = scx_local::MoveOptions::from(at_plate(get(o, "at_plate"))?)
+                    .past_end(past_end(get(o, "past_end"))?);
                 let picks = faces(get(o, "faces"))?;
-                scx_local::move_faces_with(self.body("body")?, &picks, by, at, &mut cx)
+                scx_local::move_faces_with(self.body("body")?, &picks, by, how, &mut cx)
                     .map(|d| body_answer(d.body))
                     .map_err(|e| by_debug_name!(e))
             }
@@ -1477,6 +1490,16 @@ mod tests {
             assert_eq!(at_plate(&Value::Text(at.code().into())).unwrap(), at);
         }
         assert!(at_plate(&Value::Text("Stop".into())).is_err());
+    }
+
+    #[test]
+    fn a_move_taken_before_there_was_a_choice_past_an_end_is_as_before() {
+        use scx_local::PastEnd;
+        assert_eq!(past_end(&Value::Null).unwrap(), PastEnd::AsBefore);
+        for past in [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore] {
+            assert_eq!(past_end(&Value::Text(past.code().into())).unwrap(), past);
+        }
+        assert!(past_end(&Value::Text("cut through".into())).is_err());
     }
 
     /// A recorded blend states the style of its ends (row PF7967); one captured before there was one was

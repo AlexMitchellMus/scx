@@ -1986,6 +1986,25 @@ pub enum WarningKind {
     /// wall, four faces at the corner), or the reading's own small grant ran out. Then the moved faces after it
     /// in the order asked were not read either.
     EndRunsOnUnread,
+    /// Whether the face that was moved goes past the end of a face beside it was not decided, so neither was whether something
+    /// stays there that the choice made for such an end (`scx_local::PastEnd`) would have named or taken away. The move was
+    /// made there as it was before there was a choice. It does not say that something stays. The entity is the moved face, an
+    /// id of the body given, and is named once, however many faces beside it are concerned:
+    /// [`Report::unread`] lists those. Said for `Stop` and `CutThrough`, never for `AsBefore`.
+    EndNotDecided,
+    /// The flat face that was moved went past the end of a face beside it, and stopped where that one
+    /// ends, as asked or by default (rows `PF12145` and `PF13035`, Brett's D211). It is where it was asked to go, and
+    /// reaches as far as the plane of the face beside it does. What lies past the end was left as it is: a lump, a
+    /// step or a lid of stock, or a gap. The entity is the moved face, an id of the body given. One warning for
+    /// each end and face past it. To take that away too, ask for the cut through to the next face.
+    StoppedAtEnd {
+        /// The face beside it that ended, an id of the body given.
+        beside: FaceId,
+        /// The face past that end, on which what is left stands, an id of the body given.
+        past: FaceId,
+        /// What is left there.
+        left: LeftAtEnd,
+    },
     /// The flat top of a block was turned below the face of the plate the block stands on and cut into the
     /// plate, where the caller did not say whether it should or should stop there (row `PF11756`, Brett's
     /// D199). Both bodies are right. The entity is the top, an id of the body given.
@@ -2001,6 +2020,15 @@ pub enum WarningKind {
     /// [`Draft::reverse_sheet`](crate::Draft::reverse_sheet) alone, one for a call, however few of the
     /// faces it turned; the body says nothing of it after. The entity is the region inside.
     InsideKept,
+}
+
+/// What a moved face left past the end of the face beside it ([`WarningKind::StoppedAtEnd`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LeftAtEnd {
+    /// Stock that a cut through to the next face would take away.
+    Stock,
+    /// A gap that a move on to the next face would fill: the moved face stands over it as a lip.
+    Gap,
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
@@ -3102,6 +3130,10 @@ pub struct Report<C> {
     /// operation that is made of these steps, which says them or, where the faces are of a body
     /// its caller never saw, leaves them. No warning, and no part of [`Report::is_clean`].
     pub closed: Vec<Closure>,
+    /// The faces beside a moved one, ids of the body given and in their order, at which it was not told whether they end
+    /// on the way with something left past them, so that the choice asked for there may not have been kept
+    /// (`scx_local::PastEnd`). At many of them nothing is left. [`WarningKind::EndNotDecided`] names the moved faces concerned.
+    pub unread: Vec<FaceId>,
 }
 
 impl<C> Report<C> {
@@ -3114,6 +3146,7 @@ impl<C> Report<C> {
             raised: Vec::new(),
             work,
             closed: Vec::new(),
+            unread: Vec::new(),
         }
     }
 
@@ -3135,6 +3168,7 @@ impl<C> Report<C> {
             raised,
             work,
             closed: Vec::new(),
+            unread: Vec::new(),
         }
     }
 
@@ -3732,6 +3766,7 @@ impl<C: NoSkips> Report<C> {
             raised: self.raised,
             work: self.work,
             closed: self.closed,
+            unread: self.unread,
         }
     }
 }

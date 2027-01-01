@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft.
 
-**Layer:** 11 · **Path:** `scx_local` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 333 (333 with a doc comment)
+**Layer:** 11 · **Path:** `scx_local` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 356 (356 with a doc comment)
 
 ### Entry-point functions
 
@@ -64,7 +64,8 @@
 | `scx_local::move_faces_alone` | `fn move_faces_alone(body: &Brep, faces: &[FaceId], by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError>` | [motion.rs](../../crates/scx-local/src/motion.rs) | `move_faces_unread`, each face only moved and the faces beside it met: no space a flat face sweeps is taken from the body or added to it, and no hollow or lump it reaches is put right. |
 | `scx_local::move_faces_through` | `fn move_faces_through(body: &Brep, faces: &[FaceId], by: Motion, cx: &mut Cx<'_>) -> Result<Option<Done<Moved>>, LocalError>` | [motion.rs](../../crates/scx-local/src/motion.rs) | `move_faces_unread` where what the faces pass is known: taken with the space, or nothing but hollows and lumps apart, which are put right after. |
 | `scx_local::move_faces_unread` | `fn move_faces_unread(body: &Brep, faces: &[FaceId], by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError>` | [motion.rs](../../crates/scx-local/src/motion.rs) | `move_faces` for a caller that reads the result's crossings itself (`scx-offset`'s direct edit, which opens or names them, and a round's carrying): a face that passes through another is neither refused nor resolved, unless its swept space says so. |
-| `scx_local::move_faces_with` | `fn move_faces_with(body: &Brep, faces: &[FaceId], by: Motion, at: AtPlate, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError>` | [motion.rs](../../crates/scx-local/src/motion.rs) | `move_faces`, the flat top of a block that is turned below the face of the plate it stands on going on from there as `at` says (`AtPlate`): on into the plate, or no farther. |
+| `scx_local::move_faces_with` | `fn move_faces_with(body: &Brep, faces: &[FaceId], by: Motion, options: impl Into<MoveOptions>, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError>` | [motion.rs](../../crates/scx-local/src/motion.rs) | `move_faces` with the choices of `options` (`MoveOptions`; an `AtPlate` or a `PastEnd` alone will do). |
+| `scx_local::move_reach` | `fn move_reach(body: &Brep, faces: &[FaceId], by: Motion, cx: &mut Cx<'_>) -> Result<MoveReach, LocalError>` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | The places where the flat ones of `faces`, moved by `by`, go past the end of a face beside them and leave something under `PastEnd::Stop` (`EndPassed`), without making the move. |
 | `scx_local::moved_through` | `fn moved_through<K>(body: &Brep, with: &[(FaceId, Surface)], cx: &mut Cx<'_>) -> Result<Option<Done<K>>, LocalError>` | [swept.rs](../../crates/scx-local/src/swept.rs) | `body` with its plane faces moved onto the planes `with`, where one of them passes through or lands on a face it is not beside; `None` where none does, or the space it sweeps is not made (module docs). |
 | `scx_local::name_ends_left` | `fn name_ends_left(body: &Brep, gone: &[FaceId], staying: BTreeMap<FaceId, FaceId>, refused: LocalError, cx: &mut Cx<'_>) -> LocalError` | [end_panels.rs](../../crates/scx-local/src/delete/end_panels.rs) | `refused`, the refusal of deleting `gone` from `body`, or where the gap that failed is that of a chamfer with an end in `staying`, each with its chamfer, the refusal that names the two (`DeleteUnsupported::BevelEndStays`). |
 | `scx_local::none_left_behind` | `fn none_left_behind(body: &Brep, with: &[(FaceId, Surface)], meter: &mut Meter<'_>) -> Result<(), LocalError>` | [swept.rs](../../crates/scx-local/src/swept.rs) | Refuses the move of `body`'s flat faces onto the planes `with` where one passes a wall beside it whole, or lands on its end, and a fold ends in that wall (`Passed::used_up`): the replacement would run the moved face on to the plane of the wall, out past the part's own side (row PF11257). |
@@ -142,6 +143,8 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_local::Along` | `struct Along` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | A face that would have to go with a moved one (`EndPassed::along`). |
+| `scx_local::AlongBy` | `enum AlongBy` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | How far a face would have to go along (`Along`). |
 | `scx_local::AtPlate` | `enum AtPlate` | [at_plate.rs](../../crates/scx-local/src/motion/at_plate.rs) | What the flat top of a block on a plate does where it is turned (`move_faces_with`) or drafted (`draft_faces_with`) so far that it goes below the plate's face. |
 | `AtPlate::OFFERED` | `const OFFERED: [Self; 2]` | [at_plate.rs](../../crates/scx-local/src/motion/at_plate.rs) | The choices a user is given. |
 | `AtPlate::code` | `const fn code(self) -> &'static str` | [at_plate.rs](../../crates/scx-local/src/motion/at_plate.rs) | The stable code, to save with a feature. |
@@ -175,6 +178,17 @@
 | `scx_local::EditLimits` | `struct EditLimits` | [edit.rs](../../crates/scx-local/src/cvs/edit.rs) | What an `edit_faces` result must keep. |
 | `scx_local::EditReport` | `struct EditReport` | [edit.rs](../../crates/scx-local/src/cvs/edit.rs) | What `edit_faces` did: each face's nets and bound, in the order asked, and each edge of the picked faces in id order. |
 | `scx_local::Edited` | `struct Edited` | [edit.rs](../../crates/scx-local/src/cvs/edit.rs) | The body `edit_faces` made, and its report. |
+| `scx_local::EndPassed` | `struct EndPassed` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | A place where a moved face goes past the end of a face beside it, and leaves something under `PastEnd::Stop`. |
+| `EndPassed::warning` | `const fn warning(&self) -> Warning` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | The warning that names what stays. |
+| `scx_local::EndsPassed` | `struct EndsPassed` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | The ends that a move goes past, read before it is made for the choice asked (`PastEnd`). |
+| `EndsPassed::read` | `fn read(body: &Brep, (n, ask): (usize, impl Fn(usize) -> Option<(FaceId, Goes)>), past: PastEnd, cx: &mut Cx<'_>) -> Result<Self, LocalError>` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | Reads them on the operation's budget; nothing for `PastEnd::AsBefore`. The move is that of the `n` faces that `ask` gives with where each goes, asked for one after another as they are paid for. |
+| `EndsPassed::not_read` | `fn not_read(body: &Brep, faces: &[FaceId], past: PastEnd, cx: &mut Cx<'_>) -> Result<Self, LocalError>` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | None, for a move of `faces` whose ends are not read. The report names them, but for `PastEnd::AsBefore`. |
+| `EndsPassed::or_not_read` | `fn or_not_read(mut self) -> Self` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | These for a move that is made in a way the reading does not know, with faces set aside first: where there is an end it is not decided, and nothing is stopped or refused for it. |
+| `EndsPassed::beside` | `const fn beside(&self) -> &BTreeSet<FaceId>` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | The faces beside the moved ones that end on the way and are run on, with each piece of theirs at the moved face. |
+| `EndsPassed::asks` | `fn asks(&self) -> &[(FaceId, Goes)]` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | The move asked. |
+| `EndsPassed::open` | `fn open(e: &LocalError) -> Option<Vec<FaceId>>` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | Whether a move that `e` refused may still be made by the spaces swept, and the faces it names past an end (`MoveRefusal::PassesEnd`). |
+| `EndsPassed::settle` | `fn settle<K, E>(&mut self, body: &Brep, make: impl FnOnce(&mut Cx<'_>) -> Result<Done<K>, E>, open: impl Fn(&E) -> Option<Vec<FaceId>>, cx: &mut Cx<'_>) -> Result<Result<Done<K>, E>, LocalError>` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | The move the way chosen. `make` makes it as it was made before there was a choice, and `open` tells of its error whether the other way is still open (`EndsPassed::open`). |
+| `EndsPassed::said` | `fn said<K>(mut self, mut done: Done<K>) -> Done<K>` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | `done`, the move made, with what stays said where it stops, and the faces not read noted. Its work has that of the reading. |
 | `scx_local::EventKind` | `enum EventKind` | [events.rs](../../crates/scx-local/src/events.rs) | A topology event (the pin's design §3.2 numbering). |
 | `scx_local::ExtendRefusal` | `enum ExtendRefusal` | [extend.rs](../../crates/scx-local/src/extend.rs) | Why an extension is refused: the input asks for a sheet that cannot be grown. |
 | `scx_local::ExtendUnsupported` | `enum ExtendUnsupported` | [extend.rs](../../crates/scx-local/src/extend.rs) | What an extension does not do yet. |
@@ -230,6 +244,11 @@
 | `Motion::translation` | `fn translation(self) -> Option<Vec3>` | [motion.rs](../../crates/scx-local/src/motion.rs) | The translation requested where there is no turn. |
 | `Motion::rigid` | `fn rigid(self) -> Option<Affine>` | [motion.rs](../../crates/scx-local/src/motion.rs) | The rigid map it is; `None` for an offset, or a turn that is not finite. |
 | `Motion::steps_off` | `fn steps_off(self, surface: &Surface, res: Resolution) -> Option<bool>` | [steps_off.rs](../../crates/scx-local/src/motion/steps_off.rs) | Whether this move straight on takes `surface` off itself: by the resolution `res` or more (D190). |
+| `scx_local::MoveOptions` | `struct MoveOptions` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | The choices of a move of faces. Either one alone converts into them, and `MoveOptions::default` is what the plain functions do. More may be added. |
+| `MoveOptions::at_plate` | `const fn at_plate(mut self, at: AtPlate) -> Self` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | These, with the choice at a plate `at`. |
+| `MoveOptions::past_end` | `const fn past_end(mut self, past: PastEnd) -> Self` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | These, with the choice past an end `past`. |
+| `scx_local::MoveReach` | `struct MoveReach` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | What a move goes past (`move_reach`). |
+| `MoveReach::decided` | `fn decided(&self) -> bool` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | Whether every place was decided. |
 | `scx_local::MoveRefusal` | `enum MoveRefusal` | [motion.rs](../../crates/scx-local/src/motion.rs) | Why a move is refused. |
 | `scx_local::MoveUnsupported` | `enum MoveUnsupported` | [motion.rs](../../crates/scx-local/src/motion.rs) | What a move does not do yet. |
 | `scx_local::Moved` | `enum Moved` | [motion.rs](../../crates/scx-local/src/motion.rs) | The result kind of `move_faces`. |
@@ -248,6 +267,10 @@
 | `scx_local::NurbsForm` | `enum NurbsForm` | [convert.rs](../../crates/scx-local/src/cvs/convert.rs) | What `convert_faces` put a face on. |
 | `scx_local::Offsetting` | `enum Offsetting<'a>` | [replace.rs](../../crates/scx-local/src/replace.rs) | Which of the pin's offset operations an offset's replacement (`replace_faces_opened`) stands for. |
 | `scx_local::Opening` | `struct Opening` | [s_joint.rs](../../crates/scx-local/src/s_joint.rs) | The wall that opens at an edge two faces were smooth across: for each of the faces a point of the edge it now has with the wall, in one section, and the way from one to the other in the wall. |
+| `scx_local::PastEnd` | `enum PastEnd` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | What a moved flat face does where it goes past the end of a face beside it (rows `PF12145` and `PF13035`, Brett's D211). |
+| `PastEnd::OFFERED` | `const OFFERED: [Self; 2]` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | The choices a user is given. |
+| `PastEnd::code` | `const fn code(self) -> &'static str` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | The stable code, to save with a feature. |
+| `PastEnd::from_code` | `fn from_code(code: Option<&str>) -> Option<Self>` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | The choice of a saved feature, by its `Self::code`; `None` for any other word. |
 | `scx_local::Profile` | `enum Profile` | [dome.rs](../../crates/scx-local/src/dome.rs) | The meridian of the cap. |
 | `scx_local::ProjectTrim` | `enum ProjectTrim` | [project_trim.rs](../../crates/scx-local/src/project_trim.rs) | Which faces `project_and_trim` takes away (the pin's `TrimType`). |
 | `scx_local::ProjectTrimRefusal` | `enum ProjectTrimRefusal` | [project_trim.rs](../../crates/scx-local/src/project_trim.rs) | Why a projection and trim is refused. |
@@ -379,6 +402,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
 | `scx_local::AXIS_ALONG_PULL` | `AXIS_ALONG_PULL` | [draft.rs](../../crates/scx-local/src/draft.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::Along` | `Along` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::AlongBy` | `AlongBy` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::AtPlate` | `AtPlate` | [at_plate.rs](../../crates/scx-local/src/motion/at_plate.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::BEYOND_PIECES` | `BEYOND_PIECES` | [beyond.rs](../../crates/scx-local/src/beyond.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Cavity` | `Cavity` | [plane_itself.rs](../../crates/scx-local/src/crossing/plane_itself.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
@@ -412,6 +437,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::EditLimits` | `EditLimits` | [edit.rs](../../crates/scx-local/src/cvs/edit.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::EditReport` | `EditReport` | [edit.rs](../../crates/scx-local/src/cvs/edit.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Edited` | `Edited` | [edit.rs](../../crates/scx-local/src/cvs/edit.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::EndPassed` | `EndPassed` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::EndsPassed` | `EndsPassed` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::EventKind` | `EventKind` | [events.rs](../../crates/scx-local/src/events.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::ExtendRefusal` | `ExtendRefusal` | [extend.rs](../../crates/scx-local/src/extend.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::ExtendUnsupported` | `ExtendUnsupported` | [extend.rs](../../crates/scx-local/src/extend.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
@@ -450,6 +477,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::Meter` | `Meter` | [runs_on.rs](../../crates/scx-local/src/runs_on.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::MissedWall` | `MissedWall` | [draft.rs](../../crates/scx-local/src/draft.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Motion` | `Motion` | [motion.rs](../../crates/scx-local/src/motion.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::MoveOptions` | `MoveOptions` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::MoveReach` | `MoveReach` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::MoveRefusal` | `MoveRefusal` | [motion.rs](../../crates/scx-local/src/motion.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::MoveUnsupported` | `MoveUnsupported` | [motion.rs](../../crates/scx-local/src/motion.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Moved` | `Moved` | [motion.rs](../../crates/scx-local/src/motion.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
@@ -468,6 +497,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::Opening` | `Opening` | [s_joint.rs](../../crates/scx-local/src/s_joint.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::PLANE_ACROSS_PULL` | `PLANE_ACROSS_PULL` | [draft.rs](../../crates/scx-local/src/draft.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::PULL_ACROSS_PLANE` | `PULL_ACROSS_PLANE` | [draft.rs](../../crates/scx-local/src/draft.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::PastEnd` | `PastEnd` | [past_end.rs](../../crates/scx-local/src/motion/past_end.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Profile` | `Profile` | [dome.rs](../../crates/scx-local/src/dome.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::ProjectTrim` | `ProjectTrim` | [project_trim.rs](../../crates/scx-local/src/project_trim.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::ProjectTrimError` | `ProjectTrimError` | [project_trim.rs](../../crates/scx-local/src/project_trim.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
@@ -551,6 +581,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::move_faces_through` | `move_faces_through` | [motion.rs](../../crates/scx-local/src/motion.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::move_faces_unread` | `move_faces_unread` | [motion.rs](../../crates/scx-local/src/motion.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::move_faces_with` | `move_faces_with` | [motion.rs](../../crates/scx-local/src/motion.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::move_reach` | `move_reach` | [past_fold.rs](../../crates/scx-local/src/runs_on/past_fold.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::moved_through` | `moved_through` | [swept.rs](../../crates/scx-local/src/swept.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::name_ends_left` | `name_ends_left` | [end_panels.rs](../../crates/scx-local/src/delete/end_panels.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::none_left_behind` | `none_left_behind` | [swept.rs](../../crates/scx-local/src/swept.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
