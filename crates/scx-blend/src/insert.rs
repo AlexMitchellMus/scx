@@ -133,6 +133,7 @@ use crate::pieces::EdgePieces;
 use crate::plan::{Earlier, RimChamfers};
 use crate::pole_fault::{DraftFault, PoleLink, unfinished};
 use crate::rail_apart::Beside;
+use crate::refusal_names::Name;
 use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
 use crate::rollover::normal_at;
@@ -6333,13 +6334,29 @@ fn unnamed(refused: InsertError) -> InsertError {
             wall,
             why: crate::BesideWhy::WallEnds { fits: Length::ZERO },
         },
-        InsertError::Kept { face, mut cause } => {
-            if let Some(why) = cause.carried() {
-                *why = unnamed(why.clone());
-            }
-            InsertError::Kept { face, cause }
+        mut refused => {
+            refused.names(&mut |name| match name {
+                Name::Carried(carried) | Name::Alone(carried) => {
+                    *carried = unnamed(carried.clone());
+                }
+                // the sizes [`named_fit`] reads are those above; of the rest, the one over which a blend fits
+                // and the one at which a round breaks through are limits, not offers
+                Name::Edge(_)
+                | Name::Crossing(_)
+                | Name::Plan(_)
+                | Name::Geom(_)
+                | Name::Corner(_)
+                | Name::Fill(_)
+                | Name::Turn(_)
+                | Name::Over(_)
+                | Name::Roll(_)
+                | Name::Boss(_)
+                | Name::TooLarge(..)
+                | Name::TooSmall(..)
+                | Name::Beside(..) => {}
+            });
+            refused
         }
-        refused => refused,
     }
 }
 
@@ -7187,30 +7204,24 @@ impl OnePickEach {
 pub(crate) fn asks_as_given(mut e: InsertError, places: &[usize]) -> InsertError {
     fn within(e: &mut InsertError, places: &[usize]) {
         let given = |ask: usize| places.get(ask).copied().unwrap_or(ask);
-        match e {
-            InsertError::Plan(
-                PlanError::NoEdges { ask }
-                | PlanError::SweptNotRound { ask }
-                | PlanError::Trace { ask, .. },
-            ) => *ask = given(*ask),
-            InsertError::BreaksThrough(b) => b.ask_as(given),
-            InsertError::EndFaces { cause, .. } => within(cause, places),
-            InsertError::Kept { cause, .. } => {
-                if let Some(why) = cause.carried() {
-                    within(why, places);
-                }
-            }
-            InsertError::RailsCross { rolled, .. }
-            | InsertError::MixedRounds { rolled, .. }
-            | InsertError::MixedOfFourEdges { rolled, .. } => {
-                if let Some(rolled) = rolled {
-                    within(rolled, places);
-                }
-            }
-            // `Swallowed`'s `Alone` is the refusal of a request of that one edge, its asks
-            // its own; the rest name edges, vertices and chains, not asks
-            _ => {}
-        }
+        e.names(&mut |name| match name {
+            Name::Plan(cause) => cause.ask_as(given),
+            Name::Crossing(through) => through.ask_as(given),
+            Name::Carried(carried) => within(carried, places),
+            // the asks of a request of one edge alone are its own
+            Name::Alone(_)
+            | Name::Edge(_)
+            | Name::Geom(_)
+            | Name::Corner(_)
+            | Name::Fill(_)
+            | Name::Turn(_)
+            | Name::Over(_)
+            | Name::Roll(_)
+            | Name::Boss(_)
+            | Name::TooLarge(..)
+            | Name::TooSmall(..)
+            | Name::Beside(..) => {}
+        });
     }
     within(&mut e, places);
     e
@@ -9342,62 +9353,21 @@ pub(crate) fn blend_seams_narrowing(
 /// the one that was picked, by `back`, its pieces' edges: the caller does not have the cut body.
 pub(crate) fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> InsertError {
     fn within(e: &mut InsertError, to: &dyn Fn(EdgeId) -> EdgeId) {
-        match e {
-            InsertError::NoRoom { edge, .. }
-            | InsertError::FaceUsedUp { edge, .. }
-            | InsertError::EdgeUsedUp { edge, .. }
-            | InsertError::ClosedTurn { edge, .. }
-            | InsertError::SeamUndecided { edge, .. }
-            | InsertError::RimCone { edge, .. }
-            | InsertError::Swallowed { edge, .. }
-            | InsertError::RunsIntoUnpicked { edge, .. }
-            | InsertError::PastPartedEdge { edge, .. }
-            | InsertError::CutsStanding { edge, .. }
-            | InsertError::CrossingPasses { edge, .. }
-            | InsertError::RunOutDefect { edge, .. }
-            | InsertError::BallEnds { edge, .. }
-            | InsertError::Unbounded { edge, .. }
-            | InsertError::Trim { edge, .. }
-            | InsertError::PastFace { edge, .. }
-            | InsertError::IntoMaterial { edge, .. }
-            | InsertError::Joint { edge, .. }
-            | InsertError::StripLift { edge, .. }
-            | InsertError::RestUnsettled { edge, .. }
-            | InsertError::Side { edge, .. }
-            | InsertError::FlatPicked { edge, .. }
-            | InsertError::InTheWay { edge, .. }
-            | InsertError::EndPick { edge, .. }
-            | InsertError::TooLarge { edge, .. }
-            | InsertError::TooSmall { edge, .. } => *edge = to(*edge),
-            InsertError::RailsCross { edges, rolled, .. }
-            | InsertError::MixedRounds { edges, rolled, .. }
-            | InsertError::MixedOfFourEdges { edges, rolled, .. } => {
-                *edges = edges.map(to);
-                if let Some(rolled) = rolled {
-                    within(rolled, to);
-                }
-            }
-            InsertError::BandsCross { edges, .. } => *edges = edges.map(to),
-            InsertError::Plan(cause) => *cause = cause.on(to),
-            InsertError::Geom { cause, .. } => *cause = cause.on(to),
-            InsertError::EndFaces { cause, .. }
-            | InsertError::AtPole { cause, .. }
-            | InsertError::BesidePole { cause, .. }
-            | InsertError::RibUse { cause, .. } => within(cause, to),
-            InsertError::Kept { cause, .. } => {
-                cause.candidates_as(to);
-                if let Some(why) = cause.carried() {
-                    within(why, to);
-                }
-            }
-            InsertError::CornerSolve { cause, .. } => *cause = cause.on(to),
-            InsertError::Overflow(over) => **over = over.on(to),
-            InsertError::Unrolled { overflow, why } => {
-                **overflow = overflow.on(to);
-                *why = why.on(to);
-            }
-            _ => {}
-        }
+        e.names(&mut |name| match name {
+            Name::Edge(edge) => *edge = to(*edge),
+            Name::Crossing(through) => through.edge_as(to),
+            Name::Plan(cause) => *cause = cause.on(to),
+            Name::Geom(cause) => *cause = cause.on(to),
+            Name::Corner(cause) => *cause = cause.on(to),
+            Name::Fill(cause) => cause.edges_as(to),
+            Name::Turn(cause) => cause.edges_as(to),
+            Name::Over(over) => *over = over.on(to),
+            Name::Roll(why) => *why = why.on(to),
+            Name::Boss(cause) => cause.candidates_as(to),
+            Name::Carried(carried) | Name::Alone(carried) => within(carried, to),
+            // the edge beside a size is given on its own
+            Name::TooLarge(..) | Name::TooSmall(..) | Name::Beside(..) => {}
+        });
     }
     let mut refused = refused;
     within(&mut refused, &|e| back.get(&e).copied().unwrap_or(e));
@@ -52837,7 +52807,10 @@ mod past_proof_tests {
 
 #[cfg(test)]
 mod fit_named {
-    use super::{FitIn, InsertError, PlanError, named_fit, picked_named, unnamed};
+    use super::{
+        FitIn, InsertError, OverOpeningWhy, PlanError, SwallowedWhy, asks_as_given, named_fit,
+        picked_named, unnamed,
+    };
     use crate::{GeomError, Overflow, RollWhy, TraceError};
     use scx_brep::{EdgeId, FaceId, VertexId};
     use scx_num::vector3d::Point3;
@@ -52912,10 +52885,262 @@ mod fit_named {
             })
         };
         let (cut, whole) = (vec![near, far, other], vec![other, picked]);
+        let contact = |edge| {
+            InsertError::BreaksThrough(Box::new(crate::room::BreaksThrough::of_round(edge, 2)))
+        };
+        assert_eq!(
+            picked_named(not_told(cut.clone(), contact(far)), &back),
+            not_told(whole.clone(), contact(picked))
+        );
         assert_eq!(picked_named(one(cut.clone()), &back), one(whole.clone()));
         let named = picked_named(not_told(cut, folds(far, Some(1.25))), &back);
         assert_eq!(named, not_told(whole.clone(), folds(picked, Some(1.25))));
         assert_eq!(unnamed(named), not_told(whole, folds(picked, None)));
+    }
+
+    /// Every refusal that names an edge names the pick, on its own and where another carries it.
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one row for each refusal")]
+    fn every_edge_a_refusal_names_is_the_pick() {
+        use crate::{
+            BesideWhy, CornerError, CreaseError, EndAtWhy, EndPickWhy, FillError, MixedError,
+            NoRoomWhy, RunOnWhy, SweptRefusal, TouchingError, WedgeWhy,
+        };
+        use scx_num::units::Length;
+        let (picked, piece) = (EdgeId::from_raw(20), EdgeId::from_raw(23));
+        let back = BTreeMap::from([(piece, picked)]);
+        let (face, wall) = (FaceId::from_raw(0), FaceId::from_raw(1));
+        let vertex = VertexId::from_raw(1);
+        let (at, mm) = (Point3::ORIGIN, Length::from_mm(1.0));
+        let geom = |cause| InsertError::Geom { chain: 0, cause };
+        let corner = |cause| InsertError::CornerSolve {
+            vertex,
+            at: None,
+            cause,
+        };
+        let fill = |cause| InsertError::Fill { vertex, cause };
+        let turn = |why| InsertError::TurnRefused { vertex, why };
+        let roll = |edge, why| InsertError::Unrolled {
+            overflow: Box::new(Overflow::UsesUp { chain: 0, edge }),
+            why,
+        };
+        let all = |edge: EdgeId| {
+            vec![
+                InsertError::NoRoom {
+                    edge,
+                    why: NoRoomWhy::ConcaveOverflow,
+                },
+                InsertError::FaceUsedUp {
+                    edge,
+                    cause: CreaseError::NoRound,
+                },
+                InsertError::EdgeUsedUp {
+                    edge,
+                    cause: CreaseError::NoRound,
+                },
+                InsertError::SeamUndecided {
+                    face,
+                    seam: edge,
+                    edge,
+                },
+                InsertError::FlatTouch {
+                    face,
+                    edges: [edge; 2],
+                },
+                InsertError::Touching {
+                    vertex,
+                    at,
+                    cause: TouchingError::EdgeGone { edge },
+                },
+                InsertError::RimPinch { edge, at },
+                InsertError::PastSeamEnd {
+                    edge,
+                    seam: edge,
+                    off: 1.0,
+                },
+                InsertError::PastSeamEndUndecided { edge, seam: edge },
+                InsertError::EndPlaneStays {
+                    edge,
+                    joint: vertex,
+                    end: vertex,
+                    most: None,
+                },
+                InsertError::RailsCross {
+                    vertex,
+                    edges: [edge; 2],
+                    rolled: Some(Box::new(InsertError::Side { edge })),
+                },
+                InsertError::MixedRounds {
+                    vertex,
+                    edges: [edge; 2],
+                    rolled: None,
+                },
+                InsertError::MixedOfFourEdges {
+                    vertex,
+                    edges: [edge; 2],
+                    rolled: None,
+                },
+                InsertError::BandsCross {
+                    edges: [edge; 2],
+                    face,
+                    at,
+                    past_ends: vec![[edge; 2]],
+                    near_ends: vec![[edge; 2]],
+                },
+                turn(SweptRefusal::NoRoom {
+                    edge,
+                    side: edge,
+                    concave: false,
+                    radius: mm,
+                }),
+                turn(SweptRefusal::ShortRound { edge, length: mm }),
+                InsertError::EndPick {
+                    edge,
+                    why: EndPickWhy::NoEdge,
+                },
+                InsertError::Wedge {
+                    edge,
+                    why: WedgeWhy::EndsAtAPoint {
+                        uses: [face, wall].map(|face| scx_brep::Fin {
+                            face,
+                            sense: scx_num::frame::Sense::Forward,
+                        }),
+                        add: vec![edge],
+                    },
+                },
+                InsertError::EndStyle {
+                    edge,
+                    vertex,
+                    why: EndAtWhy::Unread(Box::new(PlanError::Read {
+                        edge,
+                        cause: TraceError::NoEdge { edge },
+                    })),
+                },
+                InsertError::RunOn {
+                    edge,
+                    vertex,
+                    why: RunOnWhy::NotStraight,
+                },
+                InsertError::WrapOffRound {
+                    arc: edge,
+                    across: Some(edge),
+                    at,
+                },
+                InsertError::WrapKnot { arc: edge, at },
+                InsertError::Swallowed {
+                    edge,
+                    cause: Box::new(SwallowedWhy::Alone(InsertError::Side { edge })),
+                },
+                InsertError::OverOpening {
+                    wall,
+                    cause: Box::new(OverOpeningWhy::Plan(PlanError::Read {
+                        edge,
+                        cause: TraceError::NoEdge { edge },
+                    })),
+                },
+                InsertError::RunsIntoUnpicked {
+                    edge,
+                    unpicked: edge,
+                    wall,
+                },
+                InsertError::PastPartedEdge { edge, wall },
+                InsertError::BesideOpening {
+                    edge,
+                    wall,
+                    why: BesideWhy::WallEnds { fits: mm },
+                },
+                InsertError::CutsStanding { edge, wall, face },
+                InsertError::EndFaceCrossed { edge, wall },
+                InsertError::Unbounded { edge, face },
+                InsertError::AtSeam { seam: edge, face },
+                InsertError::Trim { edge, vertex },
+                InsertError::PastFace { edge, face },
+                InsertError::IntoMaterial {
+                    edge,
+                    across: edge,
+                    face,
+                },
+                InsertError::LeavesFace {
+                    face,
+                    across: edge,
+                    at,
+                },
+                InsertError::StripLift { face, edge },
+                InsertError::Side { edge },
+                InsertError::FlatPicked { face, edge },
+                InsertError::InTheWay { edge },
+                InsertError::TooLarge {
+                    edge,
+                    fits: 1.0,
+                    site: None,
+                },
+                InsertError::TooSmall { edge, fits: 1.0 },
+                InsertError::Plan(PlanError::HoldUndecided { face, edge }),
+                roll(
+                    edge,
+                    RollWhy::StripBelowResolution {
+                        edge,
+                        strip: edge,
+                        fits: None,
+                    },
+                ),
+                roll(edge, RollWhy::LensUnresolved { edge, other: edge }),
+                geom(GeomError::RollOn {
+                    cause: TraceError::NoEdge { edge },
+                }),
+                corner(CornerError::Mixed(MixedError::NotClosedForm { edge })),
+                corner(CornerError::Mixed(MixedError::SeamNotNormal { edge })),
+                corner(CornerError::Mixed(MixedError::RailNotFlat { edge })),
+                fill(FillError::UnlikeSections { edge }),
+                fill(FillError::TangentOnly { edge }),
+                InsertError::BreaksThrough(Box::new(crate::room::BreaksThrough::of_round(edge, 2))),
+            ]
+        };
+        let carried = |why: InsertError| {
+            let why = Box::new(why);
+            [
+                InsertError::EndFaces {
+                    vertex,
+                    cause: why.clone(),
+                    held: false,
+                },
+                InsertError::RibUse {
+                    vertex,
+                    cause: why.clone(),
+                },
+                InsertError::BesidePole {
+                    face,
+                    vertex,
+                    cause: why.clone(),
+                },
+                InsertError::WholeRim {
+                    face,
+                    cause: crate::KeepError::RoundsNotTold {
+                        support: face,
+                        edges: Vec::new(),
+                        why,
+                    },
+                },
+            ]
+        };
+        for (was, want) in all(piece).into_iter().zip(all(picked)) {
+            assert_eq!(picked_named(was.clone(), &back), want);
+            for (was, want) in carried(was).into_iter().zip(carried(want)) {
+                assert_eq!(picked_named(was, &back), want);
+            }
+        }
+        // and the ask, whoever carries it; a refusal of one edge alone keeps its own
+        let through = |ask| {
+            InsertError::BreaksThrough(Box::new(crate::room::BreaksThrough::of_round(picked, ask)))
+        };
+        for (was, want) in carried(through(0)).into_iter().zip(carried(through(2))) {
+            assert_eq!(asks_as_given(was, &[2]), want);
+        }
+        let alone = InsertError::Swallowed {
+            edge: picked,
+            cause: Box::new(SwallowedWhy::Alone(through(0))),
+        };
+        assert_eq!(asks_as_given(alone.clone(), &[2]), alone);
     }
 
     /// Every cause that names a fit (row `PF3343`) is read in the ask's own size, and named

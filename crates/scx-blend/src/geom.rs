@@ -1897,9 +1897,16 @@ impl GeomError {
         | Self::RailOff { edge, .. }
         | Self::JointAtOneFoot { edge, .. }
         | Self::JointPastRail { edge, .. }
+        | Self::HoldUndecided { edge, .. }
         | Self::Pcurve { edge, .. } = &mut self
         {
             *edge = to(*edge);
+        }
+        if let Self::PastFace { other, .. } | Self::Crossing { other, .. } = &mut self {
+            *other = to(*other);
+        }
+        if let Self::RollOn { cause } = &mut self {
+            *cause = cause.on(to);
         }
         self
     }

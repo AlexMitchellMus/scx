@@ -8858,7 +8858,12 @@ impl CornerError {
         | Self::Leaves { edge, .. }
         | Self::RibOffRound { edge, .. }
         | Self::ChamferOnNet { edge, .. }
-        | Self::RailShort { edge, .. } = &mut self
+        | Self::RailShort { edge, .. }
+        | Self::Mixed(
+            MixedError::NotClosedForm { edge }
+            | MixedError::SeamNotNormal { edge }
+            | MixedError::RailNotFlat { edge },
+        ) = &mut self
         {
             *edge = to(*edge);
         }

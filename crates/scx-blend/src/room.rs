@@ -186,6 +186,15 @@ impl BreaksThrough {
         }
     }
 
+    /// This crossing with its round's edge read by `to` (the pick an edge of a cut body is a piece of); a
+    /// fill names a vertex, which no cut changes.
+    pub(crate) fn edge_as(&mut self, to: impl FnOnce(EdgeId) -> EdgeId) {
+        match &mut self.by {
+            Breaker::Round { edge, .. } => *edge = to(*edge),
+            Breaker::Fill { .. } => {}
+        }
+    }
+
     /// The new face that breaks through.
     #[must_use]
     pub const fn by(&self) -> Breaker {
