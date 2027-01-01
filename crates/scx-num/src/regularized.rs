@@ -18,7 +18,11 @@
 //! larger than the damping. A positive damping leaves no column of either matrix dependent, so
 //! constraints that overlap or repeat still give the least change that meets them best. Where
 //! repeated constraints ask for different values the answer has fewer right digits: a last bit in
-//! one of them moves it along what they hardly feel. What they predict keeps its digits.
+//! one of them moves it along what they hardly feel. What they predict is right to some digits
+//! less than a double has where the coefficients are far larger than the root of the damping
+//! (measured for equal constraints: to 1e-8 with coefficients of 1e6 and a damping of 1e-10), and
+//! can be lost where they are of very different sizes. An answer not shown to be as good as no
+//! change is refused.
 //!
 //! | Rust | solidcore (`geom::regularized_fit`) |
 //! |---|---|
@@ -27,9 +31,11 @@
 
 use core::fmt;
 
-use crate::dense::{Shortest, shortest_solution, triangular_factor};
+use crate::dense::{Shortest, shortest_solution, triangular_factor, unit_scale};
+use crate::eft::{two_prod, two_sum};
 use crate::error::ErrorKind;
 use crate::matrix::Matrix;
+use crate::wide::{Number, Wide};
 
 /// The most columns (unknowns) a system may have (the pin's).
 pub const MAX_COLUMNS: usize = 768;
@@ -49,7 +55,8 @@ const PIVOT_FLOOR: f64 = 1e-18;
 /// system, of its triangle or of the solution that is not finite;
 /// [`RegularizedError::IllConditioned`] where the square of a diagonal entry of the triangle is
 /// at most `1e-18`, or the entry is within the rounding of its column;
-/// [`RegularizedError::Worse`] where the answer is so far rounded that no change is better.
+/// [`RegularizedError::Worse`] where the answer is so far rounded that it is not shown to be as good
+/// as no change.
 pub fn damped_least_squares(
     coefficients: &[Vec<f64>],
     rhs: &[f64],
@@ -165,28 +172,79 @@ pub fn damped_least_squares(
     if result.iter().any(|v| !v.is_finite()) {
         return Err(RegularizedError::NotFinite);
     }
-    // perf: one more product of `A` and `x`, little beside the factors
-    if worse_than_no_change(coefficients, rhs, damping, &result) {
+    // perf: one more product of `A` and `x`, little beside the factors, and a second with its
+    // rounding carried along only where the first does not settle it
+    let as_good = |with| as_good_as_no_change(coefficients, rhs, damping, &result, with);
+    if !as_good(Products::Rounded) && !as_good(Products::Compensated) {
         return Err(RegularizedError::Worse);
     }
     Ok(result)
 }
 
-/// Whether `|A x - b|² + damping |x|²` is larger at `x` than at 0, by more than the first order of
-/// the rounding of the products `A x`.
-fn worse_than_no_change(a: &[Vec<f64>], b: &[f64], damping: f64, x: &[f64]) -> bool {
-    let share = (b.len() + x.len() + 4) as f64 * f64::EPSILON;
-    let (mut here, mut there) = (damping * x.iter().map(|x| x * x).sum::<f64>(), 0.0);
-    for (row, b) in a.iter().zip(b) {
-        let (mut unmet, mut size) = (-b, b.abs());
-        for (a, x) in row.iter().zip(x) {
-            unmet += a * x;
-            size += (a * x).abs();
+/// How [`as_good_as_no_change`] sums the products of a row with `x`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Products {
+    Rounded,
+    /// With the rounding of each product and sum added up beside them.
+    Compensated,
+}
+
+/// Whether `|A x - b|² + damping |x|²` is shown to be no larger at `x` than at 0, but for the last
+/// bits of the sum itself: at most `1 + 8 (rows + columns + 8) 2^-52` times as large, for the doubles
+/// of `x` as they are. What the products may be off by counts against `x`. No size of the numbers
+/// leaves the range, and a comparison that is not one of numbers shows nothing.
+fn as_good_as_no_change(
+    a: &[Vec<f64>],
+    b: &[f64],
+    damping: f64,
+    x: &[f64],
+    with: Products,
+) -> bool {
+    let largest = |x: &[f64]| x.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+    let wide = |x: f64| Wide::from(x);
+    let n = x.len() as f64;
+    // each row and `x` by a power of two of its own, so that no product leaves the range above
+    let of_x = unit_scale(largest(x));
+    let scaled: Vec<f64> = x.iter().map(|x| x * of_x).collect();
+    let mut here = wide(damping) * x.iter().map(|&x| wide(x) * wide(x)).sum::<Wide>();
+    let mut there = Wide::ZERO;
+    for (row, &b) in a.iter().zip(b) {
+        let of_row = unit_scale(largest(row));
+        // the sum, what was rounded off it, and the sum of the sizes
+        let (mut sum, mut lost, mut size) = (0.0, 0.0, 0.0);
+        for (a, x) in row.iter().zip(&scaled) {
+            let a = a * of_row;
+            match with {
+                Products::Rounded => {
+                    sum += a * x;
+                    size += (a * x).abs();
+                }
+                Products::Compensated => {
+                    let (product, below) = two_prod(a, *x);
+                    let (next, off) = two_sum(sum, product);
+                    sum = next;
+                    lost += off + below;
+                    size += product.abs();
+                }
+            }
         }
-        here += unmet * unmet;
-        there += b * b + 2.0 * b.abs() * share * size;
+        // of the sum: `n` roundings of its terms, or their square and the last one; and what is
+        // below the range (each bound twice what the roundings can come to)
+        let share = (n + 4.0) * f64::EPSILON;
+        let off = match with {
+            Products::Rounded => share * size,
+            Products::Compensated => share * share * size + f64::EPSILON * sum.abs(),
+        } + (n + 4.0) * 4.0 * f64::MIN_POSITIVE;
+        let back = Wide::ONE / (wide(of_row) * wide(of_x));
+        let unmet = (wide(sum) * back - wide(b)) + wide(lost) * back;
+        let most = unmet.size() + wide(off) * back;
+        here = here + most * most;
+        there = there + wide(b) * wide(b);
     }
-    here > there
+    // the roundings of the two sums of squares
+    let share = 4.0 * (n + b.len() as f64 + 8.0) * f64::EPSILON;
+    let room = there * wide(1.0 + share) - here;
+    !room.double().is_nan() && !Wide::ZERO.above(room)
 }
 
 /// Why a damped least squares fit is not solved.
@@ -208,7 +266,7 @@ pub enum RegularizedError {
         /// The row whose pivot failed.
         row: usize,
     },
-    /// What the rounding made of the solution is worse than no change at all.
+    /// Rounding has spoiled the solution: it is not shown to be as good as no change at all.
     Worse,
 }
 
@@ -243,7 +301,7 @@ impl fmt::Display for RegularizedError {
                 write!(f, "the damped fit is ill-conditioned at row {row}")
             }
             Self::Worse => {
-                f.write_str("the damped fit is lost to rounding: no change would be better")
+                f.write_str("the damped fit is lost to rounding: it may be worse than no change")
             }
         }
     }
@@ -471,19 +529,83 @@ mod tests {
         }
     }
 
-    /// One condition 1e100 times the other: the rounding of `x` is far more there than what is
-    /// gained.
+    /// One condition far larger than the other: an answer that its rounding has made worse than no
+    /// change is refused, one that is better is given.
     #[test]
     fn an_answer_worse_than_no_change_is_refused() {
+        let as_good = |rows: &[Vec<f64>], b: &[f64], x: &[f64]| {
+            let shown = |with| as_good_as_no_change(rows, b, 1e-10, x, with);
+            shown(Products::Rounded) || shown(Products::Compensated)
+        };
         let (rows, b) = (vec![vec![1e100, 3e99], vec![1.0, -2.0]], [0.3, 0.7]);
-        let b_squared = 0.3 * 0.3 + 0.7 * 0.7;
         for x in [[1e-100, -0.35], [0.15, 0.5]] {
-            assert!(worse_than_no_change(&rows, &b, 1e-10, &x));
-            assert!(objective(&rows, &b, 1e-10, &x) > b_squared);
+            assert!(!as_good(&rows, &b, &x));
         }
-        assert!(!worse_than_no_change(&rows, &b, 1e-10, &[0.0, 0.0]));
-        assert!(!worse_than_no_change(&rows, &b, 1e-10, &[0.0, 1e-120]));
+        assert!(as_good(&rows, &b, &[0.0, 0.0]));
+        assert!(!as_good(&rows, &b, &[0.0, -1e-101]));
+        assert!(as_good(&rows, &b, &[0.0, 1e-101]));
         let got = damped_least_squares(&rows, &b, 2, 1e-10);
         assert_eq!(got, Err(RegularizedError::Worse));
+        // the objective in fractions is 753.8 at the first and 0.09000000001 at the second, and
+        // 0.58 at no change; the rounding of the large row's products is 16 and more
+        let large = |x: [f64; 2], turned: bool| {
+            let (mut rows, mut b) = (vec![vec![1.0, -2.0], vec![1e18, 5e17]], [0.7, 0.3]);
+            if turned {
+                rows.reverse();
+                b.reverse();
+            }
+            as_good(&rows, &b, &x)
+        };
+        let worse = [0.139_999_999_997_199_98, -0.279_999_999_994_399_9];
+        let better = [worse[0], -2.0 * worse[0]];
+        for turned in [false, true] {
+            assert!(!large(worse, turned));
+            assert!(large(better, turned));
+        }
+        // and what the fit makes of them: never an answer worse than no change
+        for (rows, b) in [
+            (vec![vec![1.0, -2.0], vec![1e18, 5e17]], [0.7, 0.3]),
+            (vec![vec![1e18, 5e17], vec![1.0, -2.0]], [0.3, 0.7]),
+        ] {
+            match damped_least_squares(&rows, &b, 2, 1e-10) {
+                Ok(x) => assert_eq!(x[1], -2.0 * x[0], "{x:?}"),
+                Err(e) => assert_eq!(e, RegularizedError::Worse),
+            }
+        }
+    }
+
+    /// The size of the targets alone refuses nothing, in either space: here their squares, and
+    /// those of the unknowns, leave the range.
+    #[test]
+    fn targets_of_any_size_scale_the_answer() {
+        for count in [1, 2] {
+            let rows = vec![vec![1e-5]; count];
+            let unit = damped_least_squares(&rows, &vec![1.0; count], 1, 1e-10).expect("a fit");
+            for target in [1e-300, 1e-150, 1e149, 1e150, 1e155, 1e300] {
+                let x = damped_least_squares(&rows, &vec![target; count], 1, 1e-10);
+                assert!(x.is_ok(), "{count} {target}: {x:?}");
+                let x = x.expect("a fit");
+                let off = x[0] / target / unit[0] - 1.0;
+                assert!(off.abs() < 1e-14, "{count} {target}: {x:?}");
+            }
+        }
+    }
+
+    /// Equal conditions whose targets cancel ask for no change; what the rounding leaves in its
+    /// place is no reason to refuse. (From coefficients of 1e4 on it can be: it then costs more
+    /// than the last bits of the objective.)
+    #[test]
+    fn targets_that_cancel_give_no_change() {
+        for v in [1e-3, 1.0, 7.0, 100.0, 514.0, 1e3] {
+            for count in [2, 4] {
+                for b in [[1.0, -1.0], [-1.0, 1.0]] {
+                    let rows = vec![vec![v, 0.7 * v]; count];
+                    let b: Vec<f64> = b.into_iter().cycle().take(count).collect();
+                    let x = damped_least_squares(&rows, &b, 2, 1e-10).expect("a fit");
+                    let got = predicted(&rows[0], &x);
+                    assert!(got.abs() < 1e-8, "{v} {count} {b:?}: {x:?}");
+                }
+            }
+        }
     }
 }
