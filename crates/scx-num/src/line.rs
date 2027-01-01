@@ -271,12 +271,17 @@ const fn lift(p: Point2) -> Point3 {
 /// nearest point of each (Ericson, *Real-Time Collision Detection* §5.1.9).
 ///
 /// Of parallel segments beside each other many points are nearest: the one nearest the start of
-/// `p` is given. A segment whose length squared is no more than the least normal number is its
+/// `p` is given where the numbers show them parallel. Rounding can hide that, for exactly
+/// parallel ones too, and then another of the nearest points is given. A segment whose length squared is no more than the least normal number is its
 /// start, at parameter 0.
 ///
-/// The plain formula, as [`nearest_on_segment`]: a length whose square overflows, or an end that
-/// is not finite, can give NaN. Where the segments are all but parallel, rounding can move the
-/// two points far along them, and the distance between them by little.
+/// The plain formula, as [`nearest_on_segment`]: lengths so large that the product of their
+/// squares overflows (1e77 and more), or an end that is not finite, can give NaN.
+///
+/// The distance between the two points is not a lower bound on the distance of the segments.
+/// Where they are parallel to within some 1e-7 rad and not exactly so, rounding can move the two
+/// points far along them and leave them farther apart than the nearest: by 2e-8 of the shorter
+/// length in what was measured, a thousandth for two of length 1e5.
 #[must_use]
 pub fn nearest_on_segments([p0, p1]: [Point3; 2], [q0, q1]: [Point3; 2]) -> [f64; 2] {
     let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
@@ -402,6 +407,61 @@ mod tests {
                         assert!(
                             stays(s, gap.dot(along_p)) && stays(t, -gap.dot(along_q)),
                             "{p0:?} {p1:?} {q0:?} {q1:?}: {s} {t}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `q` runs along `p`, three times as long, and the numbers don't show it: any of the nearest
+    /// points may be given, at the right distance.
+    #[test]
+    fn parallel_segments_that_rounding_hides_are_read_at_their_distance() {
+        let u = Vec3::new(58_843_428.0, 264_112_995.0, 0.0) * (1.0 / 1_048_576.0);
+        let up = Point3::new(0.0, 0.0, 2.0);
+        let (p0, q0) = (Point3::new(0.0, 0.0, 0.0), up - u * (1.0 / 3.0));
+        let [s, t] = nearest_on_segments([p0, p0 + u], [q0, q0 + u * 3.0]);
+        assert!((0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t));
+        let apart = (p0 + u * s).distance(q0 + u * 3.0 * t);
+        assert!((apart - 2.0).abs() < 1e-12, "{s} {t}: {apart}");
+    }
+
+    /// All but parallel segments, from 1e-5 to 1e5 long, at the origin and far from it: the two
+    /// points are no farther apart than the nearest of the four ends is from the other segment,
+    /// but for 3e-8 of the length and what the coordinates round.
+    #[test]
+    fn all_but_parallel_segments_are_read_a_little_too_far_apart_at_most() {
+        for length in [1e-5, 1e-2, 1.0, 1e2, 1e5] {
+            for far in [0.0, 1e5] {
+                for tilt in [0.0, 1e-12, 1e-9, 3e-9, 1e-8, 2e-8, 1e-7, 1e-6, 1e-4] {
+                    for k in 0..64_u32 {
+                        let part = |m: u32| f64::from(k * m % 64) / 64.0;
+                        let along = Vec3::new(0.48, 0.6, 0.64);
+                        let side = Vec3::new(0.8, 0.0, -0.6);
+                        let p0 = Point3::new(far, -far, far);
+                        let q0 = p0
+                            + along * (length * (2.0 * part(5) - 1.0))
+                            + side * (length * part(11));
+                        let way = if k % 2 == 0 { 1.0 } else { -1.0 };
+                        let turn = tilt * (2.0 * part(23) - 1.0);
+                        let p = [p0, p0 + along * length];
+                        let q = [
+                            q0,
+                            q0 + (along + side * turn) * (way * length * (0.2 + part(37))),
+                        ];
+                        let [s, t] = nearest_on_segments(p, q);
+                        let got = (p[0] + (p[1] - p[0]) * s).distance(q[0] + (q[1] - q[0]) * t);
+                        let ends = [
+                            nearest_on_segment(p[0], q[0], q[1]).0.distance(p[0]),
+                            nearest_on_segment(p[1], q[0], q[1]).0.distance(p[1]),
+                            nearest_on_segment(q[0], p[0], p[1]).0.distance(q[0]),
+                            nearest_on_segment(q[1], p[0], p[1]).0.distance(q[1]),
+                        ];
+                        let least = ends.into_iter().fold(f64::INFINITY, f64::min);
+                        assert!(
+                            got <= least + 3e-8 * length + 1e-15 * (far + length),
+                            "{length} {far} {tilt} {k}: {got} {least}"
                         );
                     }
                 }
