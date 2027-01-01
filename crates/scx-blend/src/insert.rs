@@ -6302,7 +6302,7 @@ fn corner_picks_checked(
 }
 
 /// [`blend_with`] on asks that pick each edge once.
-fn blend_picked_once(
+pub(crate) fn blend_picked_once(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -6327,6 +6327,9 @@ fn blend_picked_once(
     let low = crate::low_corner::plan(body, asks, opts, &mut left, cx.stop);
     let planned = left.used();
     cx.scratch.note_charged(planned);
+    // what was spent before the route that builds: the report's work beside that route's own, which
+    // counts itself. A route that finds nothing has no report, so what it read is part of this
+    let mut before = planned;
     let feet = if let Some(low) = low? {
         Some(cx.metered(&mut left, |cx| {
             // (a column of its own, whose edges no pass cut, then the picks left)
@@ -6338,14 +6341,17 @@ fn blend_picked_once(
     } else {
         // the rounds that keep an outer far edge first (row PF7336), on the body as picked; with none,
         // the picks that keep a wall's foot
+        before = left.used();
         let outer = cx.metered(&mut left, |cx| {
             crate::kept_first::first(body, asks, opts, cut, cx, |budget, cx| {
                 feet_apart(body, asks, opts, budget, cx)
             })
         })?;
-        match outer {
-            Some(made) => Some(made),
-            None => cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cut, cx))?,
+        if outer.is_some() {
+            outer
+        } else {
+            before = left.used();
+            cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cut, cx))?
         }
     };
     let decided;
@@ -6358,14 +6364,13 @@ fn blend_picked_once(
     } else {
         opts
     };
-    let (made, read) = if let Some(made) = feet {
-        (made, planned)
+    let made = if let Some(made) = feet {
+        made
     } else {
-        let read = left.used();
-        let made = cx.metered(&mut left, |cx| {
+        before = left.used();
+        cx.metered(&mut left, |cx| {
             picked_whole(body, asks, opts, Earlier::default().cutting(cut), cx)
-        })?;
-        (made, read)
+        })?
     };
     // a blend that stops at its edge's end takes no fin past it
     let mut made = if opts.ends.stops() {
@@ -6373,7 +6378,7 @@ fn blend_picked_once(
     } else {
         fins_noted(body, asks, made, cx)?
     };
-    made.done.report.work += read;
+    made.done.report.work += before;
     let noted = cx.scratch.take_warnings(warned);
     if !unhonoured.is_empty() || !noted.is_empty() {
         let warnings = &mut made.done.report.warnings;
@@ -6459,7 +6464,7 @@ pub(crate) fn past_touching_rims(
 /// # Errors
 ///
 /// A turn's refusal, a spent budget or a stop.
-fn feet_in_turns(
+pub(crate) fn feet_in_turns(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -6485,7 +6490,7 @@ fn feet_in_turns(
 ///
 /// A spent budget or a stop.
 // perf: [`crate::outline::foot_beside`] per asked edge; a plan of one edge for each found
-fn feet_apart(
+pub(crate) fn feet_apart(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -7440,7 +7445,7 @@ fn past_flat(
 /// the planes they are.
 // perf: PF13149: the picks' flats read once more ahead of the kept rounds; on nets their planes, read
 // again by the blend itself where nothing is found
-fn far_edge_corner(
+pub(crate) fn far_edge_corner(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,

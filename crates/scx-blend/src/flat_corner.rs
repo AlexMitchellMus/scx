@@ -1604,7 +1604,8 @@ fn is_net(body: &Brep, f: FaceId) -> bool {
         .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
 }
 
-/// What [`nets`] reads of whole faces, each face once however many asked edges it has.
+/// What one reading of the nets ([`nets`]) reads of whole faces: each face's corners and the plane on them
+/// once in that reading, however many asked edges the face has. A blend may read its nets twice.
 #[derive(Default)]
 struct Faces {
     flats: crate::flat::Flats,
@@ -4079,5 +4080,156 @@ mod tests {
         let there = on(u64::MAX, &|cx| whole(&flat, &asks, cx)).unwrap();
         let all = on(u64::MAX, &|cx| whole(&b, &asks, cx)).unwrap();
         assert_eq!(all, spent + put.used() + there);
+    }
+
+    /// The routes a request of several picks is tried by, in order, and the last, which builds what the
+    /// others leave.
+    const ROUTES: [&str; 4] = ["corner", "kept", "feet", "ordinary"];
+
+    /// `route` alone, on a context of its own: the work its report says, `None` where it finds nothing, and
+    /// what it noted in the scratch.
+    fn route_alone(route: &str, b: &Brep, asks: &[BlendAsk]) -> (Option<u64>, u64) {
+        use crate::earlier_cut::CutEdges;
+        use crate::insert::{far_edge_corner, feet_apart, feet_in_turns, picked_whole};
+        use crate::plan::Earlier;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let (opts, cut) = (keeping_several(), CutEdges::none());
+        let past = BlendOptions {
+            edge_overflow: crate::EdgeOverflow::FeetDecided,
+            ..opts.clone()
+        };
+        let mut budget = Budget::unlimited();
+        let made = cx.metered(&mut budget, |cx| match route {
+            "corner" => far_edge_corner(b, asks, &opts, cx),
+            "kept" => crate::kept_first::first(b, asks, &opts, cut, cx, |budget, cx| {
+                feet_apart(b, asks, &opts, budget, cx)
+            }),
+            "feet" => feet_in_turns(b, asks, &opts, cut, cx),
+            _ => picked_whole(b, asks, &past, Earlier::default(), cx).map(Some),
+        });
+        (made.unwrap().map(|m| m.done.report.work), budget.used())
+    }
+
+    /// The option a request of several picks that keeps edges is built with.
+    fn keeping_several() -> BlendOptions {
+        BlendOptions {
+            edge_overflow: crate::EdgeOverflow::KeepGrooveRim,
+            ..BlendOptions::default()
+        }
+    }
+
+    /// The blend of `asks` is built by the route `by`; its report is that route's own and, beside it, what was
+    /// spent before it: the reading for a low top and each route that found nothing. Nothing of it is noted
+    /// in the scratch twice. Gives what the corner's reading took where it found nothing.
+    fn reports_all_before(what: &str, b: &Brep, asks: &[BlendAsk], by: &str) -> u64 {
+        let doc = Document::default();
+        let opts = keeping_several();
+        let mut plain = PlainCx::new();
+        let mut low = Budget::unlimited();
+        let none = crate::low_corner::plan(b, asks, &opts, &mut low, plain.cx(&doc).stop);
+        assert!(none.unwrap().is_none(), "{what}");
+        let (mut before, mut corner) = (low.used(), 0);
+        for route in ROUTES {
+            let (own, noted) = route_alone(route, b, asks);
+            let Some(own) = own else {
+                assert_ne!(route, by, "{what}: found nothing");
+                before += noted;
+                if route == "corner" {
+                    corner = noted;
+                }
+                continue;
+            };
+            assert_eq!(route, by, "{what}");
+            let mut plain = PlainCx::new();
+            let mut cx = plain.cx(&doc);
+            let cut = crate::earlier_cut::CutEdges::none();
+            let made = crate::insert::blend_picked_once(b, asks, &opts, cut, &mut cx).unwrap();
+            assert_eq!(made.done.report.work - own, before, "{what}: {own} its own");
+            assert_eq!(
+                cx.scratch.charged(),
+                before + noted,
+                "{what}: {noted} noted"
+            );
+            return corner;
+        }
+        panic!("{what}: no route builds");
+    }
+
+    /// `b` with the face all of whose edges lie on y = 0 as a net.
+    fn front_a_net(b: &Brep) -> Brep {
+        let on = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().y == 0.0);
+        let front = b.faces().find(on).unwrap().id();
+        scx_bodyq::nurbs_twin_of(b, &[front]).unwrap().body
+    }
+
+    /// The corner's reading that finds nothing is in the report of the route that builds after it, whichever
+    /// that is, and is not added to a corner that builds itself.
+    #[test]
+    fn what_is_read_before_the_route_that_builds_is_in_the_report() {
+        let at = |b: &Brep, p: [f64; 2]| with_middle(b, [p[0], p[1], 10.0]);
+        let ask = |b: &Brep, picks: &[[f64; 2]], r: f64| {
+            let [ask] = rounds(picks.iter().map(|&p| at(b, p)).collect(), r);
+            ask
+        };
+
+        // a trough with arms 3 wide, each arm's outer edge at its end rounded by more: those keep the far
+        // edge, and are built first. Picks on the front, a net, make the corner's reading longer
+        let trough = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 40.0],
+            [37.0, 40.0],
+            [37.0, 5.0],
+            [3.0, 5.0],
+            [3.0, 40.0],
+            [0.0, 40.0],
+        ];
+        let b = front_a_net(&upright(&trough, Vec::new(), 20.0));
+        let ends = [[0.0, 40.0], [40.0, 40.0]];
+        let below: [&[[f64; 2]]; 3] = [&[], &[[0.0, 0.0]], &[[0.0, 0.0], [40.0, 0.0]]];
+        for (large, by) in [(4.6, "kept"), (0.1, "ordinary")] {
+            let read = below.map(|low| {
+                let mut asks = vec![ask(&b, &ends, large)];
+                if !low.is_empty() {
+                    asks.push(ask(&b, low, 0.1));
+                }
+                let what = format!("trough, {large} above, {} below", low.len());
+                reports_all_before(&what, &b, &asks, by)
+            });
+            assert!(read[0] < read[1] && read[1] < read[2], "{large}: {read:?}");
+        }
+
+        // a ledge 3 wide before a wall: the round of 5 on its edge keeps the wall's foot, and is built in a
+        // turn of its own after the kept rounds found nothing either
+        let ledge = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [40.0, 30.0],
+            [3.0, 30.0],
+            [3.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let b = front_a_net(&upright(&ledge, Vec::new(), 20.0));
+        let asks = [ask(&b, &[[0.0, 10.0]], 5.0), ask(&b, &[[40.0, 0.0]], 1.0)];
+        assert!(reports_all_before("ledge", &b, &asks, "feet") > 0);
+
+        // a narrow flat beside a face narrower than the round: the corner builds, on planes and on nets
+        let narrow = [
+            [3.6, 0.0],
+            [25.0, 0.0],
+            [25.0, 25.0],
+            [0.0, 25.0],
+            [0.0, 3.5],
+            [1.1, 0.9],
+            [2.3, 0.3],
+        ];
+        let planes = upright(&narrow, Vec::new(), 20.0);
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (what, b) in [("corner on planes", planes), ("corner on nets", nets)] {
+            let asks = [ask(&b, &[[0.0, 3.5], [1.1, 0.9]], 8.0)];
+            reports_all_before(what, &b, &asks, "corner");
+        }
     }
 }

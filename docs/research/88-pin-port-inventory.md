@@ -181114,8 +181114,10 @@ is narrower than the round. The kept round of one pick was cut first, and the ot
   rounding of the coordinates, so that a net that bulges within the tolerance does not move its edges either. The
   comparison is off by 4e-13 on that part. Where the corners are looser than that the fitted plane stays, and the edges
   move by what it stands off them.
-- Each face's corners are read once in a reading of the nets, however many picks lie on it (`flat_corner::Faces`), and
-  each pair of picks on a face costs one unit. What the reading took is in the blend's report and out of its budget.
+- The plane on a face's corners is read once per face per reading of the nets, however many picks lie on the face
+  (`flat_corner::Faces`); a blend may read its nets twice, and the width checks still visit vertices. Each pair of picks on
+  a face costs one unit. What the reading took is in the blend's report and out of its budget, also where the corner
+  is not found and a later route builds (`insert::blend_picked_once`).
 - Of two sizes the larger is built, however near they are, and the smaller pick is named.
 - The lines read for it are paid for by the pole, each spline once (`flat_corner::Lines`).
 - Under `EdgeOverflow::RollPast` nothing changes.
