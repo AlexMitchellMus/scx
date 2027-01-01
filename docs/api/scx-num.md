@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1112 (1112 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1117 (1117 with a doc comment)
 
 ### Entry-point functions
 
@@ -55,12 +55,16 @@
 | `scx_num::interval::norm3_upper` | `fn norm3_upper(v: [f64; 3]) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | An upper bound on the Euclidean length of `v`, or infinity where no finite bound is found (cad-geom `interval::rounded::norm3_upper`). |
 | `scx_num::interval::round_down` | `fn round_down(x: f64) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Dn`: moved down by twice the rounding error of an operation that gave `x` (`\|x\| 2^-53`, or `2^-1075` below the normal range). |
 | `scx_num::interval::round_up` | `fn round_up(x: f64) -> f64` | [interval.rs](../../crates/scx-num/src/interval.rs) | `sm_Up`: moved up by twice the rounding error of an operation that gave `x`. |
+| `scx_num::interval_box::grow` | `fn grow<const N: usize>(x: &[Ivl; N]) -> [Ivl; N]` | [interval_box.rs](../../crates/scx-num/src/interval_box.rs) | `x` grown by an eighth of each side and a little more, so that a root on a face of `x` is inside: Krawczyk's test proves a root only inside the box it is made on. |
+| `scx_num::interval_box::meets` | `fn meets<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool` | [interval_box.rs](../../crates/scx-num/src/interval_box.rs) | Whether `x` and `y` have a point in common. |
+| `scx_num::interval_box::within` | `fn within<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool` | [interval_box.rs](../../crates/scx-num/src/interval_box.rs) | Whether `x` lies in `y`; a box lies in itself. |
 | `scx_num::jet::chord` | `fn chord(ends: (Ivl, Ivl), d2: f64, over: Ivl, h: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `\|g\|` over a piece of length at most `h` by the chord bound `max(\|g(a)\|, \|g(b)\|) + h^2 / 8 sup \|g''\|` (`ends` the enclosures of `\|g\|` at the two ends, `d2` the bound of `\|g''\|`) and the direct enclosure `over` of `\|g\|`, the smaller; infinite when neither is finite. |
 | `scx_num::jet::norm` | `fn norm<const D: usize>(v: [Ivl; D]) -> Ivl` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `[\|v\|]` of an interval vector (zero for no coordinates). |
 | `scx_num::jet::square` | `fn square(x: Ivl) -> Ivl` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `[x^2]`, not below zero. |
 | `scx_num::jet::vector_bound` | `fn vector_bound<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `\|D\|` over a piece of length at most `h` from the jets of a vector `D` over it and `\|D\|` at its ends: the chord bound on `D` itself, the chord bound on `q = \|D\|^2` (whose second derivative `2 (\|D'\|^2 + D . |
 | `scx_num::jet::vector_bound_kinked` | `fn vector_bound_kinked<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64, kink: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `vector_bound` for a `D` whose first derivative may jump, by at most `kink` in length, at points inside the piece (a screw's stations of widths equal only to their rounding, row PF1756), `d` enclosing each side's jets. |
 | `scx_num::jet::vector_bound_lipschitz` | `fn vector_bound_lipschitz<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `\|D\|` over a piece `[a, b]` of length at most `h` from the jets of a continuous `D` whose first derivative may jump inside it, any number of times and by any amount, `d` enclosing the derivative on each side of every jump (row PF7538): the ends' bound and `h \|w\| / 4`, `w` the widths of the coordinates of `D'`, or the direct enclosure where that is less. |
+| `scx_num::key_bits` | `const fn key_bits(x: f64) -> u64` | [key.rs](../../crates/scx-num/src/key.rs) | The bits of `x` as a key, with `-0.0` as `+0.0` and every NaN as one: two numbers have the same key exactly when they are equal, and all NaNs have one key of their own. |
 | `scx_num::limits::exceeds_coordinate_bound` | `fn exceeds_coordinate_bound(x: f64) -> bool` | [limits.rs](../../crates/scx-num/src/limits.rs) | Whether `x` is a finite coordinate beyond `MAX_COORDINATE_MAGNITUDE` (`f64::MAX` itself and non-finite values are not, as the difftest wrapper's block check treats them). |
 | `scx_num::limits::fits` | `const fn fits<T>(len: usize) -> bool` | [limits.rs](../../crates/scx-num/src/limits.rs) | Whether `len` values of `T` stay within `MAX_ALLOC_BYTES`. |
 | `scx_num::limits::try_filled` | `fn try_filled<T: Clone>(len: usize, value: T) -> Option<Vec<T>>` | [limits.rs](../../crates/scx-num/src/limits.rs) | `len` copies of `value`, or `None` when that exceeds `MAX_ALLOC_BYTES` or cannot be reserved. |
@@ -509,6 +513,7 @@
 | `Extent3d::min_distance` | `fn min_distance(&self, other: &Self) -> f64` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Square root of `Extent3d::min_distance_squared` (`MinimumDistance`). |
 | `Extent3d::expanded_relative` | `fn expanded_relative(self, factor: f64) -> Option<Self>` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Every side moved outwards by `factor` times the box size on that axis (`ExpandRelative` with `factor >= 0`; below zero or NaN leaves the box), `None` when an end would not be finite. |
 | `Extent3d::expanded` | `fn expanded(self, d: f64) -> Option<Self>` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Every side moved outwards by `d` (`ExpandAbsolute` with `d >= 0`), `None` when an end would not be finite. A `d` below zero or NaN leaves the box: shrinking is `Extent3d::shrunk`. |
+| `Extent3d::grown` | `fn grown(self, d: f64) -> Option<Self>` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | (not upstream) Every side moved outwards by `d`, at least 0, and rounded outward, so the box holds every point within `d` of this one on each axis. |
 | `Extent3d::shrunk` | `fn shrunk(self, d: f64) -> Option<Self>` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Every side moved inwards by `d` (`ExpandAbsolute(-d)`), `None` when that inverts an axis or an end is not finite. |
 | `Extent3d::size` | `fn size(&self) -> Vec3` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | The diagonal vector `max - min` (`GetSize`). |
 | `Extent3d::corners` | `fn corners(&self) -> [Point3; 8]` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | The eight corners in upstream's fixed order `000 010 100 110 001 011 101 111` (digits are x, y, z) (`GetCorners`). |
@@ -1166,8 +1171,10 @@
 | `scx_num::extent3d` | [extent3d.rs](../../crates/scx-num/src/extent3d.rs) | Axis-aligned 3D extents (bounding boxes): construction, growth, set operations, distances, containment and classification predicates, and line clipping. |
 | `scx_num::frame` | [frame.rs](../../crates/scx-num/src/frame.rs) | A placement: an origin and a right-handed orthonormal basis. |
 | `scx_num::interval` | [interval.rs](../../crates/scx-num/src/interval.rs) | Rounded interval arithmetic for the G^n section's certificate: every result widened outward past its rounding error, so it holds the exact result of the operation on any numbers in the operands. |
+| `scx_num::interval_box` | [interval_box.rs](../../crates/scx-num/src/interval_box.rs) | Boxes of intervals, `[Ivl; N]`, as a search for the roots of a system in `N` unknowns takes them: whether one lies in another, whether two meet, and a box with room about it. |
 | `scx_num::invert` | [invert.rs](../../crates/scx-num/src/invert.rs) | The nearest point of a curve or surface to a query, as a value: a `Foot`, and an `Inversion` that says whether its parameter lies in the domain asked about (57 F6, without `Failed`; 63 D7). |
 | `scx_num::jet` | [jet.rs](../../crates/scx-num/src/jet.rs) | Fixed-order jets: a value and its derivatives to a compile-time order (research 63 X10, ruling D3), shared by every curve and surface kind; and `Jet2`, a value and its first two derivatives in one variable enclosed over an interval, with the chord bound built on it (`vector_bound`: SU6's gap and FT3's refit). |
+| `scx_num::key` | [key.rs](../../crates/scx-num/src/key.rs) | A number as a key: equal numbers have equal bits. |
 | `scx_num::limits` | [limits.rs](../../crates/scx-num/src/limits.rs) | A documented ceiling on allocations whose size comes from caller input, so an absurd count fails with an error on every machine instead of depending on how much memory the operating system is willing to promise. |
 | `scx_num::line` | [line.rs](../../crates/scx-num/src/line.rs) | Points against lines and segments: closest parameters, distances, the angle off square. |
 | `scx_num::math` | [math.rs](../../crates/scx-num/src/math.rs) | Small `f64` linear-algebra types: `Vec3`/`Point3`, `Vec2`/`Point2`, `Affine`, and the numeric constants of `SmMath.h`. |
@@ -1241,6 +1248,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_num::jet::vector_bound` | `vector_bound` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::vector_bound_kinked` | `vector_bound_kinked` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::vector_bound_lipschitz` | `vector_bound_lipschitz` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
+| `scx_num::key_bits` | `key_bits` | [key.rs](../../crates/scx-num/src/key.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
 | `scx_num::math::Point2` | `Point2` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
 | `scx_num::math::Point3` | `Point3` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
 | `scx_num::math::UnitVec3` | `UnitVec3` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
