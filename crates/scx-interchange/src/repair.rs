@@ -1822,20 +1822,14 @@ fn by_ears(
     Ok(fill)
 }
 
-/// The edge-connected piece of each triangle, as the index of one triangle of it.
+/// The edge-connected piece of each triangle, as the index of its first triangle.
 fn pieces(tris: &[Tri]) -> Vec<usize> {
     let mut group: Vec<usize> = (0..tris.len()).collect();
     let mut first: HashMap<(u32, u32), usize> = HashMap::new();
     for (index, t) in tris.iter().enumerate() {
         for (a, b) in sides(*t) {
             if let Some(&other) = first.get(&key(a, b)) {
-                let (x, y) = (
-                    union_find::root(&mut group, index),
-                    union_find::root(&mut group, other),
-                );
-                if let Some(slot) = group.get_mut(x) {
-                    *slot = y;
-                }
+                union_find::join(&mut group, index, other);
             } else {
                 first.insert(key(a, b), index);
             }
