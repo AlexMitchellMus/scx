@@ -12,14 +12,13 @@
 //!
 //! With more rows than columns, `R` is the triangle of `[A; sqrt(damping) I]`, and `R x = z`
 //! with `z` the part of `b` that the same reflections leave above; otherwise `R` is the triangle
-//! of `[Aᵀ; sqrt(damping) I]`, `Rᵀ z = b`, `R y = z` and `x = Aᵀ y`. Both are the same minimiser.
-//! The error of `y` can be large, but only along what `Aᵀ` takes to almost nothing: measured,
-//! the error of `x` is within four times that of `z` taken through the orthogonal factor (issue
-//! #4259). No Gram matrix is formed: its rounding, some `2^-53` of the squares of `A`, can be
+//! of `[Aᵀ; sqrt(damping) I]`, and the reflections take the `z` of `Rᵀ z = b` to `x` and what
+//! the constraints leave unmet over `sqrt(damping)` ([`shortest_solution`]). Both are the same
+//! minimiser. No Gram matrix is formed: its rounding, some `2^-53` of the squares of `A`, can be
 //! larger than the damping. A positive damping leaves no column of either matrix dependent, so
 //! constraints that overlap or repeat still give the least change that meets them best. Where
-//! repeated constraints ask for different values the answer has fewer right digits: what they
-//! leave unmet is rounded, and that rounding counts against the damping.
+//! repeated constraints ask for different values the answer has fewer right digits: a last bit in
+//! one of them moves it along what they hardly feel. What they predict keeps its digits.
 //!
 //! | Rust | solidcore (`geom::regularized_fit`) |
 //! |---|---|
@@ -28,7 +27,7 @@
 
 use core::fmt;
 
-use crate::dense::triangular_factor;
+use crate::dense::{Shortest, shortest_solution, triangular_factor};
 use crate::error::ErrorKind;
 use crate::matrix::Matrix;
 
@@ -49,7 +48,8 @@ const PIVOT_FLOOR: f64 = 1e-18;
 /// or a damping not finite and positive; [`RegularizedError::NotFinite`] for a number of the
 /// system, of its triangle or of the solution that is not finite;
 /// [`RegularizedError::IllConditioned`] where the square of a diagonal entry of the triangle is
-/// at most `1e-18`, or the entry is within the rounding of its column.
+/// at most `1e-18`, or the entry is within the rounding of its column;
+/// [`RegularizedError::Worse`] where the answer is so far rounded that no change is better.
 pub fn damped_least_squares(
     coefficients: &[Vec<f64>],
     rhs: &[f64],
@@ -103,10 +103,15 @@ pub fn damped_least_squares(
     if below {
         stacked.extend((0..count).flat_map(damped));
     }
-    let triangle = Matrix::from_row_major(long + count, width, stacked)
-        .ok()
-        .and_then(|a| triangular_factor(&a))
-        .ok_or(RegularizedError::NotFinite)?;
+    let stacked = Matrix::from_row_major(long + count, width, stacked).ok();
+    let (triangle, shortest) = if column_space {
+        (stacked.and_then(|a| triangular_factor(&a)), None)
+    } else {
+        stacked
+            .and_then(|a| shortest_solution(&a, rhs))
+            .map_or((None, None), |s: Shortest| (Some(s.triangle), s.solution))
+    };
+    let triangle = triangle.ok_or(RegularizedError::NotFinite)?;
     let rounding = (long + count) as f64 * f64::EPSILON;
     // Row `i` of the triangle from its diagonal on, with the part of `b` last in the column space.
     let mut upper: Vec<&[f64]> = Vec::with_capacity(count);
@@ -125,49 +130,63 @@ pub fn damped_least_squares(
         }
         upper.push(row);
     }
-    let mut solution: Vec<f64> = if column_space {
-        upper.iter().filter_map(|row| row.last().copied()).collect()
-    } else {
-        // `Rᵀ z = b`: each value found is taken from the rest.
-        let mut z = rhs.to_vec();
-        for (i, row) in upper.iter().enumerate() {
-            if let Some((first, rest)) = z.get_mut(i..).and_then(<[f64]>::split_first_mut)
+    let mut result: Vec<f64> = if column_space {
+        // `R x = z`, from the last row.
+        let mut solution: Vec<f64> = upper.iter().filter_map(|row| row.last().copied()).collect();
+        for (i, row) in upper.iter().enumerate().rev() {
+            if let Some((first, rest)) = solution.get_mut(i..).and_then(<[f64]>::split_first_mut)
                 && let Some((diagonal, after)) = row.split_first()
             {
-                *first /= diagonal;
-                for (value, &r) in rest.iter_mut().zip(after) {
-                    *value -= r * *first;
+                for (&r, &x) in after.iter().zip(&*rest) {
+                    *first -= r * x;
                 }
+                *first /= diagonal;
             }
         }
-        z
-    };
-    // `R x = z`, from the last row.
-    for (i, row) in upper.iter().enumerate().rev() {
-        if let Some((first, rest)) = solution.get_mut(i..).and_then(<[f64]>::split_first_mut)
-            && let Some((diagonal, after)) = row.split_first()
-        {
-            for (&r, &x) in after.iter().zip(&*rest) {
-                *first -= r * x;
-            }
-            *first /= diagonal;
-        }
-    }
-    let result = if column_space {
         solution
     } else {
-        let mut result = vec![0.0; columns];
-        for (row, value) in coefficients.iter().zip(solution) {
-            for (out, a) in result.iter_mut().zip(row) {
-                *out += a * value;
-            }
-        }
-        result
+        // (beside them, what is unmet over `sqrt(damping)`)
+        let found = shortest.ok_or(RegularizedError::NotFinite)?;
+        let from = if below { 0 } else { count };
+        found.into_iter().skip(from).take(columns).collect()
     };
+    // An unknown that no constraint uses stays where it is: its damping alone counts.
+    let mut used = vec![false; columns];
+    for row in coefficients {
+        for (used, a) in used.iter_mut().zip(row) {
+            *used |= *a != 0.0;
+        }
+    }
+    for (x, used) in result.iter_mut().zip(used) {
+        if !used {
+            *x = 0.0;
+        }
+    }
     if result.iter().any(|v| !v.is_finite()) {
         return Err(RegularizedError::NotFinite);
     }
+    // perf: one more product of `A` and `x`, little beside the factors
+    if worse_than_no_change(coefficients, rhs, damping, &result) {
+        return Err(RegularizedError::Worse);
+    }
     Ok(result)
+}
+
+/// Whether `|A x - b|² + damping |x|²` is larger at `x` than at 0, by more than the first order of
+/// the rounding of the products `A x`.
+fn worse_than_no_change(a: &[Vec<f64>], b: &[f64], damping: f64, x: &[f64]) -> bool {
+    let share = (b.len() + x.len() + 4) as f64 * f64::EPSILON;
+    let (mut here, mut there) = (damping * x.iter().map(|x| x * x).sum::<f64>(), 0.0);
+    for (row, b) in a.iter().zip(b) {
+        let (mut unmet, mut size) = (-b, b.abs());
+        for (a, x) in row.iter().zip(x) {
+            unmet += a * x;
+            size += (a * x).abs();
+        }
+        here += unmet * unmet;
+        there += b * b + 2.0 * b.abs() * share * size;
+    }
+    here > there
 }
 
 /// Why a damped least squares fit is not solved.
@@ -189,6 +208,8 @@ pub enum RegularizedError {
         /// The row whose pivot failed.
         row: usize,
     },
+    /// What the rounding made of the solution is worse than no change at all.
+    Worse,
 }
 
 impl RegularizedError {
@@ -205,6 +226,7 @@ impl RegularizedError {
             Self::Shape { .. } => "regularized_shape",
             Self::NotFinite => "regularized_not_finite",
             Self::IllConditioned { .. } => "regularized_ill_conditioned",
+            Self::Worse => "regularized_worse",
         }
     }
 }
@@ -219,6 +241,9 @@ impl fmt::Display for RegularizedError {
             Self::NotFinite => f.write_str("the damped fit holds a number that is not finite"),
             Self::IllConditioned { row } => {
                 write!(f, "the damped fit is ill-conditioned at row {row}")
+            }
+            Self::Worse => {
+                f.write_str("the damped fit is lost to rounding: no change would be better")
             }
         }
     }
@@ -405,5 +430,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `|A x - b|² + damping |x|²`.
+    fn objective(rows: &[Vec<f64>], b: &[f64], damping: f64, x: &[f64]) -> f64 {
+        let unmet = rows.iter().zip(b).map(|(row, b)| predicted(row, x) - b);
+        unmet.map(|r| r * r).sum::<f64>() + damping * x.iter().map(|x| x * x).sum::<f64>()
+    }
+
+    fn predicted(row: &[f64], x: &[f64]) -> f64 {
+        row.iter().zip(x).map(|(a, x)| a * x).sum()
+    }
+
+    /// The same condition twice with two targets is met half way, whichever comes first, and no
+    /// unknown that it does not use moves.
+    #[test]
+    fn repeated_conditions_with_two_targets_are_met_half_way() {
+        for v in [1.0, 7.0, 100.0, 514.0, 700.0, 1e3, 1e4, 1e5, 1e6] {
+            for unused in [0, 1] {
+                // two rows are solved in the row space, four and two unknowns in the column space
+                for count in [2, 4] {
+                    let mut row = vec![v, v];
+                    row.resize(2 + unused, 0.0);
+                    let rows = vec![row; count];
+                    for targets in [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]] {
+                        let b: Vec<f64> = targets.into_iter().cycle().take(count).collect();
+                        let x = damped_least_squares(&rows, &b, 2 + unused, 1e-10).expect("a fit");
+                        let want = (targets[0] + targets[1]) / 2.0;
+                        let got = predicted(&rows[0], &x);
+                        let what = format!("{v} {unused} {count} {targets:?}: {x:?}");
+                        // (the damping takes `1e-10 / (4 v²)` of it at most)
+                        assert!((got - want).abs() < 1e-10, "{what}");
+                        assert!(x[2..].iter().all(|x| *x == 0.0), "{what}");
+                        let unmet = objective(&rows, &b, 1e-10, &x);
+                        let least = count as f64 * want * (1.0 - want);
+                        assert!((unmet - least).abs() < 1e-8, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One condition 1e100 times the other: the rounding of `x` is far more there than what is
+    /// gained.
+    #[test]
+    fn an_answer_worse_than_no_change_is_refused() {
+        let (rows, b) = (vec![vec![1e100, 3e99], vec![1.0, -2.0]], [0.3, 0.7]);
+        let b_squared = 0.3 * 0.3 + 0.7 * 0.7;
+        for x in [[1e-100, -0.35], [0.15, 0.5]] {
+            assert!(worse_than_no_change(&rows, &b, 1e-10, &x));
+            assert!(objective(&rows, &b, 1e-10, &x) > b_squared);
+        }
+        assert!(!worse_than_no_change(&rows, &b, 1e-10, &[0.0, 0.0]));
+        assert!(!worse_than_no_change(&rows, &b, 1e-10, &[0.0, 1e-120]));
+        let got = damped_least_squares(&rows, &b, 2, 1e-10);
+        assert_eq!(got, Err(RegularizedError::Worse));
     }
 }
