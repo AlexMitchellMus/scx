@@ -898,6 +898,7 @@ mod unequal_turn;
 mod uneven_piece_past_opening;
 mod unpicked_edge_names;
 mod unpicked_past_opening;
+mod upright_between_picks;
 mod upright_between_rims;
 mod upright_over_feet;
 mod used_foot;
