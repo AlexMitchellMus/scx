@@ -53,7 +53,7 @@ use crate::{BlendOptions, Chamfer, InsertError, PlanError, Size, TurnChoice};
 /// How opposite edges are built one after the other.
 pub(crate) struct Turns {
     /// The asks of each turn, in the order they are built.
-    pub(crate) turns: Vec<Vec<BlendAsk>>,
+    pub(crate) asks: Vec<Vec<BlendAsk>>,
     /// Whether the turns may be built the other way round too: rounds, whose order does not
     /// change the body.
     pub(crate) either_way: bool,
@@ -454,7 +454,7 @@ pub(crate) fn turns(
         }
     }
     Ok(Some(Turns {
-        turns,
+        asks: turns,
         either_way: !chamfers,
         only,
     }))

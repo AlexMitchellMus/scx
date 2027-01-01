@@ -11467,7 +11467,7 @@ fn opposite_in_turns(
     let turns = crate::opposite::turns(body, asks, opts, left, cx);
     cx.scratch.note_charged(left.used().saturating_sub(before));
     let Some(crate::opposite::Turns {
-        turns,
+        asks: turns,
         either_way,
         only,
     }) = turns?
