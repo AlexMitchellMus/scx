@@ -19610,6 +19610,165 @@ fn held_with(
     Ok(held)
 }
 
+/// The edges of a plan's chains that are mitred to others at a face's concave corner ([`mitred_edges`]),
+/// each with the group its chain is joined to through every pair (row `PF14020`).
+#[derive(Debug, Default)]
+struct Mitres(BTreeMap<EdgeId, usize>);
+
+impl Mitres {
+    /// # Errors
+    ///
+    /// As [`mitred_edges`], and a spent budget or a stop: each corner, each edge of a chain and each pair
+    /// is paid for before it is read.
+    fn read(
+        body: &Brep,
+        plan: &Plan,
+        asks: &[BlendAsk],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        crate::flat::pay(plan.corners().len() as u64, budget, stop)?;
+        let pairs =
+            mitred_edges(body, plan, asks, true, budget, stop).map_err(InsertError::Plan)?;
+        if pairs.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut chain_of: BTreeMap<EdgeId, usize> = BTreeMap::new();
+        for (k, chain) in plan.chains().iter().enumerate() {
+            for e in edges_of(&[chain]) {
+                spend(budget, stop)?;
+                chain_of.entry(e).or_insert(k);
+            }
+        }
+        let of_chains: Vec<(usize, usize)> = pairs
+            .iter()
+            .filter_map(|(a, b)| Some((*chain_of.get(a)?, *chain_of.get(b)?)))
+            .collect();
+        let group = joined_groups(&of_chains, budget, stop)?;
+        let mut of_edge = BTreeMap::new();
+        for (e, k) in chain_of {
+            spend(budget, stop)?;
+            of_edge.extend(group.get(&k).map(|&g| (e, g)));
+        }
+        Ok(Self(of_edge))
+    }
+
+    /// The group of the chain that holds `edge`; `None` where it is mitred to none.
+    fn group(&self, edge: EdgeId) -> Option<usize> {
+        self.0.get(&edge).copied()
+    }
+
+    /// `edges`, each with its ask's place, those of one group together and every other by itself, in
+    /// the order of the first of each.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: a unit for each edge.
+    fn parted(
+        &self,
+        edges: &[(usize, EdgeId)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Vec<(usize, EdgeId)>>, InsertError> {
+        let mut out: Vec<Vec<(usize, EdgeId)>> = Vec::new();
+        let mut place: BTreeMap<usize, usize> = BTreeMap::new();
+        for &x in edges {
+            spend(budget, stop)?;
+            let group = self.group(x.1);
+            if let Some(with) = group
+                .and_then(|g| place.get(&g))
+                .and_then(|&k| out.get_mut(k))
+            {
+                with.push(x);
+                continue;
+            }
+            if let Some(g) = group {
+                place.insert(g, out.len());
+            }
+            out.push(vec![x]);
+        }
+        Ok(out)
+    }
+}
+
+/// Each number in `pairs` with the least of those it is joined to, through any number of them.
+///
+/// # Errors
+///
+/// A spent budget or a stop: each pair is paid for as it is listed and from each of its ends.
+fn joined_groups(
+    pairs: &[(usize, usize)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<usize, usize>, InsertError> {
+    let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(a, b) in pairs {
+        spend(budget, stop)?;
+        beside.entry(a).or_default().push(b);
+        beside.entry(b).or_default().push(a);
+    }
+    let mut group = BTreeMap::new();
+    for &from in beside.keys() {
+        let mut todo = vec![from];
+        while let Some(k) = todo.pop() {
+            if let Entry::Vacant(free) = group.entry(k) {
+                free.insert(from);
+                for &next in beside.get(&k).into_iter().flatten() {
+                    spend(budget, stop)?;
+                    todo.push(next);
+                }
+            }
+        }
+    }
+    Ok(group)
+}
+
+#[cfg(test)]
+mod joined_groups_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// `0..n` in a row, each joined to the next, and two more apart from them, given from the far end.
+    fn run(
+        n: usize,
+        limit: u64,
+        stop: &Stop,
+    ) -> (Result<BTreeMap<usize, usize>, InsertError>, u64) {
+        let pairs: Vec<_> = (1..n).chain([n + 1]).rev().map(|i| (i, i - 1)).collect();
+        let mut budget = Budget::new(limit);
+        let made = joined_groups(&pairs, &mut budget, stop);
+        (made, budget.charged())
+    }
+
+    /// Three units a pair: as it is listed, and from both its ends.
+    #[test]
+    fn what_is_joined_is_one_group_in_work_that_grows_with_the_pairs() {
+        for n in [8, 32, 128] {
+            let (made, work) = run(n, u64::MAX, &Stop::new());
+            let made = made.unwrap();
+            assert!((0..n).all(|k| made.get(&k) == Some(&0)));
+            assert!((n..n + 2).all(|k| made.get(&k) == Some(&n)));
+            assert_eq!(work, 3 * n as u64);
+        }
+    }
+
+    #[test]
+    fn a_short_grant_or_a_stop_comes_out_as_itself() {
+        let (n, stop) = (8, Stop::new());
+        assert!(run(n, 24, &stop).0.is_ok());
+        for limit in 0..24 {
+            assert!(matches!(
+                run(n, limit, &stop).0,
+                Err(InsertError::Exhausted(_))
+            ));
+        }
+        stop.set();
+        let (made, work) = run(n, 24, &stop);
+        assert!(matches!(made, Err(InsertError::Stopped)));
+        assert_eq!(work, 0);
+    }
+}
+
 /// The edges that wait for the second pass of [`overflow_first`].
 #[derive(Debug, Default)]
 struct Waits {
@@ -19948,6 +20107,57 @@ pub(crate) fn after_lead(
             places.push(i);
         }
     }
+    // row PF14020: what the lead left of an edge mitred to one it took away whole at a face's concave
+    // corner is not blended by itself, where its end would fall short of the mitre: the two are
+    // carried together; so is one that ended there on the face the lead took away, whose other edge
+    // at the corner nobody asked for
+    if opts.taken_whole == TakenWhole::Carry && !of.is_empty() {
+        let short = ends_taken(body, plan, asks, &first.done, &left, budget, cx.stop)?;
+        let mitres = if swallowed.is_empty() && short.is_empty() {
+            Mitres::default()
+        } else {
+            Mitres::read(body, plan, asks, budget, cx.stop)?
+        };
+        let (mut gone, mut known) = (BTreeSet::new(), BTreeSet::new());
+        for &(_, e) in &swallowed {
+            spend(budget, cx.stop)?;
+            known.insert(e);
+            gone.extend(mitres.group(e));
+        }
+        // (one that ends short at one corner may be mitred to another at its far one)
+        for &e in &short {
+            spend(budget, cx.stop)?;
+            gone.extend(mitres.group(e));
+        }
+        let mut moved = BTreeSet::new();
+        for (i, of_ask) in &rest {
+            for &e in of_ask {
+                spend(budget, cx.stop)?;
+                let with = mitres.group(e).is_some_and(|g| gone.contains(&g));
+                if (with || short.contains(&e)) && !known.contains(&e) {
+                    swallowed.push((*i, e));
+                    moved.insert(e);
+                }
+            }
+        }
+        // (each piece is looked at here, in its ask and with its turn)
+        crate::flat::pay(3 * of.len() as u64, budget, cx.stop)?;
+        let pieces: BTreeSet<EdgeId> = of
+            .iter()
+            .filter(|(_, e, _)| moved.contains(e))
+            .map(|&(p, _, _)| p)
+            .collect();
+        of.retain(|(_, e, _)| !moved.contains(e));
+        turns.retain(|t: &EdgeTurn| !pieces.contains(&t.edge));
+        for a in &mut second {
+            a.edges.retain(|e| !pieces.contains(e));
+        }
+        (second, places) = second
+            .into_iter()
+            .zip(places)
+            .filter(|(a, _)| !a.edges.is_empty())
+            .unzip();
+    }
     // each asked edge the lead took away whole, named by a warning (row PF3045)
     let taken = taken_whole(body, &first.done, &lead_edges, &swallowed);
     let Blended {
@@ -20050,6 +20260,53 @@ fn blend_left(
         return Ok(made);
     }
     picked_whole(body, asks, opts, earlier, cx)
+}
+
+/// The asked convex edges of `plan` that end at a face's concave corner ([`mitred_edges`]) beside a
+/// convex edge nobody asked for, which the lead pass `first` took away whole (none `left`) with the
+/// face between that one and the corner's third edge (row `PF14020`). The blend of such an edge ends
+/// on that face; with the face gone it would end on the lead's, which leans over it, and fall short.
+///
+/// # Errors
+///
+/// [`crate::plan::character`]'s, and a spent budget or a stop: a unit for each corner, and where its two
+/// other edges bend unlike ways one for each edge the lead made, for each of the two.
+fn ends_taken(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    first: &Done<NoItems>,
+    left: &dyn Fn(EdgeId) -> Vec<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, InsertError> {
+    use crate::plan::Character;
+    let mut out = BTreeSet::new();
+    for c in plan.corners() {
+        spend(budget, stop)?;
+        let (&[e], &[a, b]) = (c.blended(), c.others()) else {
+            continue;
+        };
+        let Some(planned) = corner::planned_of(plan, e) else {
+            continue;
+        };
+        if planned.bend() != Bend::Convex {
+            continue;
+        }
+        let size = asks.get(planned.ask()).map_or(0.0, |x| x.size.scale().mm());
+        let mut bend =
+            |e| crate::plan::character(body, e, size, budget, stop).map_err(InsertError::Plan);
+        let (gone, kept) = match (bend(a)?, bend(b)?) {
+            (Character::Sharp(Bend::Convex), Character::Sharp(Bend::Concave)) => (a, b),
+            (Character::Sharp(Bend::Concave), Character::Sharp(Bend::Convex)) => (b, a),
+            _ => continue,
+        };
+        crate::flat::pay(2 * first.changes.edges.created.len() as u64, budget, stop)?;
+        if left(gone).is_empty() && !left(kept).is_empty() {
+            out.insert(e);
+        }
+    }
+    Ok(out)
 }
 
 /// The chain of `plan` that holds `edge` as a link. By the edge and never by the ask: one ask may
@@ -20192,6 +20449,10 @@ fn taken_whole(
 /// first built and then taken away (two Booleans). The carried round's faces are named by
 /// its ask and that ask's chain in `plan`; the faces the passes made are carried through.
 ///
+/// Two of them mitred at a face's concave corner ([`Mitres`]) are blended together and not each alone
+/// (row `PF14020`): past such a corner each takes stock that its blend alone, which ends there,
+/// leaves standing.
+///
 /// Also gives the swallowed edges whose round left no face in the result (row `PF3045`).
 ///
 /// Not a retry: the passes' body is kept, and each carried round is added work decided by
@@ -20236,21 +20497,36 @@ fn carry_swallowed(
     } = built;
     let (mut at, mut changes) = (done.body, done.changes);
     let tool = scx_brep::Operand::from_raw(1);
-    for &(i, edge) in swallowed {
-        let Some(a) = asks.get(i) else { continue };
-        if corner::bend_of(plan, edge) == Some(Bend::Concave) {
-            return Err(refuse(edge, SwallowedWhy::Adds));
+    let mitres = Mitres::read(body, plan, asks, budget, cx.stop)?;
+    let groups = mitres.parted(swallowed, budget, cx.stop)?;
+    for group in &groups {
+        let Some(&(_, edge)) = group.first() else {
+            continue;
+        };
+        // (an ask for each edge: `one` and `group` go side by side)
+        let mut one = Vec::with_capacity(group.len());
+        for &(i, e) in group {
+            let Some(a) = asks.get(i) else { continue };
+            if corner::bend_of(plan, e) == Some(Bend::Concave) {
+                return Err(refuse(e, SwallowedWhy::Adds));
+            }
+            one.push(BlendAsk {
+                edges: vec![e],
+                size: a.size.clone(),
+                section: a.section,
+            });
         }
-        let one = [BlendAsk {
-            edges: vec![edge],
-            size: a.size.clone(),
-            section: a.section,
-        }];
+        crate::flat::pay(
+            (group.len() + opts.edge_turns.len()) as u64,
+            budget,
+            cx.stop,
+        )?;
+        let ours: BTreeMap<EdgeId, usize> = group.iter().map(|&(i, e)| (e, i)).collect();
         let rules = BlendOptions {
             edge_turns: opts
                 .edge_turns
                 .iter()
-                .filter(|t| t.edge == edge)
+                .filter(|t| ours.contains_key(&t.edge))
                 .copied()
                 .collect(),
             ..opts.clone()
@@ -20356,16 +20632,19 @@ fn carry_swallowed(
             return Err(refuse(edge, SwallowedWhy::Adds));
         }
         let (mapped, mut carried, carried_corners) = project_cut(&at, &alone, &cut, via);
-        let chain = chain_holding(plan, edge).ok_or(InsertError::Full)?;
         for m in &mut carried {
-            m.edge = edge;
-            m.chain = chain;
+            // the asked edge the face is of, or the one its ask in `one` is for
+            let (i, e) = match ours.get(&m.edge) {
+                Some(&i) => (i, m.edge),
+                None => *group.get(m.ask).ok_or(InsertError::Full)?,
+            };
+            m.edge = e;
+            m.chain = chain_holding(plan, e).ok_or(InsertError::Full)?;
             m.ask = i;
         }
         crate::keep_features::carry_made(&mut made, &mut corners, &mapped, &cut.body);
-        if carried.is_empty() {
-            empty.push(edge);
-        }
+        let shown: BTreeSet<EdgeId> = carried.iter().map(|m| m.edge).collect();
+        empty.extend(group.iter().map(|&(_, e)| e).filter(|e| !shown.contains(e)));
         made.extend(carried);
         for c in carried_corners {
             made_corner::put(&mut corners, c);
@@ -22152,6 +22431,27 @@ fn mitred_asks(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(usize, usize)>, PlanError> {
+    let pairs = mitred_edges(body, plan, asks, false, budget, stop)?;
+    let ask = |e| corner::planned_of(plan, e).map(crate::Planned::ask);
+    Ok(pairs
+        .into_iter()
+        .filter_map(|(a, b)| Some((ask(a)?, ask(b)?)))
+        .collect())
+}
+
+/// The pairs of edges [`mitred_asks`] reads, those of two asks only or (`within`) those of one ask too.
+///
+/// # Errors
+///
+/// As [`mitred_asks`].
+fn mitred_edges(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    within: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(EdgeId, EdgeId)>, PlanError> {
     let mut pairs = Vec::new();
     for c in plan.corners() {
         let (CornerKind::Turn, [a, b]) = (c.kind(), c.blended()) else {
@@ -22162,7 +22462,7 @@ fn mitred_asks(
             continue;
         };
         // the pin's mitre: a vertex of three edges, the third bending the other way
-        if pa.ask() == pb.ask() || pa.bend() != pb.bend() || c.others().len() != 1 {
+        if (!within && pa.ask() == pb.ask()) || pa.bend() != pb.bend() || c.others().len() != 1 {
             continue;
         }
         let size = asks.get(pa.ask()).map_or(0.0, |x| x.size.scale().mm());
@@ -22178,7 +22478,7 @@ fn mitred_asks(
             }
         }
         if mixed && sharp > 0 {
-            pairs.push((pa.ask(), pb.ask()));
+            pairs.push((*a, *b));
         }
     }
     Ok(pairs)

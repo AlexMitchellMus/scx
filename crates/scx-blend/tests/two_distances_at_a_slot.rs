@@ -715,3 +715,157 @@ fn a_half_asked_with_the_other_edge_takes_the_far_half_along() {
         }
     }
 }
+
+/// How far past its top chamfer's foot a slot goes here: to the resolution that foot is the slot's
+/// floor, and from two resolutions a strip of wall stays. Between them ([`between`]) it depends.
+const HAIRS: [f64; 7] = [0.0, 2e-6, 8e-6, 1.1e-5, 1.5e-5, 2e-5, 3e-5];
+
+/// Whether the strip of wall left is wider than the resolution and not wider than two: some corners are
+/// refused there, and with unlike distances the full check finds the strip's two long sides lying on each
+/// other at 1.1e-5.
+fn between(hair: f64) -> bool {
+    hair > 1e-5 && hair < 2.5e-5
+}
+
+/// Whether `b` has a vertex, to two resolutions, where the upright's blend and the floor's meet at the front.
+fn has_front_corner(b: &Brep, slot: Slot, [upright, floor]: [f64; 2]) -> bool {
+    let corner = [WALL + upright, 0.0, TOP - slot.deep - floor];
+    b.vertices().any(|v| {
+        let p = slot.back(v.point());
+        (0..3).all(|k| (p[k] - corner[k]).abs() < 2e-5)
+    })
+}
+
+/// Row `PF14020`, issue #4746: in a slot as deep as the top's chamfer reaches down, or a hair deeper, the
+/// upright's chamfer stopped at the floor and the floor's ended on a slant, and 32 by 4 and 4 was left
+/// without a word. The volume is the one by hand with no step where the depth passes the chamfer, and the
+/// two meet at the front. So too with the upright not asked for, where the floor's alone goes on past the
+/// corner, and with the top edges of unlike sizes, one of which takes its wall and the other does not.
+#[test]
+fn chamfers_that_end_on_the_slots_floor_meet_at_the_front() {
+    let all = |c: Cut| [c; 4];
+    let small = Cut::One(1.0);
+    // the top's edge, the upright, the floor's and the top's left one
+    let sizes = [
+        all(Cut::Two(4.0, 4.0)),
+        all(Cut::Two(3.0, 5.0)),
+        all(Cut::Two(5.0, 3.0)),
+        all(Cut::One(4.0)),
+        [Cut::One(5.0), Cut::One(3.0), Cut::One(4.0), Cut::One(5.0)],
+        [
+            small,
+            Cut::Two(3.0, 5.0),
+            Cut::Two(3.0, 5.0),
+            Cut::Two(3.0, 5.0),
+        ],
+    ];
+    let picks: [&[Pick]; 5] = [
+        &CORNER,
+        &[Floor, Upright, Top],
+        &[Top, Floor],
+        &[Top, TopLeft, Upright, Floor],
+        &MOUTH,
+    ];
+    let mut wrong = Vec::new();
+    for (k, cuts) in sizes.into_iter().enumerate() {
+        let (Cut::Two(_, reach) | Cut::One(reach) | Cut::Round(reach)) = cuts[3];
+        for (j, picks) in picks.into_iter().enumerate() {
+            let cut = |p: &Pick| match p {
+                Top => (Top, cuts[0]),
+                Upright | UprightLeft => (*p, cuts[1]),
+                Floor => (Floor, cuts[2]),
+                TopLeft | Back => (*p, cuts[3]),
+            };
+            let asks: Vec<(Pick, Cut)> = picks.iter().map(cut).collect();
+            // (the small top chamfer's corner with the wide one of the back is not by this volume)
+            if picks.contains(&Back) && k == 5 {
+                continue;
+            }
+            for (i, hair) in HAIRS.into_iter().enumerate() {
+                let mut slot = Slot::plain(reach + hair, 6.0);
+                slot.turned = (i + j + k) % 2 == 1;
+                let proofs = BOTH[(i / 2 + j) % 2];
+                let row = format!("{cuts:?}, {picks:?}, {slot:?}, {proofs:?}");
+                let part = slot.body();
+                let made = match blended(&part, slot, &asks, proofs) {
+                    Ok(made) => made,
+                    Err(_) if between(hair) => continue,
+                    // (refused as before: the second wall taken leaves a span the cut cannot read)
+                    Err(InsertError::Swallowed { .. }) if k == 2 && j == 3 && i == 2 => continue,
+                    Err(e) => {
+                        wrong.push(format!("{row}: {e}"));
+                        continue;
+                    }
+                };
+                let off = vol(&part) - vol(&made) - by_hand(slot, &asks);
+                let first = |c: Cut| match c {
+                    Cut::Two(p, _) | Cut::One(p) | Cut::Round(p) => p,
+                };
+                let second = |c: Cut| match c {
+                    Cut::Two(_, q) | Cut::One(q) | Cut::Round(q) => q,
+                };
+                let front = !picks.contains(&Upright)
+                    || has_front_corner(&made, slot, [first(cuts[1]), second(cuts[2])]);
+                let sound = between(hair) || clean(&made, proofs);
+                if off.abs() > 1e-5 || !front || !sound {
+                    wrong.push(format!(
+                        "{row}: off by {off:.7}, front {front}, clean {sound}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// With the slot's faces as splines the corner of the upright and the floor is refused at any depth, and by
+/// both top edges, where the slot is as deep as they reach, the two came out apart: 18 too much by 3 and 5.
+#[test]
+fn a_spline_slot_as_deep_as_its_chamfers_is_right_or_refused() {
+    for cuts in [Cut::Two(3.0, 5.0), Cut::One(5.0), Cut::Two(5.0, 3.0)] {
+        let (Cut::Two(_, reach) | Cut::One(reach) | Cut::Round(reach)) = cuts;
+        let asks = [Top, TopLeft, Upright, Floor].map(|p| (p, cuts));
+        for hair in HAIRS {
+            let slot = Slot::plain(reach + hair, 6.0);
+            let part = as_splines(&slot.body());
+            for proofs in BOTH {
+                if let Ok(made) = blended(&part, slot, &asks, proofs) {
+                    let off = vol(&part) - vol(&made) - by_hand(slot, &asks);
+                    assert!(
+                        off.abs() < 1e-5,
+                        "{cuts:?}, {hair:e}, {proofs:?}: off by {off}"
+                    );
+                    let sound = between(hair) || clean(&made, proofs);
+                    assert!(sound, "{cuts:?}, {hair:e}, {proofs:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Rounds of 4 at the same corner: past two resolutions they build at every depth, each bit deeper taking
+/// what the upright's round takes over that length, 4 (4 - pi) a millimetre. Nearer, where 4.82
+/// was left without a word, they are refused or right.
+#[test]
+fn rounds_that_end_a_hair_over_the_slots_floor_build() {
+    let asks = CORNER.map(|p| (p, Cut::Round(4.0)));
+    for proofs in BOTH {
+        let (deep, _) = taken(Slot::plain(5.0, 6.0), &asks, proofs).unwrap();
+        for hair in HAIRS {
+            let (slot, at) = (
+                Slot::plain(4.0 + hair, 6.0),
+                format!("{hair:e}, {proofs:?}"),
+            );
+            let gone = match taken(slot, &asks, proofs) {
+                Ok((gone, _)) => gone,
+                Err(e) if hair > 2.5e-5 => panic!("{at}: {e}"),
+                Err(e) => {
+                    assert_ne!(e, "not clean", "{at}");
+                    continue;
+                }
+            };
+            let want = deep - (1.0 - hair) * 4.0 * (4.0 - std::f64::consts::PI);
+            assert!((gone - want).abs() < 1e-5, "{at}: {gone}, by hand {want}");
+        }
+    }
+}
