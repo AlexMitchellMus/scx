@@ -22458,7 +22458,7 @@ struct Hung {
 /// The rib on `face` that hangs on a wall the straight edge `edge` ends at (#4657), inside the band
 /// `ask` lays there: from the foot the edge ends at, the run of walls' feet comes forward of that
 /// foot's line, over the face beside the edge, and holds the contact line or comes back to the foot's
-/// line before it. A run that stays on the line or goes behind it, also after a piece that steps in, is
+/// line before it. A vertex that only parts a foot changes nothing ([`runs_behind`]). A run that stays on the line or goes behind it, also after a piece that steps in, is
 /// the end's own, which the blend's end rule decides ([`WallBand::follows`]), and one that ends with
 /// the face before the contact line leaves a blend too large. `None` where there is none, where the
 /// foot the edge ends at is no straight line, or where the band is not read in closed form.
@@ -22489,10 +22489,15 @@ fn hung_at(
     };
     let mut band = None;
     for (v, other) in [(asked.start(), asked.end()), (asked.end(), asked.start())] {
-        let Some(first) = v
-            .edges()
-            .find(|g| g.id() != edge && g.uses().len() == 2 && g.fins().any(|f| f.face == face))
-        else {
+        let mut first = None;
+        for g in v.edges() {
+            spend(budget, cx.stop)?;
+            if g.id() != edge && g.uses().len() == 2 && g.fins().any(|f| f.face == face) {
+                first = Some(g);
+                break;
+            }
+        }
+        let Some(first) = first else {
             continue;
         };
         let Some((_, along, faces)) = crate::carry_on::straight(body, first.id(), tol) else {
@@ -22542,20 +22547,27 @@ fn hung_at(
             };
             let passed = deep < back - tol;
             if let Some(foot) = foot
-                && (!passed || forward.abs() <= tol)
+                && !passed
             {
                 return Ok(Some(Hung { foot, passed }));
             }
             // (past the contact line, or behind the line after a rib: an opening that widens)
-            if !passed || (foot.is_some() && forward < 0.0) {
+            if !passed || (foot.is_some() && forward < -tol) {
                 break;
             }
             spend(budget, cx.stop)?;
-            let next = ring.beside(at.id()).map(|[a, b]| if ahead { b } else { a });
-            let Some(g) = next
+            let next = ring
+                .beside(at.id())
+                .map(|[a, b]| if ahead { b } else { a })
                 .filter(|&g| g != edge && g != first.id())
-                .and_then(|g| body.edge(g))
-            else {
+                .and_then(|g| body.edge(g));
+            if let Some(foot) = foot
+                && forward <= tol
+                && !next.is_some_and(|g| runs_behind(body, [at.id(), g.id()], to, front))
+            {
+                return Ok(Some(Hung { foot, passed }));
+            }
+            let Some(g) = next else {
                 break;
             };
             let EdgeShape::Curve { curve, interval } = g.shape() else {
@@ -22576,6 +22588,15 @@ fn hung_at(
         }
     }
     Ok(None)
+}
+
+/// Whether the foot `at` runs straight on through its end `v` into the edge `next`, and there away from
+/// the side `front`: `v` only parts it, as where an edge was split or a wall's seam ends on it, and the
+/// foot is not back on the line through `v` across `front` but goes behind it.
+fn runs_behind(body: &Brep, [at, next]: [EdgeId; 2], v: VertexId, front: Vec3) -> bool {
+    crate::runout::runs_on(body, at, next, v)
+        && crate::runout::leaving(body, next, v)
+            .is_some_and(|d| d.dot(front) < -scx_num::consts::PARALLEL_ANGLE_RAD)
 }
 
 /// [`into_material`] for a rail that is on its face: the band between it and the edge may hold a
