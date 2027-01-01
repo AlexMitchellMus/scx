@@ -18,13 +18,14 @@
 //!
 //! The pin places the ball about the rim's axis first (`shell_seams::poles_clear_of_rims`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::loop_chain::{Fork, closed_chains};
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom, VertexRecord};
 use scx_brep::{Absent, Brep, Changes, Draft, EdgeId, Entity, Face, FaceId, SplitError, VertexId};
 use scx_curve::{Circle, Curve};
+use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{acos, atan2, cos, sin};
@@ -36,15 +37,37 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Sphere, Surface};
 
 use crate::error::{LocalDefect, LocalError};
+use crate::room::pay;
 
 /// Why no seam can be laid on a ball, read from its rims before anything is changed ([`read`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Unlaid {
     /// A pole of the ball lies on a rim, which this edge is part of, or so near it that its side
     /// is not told.
     PoleOnRim(EdgeId),
     /// The face is no ball, or its rims are not circles apart from each other.
     Rims,
+    /// Not told: the stop was set, the budget ran out, or the draft lacks what its rims name.
+    Unread(LocalError),
+}
+
+impl From<LocalError> for Unlaid {
+    fn from(e: LocalError) -> Self {
+        Self::Unread(e)
+    }
+}
+
+/// What was `read`, `None` where no seam can be laid.
+///
+/// # Errors
+///
+/// What kept it from being read ([`Unlaid::Unread`]).
+fn laid(read: Result<Laying, Unlaid>) -> Result<Option<Laying>, LocalError> {
+    match read {
+        Ok(laying) => Ok(Some(laying)),
+        Err(Unlaid::Unread(e)) => Err(e),
+        Err(Unlaid::PoleOnRim(_) | Unlaid::Rims) => Ok(None),
+    }
 }
 
 /// A kept ball whose seam is laid again on its moved rims.
@@ -61,53 +84,101 @@ pub(crate) struct Lifted {
 
 /// The seam and pole edges of the kept ball `face`, to be laid again ([`write`]), when the faces
 /// that `new` gives a surface move a rim of it that runs round another axis than the ball's.
-/// `None` where it keeps its seam: no rim moves, every one that does is a parallel, or a rim is
-/// no circle, before the move or after it.
+/// `None` where it keeps its seam: no rim moves, every one that does is a parallel, a rim is
+/// no circle, before the move or after it, or a wall beside it is itself a moved ball. A face that is
+/// no ball is told from its surface alone.
+///
+/// # Errors
+///
+/// As [`lifted_onto`].
 pub(crate) fn lifted<'s>(
     body: &Brep,
     face: Face<'_>,
     new: impl Fn(FaceId) -> Option<&'s Surface>,
     zone: f64,
-) -> Option<Lifted> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Lifted>, LocalError> {
     let beside = |u: &EdgeUse| {
         let mut others = body.edge(u.edge)?.fins().map(|f| f.face);
         others.find_map(|f| (f != face.id()).then(|| new(f)).flatten())
     };
-    // (a wall beside it that is itself a moved ball is not taken here)
-    let balls = |u: &EdgeUse| matches!(beside(u), Some(Surface::Sphere(_)));
-    let mut uses = face.record().loops.iter().flat_map(|l| &l.uses);
-    if uses.any(balls) {
-        return None;
-    }
-    lifted_onto(body, face, beside, zone)
+    lifted_from(body, face, beside, false, zone, budget, stop)
 }
 
 /// As [`lifted`], for rims moved onto the surfaces `onto` gives their edges: planes, balls, and
 /// cylinders and cones whose axis runs through the ball's centre.
+///
+/// # Errors
+///
+/// The stop, or the budget spent: a unit for each use of a ball and each fin of its edge, before
+/// they are read, and nothing for a face that is no ball.
 pub(crate) fn lifted_onto<'s>(
     body: &Brep,
     face: Face<'_>,
     onto: impl Fn(&EdgeUse) -> Option<&'s Surface>,
     zone: f64,
-) -> Option<Lifted> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Lifted>, LocalError> {
+    lifted_from(body, face, onto, true, zone, budget, stop)
+}
+
+/// [`lifted_onto`], with whether a rim moved onto another ball is taken (`balls`).
+fn lifted_from<'s>(
+    body: &Brep,
+    face: Face<'_>,
+    onto: impl Fn(&EdgeUse) -> Option<&'s Surface>,
+    balls: bool,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Lifted>, LocalError> {
+    #[cfg(test)]
+    tests::asked(face.id(), stop);
     let Surface::Sphere(sphere) = face.surface() else {
-        return None;
+        return Ok(None);
     };
-    let ball = Ball::of(sphere)?;
+    let Some(ball) = Ball::of(sphere) else {
+        return Ok(None);
+    };
     let mut own = BTreeSet::new();
-    let mut leans = false;
     let mut real = Vec::new();
-    let mut sides = Vec::new();
     for u in face.record().loops.iter().flat_map(|l| &l.uses) {
-        let edge = body.edge(u.edge)?;
-        if goes(edge.geometry(), edge.fins(), |f| f == face.id())? {
-            own.insert(u.edge);
-        } else {
-            real.push(u.clone());
+        pay(1, budget, stop)?;
+        let Some(edge) = body.edge(u.edge) else {
+            return Ok(None);
+        };
+        pay(edge.fins().len(), budget, stop)?;
+        match goes(edge.geometry(), edge.fins(), |f| f == face.id()) {
+            Some(true) => {
+                own.insert(u.edge);
+            }
+            Some(false) => real.push((u.clone(), onto(u))),
+            None => return Ok(None),
         }
     }
+    Ok(leaning(body, &ball, &real, balls, zone).map(|sides| Lifted { own, sides }))
+}
+
+/// The sides of a ball's rims ([`Lifted::sides`]), read from its uses `real` with the surface each
+/// moves onto; `None` where the ball keeps its seam.
+// perf: reads each use a fixed number of times, which [`lifted_from`] has paid for
+fn leaning(
+    body: &Brep,
+    ball: &Ball,
+    real: &[(EdgeUse, Option<&Surface>)],
+    balls: bool,
+    zone: f64,
+) -> Option<Vec<(BTreeSet<EdgeId>, Point3)>> {
+    let to_of: BTreeMap<EdgeId, &Surface> = (real.iter())
+        .filter_map(|(u, to)| Some((u.edge, (*to)?)))
+        .collect();
+    let uses: Vec<EdgeUse> = real.iter().map(|(u, _)| u.clone()).collect();
+    let mut leans = false;
+    let mut sides = Vec::new();
     let ends = |e: EdgeId| body.edge(e).map(|e| e.geometry().ends);
-    for chain in chains(&real, ends)? {
+    for chain in chains(&uses, ends)? {
         let (_, about) = rim_of(&chain, |e| body.edge(e).map(scx_brep::Edge::geometry), zone)?;
         sides.push((
             chain.iter().map(|u| u.edge).collect(),
@@ -116,7 +187,7 @@ pub(crate) fn lifted_onto<'s>(
         let mut to: Option<&Surface> = None;
         let mut moved = 0;
         for u in &chain {
-            let Some(s) = onto(u) else {
+            let Some(&s) = to_of.get(&u.edge) else {
                 continue;
             };
             // the arcs of one rim still lie on one circle
@@ -134,7 +205,7 @@ pub(crate) fn lifted_onto<'s>(
             Surface::Plane(p) => p.frame().z().as_vec(),
             Surface::Cylinder(c) => ball.through(c.frame(), zone)?,
             Surface::Cone(c) => ball.through(c.frame(), zone)?,
-            Surface::Sphere(s) => {
+            Surface::Sphere(s) if balls => {
                 let d = s.frame().origin() - ball.centre;
                 let far = d.length();
                 (far > zone).then(|| d * (1.0 / far))?
@@ -143,7 +214,7 @@ pub(crate) fn lifted_onto<'s>(
         };
         leans |= !scx_num::tol::are_parallel(axis, ball.z, PARALLEL_ANGLE_RAD);
     }
-    leans.then_some(Lifted { own, sides })
+    leans.then_some(sides)
 }
 
 /// Whether two walls' surfaces cut a ball in the same circle.
@@ -164,7 +235,7 @@ fn one_support(a: &Surface, b: &Surface, zone: f64) -> bool {
 /// written as one: a seam or a split, used once in each sense and by nothing else, or a pole. An
 /// edge they use once is a rim, whether another face is past it or, on a sheet, nothing. `None` for
 /// any other: a pole edge that another face uses too, or an edge used twice that is no such pair.
-pub(super) fn goes(
+pub(crate) fn goes(
     geom: &EdgeGeom,
     fins: impl ExactSizeIterator<Item = Fin>,
     among: impl Fn(FaceId) -> bool,
@@ -314,7 +385,7 @@ pub(crate) struct Laying {
 
 /// A stop down a seam: the angles from the upper pole at which it arrives and leaves, one but at a
 /// hole, and the rim there, `None` at a pole.
-type Stop = (f64, f64, Option<usize>);
+type Halt = (f64, f64, Option<usize>);
 
 /// The seam a face has.
 enum Seam {
@@ -322,7 +393,7 @@ enum Seam {
     /// from the upper.
     Without(Vec<f64>),
     /// Its stops, from its upper end to its lower.
-    Stops(Vec<Stop>),
+    Stops(Vec<Halt>),
 }
 
 /// `body` with the faces `flats` gone and the sphere face `dome` run on over them: the ball's part
@@ -335,7 +406,8 @@ enum Seam {
 ///
 /// [`LocalDefect::Cap`], naming `dome`, where those tests take the dome and the edit then fails:
 /// never `None`, which would leave the caller to build on without the ball run on.
-/// [`LocalError::Stopped`] where the caller stopped it.
+/// [`LocalError::Stopped`] where the caller stopped it, and a spent budget as itself
+/// ([`LocalError::spent`]).
 pub fn ball_run_on(
     body: &Brep,
     dome: FaceId,
@@ -347,10 +419,11 @@ pub fn ball_run_on(
         return Ok(None);
     };
     let mut draft = body.edit();
-    let Ok(laying) = read(&draft, &[dome], &own, res) else {
+    let mut budget = cx.budget();
+    let Some(laying) = laid(read(&draft, &[dome], &own, res, &mut budget, cx.stop))? else {
         return Ok(None);
     };
-    let edit = || -> Result<(), LocalDefect> {
+    let edit = || -> Result<(), LocalError> {
         let mut corners = BTreeSet::new();
         for &f in flats {
             for u in body.face(f).ok_or_else(|| absent(f.into()))?.uses() {
@@ -358,34 +431,42 @@ pub fn ball_run_on(
             }
             draft.remove_face(f).ok_or_else(|| absent(f.into()))?;
         }
-        let fits = write(&mut draft, dome, &own, laying, res)?;
+        let fits = write_one(&mut draft, dome, &own, laying, res, &mut budget, cx.stop)?;
         // A corner of the flats goes with them. Where anything else ends at it, `finish` refuses.
         for v in corners {
             if draft.vertex(v).is_some() && !on(&draft, dome, v) {
                 draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
             }
         }
-        pcurves(&mut draft, dome, fits, cx)
+        pcurves(&mut draft, dome, fits, &mut budget, cx)?;
+        Ok(())
     };
     let made = edit().and_then(|()| {
         let made = draft.finish(cx.doc);
-        made.map_err(|un| LocalDefect::Finish(un.cause))
+        made.map_err(|un| LocalDefect::Finish(un.cause).into())
     });
-    made.map(Some).map_err(|cause| match cx.stop.check() {
-        Err(_) => LocalError::Stopped,
-        Ok(()) => LocalError::Defect(LocalDefect::Cap {
+    made.map(Some).map_err(|why| match why {
+        _ if cx.stop.is_set() => LocalError::Stopped,
+        why if why.spent() => why,
+        LocalError::Defect(cause) => LocalError::Defect(LocalDefect::Cap {
             face: dome,
             cause: Box::new(cause),
         }),
+        why => why,
     })
 }
 
 /// Writes the pcurves of ball `g` as [`write`] says: fitted where `fits`, else in closed form.
-fn pcurves(draft: &mut Draft, g: FaceId, fits: bool, cx: &Cx<'_>) -> Result<(), LocalDefect> {
+fn pcurves(
+    draft: &mut Draft,
+    g: FaceId,
+    fits: bool,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), LocalDefect> {
     if fits {
-        let (proofs, mut budget) = (cx.settings.proofs, cx.budget());
         draft
-            .write_pcurves_fitting(g, cx.doc, proofs, &mut budget, cx.stop)
+            .write_pcurves_fitting(g, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map(|_| ())
     } else {
         draft.write_pcurves(g, cx.doc)
@@ -403,7 +484,8 @@ fn pcurves(draft: &mut Draft, g: FaceId, fits: bool, cx: &Cx<'_>) -> Result<(), 
 /// # Errors
 ///
 /// [`LocalError::Defect`] where those tests take the pieces and the edit then fails;
-/// [`LocalError::Stopped`] where the caller stopped it.
+/// [`LocalError::Stopped`] where the caller stopped it, and a spent budget as itself
+/// ([`LocalError::spent`]).
 pub fn ball_in_one(
     draft: &mut Draft,
     pieces: &BTreeSet<FaceId>,
@@ -414,34 +496,77 @@ pub fn ball_in_one(
     let (Some(own), Some(&g)) = (between(draft, pieces), faces.first()) else {
         return Ok(false);
     };
-    let Ok(laying) = read(draft, &faces, &own, res) else {
+    let mut budget = cx.budget();
+    let Some(laying) = laid(read(draft, &faces, &own, res, &mut budget, cx.stop))? else {
         return Ok(false);
     };
-    let edit = || -> Result<(), LocalDefect> {
+    let edit = || -> Result<(), LocalError> {
         for &f in faces.iter().filter(|&&f| f != g) {
             draft.merge_face(f, g).ok_or_else(|| absent(f.into()))?;
         }
-        let fits = write(draft, g, &own, laying, res)?;
-        pcurves(draft, g, fits, cx)
+        let fits = write_one(draft, g, &own, laying, res, &mut budget, cx.stop)?;
+        pcurves(draft, g, fits, &mut budget, cx)?;
+        Ok(())
     };
-    edit()
-        .map(|()| true)
-        .map_err(|cause| match cx.stop.check() {
-            Err(_) => LocalError::Stopped,
-            Ok(()) => LocalError::Defect(cause),
-        })
+    edit().map(|()| true).map_err(|why| match cx.stop.check() {
+        Err(_) => LocalError::Stopped,
+        Ok(()) => why,
+    })
 }
 
 /// `body` with the ball of `face` placed about the axis its several rims share, and its seam laid
 /// down it from a vertex of the first; `None` where they share none, it is the ball's own, or a pole
 /// of the new placing is on a rim. The same point set, facing the same way.
-pub(super) fn about_rims(body: &Brep, face: Face<'_>, cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+pub(super) fn about_rims(
+    body: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, LocalError> {
     let res = cx.doc.resolution();
     let (Surface::Sphere(sphere), g) = (face.surface(), face.id()) else {
-        return None;
+        return Ok(None);
     };
+    for l in &face.record().loops {
+        pay(l.uses.len(), budget, cx.stop)?;
+    }
+    let Some((own, placed)) = shared_axis(body, face, sphere, res) else {
+        return Ok(None);
+    };
+    let mut draft = body.edit();
+    if (draft.edit_face(g, |rec| rec.surface = Surface::Sphere(placed))).is_none() {
+        return Ok(None);
+    }
+    let Some(laying) = laid(read(&draft, &[g], &own, res, budget, cx.stop))? else {
+        return Ok(None);
+    };
+    let fits = match write_one(&mut draft, g, &own, laying, res, budget, cx.stop) {
+        Ok(fits) => fits,
+        Err(e) if e.spent() => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    match pcurves(&mut draft, g, fits, budget, cx).map_err(LocalError::from) {
+        Ok(()) => Ok(draft.finish(cx.doc).ok()),
+        Err(_) if cx.stop.is_set() => Err(LocalError::Stopped),
+        Err(e) if e.spent() => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The seam and pole edges of the ball `face`, and its sphere placed about the one axis its rims
+/// share, as [`about_rims`] takes it.
+fn shared_axis(
+    body: &Brep,
+    face: Face<'_>,
+    sphere: &Sphere,
+    res: Resolution,
+) -> Option<(BTreeSet<EdgeId>, Sphere)> {
     let ball = Ball::of(sphere)?;
-    let own = own_with(body, g, &BTreeSet::new())?;
+    let own = own_with(body, face.id(), &BTreeSet::new())?;
     let geom = |e: EdgeId| body.edge(e).map(scx_brep::Edge::geometry);
     let real: Vec<EdgeUse> = (face.record().loops.iter().flat_map(|l| &l.uses))
         .filter(|u| !own.contains(&u.edge))
@@ -460,12 +585,7 @@ pub(super) fn about_rims(body: &Brep, face: Face<'_>, cx: &Cx<'_>) -> Option<(Br
     let out = body.vertex(geom(first.edge)?.ends[0])?.point() - ball.centre;
     let frame = Frame::new(ball.centre, axis, out - axis * out.dot(axis))?;
     let placed = Sphere::new(frame, sphere.radius(), sphere.sense()).ok()?;
-    let mut draft = body.edit();
-    draft.edit_face(g, |rec| rec.surface = Surface::Sphere(placed))?;
-    let laying = read(&draft, &[g], &own, res).ok()?;
-    let fits = write(&mut draft, g, &own, laying, res).ok()?;
-    pcurves(&mut draft, g, fits, cx).ok()?;
-    draft.finish(cx.doc).ok()
+    Some((own, placed))
 }
 
 /// The edges between the faces `pieces`, with their seams and poles; `None` where the pieces are not
@@ -542,12 +662,15 @@ fn absent(entity: Entity) -> LocalDefect {
 }
 
 /// The seam of the ball that the faces `on` are of, read from where their rims lie in `draft`, whose
-/// loops may still hold the edges `own` that [`write`] takes out.
+/// loops may still hold the edges `own` that [`write`] takes out. A unit of `budget` for each use,
+/// each time the uses are gone over.
 pub(crate) fn read(
     draft: &Draft,
     on: &[FaceId],
     own: &BTreeSet<EdgeId>,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Laying, Unlaid> {
     let zone = res.zone().mm();
     let mut ball = None;
@@ -558,10 +681,16 @@ pub(crate) fn read(
             return Err(Unlaid::Rims);
         };
         ball = ball.or_else(|| Ball::of(sphere));
-        let uses = face.record().loops.iter().flat_map(|l| &l.uses);
-        real.extend(uses.filter(|u| !own.contains(&u.edge)).cloned());
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            pay(1, budget, stop)?;
+            if !own.contains(&u.edge) {
+                real.push(u.clone());
+            }
+        }
     }
     let ball = ball.ok_or(Unlaid::Rims)?;
+    // (chained, and read for their circles)
+    pay(real.len(), budget, stop)?;
     let chains = chains(&real, |e| draft.edge(e).map(|e| e.geometry().ends)).ok_or(Unlaid::Rims)?;
     let mut rims = Vec::new();
     for uses in chains {
@@ -588,7 +717,8 @@ pub(crate) fn read(
         let mut here = [false; 2];
         let poles = [ball.z, -ball.z].into_iter();
         for ((z, on), holds) in poles.zip(&mut here).zip(&mut rim.holds) {
-            match beside(draft, &rim.uses, &ball, z, res).ok_or(Unlaid::PoleOnRim(edge))? {
+            let place = beside(draft, &rim.uses, &ball, z, res, budget, stop)?;
+            match place.ok_or(Unlaid::PoleOnRim(edge))? {
                 Beside::On => *on = true,
                 Beside::Off { held } => *holds = held,
             }
@@ -669,8 +799,9 @@ pub(crate) fn read(
                 continue;
             };
             for a in [*a, *b] {
-                let place = place_at(draft, &rim.uses, ball.seam(a), ALLOWANCE * zone);
-                place.ok().flatten().ok_or(Unlaid::Rims)?;
+                let (p, within) = (ball.seam(a), ALLOWANCE * zone);
+                let place = place_at(draft, &rim.uses, p, within, budget, stop)?;
+                place.ok_or(Unlaid::Rims)?;
             }
         }
     }
@@ -708,21 +839,25 @@ fn beside(
     ball: &Ball,
     z: Vec3,
     res: Resolution,
-) -> Option<Beside> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Beside>, LocalError> {
     let on = on_pole(ball, res);
     let pole = ball.centre + z * ball.r;
-    if place_at(draft, uses, pole, on).ok()?.is_some() {
-        return Some(Beside::On);
+    if place_at(draft, uses, pole, on, budget, stop)?.is_some() {
+        return Ok(Some(Beside::On));
     }
     let mut side = None;
     for u in uses {
-        let geom = draft.edge(u.edge)?.geometry();
+        pay(1, budget, stop)?;
+        let edge = draft.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+        let geom = edge.geometry();
         let EdgeShape::Curve {
             curve: Curve::Circle(c),
             ..
         } = &geom.shape
         else {
-            return None;
+            return Ok(None);
         };
         let n = c.frame().z().as_vec() * (c.sense().sign() * u.sense.sign() * ball.sign);
         let phi = atan2(c.radius().mm(), (c.frame().origin() - ball.centre).dot(n));
@@ -731,16 +866,16 @@ fn beside(
         let told = accuracy.map_or(on, |a| a.length().mm().max(on));
         let held = past > 0.0;
         if past.abs() <= told || *side.get_or_insert(held) != held {
-            return None;
+            return Ok(None);
         }
     }
-    side.map(|held| Beside::Off { held })
+    Ok(side.map(|held| Beside::Off { held }))
 }
 
 /// The stops down the seam from `ends[0]`, the upper, to `ends[1]`, past the rims it crosses
 /// between.
-fn stops(rims: &[Rim], ends: [End; 2]) -> Option<Vec<Stop>> {
-    let mut stops: Vec<Stop> = Vec::new();
+fn stops(rims: &[Rim], ends: [End; 2]) -> Option<Vec<Halt>> {
+    let mut stops: Vec<Halt> = Vec::new();
     for e in ends {
         stops.push(match e {
             End::Pole(a) => (a, a, None),
@@ -762,58 +897,144 @@ fn stops(rims: &[Rim], ends: [End; 2]) -> Option<Vec<Stop>> {
     Some(stops)
 }
 
+/// What [`write`] leaves to its caller.
+pub(crate) struct Written {
+    /// Whether a rim runs through a pole, so that the pcurves are to be fitted.
+    pub(crate) fits: bool,
+    /// The vertices the old seam and pole edges ended at, which nothing may end at now.
+    pub(crate) loose: BTreeSet<VertexId>,
+}
+
 /// Lays the seam that [`read`] gave on ball `g` in `draft`, the edges `own` taken out. The pcurves
-/// are left to the caller: `true` where a rim runs through a pole, whose arcs there have no closed
-/// form and are fitted (but one that is a meridian).
+/// are left to the caller, fitted where a rim runs through a pole: its arcs there have no closed
+/// form (but one that is a meridian). The vertices `own` ended at stay, for
+/// [`drop_loose`] once every ball is written.
 pub(crate) fn write(
     draft: &mut Draft,
     g: FaceId,
     own: &BTreeSet<EdgeId>,
     laying: Laying,
     res: Resolution,
-) -> Result<bool, LocalDefect> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Written, LocalError> {
     let Laying { ball, rims, seam } = laying;
+    let mut loose = BTreeSet::new();
+    // the face's loops are its rims from here on, each in its place in `rims`
     let loops = rims.into_iter().map(|r| LoopRecord::new(r.uses)).collect();
     draft
         .edit_face(g, |rec| rec.loops = loops)
         .ok_or_else(|| absent(g.into()))?;
-    remove(draft, own)?;
-    match seam {
+    for &e in own {
+        pay(1, budget, stop)?;
+        let (geom, _) = draft.remove_edge(e).ok_or_else(|| absent(e.into()))?;
+        loose.extend(geom.ends);
+    }
+    let fits = match seam {
         Seam::Without(poles) => {
             for &a in &poles {
-                pole_on_rim(draft, g, ball.seam(a), on_pole(&ball, res))?;
+                let (p, within) = (ball.seam(a), on_pole(&ball, res));
+                pole_on_rim(draft, g, p, within, budget, stop)?;
             }
-            Ok(!poles.is_empty())
+            !poles.is_empty()
         }
-        Seam::Stops(stops) => lay_between(draft, g, &ball, &stops, res.zone().mm()).map(|()| false),
+        Seam::Stops(stops) => {
+            lay_between(draft, g, &ball, &stops, res.zone().mm(), budget, stop)?;
+            false
+        }
+    };
+    Ok(Written { fits, loose })
+}
+
+/// [`write`] for one ball, the vertices its old seam leaves taken out.
+fn write_one(
+    draft: &mut Draft,
+    g: FaceId,
+    own: &BTreeSet<EdgeId>,
+    laying: Laying,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let Written { fits, loose } = write(draft, g, own, laying, res, budget, stop)?;
+    drop_loose(draft, loose, budget, stop)?;
+    Ok(fits)
+}
+
+/// Takes those of the vertices `loose` out of `draft` that no edge ends at: one pass over the edges,
+/// however many balls left them, and none past the last that is found in use.
+pub(crate) fn drop_loose(
+    draft: &mut Draft,
+    mut loose: BTreeSet<VertexId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
+    if !loose.is_empty() {
+        // (the slots of edges that are gone are gone over too)
+        let gone = draft.edge_slots().saturating_sub(draft.edges().len());
+        pay(gone, budget, stop)?;
     }
+    for e in draft.edges() {
+        if loose.is_empty() {
+            return Ok(());
+        }
+        pay(1, budget, stop)?;
+        for v in e.geometry().ends {
+            loose.remove(&v);
+        }
+    }
+    for v in loose {
+        pay(1, budget, stop)?;
+        draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
+    }
+    Ok(())
 }
 
 /// Puts a pole edge at `p`, a pole of ball `g` on its one rim to `within`, between the rim's arcs
 /// there.
-fn pole_on_rim(draft: &mut Draft, g: FaceId, p: Point3, within: f64) -> Result<(), LocalDefect> {
-    let v = vertex_at(draft, g, p, within)?;
-    let mut at = None;
-    let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
-    for (l, lp) in face.record().loops.iter().enumerate() {
-        for (i, u) in lp.uses.iter().enumerate() {
-            if start(draft, u)? == v {
-                at = Some((l, i));
-            }
+fn pole_on_rim(
+    draft: &mut Draft,
+    g: FaceId,
+    p: Point3,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
+    let count = draft.face(g).map(|f| f.record().loops.len());
+    let mut found = None;
+    for l in 0..count.ok_or_else(|| absent(g.into()))? {
+        found = vertex_at(draft, g, l, p, within, budget, stop)?.map(|v| (l, v));
+        if found.is_some() {
+            break;
         }
     }
-    let (l, i) = at.ok_or(LocalDefect::Boundary)?;
+    // the rims were read to run through `p`
+    let (l, v) = found.ok_or(LocalDefect::Boundary)?;
+    let uses = rim_uses(draft, g, l)?;
+    pay(uses.len(), budget, stop)?;
+    let i = from(draft, uses, v).ok_or(LocalDefect::Boundary)?;
     let shape = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
     let pole = draft.add_edge(shape).map_err(LocalDefect::Full)?;
     let here = UseGeom::Point(Point2::new(0.0, 0.0));
-    draft
-        .edit_face(g, |rec| {
-            let lp = rec.loops.get_mut(l)?;
-            lp.uses.insert(i, EdgeUse::new(pole, Sense::Forward, here));
-            Some(())
-        })
-        .flatten()
-        .ok_or_else(|| absent(g.into()))
+    let put = draft.edit_face(g, |rec| {
+        let lp = rec.loops.get_mut(l)?;
+        lp.uses.insert(i, EdgeUse::new(pole, Sense::Forward, here));
+        Some(())
+    });
+    Ok(put.flatten().ok_or_else(|| absent(g.into()))?)
+}
+
+/// The uses of loop `l` of face `g`.
+fn rim_uses(draft: &Draft, g: FaceId, l: usize) -> Result<&[EdgeUse], LocalDefect> {
+    let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
+    let lp = face.record().loops.get(l).ok_or_else(|| absent(g.into()))?;
+    Ok(&lp.uses)
+}
+
+/// The place among `uses` of the one that starts at `v`.
+fn from(draft: &Draft, uses: &[EdgeUse], v: VertexId) -> Option<usize> {
+    uses.iter()
+        .position(|u| start(draft, u).is_ok_and(|s| s == v))
 }
 
 /// The vertex the use `u` starts at.
@@ -823,65 +1044,47 @@ fn start(draft: &Draft, u: &EdgeUse) -> Result<VertexId, LocalDefect> {
     Ok(if u.sense == Sense::Forward { a } else { b })
 }
 
-/// Takes the edges `own`, used by no loop any more, out of `draft` with the vertices only they
-/// ended at.
-fn remove(draft: &mut Draft, own: &BTreeSet<EdgeId>) -> Result<(), LocalDefect> {
-    let mut at = BTreeSet::new();
-    for &e in own {
-        let edge = draft.edge(e).ok_or_else(|| absent(e.into()))?;
-        at.extend(edge.geometry().ends);
-    }
-    for &e in own {
-        draft.remove_edge(e).ok_or_else(|| absent(e.into()))?;
-    }
-    for e in draft.edges() {
-        for v in e.geometry().ends {
-            at.remove(&v);
-        }
-    }
-    for v in at {
-        draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
-    }
-    Ok(())
-}
-
-/// The seam laid down `stops`, and the loops it joins written as one.
+/// The seam laid down `stops`, and the loops it joins written as one. Each stop reads its own rim
+/// alone, which is loop `i` of the face for rim `i` ([`write`]).
 fn lay_between(
     draft: &mut Draft,
     g: FaceId,
     ball: &Ball,
-    stops: &[Stop],
+    stops: &[Halt],
     zone: f64,
-) -> Result<(), LocalDefect> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
     // The vertices the seam arrives and leaves at, one vertex but at a hole.
     let mut at: Vec<[VertexId; 2]> = Vec::new();
     for &(a, b, rim) in stops {
-        at.push(if rim.is_some() {
-            let v = vertex_at(draft, g, ball.seam(a), ALLOWANCE * zone)?;
-            let w = if a == b {
-                v
-            } else {
-                vertex_at(draft, g, ball.seam(b), ALLOWANCE * zone)?
+        at.push(if let Some(l) = rim {
+            let mut vertex = |a: f64| -> Result<VertexId, LocalError> {
+                let (p, within) = (ball.seam(a), ALLOWANCE * zone);
+                let v = vertex_at(draft, g, l, p, within, budget, stop)?;
+                // the rims were read to run through `p`
+                Ok(v.ok_or(LocalDefect::Boundary)?)
             };
-            [v, w]
+            let v = vertex(a)?;
+            [v, if a == b { v } else { vertex(b)? }]
         } else {
             let pole = VertexRecord::new(ball.seam(a));
             let v = draft.add_vertex(pole).map_err(LocalDefect::Full)?;
             [v, v]
         });
     }
-    // The rims' uses now, in pieces at the seam.
+    // The rims' uses now, in pieces at the seam: each taken where the seam comes to it, the others left.
+    let mut loops: Vec<Option<Vec<EdgeUse>>> = Vec::new();
     let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
-    let real: Vec<EdgeUse> = (face.record().loops.iter())
-        .flat_map(|l| l.uses.iter().cloned())
-        .collect();
-    let mut loops =
-        chains(&real, |e| draft.edge(e).map(|e| e.geometry().ends)).ok_or(LocalDefect::Boundary)?;
+    for l in &face.record().loops {
+        pay(l.uses.len(), budget, stop)?;
+        loops.push(Some(l.uses.clone()));
+    }
     let at_rest = UseGeom::Point(Point2::new(0.0, 0.0));
     let mut seams = Vec::new();
     for (s, v) in stops.windows(2).zip(at.windows(2)) {
         let ([above, below], [up, down]) = (s, v) else {
-            return Err(LocalDefect::Boundary);
+            return Err(LocalDefect::Boundary.into());
         };
         let shape = ball
             .meridian(above.1, below.0)
@@ -889,20 +1092,17 @@ fn lay_between(
         let geom = EdgeGeom::new(shape, [down[0], up[1]]);
         seams.push(draft.add_edge(geom).map_err(LocalDefect::Full)?);
     }
-    let from = |draft: &Draft, uses: &[EdgeUse], v: VertexId| {
-        uses.iter()
-            .position(|u| start(draft, u).is_ok_and(|s| s == v))
-    };
     // Down the seam, round what is met on the way by its one side, round the lower end, and back up
     // by the other side, round the upper end.
     let mut down = Vec::new();
     let mut back = Vec::new();
     for (i, (&(.., rim), &[v, w])) in stops.iter().zip(&at).enumerate() {
-        let mut turn = if rim.is_some() {
-            let (l, first) = (loops.iter().enumerate())
-                .find_map(|(l, uses)| Some((l, from(draft, uses, v)?)))
-                .ok_or(LocalDefect::Boundary)?;
-            let mut uses = loops.remove(l);
+        let mut turn = if let Some(l) = rim {
+            let own = loops.get_mut(l).and_then(Option::take);
+            let mut uses = own.ok_or(LocalDefect::Boundary)?;
+            // (gone over for where the seam arrives and where it leaves)
+            pay(uses.len(), budget, stop)?;
+            let first = from(draft, &uses, v).ok_or(LocalDefect::Boundary)?;
             uses.rotate_left(first);
             uses
         } else {
@@ -932,12 +1132,11 @@ fn lay_between(
     }
     let mut uses = down;
     uses.extend(back.into_iter().rev().flatten());
-    loops.insert(0, uses);
-    draft
-        .edit_face(g, |rec| {
-            rec.loops = loops.into_iter().map(LoopRecord::new).collect();
-        })
-        .ok_or_else(|| absent(g.into()))
+    let loops = core::iter::once(uses).chain(loops.into_iter().flatten());
+    let loops = loops.map(LoopRecord::new).collect();
+    Ok(draft
+        .edit_face(g, |rec| rec.loops = loops)
+        .ok_or_else(|| absent(g.into()))?)
 }
 
 /// How far from a rim's vertex or arc a stop of the seam is still on it, in zones.
@@ -958,9 +1157,12 @@ fn place_at<'u>(
     uses: impl IntoIterator<Item = &'u EdgeUse>,
     p: Point3,
     within: f64,
-) -> Result<Option<Place>, LocalDefect> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Place>, LocalError> {
     let mut near: Option<(f64, EdgeId, f64)> = None;
     for u in uses {
+        pay(1, budget, stop)?;
         let edge = draft.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
         for v in edge.geometry().ends {
             let vertex = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
@@ -990,26 +1192,34 @@ fn place_at<'u>(
         .map(|(_, e, t)| Place::Inside(e, t)))
 }
 
-/// The vertex of face `g`'s rims at `p`: one that stands there, or a rim's arc cut at it.
+/// The vertex of rim `l` of face `g` at `p`: one that stands there, or the rim's arc cut at it.
+/// `None` where the rim does not come so near.
 fn vertex_at(
     draft: &mut Draft,
     g: FaceId,
+    l: usize,
     p: Point3,
     within: f64,
-) -> Result<VertexId, LocalDefect> {
-    let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
-    let uses = face.record().loops.iter().flat_map(|l| &l.uses);
-    // the rims were read to run through `p`
-    let place = place_at(draft, uses, p, within)?.ok_or(LocalDefect::Boundary)?;
-    let (edge, t) = match place {
-        Place::Vertex(v) => return Ok(v),
-        Place::Inside(edge, t) => (edge, t),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexId>, LocalError> {
+    let uses = rim_uses(draft, g, l)?;
+    let (edge, t) = match place_at(draft, uses, p, within, budget, stop)? {
+        None => return Ok(None),
+        Some(Place::Vertex(v)) => return Ok(Some(v)),
+        Some(Place::Inside(edge, t)) => (edge, t),
     };
+    // perf: a cut goes over the loops of its edge's faces
+    for fin in (draft.edge(edge).into_iter()).flat_map(scx_brep::Edge::fins) {
+        for lp in draft.face(fin.face).iter().flat_map(|f| &f.record().loops) {
+            pay(1 + lp.uses.len(), budget, stop)?;
+        }
+    }
     match draft.split_edge(edge, t) {
-        Ok((v, _)) => Ok(v),
-        Err(SplitError::Full(t)) => Err(LocalDefect::Full(t)),
-        Err(SplitError::Absent(a)) => Err(LocalDefect::Absent(a)),
-        Err(_) => Err(LocalDefect::Boundary),
+        Ok((v, _)) => Ok(Some(v)),
+        Err(SplitError::Full(t)) => Err(LocalDefect::Full(t).into()),
+        Err(SplitError::Absent(a)) => Err(LocalDefect::Absent(a).into()),
+        Err(_) => Err(LocalDefect::Boundary.into()),
     }
 }
 

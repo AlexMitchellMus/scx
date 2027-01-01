@@ -160,7 +160,8 @@ use std::sync::Arc;
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_brep::op::{Cx, Done, Event, Mm, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
-    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
+    Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FinishCause, GeometryCause,
+    PcurveWriteError, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
@@ -189,7 +190,7 @@ use crate::loops::{UvLoops, face_region, plane_frame, plane_region_loops, uv_loo
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
-use crate::seams::ball::{Lifted, Unlaid, lifted_onto};
+use crate::seams::ball::{self, Lifted, Unlaid};
 use crate::turns::{before, cut_range, holds_step, past, trimmed, whole_turn};
 
 mod curved;
@@ -609,7 +610,7 @@ fn grow_sheet(
         } else {
             x.by_kind(&picked, proofs, how)?
         };
-        let (made, changes, _) = build(sheet, &plan, &BTreeMap::new(), x.work.budget, cx)?;
+        let (made, changes, _) = build(sheet, &plan, None, x.work.budget, cx)?;
         let cut = x.cut_faces()?;
         check_loops(&made, &plan.faces, &cut)?;
         let free = core::mem::take(&mut x.free);
@@ -755,8 +756,7 @@ fn mated_edges(
     };
     let owed = x.take_owed();
     let balls = core::mem::take(&mut x.work.balls);
-    let (mut made, changes, raised) = build(sheet, &plan, &balls, budget, cx)
-        .map_err(|e| ball_unbounded(sheet, &plan, &balls, e))?;
+    let (mut made, changes, raised) = build(sheet, &plan, Some(&balls), budget, cx)?;
     let work = budget.used();
     check_loops(&made, &plan.faces, &BTreeSet::new())?;
     for o in owed {
@@ -770,29 +770,76 @@ fn mated_edges(
         }
         None => Report::new(Vec::new(), Vec::new(), raised, work),
     };
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
     Ok(Done::new(made, changes, report))
 }
 
-/// `why` the mated sheet was not built, by name where a ball's loops don't fit its seam and poles: a
-/// ball whose seam was not laid again (`balls`) keeps it as it was, whatever its edges did.
-fn ball_unbounded(
-    sheet: &Brep,
-    plan: &Plan,
-    balls: &BTreeMap<FaceId, Lifted>,
-    why: LocalError,
+/// `why` face `f` of a mated sheet was not written, by name where that shows its seam to be lost: `f` is
+/// a ball that kept its seam (it is not among `balls`), and `why` says that its loops do not close on the
+/// sphere with the seam and the pole edges they have, or that one of those edges itself does not stand.
+/// Any other cause is given as it is, a spent budget or a stop first of all.
+pub(crate) fn ball_unbounded(
+    body: &Brep,
+    f: FaceId,
+    balls: Option<&BTreeMap<FaceId, Lifted>>,
+    why: LocalDefect,
 ) -> LocalError {
-    if !matches!(
-        why,
-        LocalError::Defect(LocalDefect::Pcurves(_) | LocalDefect::Finish(_))
-    ) {
+    let why = LocalError::Defect(why);
+    let kept = balls.is_some_and(|balls| !balls.contains_key(&f))
+        && (body.face(f)).is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)));
+    if why.spent() || !kept {
         return why;
     }
-    let on_ball = |f: FaceId| {
-        let surface = sheet.face(f).map(scx_brep::Face::surface);
-        matches!(surface, Some(Surface::Sphere(_))) && !balls.contains_key(&f)
+    let seam = |e: EdgeId| lone_on(body, e) == Some(f);
+    let lost = match &why {
+        LocalError::Defect(LocalDefect::Pcurves(why)) => match *why {
+            PcurveWriteError::CrossesPole { .. }
+            | PcurveWriteError::LoopOpen { .. }
+            | PcurveWriteError::PoleNeedsEdge { .. }
+            | PcurveWriteError::PoleEdgeOffPole { .. }
+            | PcurveWriteError::Winds { .. }
+            | PcurveWriteError::CollapsedRun { .. } => true,
+            PcurveWriteError::OffSurface { edge, .. } | PcurveWriteError::Pcurve { edge, .. } => {
+                seam(edge)
+            }
+            _ => false,
+        },
+        LocalError::Defect(LocalDefect::Finish(FinishCause::Geometry(why))) => match *why {
+            GeometryCause::PeriodJump { .. }
+            | GeometryCause::DogLeg { .. }
+            | GeometryCause::PoleNotVertex { .. }
+            | GeometryCause::LoopOpenInUv { .. }
+            | GeometryCause::LoopOrientation { .. }
+            | GeometryCause::FaceWraps { .. } => true,
+            GeometryCause::EdgeEndOffVertex { edge, .. }
+            | GeometryCause::EdgeTooShort { edge, .. }
+            | GeometryCause::UseEndOffVertex { edge, .. } => seam(edge),
+            _ => false,
+        },
+        _ => false,
     };
-    let ball = plan.faces.iter().copied().find(|&f| on_ball(f));
-    ball.map_or(why, |f| ExtendUnsupported::BallSeam(f).into())
+    if lost {
+        ExtendUnsupported::BallSeam(f).into()
+    } else {
+        why
+    }
+}
+
+/// The face whose seam or pole edge the edge is that `why` names alone.
+fn seam_of(body: &Brep, why: &GeometryCause) -> Option<FaceId> {
+    match *why {
+        GeometryCause::EdgeEndOffVertex { edge, .. } | GeometryCause::EdgeTooShort { edge, .. } => {
+            lone_on(body, edge)
+        }
+        _ => None,
+    }
+}
+
+/// The one face that the seam or pole edge `e` of `body` lies inside; `None` for any other edge.
+fn lone_on(body: &Brep, e: EdgeId) -> Option<FaceId> {
+    let edge = body.edge(e)?;
+    let f = edge.fins().next()?.face;
+    (ball::goes(edge.geometry(), edge.fins(), |g| g == f) == Some(true)).then_some(f)
 }
 
 /// What the extension reads while it plans.
@@ -1162,7 +1209,7 @@ impl Grow<'_, '_> {
     }
 
     /// The balls whose seam is taken up and laid again once their rims have moved
-    /// ([`lifted_onto`]): every rim a circle, before the mate and
+    /// ([`ball::lifted_onto`]): every rim a circle, before the mate and
     /// after it, and one of them about another axis than the ball's. Its seam then meets the moved
     /// rim elsewhere or not at all, and the rim may pass over a pole.
     fn lift_balls(&mut self, picked: &BTreeSet<EdgeId>) -> Result<(), LocalError> {
@@ -1170,25 +1217,21 @@ impl Grow<'_, '_> {
         let Some(mating) = &self.mating else {
             return Ok(());
         };
+        // each face is read once, whether its seam is taken up or not
+        let mut read = BTreeSet::new();
         for &e in picked {
             self.work.stop.check().map_err(|_| LocalError::Stopped)?;
             self.work.budget.charge(1).map_err(CurveError::from)?;
             let Some(fin) = body.edge(e).and_then(|x| x.fins().next()) else {
                 continue;
             };
-            let face = body.face(fin.face).ok_or_else(|| absent(fin.face.into()))?;
-            if self.work.balls.contains_key(&fin.face)
-                || !matches!(face.surface(), Surface::Sphere(_))
-            {
+            if !read.insert(fin.face) {
                 continue;
             }
-            let uses: usize = face.record().loops.iter().map(|l| l.uses.len()).sum();
-            self.work
-                .budget
-                .charge(uses as u64)
-                .map_err(CurveError::from)?;
+            let face = body.face(fin.face).ok_or_else(|| absent(fin.face.into()))?;
             let onto = |u: &EdgeUse| mating.get(&u.edge);
-            if let Some(own) = lifted_onto(body, face, onto, zone) {
+            let (budget, stop) = (&mut *self.work.budget, self.work.stop);
+            if let Some(own) = ball::lifted_onto(body, face, onto, zone, budget, stop)? {
                 self.work.balls.insert(fin.face, own);
             }
         }
@@ -3327,7 +3370,7 @@ impl Grow<'_, '_> {
     ) -> Result<(Brep, scx_brep::Changes, BTreeSet<FaceId>), LocalError> {
         let sheet = self.work.body;
         let plan = self.curved_trim(picked, proofs, how)?;
-        let (made, changes, _) = build(sheet, &plan, &BTreeMap::new(), self.work.budget, cx)?;
+        let (made, changes, _) = build(sheet, &plan, None, self.work.budget, cx)?;
         check_loops(&made, &plan.faces, &self.cut_faces()?)?;
         curved::laps(sheet, &made, &plan.faces)?;
         Ok((made, changes, plan.faces))
@@ -4896,11 +4939,13 @@ fn slot(
 /// The phase told before a moved face's pcurves are fitted.
 const FIT: &str = "extend: fit";
 
-/// The draft of the plan, finished; its fits are paid from `budget`.
+/// The draft of the plan, finished; its fits and the balls' seams are paid from `budget`. `balls` are those
+/// of a mated sheet whose seam is laid again, `None` for a sheet grown along itself: a mated ball that is not
+/// among them keeps its seam, and is named where the seam then doesn't fit ([`ball_unbounded`]).
 fn build(
     body: &Brep,
     plan: &Plan,
-    balls: &BTreeMap<FaceId, Lifted>,
+    balls: Option<&BTreeMap<FaceId, Lifted>>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, scx_brep::Changes, Vec<Raise>), LocalError> {
@@ -4979,38 +5024,52 @@ fn build(
     }
     // the balls with a rim through a pole, whose pcurves are fitted
     let mut through = BTreeSet::new();
-    for (&g, ball) in balls {
-        let res = cx.doc.resolution();
-        let laying = crate::seams::ball::read(&draft, &[g], &ball.own, res).map_err(|why| {
-            LocalError::from(match why {
-                Unlaid::PoleOnRim(edge) => ExtendUnsupported::PoleOnRim(edge),
-                Unlaid::Rims => ExtendUnsupported::BallRims(g),
-            })
+    let mut loose = BTreeSet::new();
+    let (res, stop) = (cx.doc.resolution(), cx.stop);
+    for (&g, ball) in balls.into_iter().flatten() {
+        let own = &ball.own;
+        let laying = ball::read(&draft, &[g], own, res, budget, stop).map_err(|why| match why {
+            Unlaid::PoleOnRim(edge) => ExtendUnsupported::PoleOnRim(edge).into(),
+            Unlaid::Rims => ExtendUnsupported::BallRims(g).into(),
+            Unlaid::Unread(e) => e,
         })?;
-        if crate::seams::ball::write(&mut draft, g, &ball.own, laying, res)? {
+        let laid = ball::write(&mut draft, g, own, laying, res, budget, stop)?;
+        loose.extend(laid.loose);
+        if laid.fits {
             through.insert(g);
         }
     }
+    ball::drop_loose(&mut draft, loose, budget, stop)?;
+    let seam_lost = |f: FaceId, why: LocalDefect| ball_unbounded(body, f, balls, why);
     let mut raised = Vec::new();
     for f in &plan.faces {
         if plan.fitted.contains(f) || through.contains(f) {
             cx.trace.event(Event::Phase(FIT));
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
-                    Ok(()) => LocalDefect::Pcurves(e).into(),
+                    Ok(()) => seam_lost(*f, LocalDefect::Pcurves(e)),
                 })?;
             raised.extend(fitted.into_iter().filter_map(|u| u.raise));
         } else {
             draft
                 .write_pcurves(*f, cx.doc)
-                .map_err(LocalDefect::Pcurves)?;
+                .map_err(|e| seam_lost(*f, LocalDefect::Pcurves(e)))?;
         }
     }
-    let (made, changes) = draft
-        .finish(cx.doc)
-        .map_err(|u| LocalError::from(LocalDefect::Finish(u.cause)))?;
+    let (made, changes) = draft.finish(cx.doc).map_err(|u| {
+        let on = match &u.cause {
+            FinishCause::Geometry(why) => why.face().or_else(|| seam_of(body, why)),
+            _ => None,
+        };
+        let why = LocalDefect::Finish(u.cause);
+        match on {
+            Some(f) => seam_lost(f, why),
+            None => why.into(),
+        }
+    })?;
     Ok((made, changes, raised))
 }
 

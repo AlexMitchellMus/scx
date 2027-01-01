@@ -115,7 +115,7 @@ use scx_surface::{
 use crate::crossing::Crossed;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::s_joint::Opening;
-use crate::seams::ball::{Lifted, Unlaid};
+use crate::seams::ball::{self, Lifted, Unlaid};
 
 mod across;
 mod beside;
@@ -2157,17 +2157,21 @@ fn replace_once(
     let mut faces = plan.faces;
     // the balls with a rim through a pole, whose pcurves are fitted
     let mut through = BTreeSet::new();
+    let mut loose = BTreeSet::new();
     for (&g, ball) in &balls {
-        let laying =
-            crate::seams::ball::read(&draft, &[g], &ball.own, res).map_err(|why| match why {
-                Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge },
-                Unlaid::Rims => ReplaceUnsupported::Seam { face: g },
-            })?;
-        let fits = crate::seams::ball::write(&mut draft, g, &ball.own, laying, res);
-        if fits.map_err(LocalError::Defect)? {
+        let (own, stop) = (&ball.own, cx.stop);
+        let laying = ball::read(&draft, &[g], own, res, budget, stop).map_err(|why| match why {
+            Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge }.into(),
+            Unlaid::Rims => ReplaceUnsupported::Seam { face: g }.into(),
+            Unlaid::Unread(e) => e,
+        })?;
+        let laid = ball::write(&mut draft, g, own, laying, res, budget, stop)?;
+        loose.extend(laid.loose);
+        if laid.fits {
             through.insert(g);
         }
     }
+    ball::drop_loose(&mut draft, loose, budget, cx.stop)?;
     let mut capping = Vec::new();
     // The faces of a step and beside it, whose pcurves are fitted where they are not exact.
     let mut stepped = BTreeSet::new();
@@ -4541,9 +4545,11 @@ impl Work<'_, '_> {
         Ok(Some((o > 0.0) == (n > 0.0)))
     }
 
-    /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]).
+    /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]): asked of the balls
+    /// it bounds alone.
     pub(crate) fn lifts(&self, e: EdgeId) -> bool {
-        self.balls.values().any(|b| b.own.contains(&e))
+        let mut on = self.body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
+        on.any(|f| self.balls.get(&f.face).is_some_and(|b| b.own.contains(&e)))
     }
 
     /// The edge's two faces, the same face twice for a seam.
@@ -4646,17 +4652,21 @@ impl Work<'_, '_> {
         // A kept ball whose rims move about another axis than its own has its seam laid again
         // when they are placed: the seam it had places nothing.
         let zone = self.res.zone().mm();
+        // each face is read once, whether its seam is taken up or not
+        let mut read: BTreeSet<FaceId> = BTreeSet::new();
         for f in touched
             .iter()
             .filter_map(|&e| body.edge(e))
             .flat_map(scx_brep::Edge::fins)
         {
-            if !self.new.contains_key(&f.face)
-                && let Some(face) = body.face(f.face)
-                && !self.balls.contains_key(&f.face)
-                && let Some(own) =
-                    crate::seams::ball::lifted(body, face, |g| self.new.get(&g), zone)
-            {
+            if self.new.contains_key(&f.face) || !read.insert(f.face) {
+                continue;
+            }
+            let Some(face) = body.face(f.face) else {
+                continue;
+            };
+            let new = |g| self.new.get(&g);
+            if let Some(own) = ball::lifted(body, face, new, zone, self.budget, self.stop)? {
                 self.balls.insert(f.face, own);
             }
         }

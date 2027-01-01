@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, Refusal, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Refusal, VertexId};
 use scx_check::CheckError;
 use scx_curve::circle_gap::same_circle;
 use scx_curve::{Circle, Curve};
@@ -20,7 +20,10 @@ use scx_num::vector3d::Point3;
 use scx_stitch::Seam;
 use scx_surface::Surface;
 
-use super::{Met, NotJoined, OffsetSheetsError, absent, defect, fail, foot_on, pay, points, sheet};
+use super::{
+    Met, NotJoined, OffsetSheetsError, Said, absent, defect, fail, foot_on, pay, points, recut,
+    sheet,
+};
 use crate::faces::FaceOffset;
 use crate::sheets::DefectCause;
 
@@ -160,7 +163,7 @@ impl Side {
         Ok(side)
     }
 
-    /// The sheet with these edges cut at `at` and nowhere else; `None` where that can't be done.
+    /// The sheet with these edges cut at `at` and nowhere else, and what that changed; `None` where that can't be done.
     fn cut(
         &self,
         sheets: &[Brep],
@@ -168,11 +171,12 @@ impl Side {
         sew: f64,
         budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<Option<Brep>, OffsetSheetsError> {
+    ) -> Result<Option<(Brep, Changes)>, OffsetSheetsError> {
         let before = sheet(sheets, self.sheet)?;
         let near = |p: Point3, q: Point3| (p - q).length() <= sew;
         let mut draft = before.edit();
         for &e in &self.edges {
+            pay(budget, cx.stop, at.len())?;
             let edge = before.edge(e).ok_or_else(absent)?;
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 continue;
@@ -214,7 +218,7 @@ impl Side {
                 Err(_) => return Ok(None),
             }
         }
-        let (made, _) = draft
+        let made = draft
             .finish(cx.doc)
             .map_err(|u| defect(DefectCause::Finish(u.cause)))?;
         Ok(Some(made))
@@ -223,11 +227,13 @@ impl Side {
 
 /// Cuts both sides of `rim`, as moved, at the same places. Given are the pairs of edges that are now
 /// one, the ball's first, each with one of the sharp edges between the same two faces. Where a rim ends
-/// at corners and one side runs on past the other's, what is past it stays that side's own.
+/// at corners and one side runs on past the other's, what is past it stays that side's own. What the
+/// matings `said` is told of the edges as they are then.
 pub(super) fn match_up(
     rim: &Rim,
     sheets: &mut [Brep],
     sharp: &[(Met, [EdgeId; 2])],
+    said: &mut [Said],
     sew: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -261,7 +267,9 @@ pub(super) fn match_up(
         at.push(any.ok_or_else(apart)?.1);
     }
     for side in &sides {
-        let made = side.cut(sheets, &at, sew, budget, cx)?.ok_or_else(apart)?;
+        let cut = side.cut(sheets, &at, sew, budget, cx)?;
+        let (made, changes) = cut.ok_or_else(apart)?;
+        recut(said, side.sheet, &changes, &made, budget, cx.stop)?;
         *sheets.get_mut(side.sheet).ok_or_else(absent)? = made;
     }
     let mut left = pieces(sheet(sheets, rim.ball)?, &on, sew, budget, cx.stop)?;

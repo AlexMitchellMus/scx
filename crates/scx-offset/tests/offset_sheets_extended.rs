@@ -4,11 +4,12 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Scratch, Settings, Trace};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Scratch, Settings, Trace, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, area};
@@ -1318,4 +1319,59 @@ fn a_cut_balls_joint_is_paid_for_and_stops() {
         run(u64::MAX, true).unwrap_err().kind(),
         ErrorKind::Cancelled
     );
+}
+
+/// The edges of `body` between a round face and a flat one.
+fn rim_edges(body: &Brep) -> BTreeSet<EdgeId> {
+    let round = |f: FaceId| matches!(body.face(f).unwrap().surface(), Surface::Sphere(_));
+    let between = |e: &scx_brep::Edge<'_>| {
+        let on: Vec<bool> = e.fins().map(|f| round(f.face)).collect();
+        on.len() == 2 && on[0] != on[1]
+    };
+    body.edges()
+        .filter(between)
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A ball's rim on one flat is as many edges as the ball's seam makes of it where it lies after the move:
+/// two arcs become one edge, one edge two, and with both poles on the rim two arcs meet there. The
+/// report's warnings name the edges the result has.
+#[test]
+fn a_cut_balls_rim_is_cut_where_its_seam_now_lies() {
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    for (h, d, edges) in [
+        (4.0, -5.0, [2, 1]),
+        (-4.0, 5.0, [1, 2]),
+        (4.0, -4.0, [2, 2]),
+    ] {
+        let (body, all) = cut_ball(0.6131, &[(x, h)]);
+        assert_eq!(rim_edges(&body).len(), edges[0], "at {h}");
+        let asks: Vec<_> = all.iter().map(|&f| (f, d)).collect();
+        each_way(&body, &asks, |how, made| {
+            let what = format!("at {h} by {d} {how}");
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let (r, a) = (10.0 + d, h + d);
+            let want = 2.0 * PI * r * (r + a) + PI * (r * r - a * a);
+            right(&what, &made, want, 1e-9, Class::Solid);
+            let out = &made.done.body;
+            let rim = rim_edges(out);
+            assert_eq!(rim.len(), edges[1], "{what}");
+            // the stitch says of each rim edge that it joined it, and nothing of an edge that is gone
+            let mut joined = BTreeSet::new();
+            for w in &made.done.report.warnings {
+                let there = match w.entity {
+                    Entity::Edge(e) => out.edge(e).is_some(),
+                    Entity::Vertex(v) => out.vertex(v).is_some(),
+                    Entity::Face(f) => out.face(f).is_some(),
+                    _ => true,
+                };
+                assert!(there, "{what}: {w:?}");
+                if let (Entity::Edge(e), WarningKind::Coincident) = (w.entity, w.kind) {
+                    joined.insert(e);
+                }
+            }
+            assert_eq!(joined, rim, "{what}");
+        });
+    }
 }

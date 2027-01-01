@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use core::fmt;
 
 use scx_brep::op::{Became, Cx, Done, Event, Raise, Report, Warning};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Located, Locus, Operand};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Located, Locus, Operand};
 use scx_check::{CheckError, Finding};
 use scx_curve::{Curve, Inversion};
 use scx_local::{Extended, LocalError, mate_sheet_edges};
@@ -56,7 +56,8 @@ pub enum SheetCorners {
     #[default]
     Apart,
     /// Each offset is extended until it meets the other's, or cut back where they cross, and the
-    /// two share the edge where they meet.
+    /// two share the edges where they meet: one for each the faces shared, or more or fewer where a
+    /// closed rim or a ball's is cut anew ([`offset_sheets_with`](super::offset_sheets_with)).
     Extended,
 }
 
@@ -136,9 +137,13 @@ pub(super) struct Meetings {
     /// The pairs `images` doesn't name: the second pieces of closed edges cut in two, and those of
     /// the balls' rims.
     pub(super) halves: Vec<Seam>,
-    /// What the mating of each sheet said, with the sheet's place.
-    pub(super) said: Vec<(usize, Report<Extended>)>,
+    /// What the mating of each sheet said, in the order of the sheets, told of the sheet as it is
+    /// stitched.
+    pub(super) said: Vec<Said>,
 }
+
+/// What the mating of a sheet said, with the sheet's place.
+pub(super) type Said = (usize, Report<Extended>);
 
 /// The phase told before each sheet's edges are moved.
 const MATE: &str = "offset sheets: mate";
@@ -261,7 +266,7 @@ pub(super) fn meet(
     let mut whole = BTreeSet::new();
     for rim in &rims {
         whole.extend(rim.edges.iter().map(|&(n, _)| n));
-        for (met, seam) in rims::match_up(rim, sheets, &sharp, sew, budget, cx)? {
+        for (met, seam) in rims::match_up(rim, sheets, &sharp, &mut said, sew, budget, cx)? {
             joined.push((met, seam.edges[0]));
             more.push(seam);
         }
@@ -336,9 +341,10 @@ pub(super) fn meet(
                 }
             }
         }
-        let (made, _) = draft
+        let (made, changes) = draft
             .finish(cx.doc)
             .map_err(|u| defect(DefectCause::Finish(u.cause)))?;
+        recut(&mut said, k, &changes, &made, budget, cx.stop)?;
         *sheets.get_mut(k).ok_or_else(absent)? = made;
     }
     for (n, (met, [a, b])) in sharp.into_iter().enumerate() {
@@ -413,7 +419,7 @@ pub(super) fn on_balance<T, C>(
 /// What the mating of each sheet `said`, told of the entities it was said of as they are in the
 /// stitched result `done`.
 pub(super) fn said<C>(
-    said: Vec<(usize, Report<Extended>)>,
+    said: Vec<Said>,
     done: &mut Done<C>,
     budget: &mut Budget,
     stop: &Stop,
@@ -427,19 +433,56 @@ pub(super) fn said<C>(
         let from = u32::try_from(k).map_err(|_| absent())?;
         let from = (k > 0).then(|| Operand::from_raw(from));
         let went = Became::read(from, &done.changes, &done.body, |n| pay(budget, stop, n))?;
-        for w in report.warnings {
-            for entity in went.of(w.entity, |n| pay(budget, stop, n))? {
-                more.warnings.push(Warning { entity, ..w });
-            }
-        }
-        for r in report.raised {
-            for entity in went.of(r.entity, |n| pay(budget, stop, n))? {
-                more.raised.push(Raise { entity, ..r });
-            }
-        }
+        let (warnings, raised) = told_of(&report, &went, budget, stop)?;
+        more.warnings.extend(warnings);
+        more.raised.extend(raised);
     }
     done.report.extend(more);
     Ok(())
+}
+
+/// What the mating of sheet `k` `said`, told of the entities it was said of as they are once the sheet's
+/// edges were cut anew: in `made`, by `changes`.
+fn recut(
+    said: &mut [Said],
+    k: usize,
+    changes: &Changes,
+    made: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetSheetsError> {
+    // (the sheets were mated in their order)
+    let at = said.binary_search_by_key(&k, |(n, _)| *n).ok();
+    let Some((_, report)) = at.and_then(|i| said.get_mut(i)) else {
+        return Ok(());
+    };
+    if report.warnings.is_empty() && report.raised.is_empty() {
+        return Ok(());
+    }
+    let went = Became::read(None, changes, made, |n| pay(budget, stop, n))?;
+    (report.warnings, report.raised) = told_of(report, &went, budget, stop)?;
+    Ok(())
+}
+
+/// The warnings and raises of `report`, each of all its entity became.
+fn told_of<C>(
+    report: &Report<C>,
+    went: &Became<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Warning>, Vec<Raise>), OffsetSheetsError> {
+    let (mut warnings, mut raised) = (Vec::new(), Vec::new());
+    for w in &report.warnings {
+        for entity in went.of(w.entity, |n| pay(budget, stop, n))? {
+            warnings.push(Warning { entity, ..*w });
+        }
+    }
+    for r in &report.raised {
+        for entity in went.of(r.entity, |n| pay(budget, stop, n))? {
+            raised.push(Raise { entity, ..*r });
+        }
+    }
+    Ok((warnings, raised))
 }
 
 /// A stop or a spent budget as itself: it says nothing about the edge it came at.
@@ -763,5 +806,93 @@ fn fail(edge: EdgeId, faces: [FaceId; 2], why: NotJoined) -> OffsetSheetsError {
         edge,
         faces,
         why: Box::new(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{Mm, PlainCx, WarningKind};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+
+    /// What was said of an edge is said of both its pieces once it is cut, and once of the one edge they
+    /// are joined into again. Other sheets' reports stay, and it is paid for and stops.
+    #[test]
+    fn what_a_mate_said_follows_the_edges_cut_since() {
+        let doc = Document::default();
+        let side = [Length::from_mm(10.0); 3];
+        let body = scx_make::block(&Frame::WORLD, side, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let edge = body.edges().next().unwrap();
+        let (e, over) = match edge.shape() {
+            EdgeShape::Curve { interval, .. } => (edge.id(), *interval),
+            EdgeShape::Collapsed => unreachable!(),
+        };
+        let report = || {
+            let mut r = Report::empty(3);
+            let kind = WarningKind::ChamferRanRound {
+                at: [Mm::new(1.0); 3],
+            };
+            let (entity, before, after) = (e.into(), Accuracy::default(), Accuracy::default());
+            r.warnings.push(Warning { entity, kind });
+            r.raised.push(Raise {
+                entity,
+                before,
+                after,
+            });
+            r
+        };
+        let mut said: Vec<Said> = vec![(0, report()), (2, report())];
+        let told = |r: &Report<Extended>| {
+            let warned: BTreeSet<Entity> = r.warnings.iter().map(|w| w.entity).collect();
+            let raised: BTreeSet<Entity> = r.raised.iter().map(|w| w.entity).collect();
+            assert_eq!(warned, raised);
+            warned
+        };
+        let (mut all, stop) = (Budget::unlimited(), Stop::new());
+
+        let mut draft = body.edit();
+        let cuts = draft.split_edge_at(e, &[over.evaluate(0.3)]).unwrap();
+        let (v, piece) = *cuts.first().unwrap();
+        let (cut, changes) = draft.finish(&doc).unwrap();
+        recut(&mut said, 1, &changes, &cut, &mut all, &stop).unwrap();
+        assert_eq!(all.used(), 0, "sheet 1 said nothing");
+        let halted = recut(
+            &mut said.clone(),
+            2,
+            &changes,
+            &cut,
+            &mut Budget::new(1),
+            &stop,
+        );
+        assert!(matches!(
+            halted,
+            Err(OffsetSheetsError::Check(CheckError::Exhausted { .. }))
+        ));
+        recut(&mut said, 2, &changes, &cut, &mut all, &stop).unwrap();
+        let both = BTreeSet::from([Entity::from(e), piece.into()]);
+        assert_eq!(
+            said.iter().map(|(_, r)| told(r)).collect::<Vec<_>>(),
+            [BTreeSet::from([e.into()]), both]
+        );
+
+        let mut draft = cut.edit();
+        let one = draft.join_curves_at(v, &doc).unwrap().survivor;
+        let (joined, changes) = draft.finish(&doc).unwrap();
+        recut(&mut said, 2, &changes, &joined, &mut all, &stop).unwrap();
+        assert_eq!(told(&said.last().unwrap().1), BTreeSet::from([one.into()]));
+        assert!(joined.edge(one).is_some());
+
+        stop.set();
+        let halted = recut(&mut said, 2, &changes, &joined, &mut all, &stop);
+        assert!(matches!(
+            halted,
+            Err(OffsetSheetsError::Check(CheckError::Cancelled))
+        ));
     }
 }
