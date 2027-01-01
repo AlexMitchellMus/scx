@@ -93,6 +93,7 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_bodyq::BodyqError;
 use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, NoItems, ReadRepaired, Repair,
     analytic_reading, boolean, boolean_given, uncontacted, with_analytics_repaired,
@@ -114,6 +115,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -3784,7 +3786,17 @@ pub(crate) fn by_boolean(
         })?,
         None => (None, 0),
     };
-    let mut done = cut_by(outer, other, t, whole.as_ref(), before, cx)
+    // The openings the offset joined into a wall of its own a hair from them: only a join is noted on
+    // the offset's body, so any other is not looked for.
+    let mut landed = Vec::new();
+    let mut read = read;
+    if !other.body.removed().is_empty() {
+        let (into, work) = joined_into(outer.body, (outer.opened, whole.as_ref()), other, cx)
+            .inspect_err(|_| cx.scratch.note_unreported(read))?;
+        landed = into;
+        read += work;
+    }
+    let mut done = cut_by(outer, other, t, (whole.as_ref(), &landed), before, cx)
         .inspect_err(|_| cx.scratch.note_unreported(read))?;
     done.report.extend(Report::empty(read));
     Ok(done)
@@ -3819,12 +3831,13 @@ fn left_whole(
 /// proofs by far the longest.
 const CUT: &str = "shell: the cut";
 
-/// [`by_boolean`], with the openings the join left `whole` where there was one.
+/// [`by_boolean`], with the openings the join left `whole` where there was one, and those the offset joined into
+/// a wall of its own, each with that wall (`landed`, [`joined_into`]).
 fn cut_by(
     outer: Outer<'_>,
     other: &Done<Offset>,
     t: f64,
-    whole: Option<&BTreeSet<FaceId>>,
+    (whole, landed): (Option<&BTreeSet<FaceId>>, &[(FaceId, FaceId)]),
     before: Report<Shelled>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
@@ -3848,6 +3861,10 @@ fn cut_by(
                 && ch.removed.binary_search(&o).is_err()
         })
         .map(|&o| Fact::FaceOnFace { a: o, b: o })
+        .chain(landed.iter().map(|&(mine, its)| {
+            let (a, b) = if t < 0.0 { (mine, its) } else { (its, mine) };
+            Fact::FaceOnFace { a, b }
+        }))
         .collect();
     let other = &other.body;
     let (a, b) = if t < 0.0 {
@@ -3875,6 +3892,121 @@ fn cut_by(
     let mut report = before.then(other_report).then(done.report.kind());
     report.extend(Report::empty(looked));
     Ok(Done::new(done.body, changes, report))
+}
+
+/// The face of the offset `other` that each of the openings `opened` of `body` was joined into, where it is gone
+/// from the offset and that face is one, and the work. Of a joined body only the openings left `whole` are
+/// looked at. A wall of the offset that comes to stand the resolution from an opening is one plane with it
+/// (`crate::planar`), so the offset ends on that wall as on the opening, though the two stand apart.
+///
+/// The wall is the face the opening became, or each of them where it was split. An opening that lands within a wall touches nothing of that
+/// wall's outline, and no face names it: then it is the wall over a place inside the opening. Either is stated
+/// only where the two face the same way and no place of the opening is farther from the wall's plane than one
+/// place is wide, planes and flat nets by the same measure.
+fn joined_into(
+    body: &Brep,
+    (opened, whole): (&BTreeSet<FaceId>, Option<&BTreeSet<FaceId>>),
+    other: &Done<Offset>,
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<(FaceId, FaceId)>, u64), OffsetError> {
+    let zone = body.resolution().zone();
+    cx.own_budget(|budget, cx| {
+        let stop = cx.stop;
+        let mut gone = Vec::new();
+        for &o in opened {
+            pay(budget, 1, stop)?;
+            if whole.is_none_or(|w| w.contains(&o)) && other.body.face(o).is_none() {
+                gone.push(o);
+            }
+        }
+        if gone.is_empty() {
+            return Ok((Vec::new(), budget.used()));
+        }
+        let kept = (other.changes.faces).kept_index(|n| pay(budget, n, stop))?;
+        let mut into = Vec::new();
+        for o in gone {
+            pay(budget, 1, stop)?;
+            let Some(face) = body.face(o) else { continue };
+            // the look and the box count the uses, loop by loop
+            for l in face.loops() {
+                pay(budget, 1 + l.uses().len(), stop)?;
+            }
+            let look = |n: u64| pay(budget, usize::try_from(n).unwrap_or(usize::MAX), stop);
+            let (Some(at), Some(over)) = (face.inner_point_by(look)?, face.bounding_box()) else {
+                continue;
+            };
+            // What the opening and the wall may be apart is shared out, so that what is stated is one place to
+            // the cut too all over the opening: a quarter of the rounding a coincidence allows for how flat the
+            // opening is, a quarter for the wall, and the rest for the two planes.
+            let (low, high) = (over.min(), over.max());
+            let far = [low.x, low.y, low.z, high.x, high.y, high.z];
+            let far = far.into_iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+            let round = rounding_of_copies(far).mm();
+            let (flat, near) = (0.25 * round, zone.mm() + 0.5 * round);
+            let most = |a: f64, lo: f64, hi: f64| (a - lo).abs().max((hi - a).abs());
+            let reach = Vec3::new(
+                most(at.x, low.x, high.x),
+                most(at.y, low.y, high.y),
+                most(at.z, low.z, high.z),
+            )
+            .length();
+            let Some((_, n)) = crate::between::flat_face(face, flat, budget, stop)? else {
+                continue;
+            };
+            // The place on the wall's plane under `at`, where no place of the opening is farther from it.
+            let beside = |g: scx_brep::Face<'_>, budget: &mut Budget| {
+                let Some((p, m)) = crate::between::flat_face(g, flat, budget, stop)? else {
+                    return Ok(None);
+                };
+                let (high, turn) = ((at - p).dot(m), n.cross(m).length());
+                let one = n.dot(m) > 0.0 && high.abs() + turn * reach <= near;
+                Ok::<_, OffsetError>(one.then(|| at - m * high))
+            };
+            let mut named = false;
+            for f in kept.of(o) {
+                pay(budget, 1, stop)?;
+                named = true;
+                if let Some(g) = other.body.face(f)
+                    && beside(g, budget)?.is_some()
+                {
+                    into.push((o, f));
+                }
+            }
+            if named {
+                continue;
+            }
+            for g in other.body.faces() {
+                pay(budget, 1, stop)?;
+                let Some(under) = beside(g, budget)? else {
+                    continue;
+                };
+                // its uses and their stored points, a line's two, loop by loop; then the boundary, and the look
+                for l in g.loops() {
+                    pay(budget, 3 * l.uses().len(), stop)?;
+                }
+                let mut look = |n: u64| pay(budget, usize::try_from(n).unwrap_or(usize::MAX), stop);
+                g.uv_box_by(&mut look)?;
+                let side = if let Surface::Plane(plane) = g.surface() {
+                    let (frame, d) = (plane.frame(), at - plane.frame().origin());
+                    let on = Point2::new(d.dot(frame.x().as_vec()), d.dot(frame.y().as_vec()));
+                    g.contains_uv_by(on, look)?
+                } else {
+                    match scx_bodyq::face_uv(&other.body, g.id(), under, budget, stop) {
+                        Ok(foot) => foot.side,
+                        Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+                        Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+                        // no foot is read there, so nothing is stated of it
+                        Err(_) => None,
+                    }
+                };
+                if side == Some(UvSide::Inside) {
+                    into.push((o, g.id()));
+                    break;
+                }
+            }
+        }
+        Ok((into, budget.used()))
+    })
 }
 
 /// Why an outward shell of `body` was refused for a contact, `refused`: [`ShellWhy::HollowTouches`] where
@@ -6958,6 +7090,196 @@ mod tests {
             .filter(|f| f.bounding_box().unwrap().min().z > 9.5)
             .map(scx_brep::Face::id)
             .collect()
+    }
+
+    /// An opening of a body whose top is in three tiles, looked for on `other`, which has no face of its id, with what
+    /// `changes` says came of it: the faces of `other` stated to be it, and the work.
+    fn landed_on(
+        body: &Brep,
+        other: &Brep,
+        pieces: &[FaceId],
+        plain: PlainCx,
+    ) -> Result<(Vec<FaceId>, u64), OffsetError> {
+        landed_from(*top(body).iter().max().unwrap(), body, other, pieces, plain)
+    }
+
+    /// [`landed_on`] of the opening `o`.
+    fn landed_from(
+        o: FaceId,
+        body: &Brep,
+        other: &Brep,
+        pieces: &[FaceId],
+        mut plain: PlainCx,
+    ) -> Result<(Vec<FaceId>, u64), OffsetError> {
+        assert!(other.face(o).is_none());
+        let mut changes = Changes::default();
+        changes.faces.removed.push(o);
+        if !pieces.is_empty() {
+            changes.faces.split.push(scx_brep::Split {
+                from: o,
+                pieces: pieces.to_vec(),
+            });
+        }
+        let other = Done::new(other.clone(), changes, Report::empty(0));
+        let doc = Document::default();
+        let opened = BTreeSet::from([o]);
+        let (into, work) = joined_into(body, (&opened, None), &other, &mut plain.cx(&doc))?;
+        assert!(into.iter().all(|&(mine, _)| mine == o));
+        Ok((into.into_iter().map(|(_, its)| its).collect(), work))
+    }
+
+    /// An opening the offset split in two lands on both pieces, whichever is listed first; one a zone farther off is none
+    /// of it.
+    #[test]
+    fn an_opening_split_in_two_is_stated_of_both_pieces() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = boxed([0.0; 3], [30.0, 30.0, 10.0], cx);
+        let body = tiled(&block, &[10.0, 20.0], &[], cx);
+        for (down, stated) in [(1e-5, true), (2e-5, false)] {
+            let block = boxed([0.0; 3], [30.0, 30.0, 10.0 - down], cx);
+            let other = tiled(&block, &[], &[15.0], cx);
+            let pieces = top(&other);
+            assert_eq!(pieces.len(), 2);
+            for pieces in [[pieces[0], pieces[1]], [pieces[1], pieces[0]]] {
+                let (mut into, _) = landed_on(&body, &other, &pieces, PlainCx::new()).unwrap();
+                into.sort_unstable();
+                let want = if stated { top(&other) } else { Vec::new() };
+                assert_eq!(into, want, "{down}");
+            }
+        }
+    }
+
+    /// An opening no face names is the wall over a place in it, also where the wall is moved along its plane, and 4 m out.
+    /// Nothing is stated where the wall is moved off the place, lies farther than one place is wide, or faces the
+    /// other way.
+    #[test]
+    fn an_opening_no_face_names_is_the_wall_over_it() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        // how the offset's block is moved along x and y, and how far its top is under the opening
+        let up = |out: [f64; 3], low: [f64; 3], high: [f64; 3], cx: &mut Cx<'_>| {
+            let at = |p: [f64; 3]| [0, 1, 2].map(|i| out[i] + p[i]);
+            boxed(at(low), at(high), cx)
+        };
+        for out in [[0.0; 3], [2300.0, -2300.0, 0.0]] {
+            let block = up(out, [0.0; 3], [30.0, 30.0, 10.0], cx);
+            let body = tiled(&block, &[out[0] + 10.0, out[0] + 20.0], &[], cx);
+            for (along, down, stated) in [
+                ([0.0, 0.0], 1e-5, true),
+                ([4.0, -3.0], 1e-5, true),
+                ([-4.0, 3.0], 0.9e-5, true),
+                ([100.0, 0.0], 1e-5, false),
+                ([0.0, 100.0], 1e-5, false),
+                ([4.0, -3.0], 2e-5, false),
+            ] {
+                let [x, y] = along;
+                let high = [x + 30.0, y + 30.0, 10.0 - down];
+                let other = up(out, [x, y, 0.0], high, cx);
+                let (into, work) = landed_on(&body, &other, &[], PlainCx::new()).unwrap();
+                let want = if stated { top(&other) } else { Vec::new() };
+                assert_eq!(into, want, "{out:?} {along:?} {down}");
+                // the exact grant, and no smaller one
+                let again = |n| landed_on(&body, &other, &[], PlainCx::with_budget(n));
+                assert_eq!(again(work).unwrap(), (into, work));
+                for less in 0..work {
+                    assert!(matches!(again(less), Err(OffsetError::Exhausted)), "{less}");
+                }
+            }
+            let over = up(out, [0.0, 0.0, 10.0 + 1e-5], [30.0, 30.0, 20.0], cx);
+            let (into, _) = landed_on(&body, &over, &[], PlainCx::new()).unwrap();
+            assert!(into.is_empty(), "a wall that faces the other way");
+        }
+    }
+
+    /// The same on nets, turned and 70 out, where the coordinates round: the wall is found by its name and over the
+    /// place. A wall that leans by 1e-8 passes the opening 1e-5 off at one place and farther at its ends: not stated.
+    #[test]
+    fn an_opening_lands_on_a_net_as_on_a_plane() {
+        use scx_num::math::Affine;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let moved = |b: &Brep, by: &Affine, nets: bool| {
+            let mut d = b.edit();
+            d.transform(by, &doc).unwrap();
+            let b = d.finish(&doc).unwrap().0;
+            if !nets {
+                return b;
+            }
+            let mut d = b.edit();
+            for f in b.faces() {
+                let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+                d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+            }
+            d.finish(&doc).unwrap().0
+        };
+        let turn = Affine::from_axes(
+            Vec3::new(3.0, 6.0, 2.0) / 7.0,
+            Vec3::new(-6.0, 2.0, 3.0) / 7.0,
+            Vec3::new(2.0, -3.0, 6.0) / 7.0,
+            Point3::new(70.0, -40.0, 25.0),
+        );
+        // about the y axis, through a place at the top's height
+        let (lean, h) = (1e-8, 10.0);
+        let leans = Affine::from_axes(
+            Vec3::new(1.0, 0.0, -lean),
+            Vec3::Y,
+            Vec3::new(lean, 0.0, 1.0),
+            Point3::new(-lean * h, 0.0, lean * 15.0),
+        );
+        let block = boxed([0.0; 3], [30.0, 30.0, h], cx);
+        let body = tiled(&block, &[10.0, 20.0], &[], cx);
+        let other = boxed([0.0; 3], [30.0, 30.0, h - 1e-5], cx);
+        let wall = top(&other);
+        let o = *top(&body).iter().max().unwrap();
+        for nets in [false, true] {
+            let body = moved(&body, &turn, nets);
+            for (lean, stated) in [(None, true), (Some(&leans), false)] {
+                let other = lean.map_or_else(|| other.clone(), |by| moved(&other, by, false));
+                let other = moved(&other, &turn, nets);
+                for pieces in [Vec::new(), wall.clone()] {
+                    let (into, _) = landed_from(o, &body, &other, &pieces, PlainCx::new()).unwrap();
+                    let want = if stated { wall.clone() } else { Vec::new() };
+                    assert_eq!(into, want, "nets {nets}, leaning {}", lean.is_some());
+                }
+            }
+        }
+    }
+
+    /// A wall with many holes is read loop by loop, each paid for: four times the holes, four times more.
+    #[test]
+    fn a_wall_with_many_holes_is_paid_for_by_its_loops() {
+        use scx_testkit::bodies::made::{Hole, plate};
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let holed = |n: u32, high: f64| {
+            let holes: Vec<Hole> = (0..n)
+                .map(|k| Hole {
+                    centre: [2.0 + 4.0 * f64::from(k), 2.0],
+                    radius: 1.0,
+                })
+                .collect();
+            let high = Length::from_mm(high);
+            let made = plate(&Frame::WORLD, [300.0, 30.0], high, &holes, &doc);
+            made.unwrap().body
+        };
+        let body = tiled(&holed(72, 10.0), &[], &[15.0], cx);
+        let work = [0, 16, 64].map(|n| {
+            let other = holed(n, 10.0 - 1e-5);
+            let (into, work) = landed_on(&body, &other, &[], PlainCx::new()).unwrap();
+            assert_eq!(into, top(&other), "{n}");
+            work
+        });
+        assert!(work[1] >= work[0] + 3 * 16, "{work:?}");
+        assert!(
+            work[2] - work[0] <= 4 * (work[1] - work[0]) + 64,
+            "{work:?}"
+        );
+        assert!(work[2] - work[0] >= 3 * (work[1] - work[0]), "{work:?}");
     }
 
     /// A block of 30 x 30 x 10 with its top in nine tiles, one asked open. Where the result holds

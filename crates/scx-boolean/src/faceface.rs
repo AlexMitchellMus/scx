@@ -610,12 +610,39 @@ struct Index {
     apart: BTreeMap<(Side, EdgeId, FaceId), f64>,
     /// The seams apart from the other side's walls, as stage 2 decided them (PF6253).
     crossings: OwnCrossings,
+    /// The faces clear of each other ([`crate::clear`]).
+    clear: crate::clear::Clear,
     /// The points where a line of a closed crevice's mouth ends ([`FaceFace::crevices`]), with the
     /// crevice's two walls (PF8128, [`shuts_a_crevice`]).
     mouths: BTreeMap<usize, [FaceId; 2]>,
 }
 
 impl Index {
+    /// Whether the two points stand for a vertex of `a` and one of `b` proved clear of each other.
+    /// The faces at each are read and compared as paid for.
+    fn parted(
+        &self,
+        ops: Operands<'_>,
+        [p, q]: [Option<&Point>; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        if self.clear.is_empty() {
+            return Ok(false);
+        }
+        let at = |p: Option<&Point>, on: Side| match p?.anchor {
+            Some((side, v)) if side == on => Some(v),
+            _ => None,
+        };
+        let (Some(v), Some(w)) = (at(p, Side::A), at(q, Side::B)) else {
+            return Ok(false);
+        };
+        let charge = &mut |n| crate::geom::pay(n, budget, stop);
+        let a = crate::clear::walls_within(ops, Side::A, v, charge)?;
+        let b = crate::clear::walls_within(ops, Side::B, w, charge)?;
+        self.clear.part(Side::A, &a, &b, charge)
+    }
+
     /// What the stage's tests owe so far, for [`Self::restore`].
     fn owing(&self) -> Owing {
         fn copy<T: Clone>(m: &Mutex<T>) -> T {
@@ -665,6 +692,9 @@ struct Owing {
 /// in a box tree: a sample's boundary test reads only the edges whose box it is in.
 struct Rim {
     edges: Vec<(EdgeId, Option<Accuracy>)>,
+    /// Those along a strip exactly the resolution wide, with the reach each is read at
+    /// ([`crate::clear::Clear::level`]).
+    level: BTreeMap<EdgeId, f64>,
     tree: BoxTree<Extent3d>,
     /// The least accurate edge's accuracy: the tree query's reach.
     worst: Option<Accuracy>,
@@ -694,7 +724,10 @@ impl Rim {
             .into_iter()
             .filter_map(|i| {
                 let &(e, ea) = self.edges.get(i)?;
-                Some((e, ops.coincidence(ea, acc)))
+                let reach = ops.coincidence(ea, acc);
+                let level = (self.level.get(&e)).filter(|_| reach <= ops.coincidence(None, None));
+                // under the least distance of two places, not at it
+                Some((e, level.map_or(reach, |l| l.next_down())))
             })
             .collect()
     }
@@ -726,6 +759,9 @@ fn rims(ops: Operands<'_>, touched: &Touched, side: Side) -> BTreeMap<FaceId, Ri
             f,
             Rim {
                 tree: BoxTree::new(&at),
+                level: (edges.iter())
+                    .filter_map(|&(e, _)| Some((e, touched.clear().level(side, e)?)))
+                    .collect(),
                 edges,
                 worst,
             },
@@ -793,6 +829,7 @@ impl Index {
                 .map(|a| ((a.side, a.edge, a.face), a.reach))
                 .collect(),
             crossings: touched.apart().clone(),
+            clear: touched.clear().clone(),
         };
         // The faces each vertex and edge bounds, among the touched.
         for (side, (of_vertex, of_edge)) in Side::BOTH.into_iter().zip(&mut ix.bounds) {
@@ -9547,7 +9584,8 @@ fn pairs<'o>(
         let earlier = out.sections.len();
         // A pair standing for one operand's own two faces meets only where stage 2 found
         // (`TwinFaces`, row PF4180).
-        if twins.stand_in(fa, fb) {
+        // Nor does one whose faces are proved clear of each other ([`crate::clear`]).
+        if twins.stand_in(fa, fb) || touched.clear().faces(fa, fb) {
             budget.charge(1)?;
             continue;
         }
@@ -12651,7 +12689,12 @@ fn sections(
     }
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // Two vertices of the operands the curve holds at one place (PF3559).
+    let before = joins.len();
     pole_join::find(points[0], &c.curve, &cuts, closed, reach, faces, joins);
+    // Two corners a strip parts are two places, however near the curve passes both (PF13230).
+    pole_join::drop_new(joins, before, |j| {
+        ix.parted(ops, j.points.map(|i| points[0].get(i)), budget, stop)
+    })?;
     // No dedup: `near` lists each point once (a face's points are pushed once per point), and
     // a point gives one cut, so two cuts at one point cannot arise here (§14.43).
     // A closed B-spline is turned to start at its first cut, so the piece across its
@@ -20461,6 +20504,7 @@ mod place_tests {
             lain: BTreeMap::new(),
             apart: BTreeMap::new(),
             crossings: OwnCrossings::default(),
+            clear: crate::clear::Clear::default(),
         }
     }
 
@@ -20669,6 +20713,7 @@ mod place_tests {
             top,
             Rim {
                 edges: rims.iter().map(|e| (e.id(), None)).collect(),
+                level: BTreeMap::new(),
                 tree: BoxTree::new(&boxes),
                 worst: None,
             },

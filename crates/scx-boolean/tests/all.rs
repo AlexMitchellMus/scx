@@ -267,6 +267,7 @@ mod split_nurbs;
 mod stepped_boss_and_stops;
 mod stitched_back;
 mod straight_tip;
+mod strip_beside_a_hole;
 mod strip_cubes;
 mod strip_near_wall;
 mod strip_plane_cylinder;
