@@ -350,6 +350,63 @@ fn a_face_refused_by_its_edge_is_named() {
     }
 }
 
+/// The uses of the strip's loop are paid whether another loop follows or not: with its long sides in
+/// one, 8 and 32 parts, a loop of 4, 18 and 66 uses, the least budget that names it is 5 more,
+/// the square's bound and its four uses, where the square comes first. One unit less is spent.
+#[test]
+fn the_face_named_is_paid_for_in_either_order() {
+    let opts = ReadOptions::default().closing_gaps();
+    let square = [[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
+    for parts in [1, 8, 32] {
+        let along = |k: u32| 10.0 + 10.0 * f64::from(k) / f64::from(parts);
+        let strip: Vec<[f64; 2]> = (0..=parts)
+            .map(|k| [along(k), 10.0])
+            .chain((0..=parts).rev().map(|k| [along(k), 10.003]))
+            .collect();
+        let least = [true, false].map(|strip_first| {
+            let mut f = File::default();
+            let sides: [&[[f64; 2]]; 2] = if strip_first {
+                [&strip, &square]
+            } else {
+                [&square, &strip]
+            };
+            let faces = sides.map(|s| flat(&mut f, s));
+            let ex = parse(&f.of(&faces, false)).unwrap().exchange;
+            let on = |limit: u64| {
+                let (doc, stop) = (Document::default(), Stop::new());
+                let settings = Settings::new().with_budget(limit);
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let mut r = import(&ex, &opts, &mut cx).unwrap();
+                r.built.pop().ok_or_else(|| r.unbuilt.remove(0).why)
+            };
+            let (mut short, mut enough) = (0, 1 << 20);
+            while enough - short > 1 {
+                let mid = short + (enough - short) / 2;
+                if on(mid).is_ok_and(|b| told(&b)) {
+                    enough = mid;
+                } else {
+                    short = mid;
+                }
+            }
+            let named = faces[usize::from(!strip_first)];
+            let notes = on(enough).unwrap().notes;
+            let at = notes.iter().find_map(|n| match n {
+                Note::NotSewn { face, .. } => Some(*face),
+                _ => None,
+            });
+            assert_eq!(at, Some(Some(named)), "{parts} parts");
+            let why = on(short).unwrap_err();
+            assert!(
+                matches!(why, BuildError::Exhausted(e) if e.limit == short),
+                "{why:?}"
+            );
+            enough
+        });
+        assert_eq!(least[1] - least[0], 5, "{parts} parts: {least:?}");
+    }
+}
+
 /// The four squares of [`a_sheet_whose_sewing_is_refused_says_why_and_at_which_face`] that can't be
 /// told apart, and a half ball that is sewn; each with whether its sewing is refused.
 fn refused_and_sewn() -> [(String, bool); 2] {
