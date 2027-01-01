@@ -3110,6 +3110,29 @@ fn seen(cx: &Cx<'_>, what: &'static str) {
 #[cfg(not(test))]
 const fn seen(_: &Cx<'_>, _: &'static str) {}
 
+/// The column of a slot's `plan`, what stands in it at a convex edge filled round.
+fn filled_round(
+    body: &Brep,
+    plan: &PastOpening,
+    meter: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Columns, InsertError> {
+    super::columns_as(
+        body,
+        core::slice::from_ref(plan),
+        super::Apart::Round,
+        meter,
+        cx,
+    )
+}
+
+/// The `slots` but those at the places `cut`, whose pieces each end on their wall: what stands in them
+/// is in the blend's way.
+fn without(slots: &[Slot], cut: &BTreeSet<usize>) -> Vec<Slot> {
+    let left = slots.iter().enumerate().filter(|(i, _)| !cut.contains(i));
+    left.map(|(_, s)| s.clone()).collect()
+}
+
 /// [`beside_openings`] on a body whose faces about the openings are planes, cylinders and cones;
 /// `None` as there; the inner error, the end that is not built and why.
 #[allow(clippy::type_complexity)]
@@ -3122,18 +3145,32 @@ fn on_quadrics(
     cx: &mut Cx<'_>,
 ) -> Result<Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>, InsertError> {
     let mark = cx.scratch.owed_mark();
-    // the slots both of whose pieces are picked, but one in which something stands: there each
-    // piece ends on its wall
+    // the slots both of whose pieces are picked, but one in which something stands at a foot, or in the
+    // way of the blend of a convex edge: there each piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
+    let mut standing: Vec<(usize, Brep)> = Vec::new();
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     let mut left = None;
-    for s in slots {
+    for (i, s) in slots.iter().enumerate() {
         let (mut read, mut made, mut failed) = (Some(s), false, false);
         while let Some(r) = read {
+            let tried = cx.scratch.owed_mark();
             let got = match r.plan(body) {
-                Some(plan) => match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
-                    Columns::Made(c) => {
-                        run_on.extend(c.into_iter().map(|c| (plan.clone(), c)));
+                Some(plan) => match filled_round(body, &plan, meter, cx)? {
+                    Columns::Made(columns) => {
+                        // what stands in the blend's way leaves each piece to its wall
+                        let mut cut = false;
+                        for b in columns.iter().filter_map(|c| c.stands.as_ref()) {
+                            cut |= r.cuts(b, |work| meter.pay(work, cx))?;
+                        }
+                        if cut {
+                            drop(cx.scratch.take_owed(tried));
+                            break;
+                        }
+                        for mut c in columns {
+                            standing.extend(c.stands.take().map(|b| (i, b)));
+                            run_on.push((plan.clone(), c));
+                        }
                         made = true;
                         break;
                     }
@@ -3291,6 +3328,7 @@ fn on_quadrics(
             fills: vec![col.clone()],
             col,
             tool: tool.body,
+            stands: None,
         });
     }
     for (plan, column) in run_on {
@@ -3311,6 +3349,25 @@ fn on_quadrics(
     };
     match built(body, asks, opts, made, meter, cx) {
         Ok(Some(mut d)) => {
+            let before = meter.used();
+            // what stands in a slot has to be whole in the blended part: what of it the blend takes
+            // between the points read of it is told here
+            // perf: #3597: one Boolean per slot in which something stands beside the blend
+            let mut cut = BTreeSet::new();
+            for (i, stood) in &standing {
+                let lost = meter.op(stood, &d.done.body, scx_boolean::BooleanOp::Subtract, cx)?;
+                let Some(lost) = lost else {
+                    return Ok(Err((edge, wall, BesideWhy::NotBuilt)));
+                };
+                if lost.body.faces().len() > 0 {
+                    cut.insert(*i);
+                }
+            }
+            if !cut.is_empty() {
+                drop(cx.scratch.take_owed(mark));
+                return on_quadrics(body, asks, opts, (ends, &without(slots, &cut)), meter, cx);
+            }
+            d.done.report.work = d.done.report.work.saturating_add(meter.used() - before);
             let before = meter.used();
             let named = own_pieces(&mut d.done, body, ends, &mut meter.budget, cx);
             let spent = meter.used().saturating_sub(before);
