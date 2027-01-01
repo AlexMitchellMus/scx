@@ -5557,9 +5557,12 @@ fn past_the_end(
     };
     let flat = flat_rims_but(ask.body, asked, round.then_some(x), pay)?;
     // (what a foot asks, whatever the rims are)
-    let at_foot = ask.rims.promotes()
-        && (round || ask.rims.ends_at_feet())
-        && !(round && ask.rims.is_asked(x));
+    let mut at_foot = ask.rims.promotes() && (round || ask.rims.ends_at_feet());
+    if at_foot && round {
+        ask.stop.check()?;
+        budget.charge(ask.rims.asked_edges().len() as u64)?;
+        at_foot = !ask.rims.is_asked(x);
+    }
     if !flat && !at_foot {
         return Ok(None);
     }

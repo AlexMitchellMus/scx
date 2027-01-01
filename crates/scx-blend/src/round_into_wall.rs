@@ -5077,6 +5077,28 @@ struct Rim<'a> {
     reach: f64,
 }
 
+/// Pays for reading `e` as a [`Rim`]: one, and the points of the nets beside it, each of which
+/// [`wall_of`] may walk.
+///
+/// # Errors
+///
+/// The budget exhausted and a stop.
+fn pay_rim(
+    body: &Brep,
+    e: EdgeId,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<(), InsertError> {
+    stop.check()?;
+    let nets = body.edge(e).into_iter().flat_map(scx_brep::Edge::uses);
+    let points: usize = nets
+        .map(|u| match u.face().surface() {
+            Surface::Nurbs(n) => n.points().nrows() * n.points().ncols(),
+            _ => 0,
+        })
+        .sum();
+    Ok(budget.charge(1 + points as u64)?)
+}
+
 impl<'a> Rim<'a> {
     /// The rim `e` blended as `ask`, its wall read from a net where geometry `promotes`; `None` for
     /// any other edge and for a law.
@@ -5100,7 +5122,7 @@ impl<'a> Rim<'a> {
         let (flat, up) = on(f, g).or_else(|| on(g, f))?;
         // a face lies to the left of its loops about its normal out of the material: `up`, for a loop
         // that runs along the edge's use where that is the surface's own normal, else against it
-        let used = body.face(flat)?.uses().find(|u| u.edge().id() == e)?;
+        let used = body.edge(e)?.uses().find(|u| u.face().id() == flat)?;
         let front = used.face().shell(FaceSide::Front).region().is_solid();
         let along = (used.sense() == Sense::Forward) != front;
         let within = (Vec3::from(circle.frame().z()).dot(up) > 0.0) == along;
@@ -5178,10 +5200,10 @@ impl<'a> Rim<'a> {
     }
 
     /// Whether `other` runs on along the same circle past an end the two share: the circle about
-    /// the same axis in the same plane, the flat on the same side of it, and the arcs' directions `leaving` that end (this one's,
-    /// then the other's) opposite. The circles' own axes are read beside the faces' normals (a
-    /// short arc lies within the tolerance of a face its whole circle leaves), up to sign: a
-    /// circle may be stored turning either way.
+    /// the same axis in the same plane, the flat on the same side of it, and the arcs' directions
+    /// `leaving` that end (this one's, then the other's) opposite. The circles' own axes are read
+    /// beside the faces' normals (a short arc lies within the tolerance of a face its whole circle
+    /// leaves), up to sign: a circle may be stored turning either way.
     fn runs_on(&self, other: &Self, leaving: [Vec3; 2], tol: f64) -> bool {
         let (a, b) = (self.circle, other.circle);
         let radius = a.radius().mm();
@@ -5204,9 +5226,12 @@ impl<'a> Rim<'a> {
 /// band is the box of all those arcs grown by `grow`, so it holds the share. `None` elsewhere:
 /// what a cut takes past any other end is not known here.
 ///
+/// Each edge read is paid for ([`pay_rim`]), and the picks each step of a walk looks through.
+///
 /// The band of three sizes about the arc's box holds much more: three walls round a hole part
 /// its rim into arcs one of which never meets the wall opposite, though its band does (row
 /// PF5983).
+#[allow(clippy::too_many_arguments)] // the pick, its like, and what is paid
 fn rim_cut(
     body: &Brep,
     p: &Pick,
@@ -5215,30 +5240,40 @@ fn rim_cut(
     grow: f64,
     tol: f64,
     promotes: bool,
-) -> Option<Cut> {
-    let ask = asks.get(p.ask)?;
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Cut>, InsertError> {
+    let (Some(ask), Some([v0, v1])) = (asks.get(p.ask), ends(body, p.edge)) else {
+        return Ok(None);
+    };
     let mut share = vec![p.edge];
-    let [v0, v1] = ends(body, p.edge)?;
     if v0 != v1 {
         for v in [v0, v1] {
-            share.extend(run_to_pick(body, p, v, asks, each, tol, promotes)?);
+            let paid = (&mut *budget, stop);
+            let Some(run) = run_to_pick(body, p, v, asks, each, tol, promotes, paid)? else {
+                return Ok(None);
+            };
+            share.extend(run);
         }
     }
     let mut boxes = Vec::with_capacity(share.len());
     let mut parts = Vec::new();
     for e in share {
-        boxes.push(body.edge(e)?.bounding_box()?.expanded(grow)?);
-        parts.extend(Rim::of(body, e, ask, promotes)?.parts(tol));
+        pay_rim(body, e, (budget, stop))?;
+        let held = body.edge(e).and_then(|e| e.bounding_box()?.expanded(grow));
+        let (Some(held), Some(rim)) = (held, Rim::of(body, e, ask, promotes)) else {
+            return Ok(None);
+        };
+        boxes.push(held);
+        parts.extend(rim.parts(tol));
     }
-    let all = Extent3d::hull(boxes.iter().flat_map(Extent3d::corners))?;
-    Some(Cut {
-        band: Boxed::world(&all)?,
-        parts,
-    })
+    let all = Extent3d::hull(boxes.iter().flat_map(Extent3d::corners));
+    let band = all.and_then(|all| Boxed::world(&all));
+    Ok(band.map(|band| Cut { band, parts }))
 }
 
 /// The arcs not picked on the circle of the picked rim `p` from its end `v` to the next pick of
 /// its size and section, or round to `p` itself; `None` where the walk ends at anything else.
+#[allow(clippy::too_many_arguments)] // as [`rim_cut`]'s
 fn run_to_pick(
     body: &Brep,
     p: &Pick,
@@ -5247,39 +5282,49 @@ fn run_to_pick(
     each: &[Pick],
     tol: f64,
     promotes: bool,
-) -> Option<Vec<EdgeId>> {
-    let ask = asks.get(p.ask)?;
-    let rim = Rim::of(body, p.edge, ask, promotes)?;
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Vec<EdgeId>>, InsertError> {
+    pay_rim(body, p.edge, (budget, stop))?;
+    let Some(ask) = asks.get(p.ask) else {
+        return Ok(None);
+    };
+    let Some(rim) = Rim::of(body, p.edge, ask, promotes) else {
+        return Ok(None);
+    };
     let (mut from, mut passed) = (p.edge, Vec::new());
     // no walk is longer than the edges
     for _ in 0..body.edges().count() {
-        let back = leaving(body, from, v)?;
-        let mut on = body
-            .vertex(v)?
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|&e| {
-                e != from
-                    && Rim::of(body, e, ask, promotes)
-                        .zip(leaving(body, e, v))
-                        .is_some_and(|(r, out)| rim.runs_on(&r, [back, out], tol))
-            });
-        let (Some(e), None) = (on.next(), on.next()) else {
-            return None;
+        let (Some(back), Some(at)) = (leaving(body, from, v), body.vertex(v)) else {
+            return Ok(None);
         };
-        if e == p.edge {
-            return Some(passed);
+        let mut on = None;
+        for e in at.edges().map(scx_brep::Edge::id).filter(|&e| e != from) {
+            pay_rim(body, e, (budget, stop))?;
+            let along = Rim::of(body, e, ask, promotes)
+                .zip(leaving(body, e, v))
+                .is_some_and(|(r, out)| rim.runs_on(&r, [back, out], tol));
+            if along && on.replace(e).is_some() {
+                return Ok(None);
+            }
         }
+        let Some(e) = on else { return Ok(None) };
+        if e == p.edge {
+            return Ok(Some(passed));
+        }
+        budget.charge(each.len() as u64)?;
         if let Some(q) = each.iter().find(|q| q.edge == e) {
-            let other = asks.get(q.ask)?;
-            return (other.size == ask.size && other.section == ask.section).then_some(passed);
+            let same = asks.get(q.ask);
+            let same = same.is_some_and(|o| o.size == ask.size && o.section == ask.section);
+            return Ok(same.then_some(passed));
         }
         passed.push(e);
-        let [a, b] = ends(body, e)?;
+        let Some([a, b]) = ends(body, e) else {
+            return Ok(None);
+        };
         v = if a == v { b } else { a };
         from = e;
     }
-    None
+    Ok(None)
 }
 
 /// A pick's band: the box holding its cut (`cut_reach` and the tolerance past its edge), in
@@ -6254,7 +6299,11 @@ fn all_into_walls(
         // perf: PF5983: on this route only: a walk of each picked rim's circle, and up to eight
         // separating-axis tests where a pick's band had one
         let promotes = cx.promotes();
-        let rim = rim_cut(body, p, asks, &each, reach + tolerance, tolerance, promotes);
+        let grow = reach + tolerance;
+        let rim = reading(since, cx, |b, cx| {
+            let paid = (b, cx.stop);
+            rim_cut(body, p, asks, &each, grow, tolerance, promotes, paid)
+        })?;
         cut_bands.push(rim.unwrap_or_else(|| Cut {
             band: cut,
             parts: vec![Hull::from(&cut)],
@@ -8119,6 +8168,67 @@ mod tests {
         assert!(!first.runs_on(&rim(&tilted, up), [along, along * -1.0], 1e-5));
         let (over, _, _) = turned(core::f64::consts::PI);
         assert!(first.runs_on(&rim(&over, up), [along, along * -1.0], 1e-5));
+    }
+
+    /// Issue 3841: a walk round a disc's rim parted into arcs pays for each edge it reads: the exact
+    /// grant serves, one less is exhausted, a stop is a stop, and the work goes with the arcs.
+    #[test]
+    fn a_walk_round_a_parted_rim_is_paid() {
+        let doc = Document::default();
+        let used = [8_u32, 16, 32].map(|n| {
+            let at = |i: u32| {
+                let t = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
+                Point2::new(10.0 * scx_num::fmath::cos(t), 10.0 * scx_num::fmath::sin(t))
+            };
+            let arc = |i: u32| Segment::Arc {
+                centre: Point2::new(0.0, 0.0),
+                start: at(i),
+                end: at(i + 1),
+                sense: Sense::Forward,
+            };
+            let mut plain = PlainCx::new();
+            let outline = (0..n).map(arc).collect();
+            let cx = &mut plain.cx(&doc);
+            let disc = prism(&Frame::WORLD, outline, Vec::new(), [0.0, 5.0], cx);
+            let disc = disc.unwrap().unwrap();
+            let top = |e: &Edge<'_>| {
+                let level = |v| (disc.vertex(v).unwrap().point().z - 5.0).abs() < 1e-9;
+                let level = e.ends().into_iter().all(level);
+                level && faces_of(&disc, e.id()).len() == 2
+            };
+            let edge = disc.edges().find(top).unwrap().id();
+            let asks = [crate::BlendAsk {
+                edges: vec![edge],
+                size: crate::Size::Radius(Length::from_mm(1.0)),
+                section: scx_surface::blend::Section::Circle,
+            }];
+            let each = super::picks(&asks).unwrap();
+            let cut = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let paid = (&mut budget, stop);
+                let cut = super::rim_cut(&disc, &each[0], &asks, &each, 1.0, 1e-5, true, paid);
+                (cut.map(|c| c.map(|c| c.parts.len())), budget.used())
+            };
+            let (whole, used) = cut(u64::MAX, &Stop::new());
+            assert!(whole.unwrap().unwrap() >= n as usize);
+            assert!(cut(used, &Stop::new()).0.unwrap().is_some());
+            let short = cut(used - 1, &Stop::new()).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            let stop = Stop::new();
+            stop.set();
+            let stopped = cut(u64::MAX, &stop);
+            assert!(
+                matches!(stopped.0, Err(InsertError::Stopped)),
+                "{stopped:?}"
+            );
+            assert_eq!(stopped.1, 0);
+            used
+        });
+        assert!(
+            used[2] <= 2 * used[1] + 8 && used[1] <= 2 * used[0] + 8,
+            "{used:?}"
+        );
+        assert!(used[0] >= 8, "{used:?}");
     }
 
     /// Issue 3841: a tube's four rims, on planes and cylinders and on nets, each cut by a chamfer of 1:
