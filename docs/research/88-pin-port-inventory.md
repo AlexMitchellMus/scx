@@ -182655,3 +182655,12 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - sampled: none new. retries: none. slow-downs: none expected (a pass over the knots); not measured.
 - Left: joints further apart than that and nearer than the resolution keep their thin span. The sheet loft (#4561) has its own path.
 - Tests: `scx-surfacing/tests/joints_a_rounding_apart.rs`; `knots_*` and `making_knots_one_is_paid_for_and_stopped` in `gordon.rs`.
+
+## PF12044, what is left after PF12647 and PF12101 (2027-01-01): shells of a tapered box with a foot chamfer (#2656)
+
+- **Measured.** 390 shells of a box 60 x 40 x 20, uprights rounded by 5: 13 leans from -10 to 10 degrees, foot chamfers of 0.5, 1 and 2, walls of 0.2, 0.5, 1, 1.5 and 2, open at the top and at the foot, in Sample. 297 build, each a clean solid, where 223 did before PF12647 and the 0.11.0 joins; the other 93 are refused. The pin builds 278: 264 of them build here, and 33 it does not build.
+- **No code of its own.** A cure for the corner where a wall and an upright's round part by a longer step was written for this row and left out: PF12101 (`came_apart`) had cured the same shells by another way, and all 390 came out the same with and without it. Two of them are held by a test.
+- **Left, the pin builds them (14).** Eleven end in a trim: ten in `Missed { ended: NoRoom }`, one in a section that is not certified, all with the foot open, leans of -1 to 1 degree. In the one looked at closest (0.3 degrees, chamfer 2, wall 1.5) the chamfer's moved net creases at a knot, and the uv of the fit jumps by about its aim a few micrometres past it. The likely cause, not proved: a foot within the aim is taken on the near side of the crease though the curve is already on the far side. Two end in `EdgeVanishes` (1 and 10 degrees, chamfer 2, wall 1.5, foot open), one in `LoopCrossesItself` (-5 degrees, chamfer 1, wall 1.5, top open).
+- **Left, the pin does not build them either (79, two of them not finished in 300 s).** All have a wall of 1 or more; 48 have a chamfer of 0.5, 22 one of 1 and 9 one of 2.
+- Not measured: a chamfer with two unequal distances.
+- Test: `a_longer_step_beside_a_tangent_edge_starts_on_both_faces`, in Prove and Sample, its volumes from an integral without a kernel.

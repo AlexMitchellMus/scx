@@ -323,3 +323,16 @@ fn a_round_under_a_foot_chamfer_is_moved_with_it() {
     judged(&body, 14.0, (2.0, 0.3, true), &both, 942.190_50, leave);
     judged(&body, 14.0, (2.0, 0.3, false), &both, 1_020.300_50, leave);
 }
+
+/// The step by which a wall and an upright's round part at the chamfer (row `PF12044`): one so long that
+/// its beginning lies on one of them alone, and one whose end is crossed by two pieces of the
+/// chamfer a little more than the resolution apart.
+#[test]
+fn a_longer_step_beside_a_tangent_edge_starts_on_both_faces() {
+    shelled(&LARGE, -1.0, 1.5, true, 8_438.862_54);
+    let narrow = Tapered {
+        chamfer: 1.0,
+        ..LARGE
+    };
+    shelled(&narrow, 10.0, 0.2, true, 1_285.705_46);
+}
