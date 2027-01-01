@@ -290,8 +290,8 @@ pub(crate) fn mvs_fill_g2(
     Err(refuse(*at(&CHECKS, furthest)?))
 }
 
-/// The fill of [`mvs_fill_g2`] whose central map has the degree `d`. One unit of `work`, and what
-/// its checks take.
+/// The fill of [`mvs_fill_g2`] whose central map has the degree `d`. One unit of `work`, one more
+/// for each round's conditions and for each patch's energy, and what its checks take.
 #[allow(clippy::too_many_lines)]
 pub(super) fn at_degree(
     sides: &[FillSide],
@@ -390,6 +390,7 @@ pub(super) fn at_degree(
     let mut b_rows: Vec<f64> = Vec::new();
 
     for (m, rail) in rails.iter().enumerate() {
+        work.unit()?;
         let q = rail.h0.len().saturating_sub(1);
         let qv = (q + d).max(q + 1);
         let w_poly =
@@ -603,6 +604,7 @@ pub(super) fn at_degree(
 
     // Setback patch MVS energy (physical-length third-derivative seminorm: int |D^3 S|^2 dA).
     for sb in &sb_builds {
+        work.unit()?;
         let qv = sb.qv;
         let area_rt = sqrt(sb.lu * sb.lv);
         let w_uuu = area_rt / (sb.lu * sb.lu * sb.lu);
@@ -705,6 +707,7 @@ pub(super) fn at_degree(
     let l_c = (mean_chord / chord_2d).max(1.0e-6);
     let wc_scale = 1.0 / (l_c * l_c);
     for &(vq, mq, mp) in &quads {
+        work.unit()?;
         for &(u, wu) in &GAUSS5 {
             for &(v, wv) in &GAUSS5 {
                 let x = (1.0 - u) * v * mp[0] + u * (1.0 - v) * mq[0] + u * v * vq[0];

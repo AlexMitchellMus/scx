@@ -492,14 +492,40 @@ fn the_minimum_variation_fill_takes_the_least_degree_that_passes() {
     }
 }
 
+/// The fill of the step's corner keeps every bit it had before degrees past 6 were tried: a digest
+/// of its nets, taken on the fill of degree 6 alone.
+#[test]
+fn the_minimum_variation_fill_of_degree_6_keeps_its_bits() {
+    let fill = worked(|w| mvs_fill_g2(&step_corner(), Point3::ORIGIN, APPROX, w)).unwrap();
+    let nets = fill.nets.iter().flat_map(|net| &net.pts).flatten();
+    let digest = nets.fold(0_u64, |h, x| {
+        (h.rotate_left(5) ^ x.to_bits()).wrapping_mul(0x517c_c1b7_2722_0a95)
+    });
+    assert_eq!(digest, 0xf706_f084_7792_1775, "{digest:#x}");
+}
+
+/// The round the corner is read from does not choose the degree: each of the six starts has the
+/// same one.
+#[test]
+fn the_degree_does_not_depend_on_the_first_round() {
+    for (mut sides, least) in [(step_corner(), 6), (six_corner(), 9)] {
+        for _ in 0..sides.len() {
+            sides.rotate_left(1);
+            let fill = worked(|w| mvs_fill_g2(&sides, Point3::ORIGIN, APPROX, w)).unwrap();
+            assert_eq!(fill.degree, least);
+        }
+    }
+}
+
 /// Each degree of the minimum-variation fill is paid for and can be stopped: at six rounds, where
-/// degree 6 is given up after its one unit, a budget of one unit runs out at degree 7.
+/// degree 6 is given up after one unit and one for each round, a budget of these seven runs out at
+/// degree 7.
 #[test]
 fn every_degree_of_the_minimum_variation_fill_is_charged() {
     let sides = six_corner();
     let (stop, set) = (Stop::new(), Stop::new());
     set.set();
-    for (limit, stop, used) in [(1, &stop, 2), (100, &set, 0)] {
+    for (limit, stop, used) in [(7, &stop, 8), (100, &set, 0)] {
         let mut budget = Budget::new(limit);
         let mut work = Work {
             budget: &mut budget,
