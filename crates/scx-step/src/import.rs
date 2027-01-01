@@ -1649,6 +1649,16 @@ pub enum Note {
         /// The faces refused alone and left out.
         left_out: usize,
     },
+    /// The gaps of an open surface model could not be closed: it is the sheet as the file wrote it,
+    /// its faces not joined. [`Built::unsewn`] holds why. A sewing that was stopped or whose budget
+    /// ran out is never told so: the body is refused, as [`BuildError::Cancelled`] or
+    /// [`BuildError::Exhausted`].
+    NotSewn {
+        /// The body.
+        body: u64,
+        /// The face the refusal is at; `None` where it names none.
+        face: Option<u64>,
+    },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
     /// coarser than the kernel's accuracy policy keeps.
     PastRatio {
@@ -1809,6 +1819,11 @@ pub struct Built {
     /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
     /// wrote it.
     pub surfaces: Option<AsSurfaces>,
+    /// Why the gaps of an open surface model could not be closed
+    /// ([`ReadOptions::closing_gaps`](crate::ReadOptions::closing_gaps)): the body is the sheet as the
+    /// file wrote it, with a [`Note::NotSewn`] that names the face. `None` where they were closed, and
+    /// where that wasn't asked. Never a stop or a budget that ran out: those refuse the body.
+    pub unsewn: Option<Box<BuildError>>,
     /// The face before each one whose number is unused ([`Self::face_numbers`]), `None` for the
     /// first of the body: in the order of the ids.
     pub(crate) unused_numbers: Vec<Option<FaceId>>,

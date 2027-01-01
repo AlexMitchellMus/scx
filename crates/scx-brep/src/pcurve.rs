@@ -997,8 +997,10 @@ impl Draft {
     /// pcurves are not iso lines first gets its near form (a meridian or parallel within
     /// the seam's reach, [`scx_surface::near_form`]), and the uses joining it are turned
     /// along the period to meet it. The pair and the turned uses are the curves' pcurves
-    /// only to within a gap, so each is certified and returned as a projected use is. No
-    /// other face is changed.
+    /// only to within a gap, so each is certified and returned as a projected use is, but for
+    /// a pole's edge: it has no curve, and is not returned. Its whole turned use is proved
+    /// within its own, the edge's and the vertex's accuracy of the vertex, as the Full check
+    /// asks, or the write is refused ([`PcurveWriteError::Pending`]). No other face is changed.
     ///
     /// The search runs on `budget`: one that runs out, or meets the precision floor, still
     /// leaves a certified bracket, and its upper end is what is recorded.
@@ -1077,6 +1079,14 @@ impl Draft {
             scx_surface::near_form(curve, &surface, over, within)
         };
         for (lp, i) in seam_pair(&surface, &mut written, &near) {
+            // A pole's edge has no curve to stand off from: its use, turned along the pole's line, is
+            // held against its vertex. One that is not proved there lacks a curve, and is refused
+            // below.
+            if let Some(u) = written.get(lp).and_then(|l| l.uses.get(i))
+                && self.held_at_its_vertex(&surface, u, res.zone().mm(), budget, stop)?
+            {
+                continue;
+            }
             if let Some(f) = flags.get_mut(lp).and_then(|f| f.get_mut(i)) {
                 *f = true;
             }
@@ -1148,6 +1158,48 @@ impl Draft {
             entity: face.into(),
         })?;
         Ok(out)
+    }
+
+    /// Whether the use `u` is of a collapsed edge that starts and ends at one vertex, and the image
+    /// of its whole pcurve on `surface` is proved within the sum of the use's, the edge's and the
+    /// vertex's accuracy of that vertex, each at least `zone`: what the Full check holds it to.
+    ///
+    /// # Errors
+    ///
+    /// [`PcurveWriteError::Gap`] where `budget` ends or `stop` is set before that is decided.
+    fn held_at_its_vertex(
+        &self,
+        surface: &Surface,
+        u: &EdgeUse,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PcurveWriteError> {
+        let (Some(edge), UseGeom::Pcurve { curve, interval }) = (self.edge(u.edge), &u.geom) else {
+            return Ok(false);
+        };
+        let (Some(EdgeShape::Collapsed), Some((a, b))) =
+            (edge.shape(), edge.start().zip(edge.end()))
+        else {
+            return Ok(false);
+        };
+        if a.id() != b.id() {
+            return Ok(false);
+        }
+        let allowed = reach(u.bound.as_deref(), zone)
+            + reach(edge.accuracy(), zone)
+            + reach(a.accuracy(), zone);
+        image_within(
+            surface,
+            (curve, *interval),
+            (a.point(), allowed),
+            budget,
+            stop,
+        )
+        .map_err(|cause| PcurveWriteError::Gap {
+            edge: u.edge,
+            cause,
+        })
     }
 
     /// Loop `lp`'s uses, and the centre of their starts in uv. A use with no exact pcurve
@@ -2886,6 +2938,73 @@ fn is_near(
             }
         }
     }
+}
+
+/// Whether the image on `surface` of the whole of `pc` over `over` is proved within `allowed` (mm)
+/// of `p`, by halving until each piece's box is. `false` where a point of it is past that, where the
+/// farthest stands too near it to tell (a thousandth of it), and where the surface has no box. Each
+/// box is paid from `budget`, and `stop` asked, before it is made.
+///
+/// # Errors
+///
+/// [`GapError::Undecided`] where `budget` ends or `stop` is set first.
+fn image_within(
+    surface: &Surface,
+    (pc, over): (&Curve2, Extent1d),
+    (p, allowed): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GapError> {
+    const TOO_NEAR: f64 = 1.0 / 1024.0;
+    let open = |why: Short| match Bracket::new(0.0, f64::INFINITY) {
+        Some(reached) => GapError::Undecided { reached, why },
+        None => GapError::NotFinite,
+    };
+    let mut off = |a: f64, b: f64| -> Result<Option<Ivl>, GapError> {
+        if stop.is_set() {
+            return Err(open(Short::Stopped));
+        }
+        budget.charge(1).map_err(|e| open(Short::Exhausted(e)))?;
+        let uv = pc.point_over(Ivl::new(a, b));
+        // A line's coordinate that is constant is exact: rounded outward, one on a net's side would
+        // be taken past the net, where its control points do not bound it.
+        let exact = |o: f64, d: f64, x: Ivl| if d == 0.0 { Ivl::from(o) } else { x };
+        let (x, y) = match pc {
+            Curve2::Line(l) => (
+                exact(l.origin().x, l.direction().x, uv.x),
+                exact(l.origin().y, l.direction().y, uv.y),
+            ),
+            _ => (uv.x, uv.y),
+        };
+        let held = Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi);
+        Ok(held.and_then(|uv| surface.box_over(uv)).map(|e| {
+            let (lo, hi) = (e.min(), e.max());
+            let x = Ivl::new(lo.x, hi.x) - Ivl::from(p.x);
+            let y = Ivl::new(lo.y, hi.y) - Ivl::from(p.y);
+            let z = Ivl::new(lo.z, hi.z) - Ivl::from(p.z);
+            (x * x + y * y + z * z).sqrt()
+        }))
+    };
+    let mut todo = vec![(over.min(), over.max())];
+    while let Some((a, b)) = todo.pop() {
+        let whole = off(a, b)?;
+        if whole.is_some_and(|d| d.hi <= allowed) {
+            continue;
+        }
+        let mid = a + 0.5 * (b - a);
+        let Some(at) = off(mid, mid)? else {
+            return Ok(false);
+        };
+        let near = whole.is_some_and(|d| d.hi - at.lo <= TOO_NEAR * allowed);
+        let past = !at.lo.is_finite() || at.lo > allowed;
+        let unhalved = mid <= a || b <= mid;
+        if past || near || unhalved {
+            return Ok(false);
+        }
+        todo.push((mid, b));
+        todo.push((a, mid));
+    }
+    Ok(true)
 }
 
 /// The certified gap of a projected pcurve from its edge's curve, to `width`; a search
