@@ -1124,7 +1124,11 @@ fn wall_of(body: &Brep, w: FaceId, up: Vec3, promotes: bool) -> Option<Wall> {
         Some(r @ Ruling::Plane { .. }) => r.holds(up).then_some(Wall::Plane),
         Some(r @ Ruling::Axis { origin, .. }) => r.holds(up).then_some(Wall::Cylinder { origin }),
         None => match surface {
-            Surface::Nurbs(n) if promotes && net_is_extrusion(n, up) => Some(Wall::Extrusion),
+            Surface::Nurbs(n)
+                if promotes && net_is_extrusion(n, up, body.resolution().zone().mm()) =>
+            {
+                Some(Wall::Extrusion)
+            }
             _ => None,
         },
     }
@@ -1133,23 +1137,23 @@ fn wall_of(body: &Brep, w: FaceId, up: Vec3, promotes: bool) -> Option<Wall> {
 /// Whether the NURBS surface `s` is an extrusion along the unit `up`, read from its net (the
 /// pin's `net_is_extrusion`): in one direction it is of degree 1 with two rows of points, each
 /// point of the second row the matching point of the first moved by one vector along `up` (to
-/// the rounding of the points, relative to the net's size), with the same weight. Every
-/// ruling of the surface is then that vector's line, exactly as the net holds it.
-fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3) -> bool {
+/// the rounding of the points, relative to the net's size), and the weights of the two rows in
+/// one ratio, whatever their size (the pin compares their difference with a length, so a leaning
+/// wall of small weights passes there). Every ruling of the surface is then that vector's line.
+///
+/// What the net is off by is held to `zone` over the whole of it: with weights off the one ratio by
+/// a part `e` of it, a point of the second row's curve is a mean of its points by weights up to
+/// that part off the first's, so it is at most `2 e / (1 - e)` of the points' reach from where the
+/// moved first row has it. Anything else is no extrusion.
+fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
+    // 16 roundings of what is compared, the pin's
+    const ROUNDINGS: f64 = 16.0 * 1e-12;
     let net = s.points();
     let weight = |i: usize, j: usize| {
         s.weights()
             .and_then(|w| w.get(i, j).copied())
             .unwrap_or(1.0)
     };
-    let size = net
-        .rows()
-        .flatten()
-        .map(|p| Vec3::new(p[0], p[1], p[2]).length())
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-    // the pin's tolerance: 16 roundings of the net's size
-    let tol = 1e-12 * size * 16.0;
     // the pairs of points across the degree-1 direction
     let pairs: Vec<((usize, usize), (usize, usize))> =
         if s.degree(ParamAxis::U) == 1 && net.nrows() == 2 {
@@ -1159,27 +1163,34 @@ fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3) -> bool {
         } else {
             return false;
         };
-    let mut shift: Option<Vec3> = None;
+    let (mut size, mut first) = (1.0_f64, None);
+    let (mut reach, mut moved_off, mut ratio_off) = (0.0_f64, 0.0_f64, 0.0_f64);
     for ((i0, j0), (i1, j1)) in pairs {
         let (Some(a), Some(b)) = (net.get(i0, j0), net.get(i1, j1)) else {
             return false;
         };
-        let (wa, wb) = (weight(i0, j0), weight(i1, j1));
-        if (wa - wb).abs() > tol.max(1e-14 * wa.abs()) {
+        let (a, b) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
+        let (d, ratio) = (b - a, weight(i1, j1) / weight(i0, j0));
+        if !(ratio.is_finite() && ratio > 0.0) {
             return false;
         }
-        let d = Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-        match shift {
-            None => shift = Some(d),
-            Some(first) if (d - first).length() > tol => return false,
-            Some(_) => {}
-        }
+        let (a0, d0, ratio0) = *first.get_or_insert((a, d, ratio));
+        size = size.max(a.length()).max(b.length());
+        reach = reach.max((a - a0).length());
+        moved_off = moved_off.max((d - d0).length());
+        ratio_off = ratio_off.max((ratio / ratio0 - 1.0).abs());
     }
-    let Some(d) = shift else {
+    let Some((_, d, _)) = first else {
         return false;
     };
-    let len = d.length();
-    len > tol && (d * (1.0 / len)).cross(up).length() <= SQUARE.max(tol / len)
+    let (len, tol) = (d.length(), ROUNDINGS * size);
+    // (written so that what is not a number is declined)
+    if !(ratio_off <= ROUNDINGS && moved_off <= tol && len > tol) {
+        return false;
+    }
+    let leans = d.cross(up).length();
+    leans <= (SQUARE * len).max(tol)
+        && leans + moved_off + 2.0 * ratio_off / (1.0 - ratio_off) * reach <= zone
 }
 
 /// The point of edge `e` at the fraction `s` of its interval.
@@ -8168,6 +8179,60 @@ mod tests {
         assert!(!first.runs_on(&rim(&tilted, up), [along, along * -1.0], 1e-5));
         let (over, _, _) = turned(core::f64::consts::PI);
         assert!(first.runs_on(&rim(&over, up), [along, along * -1.0], 1e-5));
+    }
+
+    /// t2's review 1439J: a quarter of a cylinder and a wall over the same points that leans by
+    /// over six degrees at the arc's middle, one weight of its lower row halved. The one is an
+    /// extrusion and the other none, at weights of any size, the net's directions either way round,
+    /// at the origin and far from it, the lower row's weights in one ratio to the upper's or equal.
+    #[test]
+    fn a_net_s_rulings_are_read_from_its_weights_ratios() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let b = core::f64::consts::FRAC_1_SQRT_2;
+        let (line, arc) = (
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        );
+        let wall = |k: f64, lower: [f64; 3], far: f64, shear: f64, turned: bool| {
+            let row = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let point = |r: usize, c: usize| {
+                let [x, y] = row[c];
+                let (down, over) = if r == 0 { (0.0, 0.0) } else { (10.0, shear) };
+                [x + far + over, y - far, far - down]
+            };
+            let weight = |r: usize, c: usize| k * [[1.0, b, 1.0], lower][r][c];
+            let (mut points, mut weights) = (Vec::new(), Vec::new());
+            let [rows, cols] = if turned { [3, 2] } else { [2, 3] };
+            for i in 0..rows {
+                for j in 0..cols {
+                    let (r, c) = if turned { (j, i) } else { (i, j) };
+                    points.push(point(r, c));
+                    weights.push(weight(r, c));
+                }
+            }
+            let points = Net::new(rows, cols, points).unwrap();
+            let weights = Net::new(rows, cols, weights).unwrap();
+            let (u, v) = if turned { (&arc, &line) } else { (&line, &arc) };
+            NurbsSurface::new(u.clone(), v.clone(), points, Some(weights)).unwrap()
+        };
+        let read = |s: &NurbsSurface<3>| super::net_is_extrusion(s, Vec3::Z, 1e-5);
+        for turned in [false, true] {
+            for k in [1e-14, 1.0, 1e14] {
+                for far in [0.0, 1e5] {
+                    let what = format!("turned {turned}, weights by {k}, {far} off");
+                    for lower in [[1.0, b, 1.0], [3.0, 3.0 * b, 3.0]] {
+                        assert!(read(&wall(k, lower, far, 0.0, turned)), "{what}");
+                        // and not where it is sheared by more than the directions' allowance
+                        assert!(!read(&wall(k, lower, far, 1e-3, turned)), "{what}");
+                    }
+                    let leaning = wall(k, [1.0, 0.5 * b, 1.0], far, 0.0, turned);
+                    assert!(!read(&leaning), "{what}");
+                }
+            }
+        }
+        // so far off that the points' rounding is over the resolution, a shift of that size is none
+        let coarse = wall(1.0, [1.0, b, 1.0], 1e7, 5e-5, false);
+        assert!(!read(&coarse));
     }
 
     /// Issue 3841: a walk round a disc's rim parted into arcs pays for each edge it reads: the exact
