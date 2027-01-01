@@ -44,7 +44,6 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, SurfaceJets};
 use scx_tess_model::{EdgePolyline, FaceIndex, RefineCap};
 
-use crate::cap::to_segment;
 use crate::curved::{Corners, middle};
 use crate::error::TessError;
 use crate::face::{Capture, plan_run};
@@ -605,7 +604,7 @@ impl<'a> Reads<'a> {
                 self.at(a + (b - a) * 0.75, k),
             ]
             .into_iter()
-            .map(|q| to_segment(q, pa, pb))
+            .map(|q| scx_num::line::distance_to_segment(q, pa, pb))
             .fold(0.0, f64::max);
             // A sag that does not evaluate fails, as one past the chord.
             if !self.spacing.sag.test(sag, lines.chord) {

@@ -617,13 +617,10 @@ fn tube(net: &[Hb], p: Vec3) -> Option<f64> {
     let places: Vec<(Vec3, Vec3)> = net.iter().map(placed).collect::<Option<_>>()?;
     let (a, b) = (places.first()?.0, places.last()?.0);
     let chord = b - a;
+    // (from `a`, not from the nearest point itself: the shares of rounding below are of lengths
+    // along the net, not of its place)
     let from_chord = |q: Vec3| {
-        let u = (q - a).dot(chord) / chord.length_squared();
-        let u = if u.is_finite() {
-            u.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (_, u) = scx_num::line::nearest_on_segment(q.to_point(), a.to_point(), b.to_point());
         (q - a - chord * u).length()
     };
     let radius = places

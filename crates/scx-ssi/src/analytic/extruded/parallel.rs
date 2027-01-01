@@ -438,10 +438,7 @@ fn stands_alone(
 
 /// The distance of `q` from the segment `a` to `b`.
 fn off(q: Point3, [a, b]: [Point3; 2]) -> f64 {
-    let d = b - a;
-    let s = ((q - a).dot(d) / d.length_squared()).clamp(0.0, 1.0);
-    let s = if s.is_nan() { 0.0 } else { s };
-    (q - (a + d * s)).length()
+    scx_num::line::distance_to_segment(q, a, b)
 }
 
 /// Where `sweep`, along the plane, comes within `tol` of it on rulings both extents may keep some

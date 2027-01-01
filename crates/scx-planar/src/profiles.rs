@@ -1021,14 +1021,7 @@ fn nearest_on(
         if piece.is_some_and(|q| q != pc) {
             continue;
         }
-        let d = v - u;
-        let len2 = d.dot(d);
-        let t = if len2 > 0.0 {
-            ((p - u).dot(d) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let q = u + d * t;
+        let (q, t) = scx_num::line::nearest_on_segment_2d(p, u, v);
         let gap = dist(p, q);
         if gap <= zone && best.is_none_or(|(g, ..)| gap < g) {
             best = Some((gap, pc, seg, s0 + t * (s1 - s0)));

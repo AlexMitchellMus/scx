@@ -3046,16 +3046,7 @@ impl Out<'_> {
                 hi = mid;
             }
         }
-        let d = b.p - a.p;
-        let dd = d.dot(d);
-        let off = |p: Point3| {
-            let t = if dd > 0.0 {
-                ((p - a.p).dot(d) / dd).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (p - (a.p + d * t)).length()
-        };
+        let off = |p: Point3| scx_num::line::distance_to_segment(p, a.p, b.p);
         if let Some(on) = self.on_rim(&best)
             && off(on.p) <= sag
         {
@@ -4447,16 +4438,10 @@ fn pole_on(
     if !(pu.is_some_and(|p| step > 0.125 * p) || pv.is_some_and(|p| step > 0.125 * p)) {
         return None;
     }
-    let d = b.p - a.p;
-    let dd = d.dot(d);
     let reach = up(a.err.max(b.err) + sag);
     field_poles(out.fs).into_iter().find_map(|pole| {
-        let t = if dd > 0.0 {
-            ((pole.point - a.p).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let dist = (a.p + d * t - pole.point).length();
+        let (near, t) = scx_num::line::nearest_on_segment(pole.point, a.p, b.p);
+        let dist = near.distance(pole.point);
         (dist <= reach).then_some((pole, t, dist))
     })
 }

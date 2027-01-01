@@ -49,7 +49,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::line::segment_point_distance_2d;
+use scx_num::line::{nearest_on_segment_2d, segment_point_distance_2d};
 use scx_num::polygon::{convex_hull, signed_area};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -400,7 +400,7 @@ fn clear_along(d: &[Point2], u: (f64, f64), web: f64, hi: f64) -> f64 {
             if cross(e, ax) < 0.0 {
                 inside = false;
             }
-            let t = ((ax.0 * e.0 + ax.1 * e.1) / (e.0 * e.0 + e.1 * e.1)).clamp(0.0, 1.0);
+            let (_, t) = nearest_on_segment_2d(x, a, b);
             best = best.min(fmath::hypot(ax.0 - t * e.0, ax.1 - t * e.1));
         }
         if inside { -best } else { best }
