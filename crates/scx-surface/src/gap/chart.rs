@@ -37,6 +37,7 @@ use core::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use scx_curve::{ChartKind, Curve, Curve2, ParamShift};
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -744,16 +745,15 @@ fn ratio_hull(a: &[Ivl], d: &[Ivl]) -> Option<Ivl> {
         .reduce(|x, y| Some(x?.hull(y?)))?
 }
 
-/// `C(p, i) C(p, j) / C(2p, i + j)` for `i, j <= p`, enclosed.
+/// `C(p, i) C(p, j) / C(2p, i + j)` for `i, j <= p`, enclosed: the binomials are exact up to
+/// `2p = 56`.
 fn weights(p: usize) -> Vec<Vec<Ivl>> {
-    let binom = |n: usize, k: usize| -> f64 {
-        // Exact in f64 for the small degrees B-spline curves have.
-        (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
-    };
     (0..=p)
         .map(|i| {
             (0..=p)
-                .map(|j| Ivl::from(binom(p, i) * binom(p, j)) / Ivl::from(binom(2 * p, i + j)))
+                .map(|j| {
+                    Ivl::from(binomial(p, i) * binomial(p, j)) / Ivl::from(binomial(2 * p, i + j))
+                })
                 .collect()
         })
         .collect()
