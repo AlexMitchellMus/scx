@@ -2749,8 +2749,16 @@ pub(crate) fn sheet_of(
         let ts: Vec<f64> = (0..=START)
             .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
             .collect();
-        let mut pieces = match crate::trace::pieces(body, run, [lo, hi], &ts, tol, budget, cx.stop)
-        {
+        let mut pieces = match crate::trace::pieces(
+            body,
+            run,
+            [lo, hi],
+            &ts,
+            tol,
+            &mut crate::trace::FeetFound::default(),
+            budget,
+            cx.stop,
+        ) {
             Ok(Some(p)) => p,
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),

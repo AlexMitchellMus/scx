@@ -45,7 +45,7 @@ use crate::crease_trim::{Creased, Cut, end_face, plane_cut, turned};
 use crate::flat::pay;
 use crate::geom::on_surfaces;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
-use crate::trace::{Chord, Run, SeamSection};
+use crate::trace::{Chord, FeetFound, Run, SeamSection};
 use crate::{BlendAsk, Corner, CornerKind, EndKind, InsertError, Plan, Trace, TraceError};
 
 /// How many times an end run is marched farther before its sections are taken not to pass the end
@@ -557,6 +557,7 @@ fn parting(
     body: &Brep,
     end: &End<'_>,
     out: &Past,
+    known: &mut FeetFound,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Parting, InsertError> {
@@ -582,13 +583,13 @@ fn parting(
     let ts: Vec<f64> = (0..=FINE)
         .map(|i| lo + (hi - lo) * (i as f64) / (FINE as f64))
         .collect();
-    let mut pieces = match crate::trace::pieces(body, end.run, out.over, &ts, tol, budget, cx.stop)
-    {
-        Ok(Some(p)) => p,
-        Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-        Err(TraceError::Stopped) => return Err(InsertError::Stopped),
-        _ => return Ok(Parting::Told),
-    };
+    let mut pieces =
+        match crate::trace::pieces(body, end.run, out.over, &ts, tol, known, budget, cx.stop) {
+            Ok(Some(p)) => p,
+            Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+            _ => return Ok(Parting::Told),
+        };
     let mut seams: Vec<(&SeamSection, [f64; 2])> = out.seams.iter().zip(depths).collect();
     if pieces.len() != seams.len() + 1 {
         return Ok(Parting::Told);
@@ -695,6 +696,7 @@ fn parting(
 fn past(
     body: &Brep,
     end: &End<'_>,
+    known: &mut FeetFound,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Past>, InsertError> {
@@ -722,30 +724,31 @@ fn past(
         let ts: Vec<f64> = (0..=START)
             .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
             .collect();
-        let (at, seams, lost) =
-            match crate::trace::chords_seams_lost(body, end.run, &ts, tol, budget, cx.stop) {
-                Ok(x) => x,
-                Err(e) => {
-                    told(e)?;
-                    let Some(was) = short.as_ref().filter(|_| end.rim) else {
-                        return Ok(None);
-                    };
-                    let near = if end.top { was.over[1] } else { was.over[0] };
-                    let far = if end.top { hi } else { lo };
-                    if halved == HALVED {
-                        return Ok(short);
-                    }
-                    halved += 1;
-                    fails = Some(far);
-                    let half = 0.5 * (near + far);
-                    if end.top {
-                        over[1] = half;
-                    } else {
-                        over[0] = half;
-                    }
-                    continue;
+        let (at, seams, lost) = match crate::trace::chords_seams_lost(
+            body, end.run, &ts, tol, known, budget, cx.stop,
+        ) {
+            Ok(x) => x,
+            Err(e) => {
+                told(e)?;
+                let Some(was) = short.as_ref().filter(|_| end.rim) else {
+                    return Ok(None);
+                };
+                let near = if end.top { was.over[1] } else { was.over[0] };
+                let far = if end.top { hi } else { lo };
+                if halved == HALVED {
+                    return Ok(short);
                 }
-            };
+                halved += 1;
+                fails = Some(far);
+                let half = 0.5 * (near + far);
+                if end.top {
+                    over[1] = half;
+                } else {
+                    over[0] = half;
+                }
+                continue;
+            }
+        };
         let (last, before) = if end.top {
             (at.last(), at.len().checked_sub(2).and_then(|i| at.get(i)))
         } else {
@@ -1275,6 +1278,8 @@ pub(crate) fn parted_end(
     cx: &Cx<'_>,
 ) -> Result<PartedEnds, InsertError> {
     let mut parted = PartedEnds::default();
+    // perf: what one march finds is there for the next, of either end
+    let known = &mut FeetFound::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
         let Some(trace) = planned.trace() else {
             continue;
@@ -1284,7 +1289,7 @@ pub(crate) fn parted_end(
             if end.across.is_empty() {
                 continue;
             }
-            let Some(out) = past(body, end, budget, cx)? else {
+            let Some(out) = past(body, end, known, budget, cx)? else {
                 // a spline ends with its face, so that no section past there says where the
                 // support changes: not known to be clear of it. A drawn face goes on, and there
                 // no ball fits
@@ -1293,7 +1298,7 @@ pub(crate) fn parted_end(
                 }
                 continue;
             };
-            let cuts = parting(body, end, &out, budget, cx)?;
+            let cuts = parting(body, end, &out, known, budget, cx)?;
             if cuts != Parting::Clear {
                 let hair = cuts == Parting::Hair;
                 let at = asked_at(planned, asks, chain, end, hair, budget, cx.stop)?;
@@ -1443,6 +1448,7 @@ pub(crate) fn cut_seam(
     let Some(trace) = planned.trace() else {
         return Ok(None);
     };
+    let known = &mut FeetFound::default();
     let mut to = [None; 2];
     // the ends the sheet is run on past, no more than the chain's two
     let mut cut: Vec<(FaceId, bool)> = Vec::new();
@@ -1451,7 +1457,7 @@ pub(crate) fn cut_seam(
         .zip(ends(body, &rolled, planned, trace, budget, cx)?)
     {
         let Some(end) = end else { continue };
-        if let Some(out) = past(body, &end, budget, cx)? {
+        if let Some(out) = past(body, &end, known, budget, cx)? {
             // not on past the end face: no sheet of it is cut by that face
             let Some(on) = out.to else {
                 return Ok(None);
@@ -1586,6 +1592,7 @@ pub(crate) fn foot_changed(
             }
         }
     }
+    let known = &mut FeetFound::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
         let Some(trace) = planned.trace() else {
             continue;
@@ -1601,7 +1608,7 @@ pub(crate) fn foot_changed(
                 }
                 continue;
             }
-            let Some(out) = past(body, end, budget, cx)? else {
+            let Some(out) = past(body, end, known, budget, cx)? else {
                 return Ok(false);
             };
             if out.lost || out.to.is_none() || refused && out.seams.is_empty() {
@@ -1639,7 +1646,7 @@ fn held_there(
         };
         changes.push((*t, a.max(b) <= zone));
     }
-    let Some(at) = sections_inside(body, end, out, budget, cx)? else {
+    let Some(at) = sections_inside(body, end, out, &mut FeetFound::default(), budget, cx)? else {
         return Ok(false);
     };
     for (t, c) in &at {
@@ -1666,6 +1673,7 @@ fn sections_inside(
     body: &Brep,
     end: &End<'_>,
     out: &Past,
+    known: &mut FeetFound,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Vec<(f64, Chord)>>, InsertError> {
@@ -1676,7 +1684,7 @@ fn sections_inside(
         .map(|i| lo + (hi - lo) * (i as f64) / (READ as f64))
         .collect();
     for finer in [true, true, false] {
-        let read = crate::trace::chords_seams_lost(body, end.run, &ts, tol, budget, cx.stop);
+        let read = crate::trace::chords_seams_lost(body, end.run, &ts, tol, known, budget, cx.stop);
         let at = match read {
             Ok((at, _, false)) if at.len() == ts.len() => at,
             Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
