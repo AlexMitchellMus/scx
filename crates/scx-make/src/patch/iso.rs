@@ -1699,18 +1699,6 @@ fn line(a: H, b: H) -> Result<NurbsCurve<4>, PatchError> {
     NurbsCurve::new(kv, vec![a, b], None).map_err(PatchError::Compatible)
 }
 
-/// `c` (on `[0, 1]`) between `a` and `b`, on `[0, 1]`.
-fn piece(c: &NurbsCurve<4>, a: f64, b: f64) -> Result<NurbsCurve<4>, PatchError> {
-    let mut c = c.clone();
-    if b < 1.0 {
-        c = c.split(b).map_err(PatchError::Compatible)?.0;
-    }
-    if a > 0.0 {
-        c = c.split(a).map_err(PatchError::Compatible)?.1;
-    }
-    unit(&c)
-}
-
 /// `c` run back, on `[0, 1]`.
 fn back(c: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchError> {
     unit(&c.reversed())
@@ -2193,10 +2181,8 @@ impl Quilt {
         let mut halves: Vec<[NurbsCurve<4>; 2]> = Vec::with_capacity(n);
         for side in work {
             // The second half runs up u = 0 of the next patch: from its end back to M.
-            halves.push([
-                piece(&side.work, 0.0, 0.5)?,
-                back(&piece(&side.work, 0.5, 1.0)?)?,
-            ]);
+            let (first, second) = side.work.split(0.5).map_err(PatchError::Compatible)?;
+            halves.push([unit(&first)?, back(&second)?]);
         }
         let mut spokes = Vec::with_capacity(n);
         for side in work {

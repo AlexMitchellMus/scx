@@ -175,17 +175,9 @@ pub(super) fn empty_pieces(body: &Brep) -> Vec<EmptyPieces> {
         .collect()
 }
 
-/// `curve` over `interval` alone: split where the interval ends inside the domain.
+/// `curve` over the part of `interval` inside its domain.
 pub(crate) fn trim(curve: &NurbsCurve<3>, interval: Extent1d) -> Option<NurbsCurve<3>> {
-    let domain = curve.domain();
-    let mut out = curve.clone();
-    if interval.min() > domain.min() {
-        out = out.split(interval.min()).ok()?.1;
-    }
-    if interval.max() < out.domain().max() {
-        out = out.split(interval.max()).ok()?.0;
-    }
-    Some(out)
+    curve.trimmed(interval.intersect(curve.domain())?).ok()
 }
 
 /// `curve` with its first and last control points moved where `to` says, weights kept;

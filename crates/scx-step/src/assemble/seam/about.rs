@@ -21,6 +21,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_curve::arcs::Arcs;
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
@@ -462,7 +463,7 @@ impl Piece {
 
     /// The heights along `frame`'s axis the part of the piece between parameters `a` and `b`
     /// of its `form` reaches: those of that part's own control points, cut out of the form by
-    /// knot insertion ([`NurbsCurve::split`]; within the piece's knot span the part is the
+    /// knot insertion ([`NurbsCurve::trimmed`]; within the piece's knot span the part is the
     /// piece's Bezier curve cut there, as the pin cuts it). `None` where the part is empty or
     /// cannot be cut out.
     pub(super) fn heights_between(
@@ -477,14 +478,8 @@ impl Piece {
         if a.is_nan() || b.is_nan() || a >= b {
             return None;
         }
-        let d = form.domain();
-        let mut part = form.clone();
-        if a > d.min() {
-            part = part.split(a).ok()?.1;
-        }
-        if b < d.max() {
-            part = part.split(b).ok()?.0;
-        }
+        let over = Extent1d::new(a, b)?.intersect(form.domain())?;
+        let part = form.trimmed(over).ok()?;
         let points: Vec<Point3> = match (part.weighted_points(), part.weights()) {
             (Some(wp), Some(w)) => {
                 if w.iter().any(|w| w.is_nan() || *w <= 0.0) {

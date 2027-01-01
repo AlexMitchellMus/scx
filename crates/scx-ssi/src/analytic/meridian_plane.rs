@@ -40,7 +40,6 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Definition, Plane, Procedural, Revolution};
 
-use super::axis_touch::clipped;
 use super::section::Order;
 use super::{Contact, Intersection, IntersectionCurve};
 
@@ -156,7 +155,8 @@ fn inside(
     local: &impl Fn(Point3) -> Point2,
 ) -> bool {
     let (lo, hi) = (pe.min(), pe.max());
-    let Some(first) = clipped(c.clone(), v) else {
+    let over = v.intersect(c.domain());
+    let Some(first) = over.and_then(|v| c.trimmed(v).ok()) else {
         return false;
     };
     let mut work = vec![(first, 0_u32)];
