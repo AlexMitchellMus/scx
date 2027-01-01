@@ -100,8 +100,8 @@ use scx_boolean::{
 use scx_brep::op::{Cx, Done, Event, Mm, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, CellSides, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityChanges,
-    FaceId, FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError,
-    RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    FaceId, FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, LoopsRegion, Origin,
+    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::{Curve, Curve2};
 use scx_local::{
@@ -3061,12 +3061,27 @@ fn hollow_past(
     } else {
         outward(&mut draft, body, (&other.body, &other.changes), &rims, pair)?
     };
+    let mut rings: Vec<FaceId> = Vec::new();
+    for (&o, rim) in &rims {
+        if let Rim::Whole(cut) = rim {
+            let pays = &mut |n: usize| pay(look, n, cx.stop);
+            let bodies = (body, &other.body);
+            rings.extend(write_rings(
+                &mut draft,
+                o,
+                cut,
+                bodies,
+                &copies.edges,
+                pays,
+            )?);
+        }
+    }
     // A bore from one opening to another leaves its tube on its own: a solid beside the rest.
-    if !copies.rings.is_empty() {
-        pay(look, body.faces().count() + copies.faces.len(), cx.stop)?;
-        draft
-            .split_lumps()
-            .map_err(|e| OffsetError::Defect(OffsetDefect::Table(e)))?;
+    if !rings.is_empty() {
+        draft.split_lumps_by(
+            |n| pay(look, usize::try_from(n).unwrap_or(usize::MAX), cx.stop),
+            |e| OffsetError::Defect(OffsetDefect::Table(e)),
+        )?;
     }
     let (mut made, changes) = draft
         .finish(cx.doc)
@@ -3089,7 +3104,7 @@ fn hollow_past(
             unsure = true;
         }
     }
-    kept.extend(copies.rings.iter().copied());
+    kept.extend(rings);
     let gated = |made: &Brep| {
         passed.map_or_else(BTreeSet::new, |p| unchanged(made, &other.body, &p, &copies))
     };
@@ -3367,8 +3382,14 @@ fn rings_stand(
         return Ok(false);
     }
     let pays = &mut |n: u64| pay(look, usize::try_from(n).unwrap_or(usize::MAX), stop);
-    let alone = |l: LoopRecord| FaceRecord::new(own.surface.clone(), own.sides, vec![l]);
-    let mut face = own.cell_sides_by(&mut *pays)?;
+    let region = |loops: Vec<LoopRecord>, pays: &mut dyn FnMut(u64) -> Result<(), OffsetError>| {
+        LoopsRegion::read_by(own.surface.clone(), loops, pays)
+    };
+    for l in &own.loops {
+        pays(1 + l.uses.len() as u64)?;
+    }
+    let face = region(own.loops.clone(), pays)?;
+    let mut face = face.cell_sides();
     // each ring's loops, as the ring runs along them: the face's own and the cavity's turned round
     let mut loops = Vec::with_capacity(rings.len());
     for r in rings {
@@ -3376,9 +3397,12 @@ fn rings_stand(
             return Ok(false);
         };
         pays((a.uses.len() + b.uses.len()) as u64)?;
-        loops.push([alone(a.clone()), alone(reversed(b))]);
+        loops.push([
+            region(vec![a.clone()], pays)?,
+            region(vec![reversed(b)], pays)?,
+        ]);
     }
-    let start = |f: &FaceRecord| Some(uv_ends(f.loops.first()?.uses.first()?).0);
+    let start = |f: &LoopsRegion| Some(uv_ends(f.loops().first()?.uses.first()?).0);
     let mut sides = Vec::with_capacity(loops.len());
     for [a, b] in &loops {
         let (Some(from), Some(to)) = (start(a), start(b)) else {
@@ -3390,8 +3414,7 @@ fn rings_stand(
         if !all_on(b, &mut face, UvSide::Inside, pays)? {
             return Ok(false);
         }
-        let mut of_a = a.cell_sides_by(&mut *pays)?;
-        let mut of_b = b.cell_sides_by(&mut *pays)?;
+        let (mut of_a, mut of_b) = (a.cell_sides(), b.cell_sides());
         if of_a.side_of_point_by(to, &mut *pays)? != Some(UvSide::Inside)
             || of_b.side_of_point_by(from, &mut *pays)? != Some(UvSide::Inside)
         {
@@ -3441,11 +3464,11 @@ fn rings_stand(
 
 /// A uv box round every loop of `f`, each pcurve's enclosure paid for before it is read.
 fn reach(
-    f: &FaceRecord,
+    f: &LoopsRegion,
     pays: &mut impl FnMut(u64) -> Result<(), OffsetError>,
 ) -> Result<Option<Extent2d>, OffsetError> {
     let mut all: Option<Extent2d> = None;
-    for u in f.loops.iter().flat_map(|l| &l.uses) {
+    for u in f.loops().iter().flat_map(|l| &l.uses) {
         pays(reading(&u.geom) as u64)?;
         let UseGeom::Pcurve { curve, interval } = &u.geom else {
             return Ok(None);
@@ -3462,12 +3485,12 @@ fn reach(
 /// Whether every loop of `f` is proved on the side `want` of the region of `sides`, piece by piece, each
 /// pcurve halved at most [`HOLE_HALVINGS`] times. Each piece is paid for before it is read.
 fn all_on(
-    f: &FaceRecord,
+    f: &LoopsRegion,
     sides: &mut CellSides<'_>,
     want: UvSide,
     pays: &mut impl FnMut(u64) -> Result<(), OffsetError>,
 ) -> Result<bool, OffsetError> {
-    for u in f.loops.iter().flat_map(|l| &l.uses) {
+    for u in f.loops().iter().flat_map(|l| &l.uses) {
         let UseGeom::Pcurve { curve, interval } = &u.geom else {
             return Ok(false);
         };
@@ -5242,12 +5265,9 @@ fn inward(
         let goes = (own.record().loops.iter().enumerate()).filter(|(i, _)| !ringed.contains(i));
         shared.extend(goes.flat_map(|(_, l)| &l.uses).map(|u| u.edge));
     }
-    let Copied { edges, faces, .. } =
-        copy_in(draft, body, cavity, &faces, &[], &shared, turn, said)?;
-    let mut made = Vec::new();
+    let Copied { edges, faces } = copy_in(draft, body, cavity, &faces, &[], &shared, turn, said)?;
     for (&o, rim) in rims {
-        if let Rim::Whole(rings) = rim {
-            made.extend(write_rings(draft, o, rings, (body, cavity), &edges)?);
+        if matches!(rim, Rim::Whole(_)) {
             continue;
         }
         let (Some(rim_face), Some(top)) = (body.face(o), cavity.face(o)) else {
@@ -5276,53 +5296,60 @@ fn inward(
             .ok_or(OffsetError::Defect(OffsetDefect::Geometry))?;
         rec.loops.push(hole);
     }
-    Ok(Copied {
-        edges,
-        faces,
-        rings: made,
-    })
+    Ok(Copied { edges, faces })
 }
 
 /// Cuts the open face `o` down to its `rings`, each between a loop of its own and the cavity's, whose
 /// edges' copies are `edges`. The first keeps the face's id and the others are pieces of it; with none
 /// the face goes. Returns their ids.
+///
+/// `pays` is asked before each step: for the face's own loops and the fins of their edges, and for each
+/// ring its two loops, read and written. An error of its leaves the draft half written.
 fn write_rings(
     draft: &mut Draft,
     o: FaceId,
     rings: &[Ring],
     (body, cavity): (&Brep, &Brep),
     edges: &BTreeMap<EdgeId, EdgeId>,
+    pays: &mut impl FnMut(usize) -> Result<(), OffsetError>,
 ) -> Result<Vec<FaceId>, OffsetError> {
+    if rings.is_empty() {
+        draft.remove_face(o);
+        return Ok(Vec::new());
+    }
     let bad = || OffsetError::Defect(OffsetDefect::Geometry);
     let (own, top) = body.face(o).zip(cavity.face(o)).ok_or_else(bad)?;
     let (own, top) = (own.record(), top.record());
-    let mut cut = Vec::with_capacity(rings.len());
+    for l in &own.loops {
+        // the loop, and its copy where the record is first written
+        pays(1 + 2 * l.uses.len())?;
+        for u in &l.uses {
+            pays(body.edge(u.edge).map_or(0, |e| e.fins().len()))?;
+            if let Some(adj) = draft.adjacency_mut(u.edge) {
+                adj.fins.retain(|f| f.face != o);
+            }
+        }
+    }
+    let mut made = Vec::with_capacity(rings.len());
     for r in rings {
         let (a, b) = (own.loops.get(r.own))
             .zip(top.loops.get(r.cavity))
             .ok_or_else(bad)?;
+        pays(1 + 3 * (a.uses.len() + b.uses.len()))?;
         let (a, b) = (a.clone(), reversed(&remapped(b, edges)));
         // A face's outer loop comes first: round a hole it is the cavity's.
-        cut.push(if r.own == 0 { vec![a, b] } else { vec![b, a] });
-    }
-    let mut cut = cut.into_iter();
-    let Some(first) = cut.next() else {
-        draft.remove_face(o);
-        return Ok(Vec::new());
-    };
-    for u in own.loops.iter().flat_map(|l| &l.uses) {
-        if let Some(adj) = draft.adjacency_mut(u.edge) {
-            adj.fins.retain(|f| f.face != o);
+        let loops = if r.own == 0 { vec![a, b] } else { vec![b, a] };
+        if made.is_empty() {
+            for l in &loops {
+                add_fins(draft, o, l);
+            }
+            draft.face_mut(o).ok_or_else(bad)?.loops = loops;
+            made.push(o);
+            continue;
         }
-    }
-    for l in &first {
-        add_fins(draft, o, l);
-    }
-    draft.face_mut(o).ok_or_else(bad)?.loops = first;
-    let mut made = vec![o];
-    for loops in cut {
-        let mut rec = own.clone();
-        rec.loops = loops;
+        // of the two loops alone: the face's others are not copied for each ring
+        let mut rec = FaceRecord::new(own.surface.clone(), own.sides, loops);
+        rec.made_over.clone_from(&own.made_over);
         let n = draft
             .add_face(rec)
             .map_err(|e| OffsetError::Defect(OffsetDefect::Table(e)))?;
@@ -5485,11 +5512,7 @@ fn outward(
         .filter(|(_, r)| matches!(r, Rim::Hole))
         .map(|(&o, _)| o)
         .collect();
-    let Copied {
-        edges,
-        faces,
-        rings,
-    } = copy_in(
+    let Copied { edges, faces } = copy_in(
         draft,
         body,
         grown,
@@ -5546,11 +5569,7 @@ fn outward(
             .ok_or(OffsetError::Defect(OffsetDefect::Geometry))?;
         rec.loops = vec![outer, hole];
     }
-    Ok(Copied {
-        edges,
-        faces,
-        rings,
-    })
+    Ok(Copied { edges, faces })
 }
 
 /// Copies `faces` of `from` (an offset of `body`, its topology kept) into `draft` with their
@@ -5654,7 +5673,6 @@ fn copy_in(
     Ok(Copied {
         edges,
         faces: copies,
-        rings: Vec::new(),
     })
 }
 
@@ -5663,8 +5681,6 @@ fn copy_in(
 struct Copied {
     edges: BTreeMap<EdgeId, EdgeId>,
     faces: BTreeMap<FaceId, FaceId>,
-    /// The rings the open faces were cut down to ([`write_rings`]).
-    rings: Vec<FaceId>,
 }
 
 /// The faces of `made` copied from `from` ([`Copied`]) that are faces of the body the
@@ -7163,6 +7179,12 @@ mod tests {
 
     /// The foot of a square plate, `half` its side, with the square `holes` through it, each by its middle and half its side.
     fn holed(half: f64, holes: &[[f64; 3]]) -> FaceRecord {
+        let (plate, foot) = plate(half, holes);
+        plate.face(foot).unwrap().record().clone()
+    }
+
+    /// That plate, 10 thick, and its foot.
+    fn plate(half: f64, holes: &[[f64; 3]]) -> (Brep, FaceId) {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let square = |[x, y, h]: [f64; 3]| -> Vec<scx_planar::Segment> {
@@ -7187,7 +7209,8 @@ mod tests {
         .unwrap()
         .body;
         let foot = (plate.faces()).find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9));
-        foot.unwrap().record().clone()
+        let foot = foot.unwrap().id();
+        (plate, foot)
     }
 
     /// The loop of `f` whose hole is about `x`, `y`.
@@ -7276,6 +7299,62 @@ mod tests {
             let look = &mut Budget::unlimited();
             let said = rings_stand(&own, &top, &[ring], look, &Stop::new());
             assert_eq!(said.unwrap(), stands, "{grown:?}");
+        }
+    }
+
+    /// The rings of `n` holes written: what was paid, or why it ended, where the stop is set after
+    /// `stops` payments; and how many loops and how much of the plate each ring's record holds.
+    fn written(n: u32, grant: u64, stops: usize) -> (Result<u64, OffsetError>, Vec<usize>) {
+        let row = |h: f64| -> Vec<[f64; 3]> {
+            (0..n)
+                .map(|i| [-18.0 + 36.0 * f64::from(i) / f64::from(n), 0.0, h])
+                .collect()
+        };
+        let ((body, foot), (cavity, same)) = (plate(20.0, &row(0.1)), plate(20.0, &row(0.15)));
+        assert_eq!(foot, same);
+        let rings: Vec<Ring> = (1..=n as usize)
+            .map(|i| Ring { own: i, cavity: i })
+            .collect();
+        let rims = BTreeMap::from([(foot, Rim::Whole(rings.clone()))]);
+        let (said, pair) = (Changes::default(), pair(&body).unwrap());
+        let mut draft = body.edit();
+        let copies = inward(&mut draft, &body, (&cavity, &said), &rims, pair).unwrap();
+        let (mut look, stop, mut asked) = (Budget::new(grant), Stop::new(), 0);
+        let pays = &mut |n: usize| {
+            asked += 1;
+            if asked > stops {
+                stop.set();
+            }
+            pay(&mut look, n, &stop)
+        };
+        let bodies = (&body, &cavity);
+        let made = write_rings(&mut draft, foot, &rings, bodies, &copies.edges, pays);
+        let loops = (made.iter().flatten())
+            .map(|&f| draft.face(f).unwrap().record().loops.len())
+            .collect();
+        (made.map(|_| look.used()), loops)
+    }
+
+    /// Each ring is written for what it is and not for the whole opening: four times the holes cost four
+    /// times as much. What is paid is enough, one unit less is not, and a stop on the way ends it.
+    #[test]
+    fn rings_are_written_one_by_one_and_paid_for() {
+        let (few, loops) = written(16, u64::MAX, usize::MAX);
+        let few = few.unwrap();
+        assert_eq!(loops, [2; 16]);
+        let (many, loops) = written(64, u64::MAX, usize::MAX);
+        let many = many.unwrap();
+        assert_eq!(loops, [2; 64]);
+        assert!(many > 3 * few && many < 5 * few, "{few}, {many}");
+        assert_eq!(written(16, few, usize::MAX).0.unwrap(), few);
+        for short in [0, few / 2, few - 1] {
+            let said = written(16, short, usize::MAX).0;
+            assert!(matches!(said, Err(OffsetError::Exhausted)), "{said:?}");
+        }
+        // 17 loops and 68 edges of the opening come first: the last stops fall among the rings
+        for stops in [0, 20, 86, 100] {
+            let said = written(16, u64::MAX, stops).0;
+            assert!(matches!(said, Err(OffsetError::Stopped)), "{said:?}");
         }
     }
 

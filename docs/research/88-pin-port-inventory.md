@@ -181847,6 +181847,8 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Was.** `Rim::Whole` (PF13179) took an opening of one loop only. A hole through the open foot of a leaning box sent the shell to the Boolean, which traces the blends against the cavity's: over ten minutes with exact proofs.
 - **Now.** A loop the cavity left as it was goes, as before. A loop it moved, as round a hole, leaves a ring of the opening between itself and the cavity's (`Rim::Whole(rings)`, `write_rings`): the first ring keeps the face's id, the others are pieces of it.
 - **Proved before anything is written** (`rings_stand`), in the opening's uv by enclosures: each cavity loop lies inside the opening, goes round its own hole, and meets no other ring. Where that is not shown, as where the walls round two holes run together, the Boolean cuts the shell as before.
+- **Read on copies that don't change** (`LoopsRegion`): a face record keeps what it has read of its region, also when its loops are written afterwards. The proof asks regions made of the loops it is given, which nobody can write.
+- **Each ring is written for its own two loops**, not for all the opening's, and the writing and the split into solids are paid for step by step, with a look at the stop.
 - **Chosen up front**, as before, only beside a blend or a spline. Where one opening goes this way, another with several loops is cut down to its rings as well.
 - **Two openings with a bore between them** leave the bore's tube apart from the rest: it becomes a solid of its own (`Draft::split_lumps`), as the Boolean makes it on an upright box.
 - **Work, the shell alone** (instructions in user mode, one machine; 60 x 40 x 20, uprights 5, foot 2, exact proofs; solidcore ad0b97bd24):
@@ -181861,4 +181863,4 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 | 2, 0.5, one, a single upright rounded | 9.6 G | 8.3 G |
 
 - **Left.** A hole whose wall runs into the foot's round, two holes whose walls run together, and the spline copy of the whole part are still slow or refused with exact proofs.
-- Tests: `rounded_foot_open` (one and three holes, a hole with a rounded mouth, both ends open, work against the part without holes, the exact grant and one unit less), `shell.rs` (`rings_are_proved_apart_and_round_their_holes`, `many_rings_cost_what_they_are`). sampled: none new. retries: none. splits: none.
+- Tests: `rounded_foot_open` (one and three holes, a hole with a rounded mouth, both ends open, work against the part without holes, the exact grant and one unit less), `shell.rs` (`rings_are_proved_apart_and_round_their_holes`, `many_rings_cost_what_they_are`, `rings_are_written_one_by_one_and_paid_for`), scx-brep (`a_region_of_loops_answers_for_the_loops_it_is_given`, `a_split_into_lumps_pays_for_what_it_reads`). sampled: none new. retries: none. splits: none.
