@@ -939,3 +939,173 @@ fn a_slot_with_an_arc_a_little_off_its_side_is_convex() {
         }
     }
 }
+
+/// The walls of `m`, each by its corners, in no order.
+fn wall_corners(m: &Made<HullFaces>) -> Vec<Vec<[u64; 3]>> {
+    let mut walls: Vec<Vec<[u64; 3]>> = m
+        .faces
+        .walls
+        .iter()
+        .map(|&f| {
+            let loops = m.body.face(f).unwrap().loops();
+            let uses = loops.flat_map(scx_brep::Loop::uses);
+            let mut of: Vec<[u64; 3]> = uses
+                .map(|u| u.start().point())
+                .map(|p| [p.x, p.y, p.z].map(f64::to_bits))
+                .collect();
+            of.sort_unstable();
+            of.dedup();
+            of
+        })
+        .collect();
+    walls.sort_unstable();
+    walls
+}
+
+/// A side under one bent in its middle by the same turn to both sides: each half of the bent one can
+/// share a wall with it, and the walls are the same wherever the drawings start. They hung on it,
+/// as the normals were put together from the first side drawn.
+#[test]
+fn a_hull_does_not_depend_on_where_its_sections_start() {
+    let eps = limit(200f64.sqrt());
+    for half in [0.3, 0.8, 1.05, 2.0] {
+        let dip = 10.0 * (half * eps).tan();
+        let bent = [
+            [-10.0, -10.0],
+            [0.0, -10.0 - dip],
+            [10.0, -10.0],
+            [10.0, 10.0],
+            [-10.0, 10.0],
+        ];
+        let square = corners(10.0);
+        let made = |i: usize, j: usize, back: bool| {
+            let (mut p, mut q) = (square.clone(), bent.to_vec());
+            p.rotate_left(i);
+            q.rotate_left(j);
+            if back {
+                p.reverse();
+                q.reverse();
+            }
+            let what = format!("{half} of the limit, from {i} and {j}, {back}");
+            let m = hull(polygon(&p), 0.0, polygon(&q), 10.0);
+            let m = m.unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_clean(&m.body, &what);
+            assert_volume(&m.body, exact(&square, &bent, 0.0, 10.0), &what);
+            (wall_corners(&m), what)
+        };
+        let (want, _) = made(0, 0, false);
+        for i in 0..square.len() {
+            for j in 0..bent.len() {
+                for back in [false, true] {
+                    let (got, what) = made(i, j, back);
+                    assert_eq!(got, want, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// A slot drawn from every joint and from the middle of every side, both ways round, for three sizes:
+/// to a circle over it, in planes that lean and lie off the origin, and to a point. Four walls to the
+/// point and two flat ones to the circle, the volumes worked out by hand, and a clean full check.
+#[test]
+fn a_slot_is_the_same_wherever_its_drawing_starts() {
+    let at = Point2::new;
+    for size in [0.1, 1.0, 100.0] {
+        let (x, r, h) = (8.0 * size, 4.0 * size, 10.0 * size);
+        // Every joint and the middle of every side, and whether an arc follows.
+        let round = [
+            ([0.0, -r], false),
+            ([x, -r], true),
+            ([x, r], false),
+            ([0.0, r], false),
+            ([-x, r], true),
+            ([-x, -r], false),
+        ];
+        let base = Frame::new(
+            Point3::new(70.0, -40.0, 25.0),
+            Vec3::new(0.3, -0.5, 0.8),
+            Vec3::new(0.7, 0.2, 0.1),
+        )
+        .unwrap();
+        let over = base.origin() + base.z().as_vec() * h;
+        let over = Frame::new(over, base.z().as_vec(), base.x().as_vec()).unwrap();
+        for first in 0..round.len() {
+            for back in [false, true] {
+                let what = format!("size {size}, from {first}, {back}");
+                let mut slot: Vec<Segment> = (0..round.len())
+                    .map(|k| {
+                        let (p, arc) = round[(first + k) % round.len()];
+                        let (q, _) = round[(first + k + 1) % round.len()];
+                        let (p, q, c) = (at(p[0], p[1]), at(q[0], q[1]), at(p[0], 0.0));
+                        match (arc, back) {
+                            (false, false) => Segment::line(p, q),
+                            (false, true) => Segment::line(q, p),
+                            (true, false) => Segment::arc(c, p, q, Sense::Forward),
+                            (true, true) => Segment::arc(c, q, p, Sense::Reversed),
+                        }
+                    })
+                    .collect();
+                if back {
+                    slot.reverse();
+                }
+                let tip = Point3::new(size, 2.0 * size, h);
+                let p = to_point(slot.clone(), tip).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_clean(&p.body, &what);
+                assert_eq!(p.faces.walls.len(), 4, "{what}");
+                let cone = measure(&p.body).volume / size.powi(3);
+                assert_near(cone, (128.0 + 16.0 * PI) * 10.0 / 3.0, 1e-9, &what);
+                let top = disk(0.0, 0.0, 3.0 * size);
+                let m = loft_hull(
+                    &[Section::new(base, slot), Section::new(over, top)],
+                    &mut PlainCx::new().cx(&Document::default()),
+                );
+                let m = m.unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_clean(&m.body, &what);
+                assert_eq!(planes(&m.body, &m), 2, "{what}");
+                let area = 128.0 + 16.0 * PI;
+                let want = 10.0 * (area + 9.0 * PI + 1.5 * (32.0 + 8.0 * PI)) / 3.0;
+                let got = measure(&m.body).volume / size.powi(3);
+                assert_near(got, want, 1e-9, &what);
+            }
+        }
+    }
+}
+
+/// The work of a hull is charged on every way out, also where a wall can't be paid: less than it
+/// takes ends as exhausted, and what was spent is on the caller's account.
+#[test]
+fn a_hull_that_runs_out_of_budget_says_what_it_spent() {
+    let base = corners(10.0);
+    let over = turned(&base, 5e-7);
+    let doc = Document::default();
+    let within = |grant: u64| {
+        let mut plain = PlainCx::with_budget(grant);
+        let sections = [
+            Section::new(level(0.0), polygon(&base)),
+            Section::new(level(10.0), polygon(&over)),
+        ];
+        let made = loft_hull(&sections, &mut plain.cx(&doc));
+        (made, plain.charged())
+    };
+    let (made, all) = within(1 << 40);
+    made.unwrap();
+    assert!(within(all).0.is_ok(), "{all}");
+    for grant in (0..all)
+        .step_by((all / 40).max(1) as usize)
+        .chain([all - 1])
+    {
+        let (made, used) = within(grant);
+        let e = made.unwrap_err();
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e}");
+        assert!(used > grant, "{used} of {grant}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let sections = [
+        Section::new(level(0.0), polygon(&base)),
+        Section::new(level(10.0), polygon(&over)),
+    ];
+    let e = loft_hull(&sections, &mut PlainCx::new().cx_stopping(&doc, &stop)).unwrap_err();
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Cancelled, "{e}");
+}

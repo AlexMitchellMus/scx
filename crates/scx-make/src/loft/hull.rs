@@ -50,6 +50,7 @@ use std::sync::Arc;
 
 use scx_brep::{EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -104,6 +105,18 @@ pub struct ApexFaces {
 /// [`LoftRefusal::StepInPlane`] when the second plane is within the resolution of the
 /// first; the constructor's defects.
 pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = hull_within(sections, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_hull`] under the caller's `budget`.
+fn hull_within(
+    sections: &[Section; 2],
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<HullFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let res = doc.resolution().zone().mm();
@@ -114,10 +127,7 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
         }
         closed(k, &s.segments, res)?;
     }
-    let mut budget = cx.budget();
-    let kept = [first, second].map(|s| s.without_points(res, &mut budget, cx.stop));
-    cx.scratch.note_charged(budget.used());
-    let [below, above] = kept;
+    let [below, above] = [first, second].map(|s| s.without_points(res, budget, cx.stop));
     let kept = [below?, above?];
     for (k, own) in kept.iter().enumerate() {
         still_closed(k, own, res)?;
@@ -134,6 +144,7 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
     let h = rise.abs();
     let s = n.cross(a);
     let [lower, own] = &kept;
+    pay([lower, own], budget, cx.stop)?;
     let (lower, own) = (hull_pieces(0, lower, a, s)?, hull_pieces(1, own, a, s)?);
     // The second plane tilts by the sine between the normals; over its own reach that is
     // how far its points leave the plane parallel to the first.
@@ -153,7 +164,7 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
     let hi = Support::new(1, &ccw(upper), eps)?;
     let place = Place { o, a, s, n, h };
     let walls = walls(&lo, &hi, eps, &place, res);
-    let built = build(&walls, &place, cx)?;
+    let built = build(&walls, &place, cx, budget)?;
     let end = built
         .end
         .ok_or(MakeError::Loft(LoftError::Defect(LoftDefect::Matching)))?;
@@ -183,6 +194,19 @@ pub fn loft_hull_to_point(
     apex: Point3,
     cx: &mut Cx<'_>,
 ) -> Result<Made<ApexFaces>, MakeError> {
+    let mut budget = cx.budget();
+    let made = hull_to_point_within(section, apex, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`loft_hull_to_point`] under the caller's `budget`.
+fn hull_to_point_within(
+    section: &Section,
+    apex: Point3,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<ApexFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
     let res = doc.resolution().zone().mm();
@@ -203,11 +227,9 @@ pub fn loft_hull_to_point(
     }
     let n = if rise > 0.0 { n0 } else { -n0 };
     let s = n.cross(a);
-    let mut budget = cx.budget();
-    let kept = section.without_points(res, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let kept = kept?;
+    let kept = section.without_points(res, budget, cx.stop)?;
     still_closed(0, &kept, res)?;
+    pay([&kept], budget, cx.stop)?;
     let lower = hull_pieces(0, &kept, a, s)?;
     let tip = Point2::new(step.dot(a), step.dot(s));
     let reach = lower
@@ -225,7 +247,7 @@ pub fn loft_hull_to_point(
         h: rise.abs(),
     };
     let walls = walls(&lo, &hi, eps, &place, res);
-    let built = build(&walls, &place, cx)?;
+    let built = build(&walls, &place, cx, budget)?;
     Ok(Made {
         body: built.body,
         faces: ApexFaces {
@@ -233,6 +255,19 @@ pub fn loft_hull_to_point(
             walls: built.walls,
         },
     })
+}
+
+/// Pays for the walls of the `kept` sections: some passes over their pieces, and the sort of their
+/// normals.
+fn pay<const N: usize>(
+    kept: [&Kept<'_>; N],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LoftError> {
+    stop.check().map_err(LoftError::Stopped)?;
+    let pieces: u64 = kept.iter().map(|k| k.section.segments.len() as u64).sum();
+    let work = pieces.saturating_mul(u64::from(pieces.max(1).ilog2()) + 1);
+    budget.charge(work).map_err(LoftError::Exhausted)
 }
 
 /// Refuses the section `i` where what is `kept` of it does not close within `res`: each segment left
@@ -582,7 +617,9 @@ impl Support {
 /// The normals at which a feature of either section starts, those within `eps` of the first of
 /// them as one.
 struct Stations {
-    /// Increasing from the first section's base, over less than a turn.
+    /// Increasing over less than a turn, from about the first section's base: from the first of
+    /// the normals that run up to it in steps within `eps`. Of several as one, the first at which
+    /// an arc starts or ends, so that its wall is tangent to the side beside it; else the first.
     at: Vec<f64>,
     /// For each section, the station each of its features starts at.
     starts: [Vec<usize>; 2],
@@ -603,38 +640,45 @@ impl Stations {
         let mut all = breaks(0, lo);
         all.extend(breaks(1, hi));
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Which normals are one is asked from one that none stands close before, so the answer is
+        // the same wherever the first section's drawing starts.
+        let before = all.iter().rev().zip(all.iter().rev().skip(1));
+        let gap = before.take_while(|(b, a)| b.0 - a.0 <= eps).count() + 1;
+        if let (Some(a), Some(b)) = (all.first(), all.last())
+            && a.0 + TAU - b.0 <= eps
+            && gap < all.len()
+        {
+            all.rotate_right(gap);
+            for (t, ..) in all.iter_mut().take(gap) {
+                *t -= TAU;
+            }
+        }
+        let arc = |s: usize, i: usize| {
+            let feats = if s == 0 { &lo.feats } else { &hi.feats };
+            let before = i.checked_sub(1).or_else(|| feats.len().checked_sub(1));
+            let held = |i: usize| matches!(feats.get(i), Some(Feat::Arc { .. }));
+            held(i) || before.is_some_and(held)
+        };
         let mut at: Vec<f64> = Vec::with_capacity(all.len());
-        // What the first station holds, and the last so far.
-        let mut first: Vec<(usize, Feat)> = Vec::new();
+        // The first normal of the last station so far, and whether it stands at an arc's.
+        let (mut from, mut ruled) = (f64::NEG_INFINITY, false);
+        // What that station holds.
         let mut last: Vec<(usize, Feat)> = Vec::new();
         // Each feature's section, index and station.
         let mut placed: Vec<(usize, usize, usize)> = Vec::with_capacity(all.len());
         for (t, s, i, f) in all {
-            let near = at.last().is_some_and(|&l| t - l <= eps);
-            if !near || last.iter().any(|(o, e)| *o == s && e.parts_from(&f)) {
+            if t - from > eps || last.iter().any(|(o, e)| *o == s && e.parts_from(&f)) {
                 at.push(t);
                 last.clear();
+                (from, ruled) = (t, arc(s, i));
+            } else if !ruled
+                && arc(s, i)
+                && let Some(l) = at.last_mut()
+            {
+                (*l, ruled) = (t, true);
             }
             last.push((s, f));
-            if at.len() == 1 {
-                first.push((s, f));
-            }
             placed.push((s, i, at.len() - 1));
-        }
-        // The last station is the first one where the way round closes within `eps`.
-        let parted = last
-            .iter()
-            .any(|(s, e)| first.iter().any(|(o, f)| o == s && e.parts_from(f)));
-        if let [a, .., b] = at.as_slice()
-            && a + TAU - b <= eps
-            && !parted
-        {
-            at.pop();
-            for (_, _, k) in &mut placed {
-                if *k == at.len() {
-                    *k = 0;
-                }
-            }
         }
         placed.sort_unstable();
         let starts = [0, 1].map(|s| {
@@ -790,7 +834,17 @@ fn joined(walls: &[Wall], place: &Place, zone: f64) -> Vec<Wall> {
             (one.held(place)?.off <= zone).then_some((turn, j, one))
         })
         .collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Of two that turn alike the first one round, counted from a pair with none before it: the
+    // same one wherever the walls start.
+    let mut alone = vec![true; count];
+    for (_, j, _) in &pairs {
+        if let Some(a) = alone.get_mut((j + 1) % count) {
+            *a = false;
+        }
+    }
+    let first = alone.iter().position(|&a| a).unwrap_or(0);
+    let round = |j: usize| (j + count - first) % count;
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(round(a.1).cmp(&round(b.1))));
     let mut out: Vec<Option<Wall>> = walls.iter().copied().map(Some).collect();
     let mut free = vec![true; count];
     for (_, j, one) in pairs {
@@ -897,7 +951,12 @@ struct Built {
 }
 
 /// The body of `walls` between the two caps (one, when the second section is a point).
-fn build(walls: &[Wall], place: &Place, cx: &mut Cx<'_>) -> Result<Built, MakeError> {
+fn build(
+    walls: &[Wall],
+    place: &Place,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Built, MakeError> {
     let doc = *cx.doc;
     let count = walls.len();
     let bad = || MakeError::from(LoftError::Defect(LoftDefect::Matching));
@@ -968,6 +1027,7 @@ fn build(walls: &[Wall], place: &Place, cx: &mut Cx<'_>) -> Result<Built, MakeEr
     let mut rims: [Vec<Option<EdgeId>>; 2] = [vec![None; count], vec![None; count]];
     let mut nets: Vec<Option<Rows>> = Vec::with_capacity(count);
     for j in 0..count {
+        cx.stop.check()?;
         let w = wall(j)?;
         let rws = if w.flat() {
             None
@@ -1005,8 +1065,8 @@ fn build(walls: &[Wall], place: &Place, cx: &mut Cx<'_>) -> Result<Built, MakeEr
     }
     let rim = |side: usize, j: usize| rims.get(side).and_then(|l| l.get(j)).copied().flatten();
     let mut faces = Vec::with_capacity(count);
-    let mut budget = cx.budget();
     for j in 0..count {
+        cx.stop.check()?;
         let w = wall(j)?;
         let face = match nets.get(j).and_then(Option::as_ref) {
             None => {
@@ -1025,7 +1085,7 @@ fn build(walls: &[Wall], place: &Place, cx: &mut Cx<'_>) -> Result<Built, MakeEr
                     &[lp],
                     &[],
                     Proofs::Prove,
-                    &mut budget,
+                    budget,
                     cx.stop,
                 )?
             }
@@ -1082,7 +1142,6 @@ fn build(walls: &[Wall], place: &Place, cx: &mut Cx<'_>) -> Result<Built, MakeEr
         };
         faces.push(face);
     }
-    cx.scratch.note_charged(budget.used());
     let cap = |up: bool, z: Vec3| {
         let o = place.world(Point2::new(0.0, 0.0), up);
         Frame::new(o, z, place.a)
