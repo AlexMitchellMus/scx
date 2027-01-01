@@ -14,6 +14,8 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_base::union_find::Sets;
 use scx_brep::op::{Cx, Event};
@@ -549,11 +551,16 @@ fn close(
         .as_ref()
         .map_or((body, &[][..]), |l| (&l.body, l.notes.as_slice()));
     let sheets = exploded(body, |_| true);
-    let named = |why: BuildError| NotClosed {
-        face: face_at(&why, ex, body),
-        why,
+    // A solid that is not closed is refused, and its error says no more than it did.
+    let of_sheet = body.kind == SolidOrSheet::Sheet;
+    let (exploded, parts) = match run(ex, &sheets, cx, Some(join), None, work, by_0_8) {
+        Ok(made) => made,
+        Err(why) => {
+            let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
+            let face = face.flatten();
+            return Err(NotClosed { why, face });
+        }
     };
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work, by_0_8).map_err(named)?;
     // Two vertices a face keeps apart ([`Reading::rounds`]) stay two in the sewing: at half their
     // distance none is within reach of both.
     cx.stop.check().map_err(|_| BuildError::Cancelled)?;
@@ -566,28 +573,41 @@ fn close(
     let join = reach.fold(join, f64::min).max(zone);
     cx.trace.event(Event::Phase(SEWING));
     let faces = parts.faces.clone();
-    let (sewn, mut parts, report) =
-        sew_on(&exploded, parts, body.kind, join, cx, work).map_err(|why| {
+    let (sewn, mut parts, report) = match sew_on(&exploded, parts, body.kind, join, cx, work) {
+        Ok(made) => made,
+        Err(why) => {
             let at = match &why {
-                BuildError::Stitch(e) => sheet_at(e, &exploded),
+                BuildError::Stitch(e) if of_sheet => sheet_at(e, &exploded, work, cx.stop),
                 _ => None,
             };
+            let at = at.filter(|_| may_look(faces.len(), work, cx.stop));
             let face = at.and_then(|at| faces.iter().find(|(_, f)| *f == at));
-            NotClosed {
-                face: face.map(|&(entity, _)| entity),
-                why,
-            }
-        })?;
+            let face = face.map(|&(entity, _)| entity);
+            return Err(NotClosed { why, face });
+        }
+    };
     parts.notes.splice(0..0, idle.iter().copied());
     parts.notes.extend(voids_not_held(body));
     parts.read_since_0_8 |= left.as_ref().is_some_and(|l| l.repeated);
-    finished(ex, body, sewn, parts, Some(report), cx, work).map_err(named)
+    finished(ex, body, sewn, parts, Some(report), cx, work).map_err(|why| {
+        let face = of_sheet.then(|| face_at(&why, ex, body, work, cx.stop));
+        let face = face.flatten();
+        NotClosed { why, face }
+    })
+}
+
+/// Whether `n` entities may be looked through for the face a refusal is at: paid from `work` before
+/// they are read, and not once `stop` is set. [`closing`] asks both after, so neither end is taken for
+/// a refusal that names no face.
+fn may_look(n: usize, work: &mut Budget, stop: &Stop) -> bool {
+    !stop.is_set() && work.charge(u64::try_from(n).unwrap_or(u64::MAX)).is_ok()
 }
 
 /// The face of `exploded`, whose faces have edges and vertices of their own, that the refused
 /// sewing `why` is at: the first it names, else the one with the first edge or vertex it names.
-/// `None` where it names an entity of the sewn body alone, which was not given out.
-fn sheet_at(why: &StitchError, exploded: &Brep) -> Option<FaceId> {
+/// `None` where it names an entity of the sewn body alone, which was not given out, and where the
+/// look for it is not paid ([`may_look`]).
+fn sheet_at(why: &StitchError, exploded: &Brep, work: &mut Budget, stop: &Stop) -> Option<FaceId> {
     if let StitchError::Defect(StitchDefect::Finish(_) | StitchDefect::Pcurve { .. }) = why {
         return None;
     }
@@ -601,7 +621,7 @@ fn sheet_at(why: &StitchError, exploded: &Brep) -> Option<FaceId> {
     match of(|e| matches!(e, Entity::Face(_))).or_else(|| of(|_| true))? {
         Entity::Face(f) => Some(f),
         Entity::Edge(e) => exploded.edge(e)?.fins().next().map(|f| f.face),
-        Entity::Vertex(v) => (exploded.edges())
+        Entity::Vertex(v) if may_look(exploded.edges().len(), work, stop) => (exploded.edges())
             .find(|e| e.start().id() == v || e.end().id() == v)?
             .fins()
             .next()
@@ -970,8 +990,19 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
 }
 
 /// The face of `body` a refusal is at: the one it names ([`named_face`]), else the first with the
-/// edge it names.
-fn face_at(why: &BuildError, ex: &Exchange, body: &ImportedBody) -> Option<u64> {
+/// edge it names. `None` too where the look for it is not paid ([`may_look`]).
+fn face_at(
+    why: &BuildError,
+    ex: &Exchange,
+    body: &ImportedBody,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Option<u64> {
+    // The plans of the faces, looked through up to twice.
+    let faces: usize = body.shells.iter().map(|s| s.faces.len()).sum();
+    if !may_look(faces.saturating_mul(2), work, stop) {
+        return None;
+    }
     let entity = match *why {
         BuildError::Unfitted { face, .. } => return Some(face),
         BuildError::Curveless { edge, .. } | BuildError::Degenerate { edge } => edge,
@@ -983,19 +1014,22 @@ fn face_at(why: &BuildError, ex: &Exchange, body: &ImportedBody) -> Option<u64> 
     if faces_of(body).any(|f| f.entity == entity) {
         return Some(entity);
     }
-    let mut at = None;
+    // Past the face that has the edge no loop is read. Each loop is paid before it is read, and its
+    // uses, which are told by reading it, before the next one.
+    let (at, read) = (OnceLock::new(), AtomicUsize::new(0));
     let mut loops = BTreeSet::new();
-    each_edge_loop(
-        ex,
-        body,
-        |_, l| loops.insert(l),
-        |face, uses| {
-            if at.is_none() && uses.iter().any(|&(edge, _)| edge == entity) {
-                at = Some(face);
-            }
-        },
-    );
-    at
+    let wanted = |_, l| {
+        let due = read.swap(0, Ordering::Relaxed).saturating_add(1);
+        at.get().is_none() && may_look(due, work, stop) && loops.insert(l)
+    };
+    each_edge_loop(ex, body, wanted, |face, uses| {
+        read.fetch_add(uses.len(), Ordering::Relaxed);
+        if uses.iter().any(|&(edge, _)| edge == entity) {
+            let _first = at.set(face);
+        }
+    });
+    let _enough = may_look(read.into_inner(), work, stop);
+    at.into_inner()
 }
 
 /// What a body planned as `planned` was built as: a surface model whose shells all close
@@ -1985,7 +2019,7 @@ fn import_on(
                     scratch.overruns(),
                 )
             };
-            let slots: Vec<_> = work.iter().map(|_| std::sync::OnceLock::new()).collect();
+            let slots: Vec<_> = work.iter().map(|_| OnceLock::new()).collect();
             pool.scope(work.len(), &|i| {
                 if let Some((slot, body)) = slots.get(i).zip(work.get(i)) {
                     slot.get_or_init(|| make(body));

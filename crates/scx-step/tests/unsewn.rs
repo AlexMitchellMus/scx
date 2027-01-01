@@ -14,13 +14,14 @@
     clippy::disallowed_methods
 )]
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, SQRT_2};
 use core::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use scx_brep::Document;
 use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
+use scx_check::Finding;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -373,7 +374,13 @@ fn told(b: &Built) -> bool {
 #[test]
 fn a_spent_budget_is_an_error_of_its_own() {
     let opts = ReadOptions::default().closing_gaps();
-    for (text, refused) in refused_and_sewn() {
+    // And one refused before its faces are joined, by an edge its face is looked up for.
+    let mut f = File::default();
+    let square = [[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
+    let strip = [[10.0, 10.0], [20.0, 10.0], [20.0, 10.003], [10.0, 10.003]];
+    let faces = [square, strip].map(|s| flat(&mut f, &s));
+    let by_edge = (f.of(&faces, false), true);
+    for (text, refused) in refused_and_sewn().into_iter().chain([by_edge]) {
         let ex = parse(&text).unwrap().exchange;
         // The file on `limit` units: its body, or why it has none, and the work charged.
         let on = |limit: u64, opts: &ReadOptions| {
@@ -399,9 +406,32 @@ fn a_spent_budget_is_an_error_of_its_own() {
         let (_, written) = on(u64::MAX, &ReadOptions::default());
         assert!(written < work, "{written} {work}");
 
-        let step = (work / 400).max(1);
+        // Of a refused sewing the least budget that tells it, and one unit less. The sheet's check
+        // is made before the sewing, so nothing else of the body ends with the budget. The work of
+        // the refused stitch is told apart from what is charged, so it may take more than that.
+        let mut all = work;
+        if refused {
+            let (mut short, mut enough) = (written, 2 * work);
+            while enough - short > 1 {
+                let mid = short + (enough - short) / 2;
+                if on(mid, &opts).0.is_ok() {
+                    enough = mid;
+                } else {
+                    short = mid;
+                }
+            }
+            assert!(told(&on(enough, &opts).0.unwrap()));
+            let why = on(short, &opts).0.unwrap_err();
+            assert!(
+                matches!(why, BuildError::Exhausted(e) if e.limit == short),
+                "{why:?}"
+            );
+            all = enough;
+        }
+
+        let step = (all / 400).max(1);
         let mut in_sewing = 0;
-        for limit in (0..work).step_by(usize::try_from(step).unwrap()) {
+        for limit in (0..all).step_by(usize::try_from(step).unwrap()) {
             match on(limit, &opts).0 {
                 Err(why) => {
                     // Before the sewing the step that ran out may name where it was.
@@ -423,7 +453,7 @@ fn a_spent_budget_is_an_error_of_its_own() {
 
         // Where the faces of a refused body are asked for as surfaces, they say the same of it.
         let keeping = opts.keeping_refused_as_surfaces();
-        for limit in (written + 1..work).step_by(usize::try_from(step).unwrap()) {
+        for limit in (written + 1..all).step_by(usize::try_from(step).unwrap()) {
             let why = match on(limit, &keeping).0 {
                 Ok(b) if b.surfaces.is_none() => {
                     assert!(all_the_same(&b), "{limit} of {work}");
@@ -502,5 +532,163 @@ fn a_stop_is_an_error_of_its_own() {
                 }
             }
         }
+    }
+}
+
+/// What comes together at a point above the rim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tip {
+    Ball,
+    /// The half ball as a net whose side at the pole is one point.
+    Net,
+    /// A cone as high as its rim's radius.
+    Cone,
+}
+
+/// The side over the rim of radius `R` on `z = 0` up to its tip, as [`half_ball`] writes the ball's:
+/// the rim's first arc `over` mm longer at both ends, the seam's edge at the angle `seam`, the
+/// surface's own seam at `frame`. With `below` all of it is turned half round `x`, and with `lift`
+/// then moved along `z`.
+fn side(f: &mut File, tip: Tip, [over, seam, frame]: [f64; 3], below: bool, lift: f64) -> u64 {
+    let s = if below { -1.0 } else { 1.0 };
+    let turn = move |[x, y, z]: [f64; 3]| [x, s * y, s * z];
+    let put = move |p: [f64; 3]| {
+        let [x, y, z] = turn(p);
+        [x, y, z + lift]
+    };
+    let on = |a: f64, r: f64| [r * a.cos(), r * a.sin(), 0.0];
+    let (zero, up) = (put([0.0; 3]), turn([0.0, 0.0, 1.0]));
+    let foot_at = on(seam - over / R, R);
+    let foot = f.vertex(put(foot_at));
+    let end = f.vertex(put(on(seam + FRAC_PI_2 + over / R, R)));
+    let c = f.frame(zero, up, [1.0, 0.0, 0.0]);
+    let c = f.add(&format!("CIRCLE('',#{c},{R:?})"));
+    let (first, rest) = (f.edge([foot, end], c), f.edge([end, foot], c));
+    let top = f.vertex(put([0.0, 0.0, R]));
+    let along = if tip == Tip::Cone {
+        let p = f.at("CARTESIAN_POINT", put(foot_at));
+        let d = [-foot_at[0], -foot_at[1], R].map(|x| x / (R * 2.0_f64.sqrt()));
+        let d = f.at("DIRECTION", turn(d));
+        let d = f.add(&format!("VECTOR('',#{d},1.)"));
+        f.add(&format!("LINE('',#{p},#{d})"))
+    } else {
+        let c = f.frame(zero, turn(on(seam - FRAC_PI_2, 1.0)), turn(on(seam, 1.0)));
+        f.add(&format!("CIRCLE('',#{c},{R:?})"))
+    };
+    let along = f.edge([foot, top], along);
+    let surface = match tip {
+        Tip::Ball => {
+            let at = f.frame(zero, up, turn(on(frame, 1.0)));
+            f.add(&format!("SPHERICAL_SURFACE('',#{at},{R:?})"))
+        }
+        Tip::Cone => {
+            // Its radius grows along its axis, which points away from the tip.
+            let at = f.frame(zero, turn([0.0, 0.0, -1.0]), turn(on(frame, 1.0)));
+            f.add(&format!("CONICAL_SURFACE('',#{at},{R:?},{FRAC_PI_4:?})"))
+        }
+        Tip::Net => {
+            let (mut rows, mut weights) = (Vec::new(), Vec::new());
+            for k in 0..9 {
+                let (a, out) = (frame + f64::from(k) * FRAC_PI_4, k % 2 == 1);
+                let (w, far) = if out {
+                    (FRAC_1_SQRT_2, SQRT_2)
+                } else {
+                    (1.0, 1.0)
+                };
+                let [x, y, _] = on(if k == 8 { frame } else { a }, R * far);
+                let row = [[x, y, 0.0], [x, y, R], [0.0, 0.0, R]]
+                    .map(|p| format!("#{}", f.at("CARTESIAN_POINT", put(p))));
+                rows.push(format!("({})", row.join(",")));
+                weights.push(format!("({w:?},{:?},{w:?})", w * FRAC_1_SQRT_2));
+            }
+            let (rows, weights) = (rows.join(","), weights.join(","));
+            f.add(&format!(
+                "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({rows}),.UNSPECIFIED.,.T.,.F.,.F.)\
+                 B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(3,3),(0.,1.,2.,3.,4.),(0.,1.),\
+                 .UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()\
+                 RATIONAL_B_SPLINE_SURFACE(({weights}))REPRESENTATION_ITEM('')SURFACE())"
+            ))
+        }
+    };
+    let uses = [(first, true), (rest, true), (along, true), (along, false)];
+    f.face(surface, true, &uses)
+}
+
+/// The flat face under [`side`], or over it where that is turned `below`.
+fn lid(f: &mut File, seam: f64, below: bool, lift: f64) -> u64 {
+    let s = if below { -1.0 } else { 1.0 };
+    let at = |a: f64| [R * a.cos(), s * R * a.sin(), lift];
+    let (a, b) = (f.vertex(at(seam)), f.vertex(at(seam + FRAC_PI_2)));
+    let c = f.frame([0.0, 0.0, lift], [0.0, 0.0, s], [1.0, 0.0, 0.0]);
+    let c = f.add(&format!("CIRCLE('',#{c},{R:?})"));
+    let (first, rest) = (f.edge([a, b], c), f.edge([b, a], c));
+    let p = f.frame([0.0, 0.0, lift], [0.0, 0.0, s], [1.0, 0.0, 0.0]);
+    let p = f.add(&format!("PLANE('',#{p})"));
+    f.face(p, false, &[(rest, false), (first, false)])
+}
+
+/// The tip of a cone and the side of a net that is one point are poles as the ball's is, on a flat
+/// disc and with another side from below, in which case the body has a pole at each end.
+#[test]
+fn every_kind_of_pole_is_passed_over() {
+    let opts = ReadOptions::default().closing_gaps();
+    for tip in [Tip::Ball, Tip::Net, Tip::Cone] {
+        let half = PI * R.powi(3) * if tip == Tip::Cone { 1.0 } else { 2.0 } / 3.0;
+        for over in [-5e-4, 0.0, 5e-4, 2e-3] {
+            for (seam, turned) in [(0.0, 0.0), (0.7, 0.0), (0.7, 1.0), (0.6131, FRAC_PI_2)] {
+                for both in [false, true] {
+                    // Two nets rim to rim are still refused for some rims that are too short: the
+                    // joined face runs more than once round, and its seam is not straightened.
+                    if tip == Tip::Net && both && over < 0.0 {
+                        continue;
+                    }
+                    let what = format!("{tip:?} over {over} seam {seam} turned {turned} {both}");
+                    let mut f = File::default();
+                    let above = side(&mut f, tip, [over, seam, seam + turned], false, 0.0);
+                    let under = if both {
+                        // Its rim's ends are the other's, from the other side.
+                        let seam = -seam - FRAC_PI_2;
+                        side(&mut f, tip, [-over, seam, seam + turned], true, 0.0)
+                    } else {
+                        lid(&mut f, seam, false, 0.0)
+                    };
+                    let text = f.of(&[above, under], true);
+                    let b = body_of(&text, &opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(b.kind, SolidOrSheet::Solid, "{what}");
+                    assert_eq!(b.body.faces().len(), 2, "{what}");
+                    assert!(b.findings.is_clean(), "{what}: {:?}", b.findings);
+                    let (got, want) = (volume_of(&b), if both { 2.0 * half } else { half });
+                    assert!((got - want).abs() <= 2e-3, "{what}: {got} for {want}");
+                }
+            }
+        }
+    }
+}
+
+/// Two cones tip to tip, each with its lid, as a surface model: the tips meet in one point and the
+/// sewing closes each cone on its own rim. They share a vertex there, which the check tells.
+#[test]
+fn two_tips_that_meet_are_sewn() {
+    for over in [-5e-4, 0.0, 5e-4] {
+        let mut f = File::default();
+        let faces = [
+            side(&mut f, Tip::Cone, [over, 0.7, 0.7], false, -R),
+            lid(&mut f, 0.7, false, -R),
+            side(&mut f, Tip::Cone, [over, 0.7, 1.7], true, R),
+            lid(&mut f, 0.7, true, R),
+        ];
+        let text = f.of(&faces, false);
+        let b = body_of(&text, &ReadOptions::default().closing_gaps()).unwrap();
+        assert!(b.unsewn.is_none(), "{over}: {:?}", b.unsewn);
+        assert_eq!(b.body.faces().len(), 4, "{over}");
+        assert!(open_edges(&b.body).is_empty(), "{over}");
+        assert!(
+            matches!(
+                b.findings.list[..],
+                [Finding::VertexNotManifold { pieces: 2, .. }]
+            ),
+            "{over}: {:?}",
+            b.findings
+        );
     }
 }

@@ -646,9 +646,28 @@ impl Build<'_> {
     }
 
     /// `e`, an error of the sheets put together, at the sheet's entity where it names one of the
-    /// draft ([`StitchError::of_result`]). What no sheet has is passed over.
-    pub(crate) fn of_sheets(&self, e: StitchError) -> StitchError {
-        e.of_result(&|at| {
+    /// draft ([`StitchError::of_result`]). What no sheet has is passed over. The look for it is paid
+    /// from `budget` before it is made; where that or `stop` ends it, the error is that.
+    pub(crate) fn of_sheets(
+        &self,
+        e: StitchError,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> StitchError {
+        let mut ended = None;
+        let told = e.of_result(&mut |at| {
+            let look = match at {
+                Entity::Edge(_) => self.edge_at.iter().map(BTreeMap::len).sum(),
+                Entity::Vertex(_) => self.ix.items.len(),
+                _ => 1,
+            };
+            if ended.is_none() {
+                ended = (stop.check().map_err(StitchError::from).err())
+                    .or_else(|| budget.charge(look as u64).map_err(StitchError::from).err());
+            }
+            if ended.is_some() {
+                return None;
+            }
             let (operand, at) = match at {
                 Entity::Face(f) => {
                     let (operand, f) = self.name_face(f);
@@ -672,7 +691,8 @@ impl Build<'_> {
                 Entity::Shell(_) | Entity::Region(_) => false,
             };
             has.then_some((operand, at))
-        })
+        });
+        ended.unwrap_or(told)
     }
 
     /// The sheet edge that draft edge `e` is the copy of, a pole's edge too, which

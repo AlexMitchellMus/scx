@@ -552,7 +552,7 @@ impl StitchDefect {
 
     /// This failure of the result, as [`Self::Joined`] at the sheet's entity that `name` gives
     /// for the first it names; itself where it names none that a sheet has.
-    fn of_result(self, name: &impl Fn(Entity) -> Option<(Operand, Entity)>) -> Self {
+    fn of_result(self, name: &mut impl FnMut(Entity) -> Option<(Operand, Entity)>) -> Self {
         if !matches!(self, Self::Pcurve { .. } | Self::Finish(_)) {
             return self;
         }
@@ -596,7 +596,10 @@ impl StitchError {
 
     /// The error of the sheets put together: a failure that names the result's entities names the
     /// sheets' ([`StitchDefect::Joined`]), which `name` gives.
-    pub(crate) fn of_result(self, name: &impl Fn(Entity) -> Option<(Operand, Entity)>) -> Self {
+    pub(crate) fn of_result(
+        self,
+        name: &mut impl FnMut(Entity) -> Option<(Operand, Entity)>,
+    ) -> Self {
         match self {
             Self::Defect(d) => Self::Defect(d.of_result(name)),
             e => e,
@@ -998,11 +1001,13 @@ mod tests {
         assert_eq!(defect(written()), StitchError::Defect(written()));
         // A result the sheets were being joined into is never given out: its failure is at the
         // sheet's entity that the first one it names stands for, and marks that alone.
-        let of = |e: Entity| match e {
+        let mut of = |e: Entity| match e {
             Entity::Face(x) => Some((op(2), Entity::Face(FaceId::from_raw(x.raw() - 1)))),
             _ => None,
         };
-        let joined = StitchError::Defect(written()).of_result(&of).named(&name);
+        let joined = StitchError::Defect(written())
+            .of_result(&mut of)
+            .named(&name);
         assert_eq!(
             joined,
             StitchError::Defect(StitchDefect::Joined {
@@ -1025,13 +1030,13 @@ mod tests {
             StitchError::Defect(written()),
             StitchError::Defect(StitchDefect::Draft),
         ] {
-            assert_eq!(e.clone().of_result(&|_| None), e);
+            assert_eq!(e.clone().of_result(&mut |_| None), e);
         }
         let turn = StitchError::Unsupported(StitchUnsupported::Turn {
             operand: op(2),
             face: f(1),
         });
-        assert_eq!(turn.clone().of_result(&of), turn);
+        assert_eq!(turn.clone().of_result(&mut of), turn);
         // The same failure of a sheet's own draft marks the sheet's face alone.
         let own = StitchError::Defect(written()).of_sheet(op(1)).named(&name);
         assert_eq!(

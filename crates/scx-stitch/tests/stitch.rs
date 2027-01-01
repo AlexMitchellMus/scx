@@ -1429,6 +1429,20 @@ fn a_result_that_fails_is_named_by_an_entity_the_caller_has() {
                 panic!("turn {turn}, sewn {sewn}: {refused:?}")
             };
             assert!(matches!(**cause, StitchDefect::Finish(_)), "{cause:?}");
+            // The look for the name is paid: on the least budget that gives it, and not on one less.
+            let on = |limit: u64| within(&sheets, 0.005, sewn, limit).unwrap_err();
+            let (mut short, mut enough) = (0, 1_u64 << 40);
+            while enough - short > 1 {
+                let mid = short + (enough - short) / 2;
+                if on(mid) == refused {
+                    enough = mid;
+                } else {
+                    short = mid;
+                }
+            }
+            assert_eq!(on(enough), refused);
+            let spent = on(short);
+            assert!(matches!(spent, StitchError::Exhausted { .. }), "{spent:?}");
             assert!(refused.loci().contains(&Locus::Entity(*at)));
             let k = operand.index();
             operands.insert(k);

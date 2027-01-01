@@ -583,7 +583,7 @@ fn pass(
     b.copy(budget, cx.stop)?;
     let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised);
     *read = b.bodies.take();
-    let edges = edges.map_err(|e| b.of_sheets(e))?;
+    let edges = edges.map_err(|e| b.of_sheets(e, budget, cx.stop))?;
     if read.is_some() && want == Want::Solid {
         return Ok(None);
     }
@@ -685,13 +685,14 @@ fn pass(
     };
     let (mut body, changes) = if orient {
         let made = b.solid(&edges.left, cx, budget);
-        made.map_err(|e| b.of_sheets(e))?
+        made.map_err(|e| b.of_sheets(e, budget, cx.stop))?
     } else {
         b.face_one_way(*cx.doc, budget, cx.stop)?;
         std::mem::replace(&mut b.draft, Draft::new())
             .finish(cx.doc)
             .map_err(|u| {
-                b.of_sheets(StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))
+                let e = StitchError::Defect(StitchDefect::Finish(Box::new(u.cause)));
+                b.of_sheets(e, budget, cx.stop)
             })?
     };
     warnings.extend(b.on_wall.iter().flatten().map(|&[own, wall]| Warning {
@@ -1490,7 +1491,8 @@ mod tests {
                         ),
                         _ => unreachable!(),
                     };
-                b.of_sheets(StitchError::Defect(StitchDefect::Finish(Box::new(cause))))
+                let e = StitchError::Defect(StitchDefect::Finish(Box::new(cause)));
+                b.of_sheets(e, &mut Budget::unlimited(), &Stop::new())
             };
         let named = |at: Entity| match told(at) {
             StitchError::Defect(StitchDefect::Joined { operand, at, .. }) => {

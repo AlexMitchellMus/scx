@@ -5113,7 +5113,14 @@ fn an_edge_with_a_length_and_no_curve_beside_a_seam_stops_the_writer() {
         d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
 
         // In its place an edge to a vertex beside the pole, its curve not there yet, or never.
-        for (to_come, beside) in [(true, 1.0), (true, 1e-3), (false, 1.0), (false, 1e-3)] {
+        for (to_come, beside) in [
+            (true, 1.0),
+            (true, 1e-3),
+            (true, 2e-5),
+            (false, 1.0),
+            (false, 1e-3),
+            (false, 2e-5),
+        ] {
             let (mut d, f, [_, _, pole], north) = seam_off_its_rim(off);
             let w = vertex(&mut d, Point3::new(beside, 0.0, 1.0));
             let long = if to_come {
