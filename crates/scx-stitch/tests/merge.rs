@@ -21,8 +21,8 @@ use scx_brep::{
 };
 use scx_check::{Contacts, contract};
 use scx_curve::{Circle, Curve, Line};
-use scx_num::budget::Stop;
-use scx_num::cert::Owed;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -35,7 +35,7 @@ use scx_stitch::{
     MergeLeft, Merged, NotOneLine, NotOneSurface, StitchError, join_lines, join_touching,
     merge_faces,
 };
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{Cone, Cylinder, Extrusion, Plane, Procedural, Sphere, Surface, Torus};
 
 /// A face by its corners, anticlockwise from outside, and its surface: the plane through its first two corners and its
 /// last where none is given.
@@ -690,6 +690,91 @@ fn a_net_stays_beside_a_sphere_with_geometry_promotion_off() {
 #[test]
 fn a_net_stays_beside_a_torus_with_geometry_promotion_off() {
     assert_net_beside(torus_quarter, false);
+}
+
+/// `body` with its face `f` on the extrusion along z of `along` over `range`, for z in `up`.
+fn with_extrusion(body: &Brep, f: FaceId, along: &Curve, range: [f64; 2], up: [f64; 2]) -> Brep {
+    let [range, up] = [range, up].map(|[a, b]| Extent1d::new(a, b).unwrap());
+    let drawn = Extrusion::new(along, range, Vec3::Z, up).unwrap();
+    let surface = Surface::Procedural(Arc::new(Procedural::new(drawn).unwrap()));
+    let doc = Document::default();
+    let mut d = body.edit();
+    d.edit_face(f, |rec| rec.surface = surface);
+    d.write_pcurves_fitting(
+        f,
+        &doc,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// A procedural surface is no more read as an analytic one than a net is: with geometry promotion off an extruded arc
+/// stays beside the cylinder it lies on, and an extruded line beside the plane. A net and an extrusion go on merging
+/// with each other, and do not come onto the plane by way of it. With promotion on, each wall is one face.
+#[test]
+fn an_extrusion_stays_beside_an_analytic_surface_with_geometry_promotion_off() {
+    let arc = Circle::new(upright(0.0, 0.0), Length::from_mm(1.0), Sense::Forward).unwrap();
+    let arc = Curve::Circle(arc);
+    let b = cylinder_quarter(-0.6);
+    let wall = |body: &Brep| with_extrusion(body, b.faces[1], &arc, [-0.1, 1.7], [-0.1, 3.1]);
+    // a line along x drawn up is the plane y = 0, its normal out of the block
+    let flat = solid_wall();
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let drawn = with_extrusion(&flat.body, flat.faces[1], &line, [-0.1, 3.1], [-0.1, 1.1]);
+    let unit = [0.0, 0.0, 1.0, 1.0];
+    let points = [-0.1, 3.1].map(|x| [[x, 0.0, -0.1], [x, 0.0, 1.1]]);
+    let net = spline((1, &unit), (1, &unit), &points);
+    let mut d = drawn.edit();
+    d.edit_face(flat.faces[0], |rec| rec.surface = net);
+    d.write_pcurves(flat.faces[0], &Document::default())
+        .unwrap();
+    let both = d.finish(&Document::default()).map_err(|u| u.cause);
+    let both = both.unwrap().0;
+    let round = 3.0 * core::f64::consts::FRAC_PI_4;
+    for (body, faces, volume, on, off) in [
+        (&wall(&b.body), &b.faces, round, 5, 7),
+        (&drawn, &flat.faces, 3.0, 6, 8),
+        (&both, &flat.faces, 3.0, 6, 7),
+    ] {
+        for (disabled, count) in [(false, on), (true, off)] {
+            let settings = Settings::new().with_geometry_promotion_disabled(disabled);
+            let m = run_under(settings, |cx| merge_faces(body, faces, cx)).unwrap();
+            let what = format!("off: {disabled}, {:?}", m.report);
+            assert_eq!(m.done.body.faces().len(), count, "{what}");
+            assert!((vol(&m.done.body) - volume).abs() < 1e-9, "{what}");
+            assert!(apart(&m).is_empty(), "{what}");
+            assert_clean(&m.done.body, &what);
+        }
+    }
+}
+
+/// A block of 3 x 1 x 1 whose wall at y = 0 is in three pieces along x: the first faces.
+fn solid_wall() -> Built {
+    let mut points: Vec<[f64; 3]> = Vec::new();
+    for x in [0.0, 1.0, 2.0, 3.0] {
+        points.extend([[x, 0.0, 0.0], [x, 0.0, 1.0]]);
+    }
+    points.extend([
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 1.0],
+        [3.0, 1.0, 0.0],
+        [3.0, 1.0, 1.0],
+    ]);
+    let rings: [Ring<'_>; 7] = [
+        (&[0, 2, 3, 1], None),
+        (&[2, 4, 5, 3], None),
+        (&[4, 6, 7, 5], None),
+        (&[10, 8, 9, 11], None),
+        (&[8, 0, 1, 9], None),
+        (&[6, 10, 11, 7], None),
+        (&[1, 3, 5, 7, 11, 9], None),
+    ];
+    let floor: Ring<'_> = (&[8, 10, 6, 4, 2, 0], None);
+    let all: Vec<Ring<'_>> = rings.into_iter().chain([floor]).collect();
+    solid(&points, &all, |_, _| None)
 }
 
 /// A piece that leans by less than the resolution is one with the top, one that leans by more is left and named, and so
