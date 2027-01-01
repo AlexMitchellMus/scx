@@ -33889,6 +33889,7 @@ impl Insert<'_> {
                 if several {
                     let mut met = Vec::with_capacity(2);
                     for &part in parts.iter() {
+                        ring::pay(1 + ends.len(), budget, self.stop)?;
                         let on = self.crossed_on(part, &ends, v, budget)?;
                         met.extend(on.iter().map(|_| part));
                     }
@@ -33907,7 +33908,7 @@ impl Insert<'_> {
                         left.entry(crease).or_default().push(tail);
                     }
                     for parts in left.values_mut() {
-                        spend(budget, self.stop)?;
+                        ring::pay(1 + parts.len(), budget, self.stop)?;
                         parts.retain(|e| self.draft.edge(*e).is_some());
                     }
                 }
