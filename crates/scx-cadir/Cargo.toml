@@ -48,3 +48,4 @@ scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-local = { path = "../scx-local" }
 scx-offset = { path = "../scx-offset" }
+scx-bodyq = { path = "../scx-bodyq" }

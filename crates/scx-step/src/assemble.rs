@@ -839,6 +839,11 @@ impl<'a> Assembler<'a> {
         self.read_since_0_8 = true;
     }
 
+    /// Whether it was said so.
+    pub(crate) const fn is_read_since_0_8(&self) -> bool {
+        self.read_since_0_8
+    }
+
     /// Whether a face of the body is a spline's or a procedural surface's (where
     /// [`Self::under`] Defer and Sample leaves an edge's gap to the fit, row PF5824). It asks the
     /// kinds of the faces alone. Whether a gap was left so is [`Assembled::left_to_fit`], which only

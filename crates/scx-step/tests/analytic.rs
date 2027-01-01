@@ -6813,15 +6813,22 @@ fn a_shaft_shoulder_cone_split_in_two_imports_closed() {
     }
 }
 
-/// A real shallow shoulder just past the accuracy stays the cone it is: at a file uncertainty
-/// of 1e-3 mm the shoulder's taper over its 10 mm is `10 tan a`, so a semi-angle of 0.5e-4
-/// (taper 5e-4) reads as the cylinder and one of 2e-4 (taper 2e-3, twice the accuracy) is
-/// kept, with the volume of its frustum, `pi h (r^2 + r R + R^2) / 3`, on the wall's
-/// `pi r^2 10` (the pin's threshold cases, `a_cone_rounding_error_from_a_cylinder...`).
+/// A real shallow shoulder just past the resolution stays the cone it is: the shoulder's taper
+/// over its 10 mm is `10 tan a`, so a semi-angle of 0.5e-6 (taper 5e-6) reads as the cylinder
+/// and one of 2e-6 (taper 2e-5, twice the resolution) is kept, with the volume of its frustum,
+/// `pi h (r^2 + r R + R^2) / 3`, on the wall's `pi r^2 10`. The file is accurate to 1e-3 mm,
+/// which changes nothing: 0.5e-4 (taper 5e-4), which the pin reads as the cylinder there, is a
+/// cone too (#4145).
 #[test]
-fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volume() {
+fn a_shallow_shoulder_just_past_the_resolution_stays_a_cone_with_its_frustum_volume() {
     let r = 6.0;
-    for (a, cone) in [(0.5e-4, false), (2e-4, true), (1e-3, true)] {
+    for (a, cone) in [
+        (0.5e-6, false),
+        (2e-6, true),
+        (0.5e-4, true),
+        (2e-4, true),
+        (1e-3, true),
+    ] {
         let b = built(&shaft(r, a, false, 1e-3));
         assert_eq!(b.findings.class, Class::Solid, "{a}");
         let want = if cone { [1, 1] } else { [0, 2] };
@@ -6839,19 +6846,18 @@ fn a_shallow_shoulder_just_past_the_accuracy_stays_a_cone_with_its_frustum_volum
     }
 }
 
-/// t2's mirrored shoulder (zzGP): the unsplit shoulder at tan a 5e-5 and a file uncertainty of
+/// t2's mirrored shoulder (zzGP): the unsplit shoulder at tan a 5e-7 and a file uncertainty of
 /// 1e-3 mm, its cone written with its origin at z 10, 8 or -90 (the same cone), plain or as a
 /// `SURFACE_REPLICA` reflecting x through zero with the face written against it. The reading
 /// measures from the written datum, the pin's: from z 10 the face is 10 mm away at most
-/// (5e-4 mm) and from z 8 12 mm (6e-4 mm), each read as the cylinder of the cone's radius at
+/// (5e-6 mm) and from z 8 12 mm (6e-6 mm), each read as the cylinder of the cone's radius at
 /// the datum, with a recorded bound at least the distance at both rims; from z -90 it is
-/// 110 mm away (5.5e-3 mm, past the accuracy) and the shoulder stays the cone, with its
-/// frustum's volume (the pin's answers for the plain shoulders; the pin refuses the mirrored
-/// replica). A mirror changes none of it.
+/// 110 mm away (5.5e-5 mm, past the resolution) and the shoulder stays the cone, with its
+/// frustum's volume (the pin refuses the mirrored replica). A mirror changes none of it.
 #[test]
 fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
     let r = 6.0;
-    let a = fmath::atan(5e-5);
+    let a = fmath::atan(5e-7);
     let tan = fmath::tan(a);
     let r_top = r + 10.0 * tan;
     let frustum = PI * 10.0 * (r * r + r * r_top + r_top * r_top) / 3.0;
@@ -6892,10 +6898,8 @@ fn a_shoulder_cone_reads_from_its_datum_with_a_true_bound_plain_or_mirrored() {
             };
             let dev = rec.deviation.mm();
             let far = (r - at_datum).abs().max((r_top - at_datum).abs());
-            assert!(far <= dev && dev <= 1e-3, "{case}: {far} > {dev}");
-            // The pin's volume (the wall and the cylinder at the datum, 2261.946710584651 and
-            // 2261.9090117869673 at the pin's probe, plain; the pin refuses the mirrored
-            // replica), within `dev` over the shoulder's side of the true frustum's.
+            assert!(far <= dev && dev <= 1e-5, "{case}: {far} > {dev}");
+            // The volume of the wall and the cylinder at the datum, within `dev` over the shoulder's side of the true frustum's.
             let v = vol(&b);
             near(v, PI * (r * r + at_datum * at_datum) * 10.0);
             assert!(

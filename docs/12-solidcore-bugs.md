@@ -11302,3 +11302,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run): 6419.122 from 6070.701 and 6056.675 from 5989.850, both without the crest and found valid. In between (0.01 to 0.1 with the first curve, 0.5 with the second) it refuses, `ReachUncertified`.
 - scx (issue 4144): refused by name, `MeetingEnded`. Up to the groove's depth both are right. The flat moved in by 0.5 instead cuts the part off flat, crest and all (5718.620), in both kernels, and that is right (scx issue 3743).
 - Row: PF13422. Evidence: scx-offset `tests/crest_beside_groove.rs`.
+
+### `step-shallow-cone-read-as-cylinder`
+
+**A STEP file that states a coarse accuracy gets its shallow cones back as cylinders.**
+
+- Input: a pin along z, radius 4.5 at the bottom, half angle 0.02 degrees, 18 long, in a file that states 0.01; the same at 0.12 degrees and at 0.5 degrees (radius 3, 2 long), stated 0.05, and at 0.001 degrees (radius 6, 12 long), stated 0.001.
+- Truth: 1146.7101424, 1154.7305812, 56.8783010 and 1357.2154010, by the frustum's formula.
+- solidcore (pin ad0b97bd24, run): 1145.1105222, 1145.1105222, 56.5486678 and 1357.1680264, no failure: the cylinder of the radius at the bottom. With the sides written as rational splines all four are right, and so are the cones at a stated 1e-5.
+- scx (PF13423, issue 4145): the cone in all four, right at every stated accuracy from 1e-5 to 0.1. A surface is read as another kind only within the resolution.
+- Evidence: scx-step `tests/stated_accuracy.rs`.

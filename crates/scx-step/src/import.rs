@@ -1233,7 +1233,7 @@ pub enum Note {
         moved: f64,
     },
     /// The face's surface was written as another kind and is built as the quadric it is
-    /// within the body's allowance ([`Built::recognized`] holds the surface).
+    /// within the resolution, whatever the file's accuracy ([`Built::recognized`] holds the surface).
     Recognized {
         /// The face.
         face: u64,
