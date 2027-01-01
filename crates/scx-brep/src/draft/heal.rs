@@ -953,10 +953,6 @@ impl Draft {
         for &(_, a, b) in &cands {
             sets.join(a, b);
         }
-        let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-        for f in sets.keys() {
-            groups.entry(sets.root(f)).or_default().push(f);
-        }
         let mut twins_of: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
         for &(e, a, _) in &cands {
             let r = sets.root(a);
@@ -971,12 +967,16 @@ impl Draft {
                 }
             }
         }
-        for (root, faces) in &groups {
+        for faces in sets.groups() {
+            // the root of a set is its lowest face
+            let Some(root) = faces.first() else {
+                continue;
+            };
             if dirty.contains(root) {
                 continue;
             }
             let twins = twins_of.get(root).cloned().unwrap_or_default();
-            match self.plan_group(faces, &twins) {
+            match self.plan_group(&faces, &twins) {
                 // Written before the next group is planned: groups share edges.
                 Ok(p) => out.faces.extend(self.apply_group(p, stars)),
                 Err(Skip::Left(why)) => {
