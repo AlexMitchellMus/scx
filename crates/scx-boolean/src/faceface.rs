@@ -13597,8 +13597,9 @@ fn stretch(
 /// Whether the stretch `s` lies at a region its face shares with a face beside its edge (`coincident`, in the
 /// pairs' order or any other): an end of it or its middle is at the region's outline, or inside. That the
 /// two faces share one somewhere is not enough: a wall with a strip may dip a hair into the same plane
-/// elsewhere, and the edges there bound nothing ([`goes_on_along_the_face`]). A region not known by its outline
-/// answers for no stretch.
+/// elsewhere, and the edges there bound nothing ([`goes_on_along_the_face`]). A region answers for no stretch
+/// where it is not known by its outline, and where neither face is a plane: a side of the outline is then no
+/// chord, and a chord may pass where no strip is.
 // perf: for each stretch read by its strip a unit for each coincident pair, and for each region of the edge's own
 // pairs one for each corner.
 fn bounds_a_strip(
@@ -13608,7 +13609,6 @@ fn bounds_a_strip(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    const BLOCK: usize = 1024;
     stop.check()?;
     let Some(edge) = ops.of(s.side).edge(s.edge) else {
         return Ok(false);
@@ -13620,51 +13620,84 @@ fn bounds_a_strip(
     let mine = usize::from(s.side == Side::B);
     // the stretch's place and the strip's corner are each off by as much
     let reach = s.read + ops.a.resolution().zone().mm();
-    for block in coincident.chunks(BLOCK) {
-        stop.check()?;
-        budget.charge(block.len() as u64)?;
-        for c in block {
-            if c.faces.get(1 - mine) != Some(&s.face)
-                || !edge.fins().any(|f| c.faces.get(mine) == Some(&f.face))
-            {
+    any_paid(coincident.iter(), budget, stop, |c, budget| {
+        if c.faces.get(1 - mine) != Some(&s.face)
+            || !edge.fins().any(|f| c.faces.get(mine) == Some(&f.face))
+        {
+            return Ok(false);
+        }
+        for region in &c.shared {
+            let SharedRegion::Polygon(o) = region else {
                 continue;
+            };
+            let on = |side: Side, f: FaceId| match ops.of(side).face(f)?.surface() {
+                Surface::Plane(p) => Some(*p),
+                _ => None,
+            };
+            let flat = (on(Side::A, c.faces[0]).map(|p| (p, &o.on_a)))
+                .or_else(|| on(Side::B, c.faces[1]).map(|p| (p, &o.on_b)));
+            if let Some((plane, outline)) = flat
+                && at_region(&plane, outline, &at, reach, budget, stop)?
+            {
+                return Ok(true);
             }
-            for region in &c.shared {
-                let SharedRegion::Polygon(o) = region else {
-                    continue;
-                };
-                stop.check()?;
-                budget.charge(o.on_a.len() as u64)?;
-                if [(&ops.a, c.faces[0], &o.on_a), (&ops.b, c.faces[1], &o.on_b)]
-                    .into_iter()
-                    .filter_map(|(of, f, outline)| Some((of.face(f)?, outline)))
-                    .any(|(f, outline)| at_region(f.surface(), outline, &at, reach))
-                {
-                    return Ok(true);
-                }
-            }
+        }
+        Ok(false)
+    })
+}
+
+/// Whether `look` holds of one of the `items`, each paid for before it is looked at, the stop asked every so many.
+fn any_paid<T>(
+    items: impl Iterator<Item = T>,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut look: impl FnMut(T, &mut Budget) -> Result<bool, BooleanError>,
+) -> Result<bool, BooleanError> {
+    const BLOCK: usize = 1024;
+    for (i, item) in items.enumerate() {
+        if i % BLOCK == 0 {
+            stop.check()?;
+        }
+        budget.charge(1)?;
+        if look(item, budget)? {
+            return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Whether one of the points `at` is within `reach` of the region with the `outline` on `on`: of a side of it, read
-/// by its chord, or on a plane inside it. On a bent surface a side that is no chord is not told.
-fn at_region(on: &Surface, outline: &[Point2], at: &[Point3], reach: f64) -> bool {
-    if let Surface::Plane(p) = on {
-        let (f, o) = (p.frame(), p.frame().origin());
-        return at.iter().any(|q| {
-            let d = *q - o;
-            let uv = Point2::new(d.dot(*f.x()), d.dot(*f.y()));
-            outline.len() > 2 && crate::classify::within_convex(outline, uv, reach)
-        });
-    }
+/// Whether one of the points `at` is within `reach` of the region of `plane` with the `outline`, in space: of one
+/// of its sides from corner to corner, or of its inside, straight off the plane. Past a sharp corner the
+/// corner is what is nearest.
+// perf: a unit for each side.
+fn at_region(
+    plane: &scx_surface::Plane,
+    outline: &[Point2],
+    at: &[Point3; 3],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let f = plane.frame();
+    let places = at.map(|q| {
+        let d = q - f.origin();
+        (Point2::new(d.dot(*f.x()), d.dot(*f.y())), d.dot(*f.z()))
+    });
+    // whether a ray along x from each place passes an odd number of sides
+    let mut inside = [false; 3];
     let sides = outline.iter().zip(outline.iter().cycle().skip(1));
-    sides.into_iter().any(|(&a, &b)| {
-        let (a, b) = (on.point(a), on.point(b));
-        at.iter()
-            .any(|q| scx_num::line::nearest_on_segment(*q, a, b).0.distance(*q) <= reach)
-    })
+    let near = any_paid(sides, budget, stop, |(&a, &b), _| {
+        let mut near = false;
+        for ((q, h), odd) in places.iter().zip(&mut inside) {
+            let off = scx_num::line::nearest_on_segment_2d(*q, a, b).0 - *q;
+            near |= Vec3::new(off.x, off.y, *h).length() <= reach;
+            if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                *odd = !*odd;
+            }
+        }
+        Ok(near)
+    })?;
+    Ok(near || (places.iter().zip(inside)).any(|((_, h), odd)| odd && h.abs() <= reach))
 }
 
 /// Whether one of the points `ends` is within `near` of an end of a span of the edge `line`: the spans
@@ -19408,26 +19441,98 @@ mod goes_on_tests {
 
 #[cfg(test)]
 mod at_region_tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// A strip 2 wide on a plane turned in space: a stretch at its corner, along its side or inside is at it, one a
-    /// millimetre along the same plane or a little past the reach is not.
-    #[test]
-    fn a_stretch_is_at_a_strip_only_where_it_reaches_it() {
+    const REACH: f64 = 1e-5;
+
+    /// Whether a stretch is at the region with the `outline`, on a plane turned in space, by one of its three
+    /// places: at `[x, y]` on the plane and `h` off it, the others far away. The outline either way round.
+    fn told(outline: &[[f64; 2]], [x, y, h]: [f64; 3]) -> bool {
         let o = Point3::new(1.0, 2.0, 3.0);
-        let frame = Frame::new(o, Vec3::X, Vec3::Y).unwrap();
-        let on = Surface::Plane(scx_surface::Plane::new(frame));
-        let mut outline =
-            [[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [0.0, 2.0]].map(|[x, y]| Point2::new(x, y));
+        let plane = scx_surface::Plane::new(Frame::new(o, Vec3::X, Vec3::Y).unwrap());
+        let q = o + Vec3::Y * x + Vec3::Z * y + Vec3::X * h;
+        let far = q + Vec3::Y * 500.0;
+        let mut outline: Vec<Point2> = outline.iter().map(|&[x, y]| Point2::new(x, y)).collect();
+        let mut all = Vec::new();
         for _ in 0..2 {
-            let told = |x: f64, y: f64| {
-                let q = o + Vec3::Y * x + Vec3::Z * y;
-                at_region(&on, &outline, &[q + Vec3::Y * 50.0, q], 1e-5)
-            };
-            assert!(told(0.0, 0.0) && told(3.0, 2.0) && told(1.0, 1.0) && told(5.0 + 9e-6, 2.0));
-            assert!(!told(6.0, 2.0) && !told(5.0 + 1.1e-5, 1.0) && !told(3.0, -1.0));
+            for at in [[q, far, far], [far, q, far], [far, far, q]] {
+                let (mut budget, stop) = (Budget::new(outline.len() as u64), Stop::new());
+                all.push(at_region(&plane, &outline, &at, REACH, &mut budget, &stop).unwrap());
+            }
             outline.reverse();
         }
+        assert!(all.iter().all(|x| *x == all[0]), "{x} {y} {h}: {all:?}");
+        all[0]
+    }
+
+    /// At its corner, along its side or inside, and as far off the plane as the reach.
+    #[test]
+    fn a_stretch_is_at_a_strip_only_where_it_reaches_it() {
+        let strip = [[0.0, 0.0], [5.0, 0.0], [5.0, 2.0], [0.0, 2.0]];
+        for at in [[0.0, 0.0], [3.0, 2.0], [1.0, 1.0], [5.0 + 9e-6, 1.0]] {
+            let [x, y] = at;
+            assert!(
+                told(&strip, [x, y, 0.0]) && told(&strip, [x, y, -4e-6]),
+                "{at:?}"
+            );
+            assert!(!told(&strip, [x, y, 1.1e-5]), "{at:?}");
+        }
+        for [x, y] in [
+            [6.0, 2.0],
+            [5.0 + 1.1e-5, 1.0],
+            [3.0, -1.0],
+            [5.0 + 9e-6, 2.0 + 9e-6],
+        ] {
+            assert!(!told(&strip, [x, y, 0.0]), "{x} {y}");
+        }
+        // a strip with a corner that turns in: its notch is none of it
+        let bent = [
+            [0.0, 0.0],
+            [5.0, 0.0],
+            [5.0, 5.0],
+            [4.0, 5.0],
+            [4.0, 1.0],
+            [0.0, 1.0],
+        ];
+        assert!(told(&bent, [4.5, 4.0, 0.0]) && told(&bent, [1.0, 0.5, 0.0]));
+        assert!(!told(&bent, [2.0, 3.0, 0.0]));
+    }
+
+    /// A strip that runs out in a point 0.002 wide a millimetre from its tip: the two sides carried on pass
+    /// within the reach of a place 0.008 past the tip, and no part of the strip does.
+    #[test]
+    fn a_stretch_past_a_strips_sharp_corner_is_not_at_it() {
+        let sharp = [[0.0, 0.0], [10.0, -0.01], [10.0, 0.01]];
+        for x in [-0.010, -0.009, -0.008, -1.1e-5] {
+            assert!(!told(&sharp, [x, 0.0, 0.0]), "{x}");
+        }
+        for x in [-9e-6, 0.0, 1e-3, 9.0] {
+            assert!(told(&sharp, [x, 0.0, 0.0]), "{x}");
+        }
+    }
+
+    /// Each item is paid for before it is looked at, and a stop set in the second block ends the walk there.
+    #[test]
+    fn a_long_search_is_paid_for_and_stops_in_its_second_block() {
+        let never = Stop::new();
+        let none = |_: usize, _: &mut Budget| Ok(false);
+        for n in [1024, 4096] {
+            let grant = n as u64;
+            assert!(!any_paid(0..n, &mut Budget::new(grant), &never, none).unwrap());
+            let short = any_paid(0..n, &mut Budget::new(grant - 1), &never, none);
+            assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+        }
+        let (stop, mut looked) = (Stop::new(), 0);
+        let got = any_paid(0..4096, &mut Budget::unlimited(), &stop, |i, _| {
+            looked += 1;
+            if i == 1500 {
+                stop.set();
+            }
+            Ok(false)
+        });
+        assert!(matches!(got, Err(BooleanError::Cancelled)));
+        assert_eq!(looked, 2048);
     }
 }
 

@@ -1062,18 +1062,31 @@ fn pair_box(
 /// Whether a use of `f` has a pcurve whose box may pass its range: a spline of degree 2 or more.
 // perf: a unit for each use up to the first such, for each pair of a net and a plane.
 fn splined(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<bool, Halt> {
+    any_paid(f.uses(), budget, stop, |u| {
+        matches!(
+            u.geom(),
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } if n.degree() > 1
+        )
+    })
+}
+
+/// Whether `look` holds of one of the `items`, each paid for before it is looked at, the stop asked every so many.
+fn any_paid<T>(
+    items: impl Iterator<Item = T>,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut look: impl FnMut(T) -> bool,
+) -> Result<bool, Halt> {
     const BLOCK: usize = 1024;
-    for (i, u) in f.uses().enumerate() {
+    for (i, item) in items.enumerate() {
         if i % BLOCK == 0 && stop.is_set() {
             return Err(Halt::Cancelled);
         }
         budget.charge(1).map_err(|_| Halt::Exhausted)?;
-        if let UseGeom::Pcurve {
-            curve: Curve2::Nurbs(n),
-            ..
-        } = u.geom()
-            && n.degree() > 1
-        {
+        if look(item) {
             return Ok(true);
         }
     }
@@ -12889,6 +12902,21 @@ mod tests {
             asked_box(wall, true, &mut all, &stop),
             Err(CheckError::Cancelled)
         ));
+    }
+
+    /// A stop set in the second block of a long look ends it there.
+    #[test]
+    fn a_long_look_stops_in_its_second_block() {
+        let (stop, mut looked) = (Stop::new(), 0);
+        let got = any_paid(0..4096, &mut Budget::unlimited(), &stop, |i| {
+            looked += 1;
+            if i == 1500 {
+                stop.set();
+            }
+            false
+        });
+        assert!(matches!(got, Err(Halt::Cancelled)));
+        assert_eq!(looked, 2048);
     }
 
     /// A net whose rims are lines keeps its box against a plane, and the look at its rims is paid for, a unit
