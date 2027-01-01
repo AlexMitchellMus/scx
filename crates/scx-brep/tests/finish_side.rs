@@ -24,9 +24,47 @@ use scx_testkit::bodies::bowed_prism;
 
 const SIZES: [f64; 7] = [1e-5, 5e-5, 5e-4, 9.9e-4, 1e-3, 1.01e-3, 0.2];
 
+/// How the spline walls are written: the same places each time.
+#[derive(Clone, Copy, Debug)]
+enum Walls {
+    /// 2 by 5 points.
+    Plain,
+    /// The same with every weight 2.
+    Weighted,
+    /// 17 by 5 points, enough to be read all together.
+    Dense,
+}
+
+fn wall(net: &NurbsSurface<3>, walls: Walls) -> NurbsSurface<3> {
+    let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| net.knot_vector(a).clone());
+    let points = net.points();
+    let row = |i: usize| (0..5).map(move |j| *points.get(i, j).unwrap());
+    match walls {
+        Walls::Plain => net.clone(),
+        Walls::Weighted => {
+            let weights = Net::new(2, 5, vec![2.0; 10]).unwrap();
+            NurbsSurface::new(u, v, points.clone(), Some(weights)).unwrap()
+        }
+        Walls::Dense => {
+            let at: Vec<f64> = (0..=16).map(|i| f64::from(i) / 16.0).collect();
+            let knots = [&[0.0], &at[..], &[1.0]].concat();
+            let points = at
+                .iter()
+                .flat_map(|t| {
+                    row(0)
+                        .zip(row(1))
+                        .map(move |(p, q)| [0, 1, 2].map(|c| p[c] * (1.0 - t) + q[c] * t))
+                })
+                .collect();
+            let net = Net::new(17, 5, points).unwrap();
+            NurbsSurface::new(KnotVector::new(1, knots).unwrap(), v, net, None).unwrap()
+        }
+    }
+}
+
 /// An upright prism 1 high and 10 deep, its walls spline faces but for the one under a lip `w`
-/// thick that hangs over a notch at the end of `x`; moved by `far`, all its weights `weight`.
-fn lipped(w: f64, far: Vec3, weight: Option<f64>, doc: Document) -> (Draft, [ShellId; 2]) {
+/// thick that hangs over a notch at the end of `x`; moved by `far`.
+fn lipped(w: f64, far: Vec3, walls: Walls, doc: Document) -> (Draft, [ShellId; 2]) {
     let outline = [
         [1.0, 0.0],
         [2.0, 0.0],
@@ -45,13 +83,8 @@ fn lipped(w: f64, far: Vec3, weight: Option<f64>, doc: Document) -> (Draft, [She
         let Surface::Nurbs(net) = &rec.surface else {
             continue;
         };
-        if let Some(weight) = weight {
-            let [u, v] = [ParamAxis::U, ParamAxis::V]
-                .map(|a| KnotVector::new(net.degree(a), net.knots(a).to_vec()).unwrap());
-            let weights = Net::new(2, 5, vec![weight; 10]).unwrap();
-            let net = NurbsSurface::new(u, v, net.points().clone(), Some(weights)).unwrap();
-            rec.surface = Surface::Nurbs(Arc::new(net));
-        }
+        let net = wall(net, walls);
+        rec.surface = Surface::Nurbs(Arc::new(net));
     }
     let under = Point3::new(1.0 + far.x, far.y, 0.0);
     let frame = Frame::new(under, -Vec3::Y, Vec3::X).unwrap();
@@ -79,11 +112,11 @@ fn a_thin_lip_far_out_does_not_turn_the_solid_inside_out() {
         for w in SIZES {
             for far in [Vec3::new(0.0, y, 0.0), Vec3::new(y, y, y)] {
                 for turn in [0.0, 0.6, std::f64::consts::PI, -2.0] {
-                    for weight in [None, Some(2.0)] {
-                        let (mut d, sides) = lipped(w, far, weight, doc);
+                    for walls in [Walls::Plain, Walls::Weighted, Walls::Dense] {
+                        let (mut d, sides) = lipped(w, far, walls, doc);
                         let turn_z = Affine::rotation(Point3::ORIGIN, Vec3::Z, turn).unwrap();
                         d.transform(&turn_z, &doc).unwrap();
-                        let what = format!("{far:?} w {w} turn {turn} weights {weight:?}");
+                        let what = format!("{far:?} w {w} turn {turn} walls {walls:?}");
                         let told = d.shells_enclose(&sides);
                         if told != [Some(false), Some(true)] {
                             wrong.push(format!("{what}: {told:?}"));
