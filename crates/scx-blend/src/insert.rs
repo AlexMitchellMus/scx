@@ -4188,7 +4188,11 @@ fn uprights_then(
     let mark = cx.scratch.owed_mark();
     let before = spent(cx);
     let then = noted(since, cx, |cx| step_styled(at, &now, &own, cx), work)
-        .map_err(|e| asks_as_given(of_the_whole(e, before), &then_places))
+        .map_err(|e| {
+            let chains = first.made.iter().map(|x| x.chain + 1).max().unwrap_or(0);
+            let e = e.end_as_asked(body, changes, &of, chains);
+            asks_as_given(of_the_whole(e, before), &then_places)
+        })
         .map_err(|e| inherited.as_given(e))?;
     // both steps' lists and histories as one blend's, on the same allowance
     let noted = cx.scratch.take_warnings(mark);
@@ -18115,14 +18119,7 @@ fn overflow_first(
     let site = crossing.sites.first().cloned();
     let as_main = |e: InsertError| match &site {
         // a refusal of the user's picks (row PF5961) is the request's, never the crossing's
-        Some(site)
-            if !matches!(
-                e,
-                InsertError::Stopped | InsertError::Exhausted(_) | InsertError::CornerPick { .. }
-            ) =>
-        {
-            site.clone()
-        }
+        Some(site) if !e.is_final() && !matches!(e, InsertError::CornerPick { .. }) => site.clone(),
         _ => e,
     };
     let (larger, tie_leads, tied) = match opts.taken_whole {
@@ -18243,7 +18240,10 @@ fn overflow_first(
     let before = Earlier::of(opts, before.faces, before.ends).cutting(before.cut);
     let mut first = blend_after(body, &lead_asks, opts, before, cx)
         .and_then(|b| seams_across(b, cx))
-        .map_err(|e| as_main(asks_as_given(e, &lead_places)))?;
+        .map_err(|e| {
+            let e = crate::rollover::cusp::chained(e, plan);
+            as_main(asks_as_given(e, &lead_places))
+        })?;
     // each made face named by its ask in `asks` and the chain of `plan` that holds its edge
     first.made = named_by_plan(plan, first.made, &lead_places, &[])?;
     let rest = rest
@@ -18653,7 +18653,12 @@ pub(crate) fn after_lead(
                 }
             },
         )
-        .map_err(|e| as_main(asks_as_given(e, &places)))
+        .map_err(|e| {
+            let picks = of.iter().map(|&(p, e, _)| (p, e)).collect();
+            let e = e.end_as_asked(body, &done.changes, &picks, 0);
+            let e = crate::rollover::cusp::chained(e, plan);
+            as_main(asks_as_given(e, &places))
+        })
         .map_err(|e| inherited.as_given(e))?;
         made.extend(named_by_plan(plan, then.made, &places, &of)?);
         corners = made_corner::joined(
@@ -20125,7 +20130,10 @@ fn saddle_passes(
             let earlier = Earlier::default().cutting(plan.cut());
             blend_after(body, &lead, opts, earlier, cx)
         })
-        .map_err(|e| asks_as_given(e, &lead_places))?;
+        .map_err(|e| {
+            let e = crate::rollover::cusp::chained(e, plan);
+            asks_as_given(e, &lead_places)
+        })?;
     if let Some((vertex, why)) = saddle.doubt {
         return Err(InsertError::RollRefused { vertex, why });
     }
@@ -20383,6 +20391,11 @@ fn saddle_passes(
                         }
                     },
                 )
+            })
+            .map_err(|e| {
+                let picks = origin.iter().map(|&(p, e, _)| (p, e)).collect();
+                let e = e.end_as_asked(body, &done.changes, &picks, 0);
+                crate::rollover::cusp::chained(e, plan)
             })
             .map_err(|e| match asks_as_given(inherited.as_given(e), &places) {
                 // a trace refused on a piece the first pass left, named by the asked edge it is

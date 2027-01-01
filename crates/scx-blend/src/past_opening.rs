@@ -4746,8 +4746,11 @@ fn built(
     )?;
     let rounded = match rounded {
         Ok(done) => done,
-        // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
-        Err(e) if m.hard_error(&e) => return Err(e),
+        // a final error however wrapped, and on PF6211 a defect, is the answer
+        Err(e) if m.hard_error(&e) => {
+            let picks = found_by.iter().chain(&run_on).copied().collect();
+            return Err(e.end_as_asked(body, &before, &picks, 0));
+        }
         // the notched part's side folds, or its blend was to end flat once more: named on the part's own
         Err(InsertError::BesideOpening {
             why: why @ lone_piece::BesideWhy::Folds,

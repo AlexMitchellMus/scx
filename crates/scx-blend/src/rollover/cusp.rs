@@ -384,8 +384,8 @@ fn renamed(mut b: Blended, plan: &Plan) -> Blended {
     b
 }
 
-/// `e` with the chain it names as `plan` numbers that of its edge.
-fn chained(mut e: InsertError, plan: &Plan) -> InsertError {
+/// `e`, where it is an end whose place was not told, with the chain it names as `plan` numbers that of its edge.
+pub(crate) fn chained(mut e: InsertError, plan: &Plan) -> InsertError {
     if let InsertError::Geom {
         chain,
         cause: crate::GeomError::EndUnread { edge, .. },
