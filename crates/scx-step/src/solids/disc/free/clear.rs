@@ -714,4 +714,35 @@ mod tests {
             }
         }
     }
+
+    /// Where a closed path stands still at its start, whether it leaves there or comes in, the joint there is
+    /// not known, and that is the answer: never the others alone. Open, the same path has the one joint.
+    #[test]
+    fn a_closed_path_that_stands_still_at_its_start_gives_no_part_of_its_joints() {
+        let line = |from: [f64; 3], way: [f64; 3]| CurvePiece {
+            curve: Curve::Line(Line::new(from.into(), way.into()).unwrap()),
+            range: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let free = |points: [[f64; 3]; 3]| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let n = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            CurvePiece {
+                curve: Curve::Nurbs(Arc::new(n)),
+                range: Extent1d::new(0.0, 1.0).unwrap(),
+            }
+        };
+        let (o, x) = ([0.0; 3], [1.0, 0.0, 0.0]);
+        let leaves = [free([o, o, x]), line(x, [-1.0, 0.0, 0.0])];
+        let comes_in = [line(o, x), free([x, o, o])];
+        for parts in [leaves, comes_in] {
+            let all = parts.iter().enumerate().map(|(k, part)| (part, 1, k));
+            let (mut way, _) = Way::along(all, 9e-7).unwrap();
+            assert_eq!(way.opening(), Some(0.0));
+            let open: Vec<_> = way.joints().unwrap().iter().map(|j| j.at).collect();
+            assert_eq!(open, [1]);
+            way.closed = true;
+            assert_eq!(way.joints().err(), Some(0));
+            assert!(way.aligned(9e-7, 1.0).is_none());
+        }
+    }
 }
