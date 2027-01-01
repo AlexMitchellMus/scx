@@ -85,7 +85,7 @@ pub fn injective_over(
 ///
 /// # Errors
 ///
-/// As [`injective`].
+/// As [`injective`], and a unit is charged for each middle before any is read.
 pub(crate) fn injective_across(
     s: &Surface,
     parts: &[Extent2d],
@@ -93,6 +93,10 @@ pub(crate) fn injective_across(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halted> {
+    if parts.len() > most {
+        return Ok(false);
+    }
+    paid(parts.len(), budget, stop)?;
     let mut read = Vec::with_capacity(parts.len());
     for r in parts {
         let Some(pair) = partials_at(s, r.mid()) else {
@@ -317,4 +321,44 @@ pub fn less(a: Extent2d, b: Extent2d) -> Vec<Extent2d> {
     push(Some(i.x_interval()), strip(y.min(), i.y_min()));
     push(Some(i.x_interval()), strip(i.y_max(), y.max()));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::{Budget, Extent2d, Halted, Stop, Surface, injective_across};
+
+    /// A surface that is one point has no direction at either middle, so that reading them answers
+    /// `false` at once: any other answer was given before they were read.
+    #[test]
+    fn the_middles_are_paid_for_before_they_are_read() {
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, 2, vec![[1.0, 2.0, 3.0]; 4]).unwrap();
+        let point = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let s = Surface::Nurbs(Arc::new(point));
+        let parts = [[0.75, 1.0], [0.0, 0.25]]
+            .map(|[lo, hi]| Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap());
+        let (going, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        let ask = |most, limit, stop| {
+            let mut budget = Budget::new(limit);
+            let found = injective_across(&s, &parts, most, &mut budget, stop);
+            (found, budget.used())
+        };
+        assert_eq!(ask(8, 2, &going), (Ok(false), 2), "read");
+        for short in [0, 1] {
+            let (found, _) = ask(8, short, &going);
+            assert!(matches!(found, Err(Halted::Exhausted(_))), "{short}");
+        }
+        assert_eq!(ask(8, 2, &stopped), (Err(Halted::Stopped), 0));
+        for most in [0, 1] {
+            assert_eq!(ask(most, 2, &going), (Ok(false), 0), "{most}");
+        }
+    }
 }
