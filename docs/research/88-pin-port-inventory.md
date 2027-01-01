@@ -181483,3 +181483,37 @@ A conic chamfer whose two leaning ends meet in a point is still refused at exact
 **Tests.** `foot_beside_overhang.rs` (five ways to lie, planes and nets, chamfers and rounds, one and both edges, a hollow, the three end styles, 9.99 to 10.01 degrees, and 10 itself at x = 0 and 1000 in three frames), and two on `oblique_reach` in `room.rs`, its budget and stop among them.
 
 **Not covered.** An edge that is an arc or another curve: its trace is as long as before, since the cotangent holds for a straight edge alone. A front that stands back under the rib: from over 10 to between 13.5 and 14 degrees a chamfer of .9 with the front .5 back cuts a groove through the block (#4137), before this change and after it. A front .001 back is refused on nets.
+
+## PF13144 as built (12-31): a wall past the fill of a hollow edge under an overhang (#3857)
+
+- **Was:** a post hangs over a box's front, and the hollow edge between the front and the post's underside is chamfered
+  or rounded. The front meets the post in a short upright edge at each side, from the box's top down to the fill's foot. A
+  wall thicker than the chamfer's size by the root of two, or than the round's radius, puts the moved top below the
+  moved foot. The offset face by face refused that edge (`EdgeVanishes`). With a chamfer under a cylinder the
+  shell was then put together from the faces' sides (`scx-offset`, `terms.rs`) and left out a piece of the cavity, with
+  nothing said: 17668.541 for 17631.614. With a round, and with splines, it was refused.
+- **Now, the edge** (`replace/ear.rs`): an edge whose ends pass each other stays an edge of its two faces where the solid
+  at its two corners says so and the faces move the way that leaves it, and runs the other way; the front has an ear where
+  it had a notch. A hollow edge stays where no face at it moves out of the solid, a convex one where none moves into it: a
+  bar's end wall under a roof that gets steeper has the same corners as such a groove, and there the faces part. What is solid
+  is read from which edges at the corner are convex; a face that touches another along its edge is told by how the two
+  bend. Where the two faces part, the edge flips as before. Ends that just meet make one corner.
+- **Now, the terms:** a term that keeps both sides of a concave pair is tried too. It joins the cavity where it adds to it and
+  is proved inside the body; where a Boolean leaves that open the reading is given up. This cures a chamfer under
+  a cylinder that hangs over by 1.3, walls 1.2 and 2 (17404.479 for 17381.688), which the edge's rule doesn't reach.
+  That a cavity of terms lacks nothing is still not proved. The choice of these terms and all that is built of them are on
+  one budget, what the certificate and the cavity of the other terms leave, and a stop ends them where it is set.
+- **Compared**, for the families named here only, main 40e3be1075 with this change at ef253ff628, all with the full check and volumes by hand: 2,188 shells inward (cylinder, cone, square
+  and turned square; chamfer and round; exact, sampled and in splines) and 576 outward. 228 that were wrong and 625 that were
+  refused are right now, none that was right is lost, and outward nothing changed.
+- **Still refused, by name:** the walls to the outside that use up the fill, as solidcore does, but for a chamfer under a
+  square post in planes, which builds as before; a round with a wall that takes the whole underside, and in planes and cylinders a round under a square post with
+  a wall thinner than the radius by a hair (1 for 0.999). A round with such a wall can come out with two edges the full check finds
+  too near each other; both as before.
+- **On the budget:** 1,521 shells of the cylinder (its seam at two places, five overhangs) and the square post, on a grant of `1 << 30`,
+  against main d15e41b913: 360 that were wrong and 247 that were refused are right, 507 are right on both, 173 refused on both,
+  the 234 outward ones as before. With the new terms on the budget and before it was so, every one is the same.
+- sampled: none. retries: none. slow-downs: 99 of the 1,521 try the added terms, two each for four concave pairs. Against main
+  they take 1.42 times the work and 1.20 times the time in the middle (at most 1.49 and 1.54); 56 of them were wrong there. The chamfer of
+  1 under a post that hangs over by 1.3, wall 2, exact: 23,581 units for 16,390, and 94 ms for 72.
+- Tests: `scx-offset/tests/shell_under_bevel.rs` and `wall_past_round_under_post.rs` (#4148, all but its round of 3 with a wall of 3), and the corner's table in `replace/ear.rs`.

@@ -164,6 +164,7 @@ mod circle_cut_tests;
 mod closure_tests;
 pub(crate) mod cone_pair;
 mod continued;
+mod ear;
 mod ends_short;
 mod flip;
 mod grown;
@@ -8655,7 +8656,8 @@ impl Work<'_, '_> {
                 if end < t0
                     && may_turn
                     && closure(&curve, self.tol).is_none()
-                    && self.inverted(&faces, [v0, v1])
+                    && (self.inverted(&faces, [v0, v1])
+                        || self.stays_an_edge(e, &faces, [v0, v1])?)
                 {
                     curve = curve.reversed();
                     t0 = self
