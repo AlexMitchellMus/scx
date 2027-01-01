@@ -789,7 +789,7 @@ fn a_stop_at_the_fold_keeps_what_stands_past_it() {
 /// The L under a ridge through its inside corner, with a slot in the lower wall x = 20 that ends past the fold: the second piece of the flat
 /// roof ends early there, and a third lies behind the slot. The first piece, lowered with the second or with both, leaves nothing past the
 /// inside corner. What lies behind the slot's end, between its sides, no piece has beside it: that stays, and so does the third where it is
-/// not moved. By hand from the plan; refused by name where it goes round two faces (#4108), and never another body.
+/// not moved. By hand from the plan.
 #[test]
 fn a_roof_piece_that_ends_early_at_a_slot_takes_no_more_than_its_own() {
     let s = 0.5;
@@ -834,18 +834,14 @@ fn a_roof_piece_that_ends_early_at_a_slot_takes_no_more_than_its_own() {
                                 bad.push(format!("{told}: {} for {want}", vol(&made.body)));
                             }
                         }
-                        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
-                            MoveRefusal::PastFold { .. },
-                        )))) => println!("SLOT {told}: refused, stays {stays}"),
                         Err(e) => bad.push(format!("{told}: {e:?}")),
                     }
                 }
             }
         }
     }
-    println!("SLOT built {built}");
     none(&bad);
-    assert!(built > 0);
+    assert_eq!(built, 36);
 }
 
 /// The sloping roof raised at a valley comes over the flat one and past the walls beside that: to stop there leaves lips round two faces,
