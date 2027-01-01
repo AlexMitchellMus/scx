@@ -478,6 +478,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfer-corner-together-fill`](#chamfer-corner-together-fill): a peg's front edge and concave arc chamfered in one call: solidcore fills the corner with one patch, scx chamfers the front edge first.
 - [`check-passes-non-manifold-vertex`](#check-passes-non-manifold-vertex): solidcore's full check passes a body whose faces round a vertex fall into two pieces; scx's check names the vertex.
 - [`three-sheets-on-one-edge-joins-two`](#three-sheets-on-one-edge-joins-two): three sheets meeting along one edge are sewn as two, the last two given, with the third's edge lying on theirs; scx joins all three on one edge.
+- [`uneven-bend-thickened-to-both-sides-loses-a-wall`](#uneven-bend-thickened-to-both-sides-loses-a-wall): two walls of different heights that meet in one edge, thickened half to each side, come out as 87 mm^3 of 290; to one side solidcore is right.
 - [`leaning-rib-thickened-loses-the-floor`](#leaning-rib-thickened-loses-the-floor): a stitched floor and leaning rib thickened to one side come out as 1028.6 mm^3, less than one face alone would give; scx refuses the one-sided wall by name and builds the symmetric one.
 - [`check-passes-a-slit`](#check-passes-a-slit): a block read from STEP whose top face runs out along a line edge and straight back (a slit) is read and passes solidcore's checks; scx reads it as written and its check names the slit.
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
@@ -4427,6 +4428,16 @@ A ring slid by just the width of its hole is another (row PF7805): a ring of rad
 - Why: `glue_edges_at_vertex` under `making_manifold_solid` joins only lamina edges, so an edge two faces have takes no third; `close_onto_shared_edges` keeps a third face only where it closes a space.
 - Facing (pin 6fc7c8262c, PF7242): `glue_edges_at_vertex` (`heal/stitch/p2.rs`) joins the first two open edges it meets about the vertex, and `orient_body` (`topology/brep/p3.rs`) then turns the later given of those two to face with the other, a floor half with the rib as readily as with the other half. Over 384 cases (every order, side and edge direction of one tee's sheets) the third sheet given was joined to the second in 352 and to the first in 32, by the way the edges run; turning the whole tee in space changes the pair. So the sides a tee's sheets end with follow no property of the tee. scx turns the two floor halves to face as the first given and leaves the rib (research 88, "PF7242 as built").
 - scx: one shell, 10 edges (13 for the cross), the shared edge's faces in radial order, the same for every order, its full check clean. Test: `crates/scx-stitch/tests/tee.rs` (research 88, "PF6623 as built").
+
+### `uneven-bend-thickened-to-both-sides-loses-a-wall`
+
+**solidcore thickens two walls of different heights half to each side into a solid without most of the higher wall.**
+
+- Input: walls 20 x 10 and 15 x 6, upright on one line at a right angle, sewn at 1e-5, thickened by 1 with `symmetric`.
+- Truth: 290 mm^3. The walls are 200 and 90, and what they share inside the bend is as much as the corner outside it adds.
+- solidcore (pin ad0b97bd24, `solidcore_ops::offset::thicken`, every fix on, with and without certifying): `Ok`, 87.000000 mm^3, less than the lower wall alone. With the lower wall's foot rising by 3 it is 64.525 of 267.508333. Two walls 10 high are right, 350. To one side it is right: 284 and 296, and 261.533333 and 273.533333 with the slanted foot.
+- Why: not traced.
+- scx: 290 and 267.508333. Tests: `crates/scx-offset/tests/thicken_walls_on_a_line.rs`, `uneven_bends.rs` (row PF12895).
 
 ### `leaning-rib-thickened-loses-the-floor`
 
