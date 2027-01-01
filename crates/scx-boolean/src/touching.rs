@@ -12,42 +12,48 @@
 //!
 //! - **When.** Only where two pieces that share no face, edge, vertex or solid come within the
 //!   coincidence of each other, and the boxes of both meet the other operand's. It is found before
-//!   any stage runs. Every other operand goes the one way it did, with the same result and the same
-//!   work in its report: the look over the faces is no part of that, a search for the distance
-//!   between two pieces is.
-//! - **Groups.** The pieces are put into as few bodies as the touches ask for (two for any row of
-//!   boxes), the pieces that touch none in the first. So a body of many solids costs one operation
-//!   more, not one for each solid.
-//! - **Cut and intersection.** Each group of the first operand with each group of the second. The
-//!   results hold the pieces, touching where they touched.
-//! - **Union.** The pieces that the other operand reaches over an area join with it into one solid:
-//!   a wall between two of them is then inside and goes, whatever part of it the other operand
-//!   covered. Whether a piece is reached is read from its union with the other operand's piece: it
-//!   has a solid fewer than the two. A piece that is not reached stays as it is, touching. One that
-//!   the other operand meets along a line or at a point alone shares it, as in any union, unless a
-//!   wall of its own operand would go with that: then it stays as it is too.
+//!   any stage runs. Every other operand goes the one way it did, with the same result. An operand of
+//!   one solid pays nothing for the look; in any other the look over the faces, and the search for the
+//!   distance between two pieces whose faces' boxes meet, are paid and in the report's work.
+//! - **Cut and intersection.** The pieces are put into as few bodies as the touches ask for (two for
+//!   any row of boxes), the pieces that touch none in the first: one operation for each such group of
+//!   the first operand with each of the second. The results hold the pieces, touching where they
+//!   touched.
+//! - **Union.** Which pieces become one is asked of each near piece of the one operand with each of the
+//!   other's whose box it meets, and of no group of them: two tools that each stand on one of two
+//!   blocks join nothing to each other. Two join where their union has a solid fewer than they have;
+//!   what is joined so, by way of any others, is one solid, and a wall inside it goes, whatever part of
+//!   it the other operand covered. A piece that none joins stays as it is, touching. Two that meet along
+//!   a line or at a point alone share it, as in any union, unless a wall between two pieces of one
+//!   operand would go by way of such places: then none of those that lead there is shared.
+//! - **Spaces.** The results of a union are made apart, so each piece of each is then put into the
+//!   space it stands in: the innermost hollow of another that holds it, or the outside.
 //! - **Split.** Each group by itself.
 //! - **Ids and lineage.** The result is an edit of the first operand, as one Boolean's: what a piece
 //!   keeps, keeps its id, and new entities name the operands' own. In a union the pieces of the first
-//!   operand that join another one's body get new ids with their own as origin, as in
+//!   operand that touch one joined before them get new ids with their own as origin, as in
 //!   [`crate::rejoin`].
 //!
-//! Not taken, and refused by name where the one way fails ([`BooleanUnsupported::TouchingPieces`]):
-//! a piece in another's hollow, a union with sheets that touch, wires beside them, and stated facts.
+//! Not taken: a cut, an intersection or a split where a piece stands in the hollow of another and one
+//! of them touches a piece, a union with sheets, wires beside the pieces, and stated facts. An internal
+//! error of the one way is then [`BooleanUnsupported::TouchingPieces`] with that error as its cause,
+//! where the touch is certain. A union whose pieces can't be put into a space is refused so too.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
-use scx_algo::box_tree::{BoxTree, Overlaps};
+use scx_algo::box_tree::BoxTree;
 use scx_base::union_find;
-use scx_bodyq::{ContactError, PointClass, classify_point, contact};
+use scx_bodyq::{ContactError, PointClass, classify_point, faces_contact};
 use scx_brep::op::{Cx, Done, MergeFaces, Report};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeId, Entity, EntityChanges, FaceId, Fin, Operand, Origin, Origins,
-    RegionId, ShellId, Tracked, VertexId,
+    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Fin, Operand, Origin,
+    Origins, RegionId, ShellId, Tracked, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Short};
 
 use crate::boolean::{BooleanOp, Failed, NoItems, one_way};
@@ -64,46 +70,60 @@ const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
 }
 
-/// An operand that holds one place twice, taken apart.
+/// How many faces an unpaid look goes over between two looks at the stop.
+const POLL: usize = 256;
+
+/// An operand of several pieces.
 pub(crate) struct Apart {
     /// Which of the operation's operands it is.
     operand: Operand,
     /// Each piece's faces.
     pieces: Vec<BTreeSet<FaceId>>,
     /// The pieces whose boxes meet the other operand's.
-    near: Vec<usize>,
-    /// The pairs of `near` that touch, each once.
-    touching: BTreeSet<[usize; 2]>,
-    /// The group of each piece.
+    near: BTreeSet<usize>,
+    /// The pairs of `near` that touch, each once, and whether that is certain: a pair whose distance
+    /// isn't told is among them.
+    touching: BTreeMap<[usize; 2], bool>,
+    /// The group of each piece: no two of one touch.
     group: Vec<usize>,
 }
 
 impl Apart {
-    /// The refusal that names both pieces of the first pair.
-    pub(crate) fn refusal(&self) -> BooleanError {
-        let pair = self.touching.first().copied().unwrap_or_default();
-        let face = |i: usize| self.pieces.get(i).and_then(BTreeSet::first).copied();
-        match pair.map(face) {
-            [Some(a), Some(b)] => BooleanError::Unsupported(BooleanUnsupported::TouchingPieces {
-                operand: self.operand,
-                faces: [a, b],
-            }),
-            _ => defect(),
-        }
+    /// Whether two of its pieces touch near the other operand.
+    pub(crate) fn touches(&self) -> bool {
+        !self.touching.is_empty()
     }
 
-    /// `error` of the one way, named as the pieces' where it is an internal one: no stage answers for
-    /// an operand that holds one place twice.
+    /// The refusal that names both pieces of the first pair that touches for certain, `None` where
+    /// none does.
+    fn refusal(&self, cause: Option<BooleanDefect>) -> Option<BooleanError> {
+        let (pair, _) = self.touching.iter().find(|&(_, &certain)| certain)?;
+        let [Some(a), Some(b)] =
+            pair.map(|i| self.pieces.get(i).and_then(BTreeSet::first).copied())
+        else {
+            return None;
+        };
+        Some(BooleanError::Unsupported(
+            BooleanUnsupported::TouchingPieces {
+                operand: self.operand,
+                faces: [a, b],
+                cause,
+            },
+        ))
+    }
+
+    /// `error` of the one way, an internal one given as the cause of the pieces' refusal where two
+    /// touch for certain: no stage answers for an operand that holds one place twice.
     pub(crate) fn named(&self, error: BooleanError) -> BooleanError {
         match error {
-            BooleanError::Defect(_) => self.refusal(),
+            BooleanError::Defect(cause) => self.refusal(Some(cause)).unwrap_or(error),
             other => other,
         }
     }
 
     /// Whether `body`'s groups can be worked on one at a time ([`each`]).
     pub(crate) fn takes(&self, body: &Brep) -> bool {
-        !crate::wires::has_wires(body) && self.hollows_whole(body, &self.group)
+        !crate::wires::has_wires(body) && self.hollows_whole(body)
     }
 
     /// The faces of each group, the first the one of the pieces that touch none.
@@ -118,23 +138,10 @@ impl Apart {
         out
     }
 
-    /// Which of [`nodes`]' bodies each piece is in: those that touch none and are near, those that
-    /// are not near, and each that touches another by itself.
-    fn node(&self) -> Vec<usize> {
-        let single: BTreeSet<usize> = self.touching.iter().flatten().copied().collect();
-        let near: BTreeSet<usize> = self.near.iter().copied().collect();
-        (0..self.pieces.len())
-            .map(|i| match (single.contains(&i), near.contains(&i)) {
-                (true, _) => i + 2,
-                (false, near) => usize::from(!near),
-            })
-            .collect()
-    }
-
-    /// Whether the pieces of every hollow of `body` go into one body as `into` says, a number for
-    /// each piece: a piece taken out of the hollow it stands in would have no space round it.
-    fn hollows_whole(&self, body: &Brep, into: &[usize]) -> bool {
-        let of: BTreeMap<FaceId, usize> = (self.pieces.iter().zip(into))
+    /// Whether the pieces of every hollow of `body` are in one group: a piece taken out of the hollow
+    /// it stands in would have no space round it.
+    fn hollows_whole(&self, body: &Brep) -> bool {
+        let of: BTreeMap<FaceId, usize> = (self.pieces.iter().zip(&self.group))
             .flat_map(|(faces, &g)| faces.iter().map(move |&f| (f, g)))
             .collect();
         let mut seen: BTreeMap<RegionId, usize> = BTreeMap::new();
@@ -152,20 +159,46 @@ impl Apart {
     }
 }
 
+/// Whether `f` has no solid on either side.
+fn bare(body: &Brep, f: scx_brep::Face<'_>) -> bool {
+    let solid = |s: ShellId| body.shell(s).is_some_and(|s| s.region().is_solid());
+    !f.record().sides.into_iter().any(solid)
+}
+
 /// The pieces of `body`: faces joined by an edge, a vertex or a solid between them. `None` for a body
-/// of one.
-fn pieces(body: &Brep, stop: &Stop) -> Result<Option<Vec<BTreeSet<FaceId>>>, BooleanError> {
+/// of one. A body of one solid and no sheet is one piece, and pays nothing; any other pays for each
+/// face and each edge use before it is read.
+fn pieces(
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<BTreeSet<FaceId>>>, BooleanError> {
     // A piece has a shell of its own in the space round it.
     let void = |s: &scx_brep::Shell<'_>| !s.region().is_solid();
     if body.shells().filter(void).nth(1).is_none() {
         return Ok(None);
     }
     stop.check()?;
-    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
-    let mut parent: Vec<usize> = (0..faces.len()).collect();
+    if body.regions().filter(|r| r.is_solid()).nth(1).is_none() {
+        let mut sheets = false;
+        for (i, f) in body.faces().enumerate() {
+            if i % POLL == 0 {
+                stop.check()?;
+            }
+            sheets |= bare(body, f);
+        }
+        if !sheets {
+            return Ok(None);
+        }
+    }
+    let mut faces: Vec<FaceId> = Vec::new();
+    let mut parent: Vec<usize> = Vec::new();
     let mut at: BTreeMap<Entity, usize> = BTreeMap::new();
     for (i, f) in body.faces().enumerate() {
-        stop.check()?;
+        let uses: usize = f.record().loops.iter().map(|l| l.uses.len()).sum();
+        pay(1 + uses as u64, budget, stop)?;
+        faces.push(f.id());
+        parent.push(i);
         let solids = (f.record().sides.into_iter())
             .filter_map(|s| body.shell(s).map(scx_brep::Shell::region))
             .filter(|r| r.is_solid())
@@ -189,80 +222,98 @@ fn pieces(body: &Brep, stop: &Stop) -> Result<Option<Vec<BTreeSet<FaceId>>>, Boo
     }))
 }
 
-/// What [`look`] finds of an operand: taken apart, or that no piece of it touches another near the
-/// other operand. `reach` is the other operand's box, `None` for one without an end. The distances
-/// are searched on `budget`.
+/// What [`look`] finds of an operand: its pieces and those of them that touch near the other operand.
+/// `None` for an operand of one piece. `other` is the other operand, `None` for one without an end.
 pub(crate) fn look(
     body: &Brep,
     operand: Operand,
-    reach: Option<Extent3d>,
+    other: Option<&Brep>,
     budget: &mut Budget,
-    cx: &Cx<'_>,
+    stop: &Stop,
 ) -> Result<Option<Apart>, BooleanError> {
-    let Some(pieces) = pieces(body, cx.stop)? else {
+    // nothing to meet
+    if other.is_some_and(|o| o.faces().len() == 0) {
+        return Ok(None);
+    }
+    let Some(pieces) = pieces(body, budget, stop)? else {
         return Ok(None);
     };
     let coin = body.resolution().zone().mm();
-    let of: BTreeMap<FaceId, usize> = (pieces.iter().enumerate())
-        .flat_map(|(i, faces)| faces.iter().map(move |&f| (f, i)))
-        .collect();
-    let mut boxes: BTreeMap<usize, Extent3d> = BTreeMap::new();
-    let mut sides = Vec::with_capacity(of.len());
-    for f in body.faces() {
-        cx.stop.check()?;
-        let (Some(&i), Some(b)) = (of.get(&f.id()), f.bounding_box()) else {
-            continue;
-        };
-        sides.push((i, b));
-        boxes.entry(i).and_modify(|o| *o = o.union(b)).or_insert(b);
-    }
-    boxes.retain(|_, b| reach.is_none_or(|r| !b.are_disjoint(&r, coin)));
-    if boxes.len() < 2 {
-        return Ok(None);
-    }
-    sides.retain(|(i, _)| boxes.contains_key(i));
-    // The pairs with two faces whose boxes meet: no other can touch.
-    let tree = BoxTree::new(&sides.iter().map(|&(_, b)| b).collect::<Vec<_>>());
-    let mut space = Overlaps::new();
-    let mut maybe: BTreeSet<[usize; 2]> = BTreeSet::new();
-    for (i, b) in &sides {
-        cx.stop.check()?;
-        for &k in tree.overlapping_in(b, coin, &mut space) {
-            if let Some((j, _)) = sides.get(k)
-                && i < j
-            {
-                maybe.insert([*i, *j]);
+    // the first read of a body's box fills the boxes of its faces
+    let size = body.faces().len() + other.map_or(0, |o| o.faces().len());
+    pay(size as u64, budget, stop)?;
+    let reach = other.and_then(Brep::bounding_box);
+    let (mut of, mut sides) = (Vec::new(), Vec::new());
+    let mut near = BTreeSet::new();
+    for (i, faces) in pieces.iter().enumerate() {
+        let (from, mut whole) = (sides.len(), None::<Extent3d>);
+        for &f in faces {
+            pay(1, budget, stop)?;
+            if let Some(b) = body.face(f).and_then(scx_brep::Face::bounding_box) {
+                whole = Some(whole.map_or(b, |w| w.union(b)));
+                sides.push(b);
+                of.push(i);
             }
         }
+        let meets = |w: Extent3d| reach.is_none_or(|r| !w.are_disjoint(&r, coin));
+        if whole.is_some_and(meets) {
+            near.insert(i);
+        } else {
+            sides.truncate(from);
+            of.truncate(from);
+        }
     }
-    let mut bodies: BTreeMap<usize, Option<Brep>> = BTreeMap::new();
-    let mut touching = BTreeSet::new();
-    for pair in maybe {
-        for i in pair {
-            if let std::collections::btree_map::Entry::Vacant(e) = bodies.entry(i) {
-                let faces = pieces.get(i).ok_or_else(defect)?;
-                e.insert(alone(body, faces, budget, cx)?);
+    let mut touching = BTreeMap::new();
+    if near.len() > 1 {
+        let n = sides.len() as u64;
+        pay(
+            n.saturating_mul(u64::from(n.max(1).ilog2()) + 1),
+            budget,
+            stop,
+        )?;
+        let tree = BoxTree::new(&sides);
+        // Two pieces without two faces whose boxes meet don't touch. Each pair of pieces is searched
+        // as it is first met, so what is held was paid for.
+        let mut seen: BTreeSet<[usize; 2]> = BTreeSet::new();
+        let ended = tree.visit_self_pairs_across(&of, coin, |step| {
+            let mut next = || {
+                pay(1, budget, stop)?;
+                let Some((Some(&i), Some(&j))) = step.map(|(p, q)| (of.get(p), of.get(q))) else {
+                    return Ok(());
+                };
+                let pair = [i.min(j), i.max(j)];
+                if i == j || !seen.insert(pair) {
+                    return Ok(());
+                }
+                let [Some(p), Some(q)] = pair.map(|i| pieces.get(i)) else {
+                    return Ok(());
+                };
+                if let Some(certain) = touch(body, [p, q], coin, budget, stop)? {
+                    touching.insert(pair, certain);
+                }
+                Ok(())
+            };
+            match next() {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(e) => ControlFlow::Break(e),
             }
-        }
-        // a piece that makes no body of its own is not taken apart
-        let [Some(Some(a)), Some(Some(b))] = pair.map(|i| bodies.get(&i)) else {
-            continue;
-        };
-        if touch(a, b, coin, budget, cx.stop)? {
-            touching.insert(pair);
+        });
+        if let ControlFlow::Break(e) = ended {
+            return Err(e);
         }
     }
-    if touching.is_empty() {
-        return Ok(None);
+    if !touching.is_empty() {
+        // whether the pieces are taken is read off every face of both, twice at most
+        pay(2 * size as u64, budget, stop)?;
     }
     // Each piece in the first group that none it touches is in.
     let mut group = vec![0; pieces.len()];
     let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for &[i, j] in &touching {
+    for &[i, j] in touching.keys() {
         beside.entry(j).or_default().push(i);
     }
     for (j, before) in beside {
-        pay(before.len() as u64, budget, cx.stop)?;
+        pay(before.len() as u64, budget, stop)?;
         let used: BTreeSet<usize> = (before.iter())
             .filter_map(|&i| group.get(i).copied())
             .collect();
@@ -274,36 +325,39 @@ pub(crate) fn look(
     }
     Ok(Some(Apart {
         operand,
-        near: boxes.into_keys().collect(),
         pieces,
+        near,
         touching,
         group,
     }))
 }
 
-/// Whether `a` and `b` come within the coincidence `coin` of each other. Pieces whose distance is not
-/// told count as touching: each by itself is right wherever they stand.
+/// Whether the pieces `faces` of `body` come within the coincidence `coin` of each other: `None` for two
+/// that don't, else whether it is certain. Two whose distance is not told count as touching: each by
+/// itself is right wherever they stand.
 fn touch(
-    a: &Brep,
-    b: &Brep,
+    body: &Brep,
+    faces: [&BTreeSet<FaceId>; 2],
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Option<bool>, BooleanError> {
     let aim = Aim::Decide {
         allowance: coin,
         width: coin * BESIDE,
     };
-    match contact(a, b, aim, budget, stop) {
-        Ok(met) => Ok(met.closest.gap.lower() <= coin),
+    pay((faces[0].len() + faces[1].len()) as u64, budget, stop)?;
+    let [p, q] = faces.map(|f| f.iter().copied().collect::<Vec<_>>());
+    match faces_contact(body, &p, body, &q, aim, budget, stop) {
+        Ok(met) => Ok((met.gap.lower() <= coin).then(|| met.gap.upper() <= coin)),
         Err(ContactError::Short { why, .. }) => match why {
             Short::Exhausted(e) => Err(BooleanError::of_budget(e)),
             Short::Stopped => Err(BooleanError::Cancelled),
-            _ => Ok(true),
+            _ => Ok(Some(false)),
         },
         Err(ContactError::Query(e)) => match query(e) {
             e @ (BooleanError::Exhausted { .. } | BooleanError::Cancelled) => Err(e),
-            _ => Ok(true),
+            _ => Ok(Some(false)),
         },
     }
 }
@@ -321,36 +375,36 @@ fn part(
     d.finish(cx.doc).map(|(b, _)| b).map_err(|_| defect())
 }
 
-/// The body of the piece `faces`, to measure from: one that stands in another's hollow stands in the
-/// open here. `None` where it makes no body.
+/// The body of `faces`, pieces of `body`, with a piece whose hollow is left behind standing in the
+/// open. `None` where they make no body. `rest` as in [`part`].
 fn alone(
     body: &Brep,
     faces: &BTreeSet<FaceId>,
+    rest: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Brep>, BooleanError> {
-    let mut d = part_draft(body, faces, false, budget, cx.stop)?;
-    let held: Vec<ShellId> = (d.shells())
-        .map(|s| s.record().region)
-        .zip(d.shells().map(scx_brep::Shell::id))
-        .filter(|(r, _)| *r != RegionId::OUTSIDE && d.region(*r).is_some_and(|r| !r.is_solid()))
-        .map(|(_, s)| s)
-        .collect();
-    if !held.is_empty() {
+    let mut d = part_draft(body, faces, rest, budget, cx.stop)?;
+    let mut spaces: BTreeMap<RegionId, Vec<ShellId>> = BTreeMap::new();
+    for s in d.shells() {
+        let r = s.record().region;
+        if r != RegionId::OUTSIDE && d.region(r).is_some_and(|r| !r.is_solid()) {
+            spaces.entry(r).or_default().push(s.id());
+        }
+    }
+    for (r, shells) in spaces {
         pay(faces.len() as u64, budget, cx.stop)?;
-        let mut left = BTreeSet::new();
         // a shell that closes round no space of its own is a piece's outside
-        for (&s, inward) in held.iter().zip(d.shells_enclose(&held)) {
-            if inward == Some(false)
-                && let Some(rec) = d.shell_mut(s)
-            {
-                left.insert(core::mem::replace(&mut rec.region, RegionId::OUTSIDE));
+        let inward = d.shells_enclose(&shells);
+        if inward.iter().any(|&i| i != Some(false)) {
+            continue;
+        }
+        for s in shells {
+            if let Some(rec) = d.shell_mut(s) {
+                rec.region = RegionId::OUTSIDE;
             }
         }
-        let used: BTreeSet<RegionId> = d.shells().map(|s| s.record().region).collect();
-        for r in left.difference(&used) {
-            d.remove_region(*r);
-        }
+        d.remove_region(r);
     }
     Ok(d.finish(cx.doc).ok().map(|(b, _)| b))
 }
@@ -467,6 +521,8 @@ struct Joined<'a> {
     /// Merges and coincidences of the results, under the ids here.
     merged: Changes,
     report: Report<NoItems>,
+    /// The spaces a piece was put out of ([`place`]).
+    left: BTreeSet<RegionId>,
 }
 
 impl<'a> Joined<'a> {
@@ -477,6 +533,7 @@ impl<'a> Joined<'a> {
             placed: BTreeSet::new(),
             merged: Changes::default(),
             report: Report::empty(0),
+            left: BTreeSet::new(),
         }
     }
 
@@ -660,7 +717,16 @@ impl<'a> Joined<'a> {
         let ends = (edges.iter().filter_map(|&e| self.body.edge(e)))
             .flat_map(|e| e.geometry().ends)
             .collect();
+        // a shell a result kept may bound another region now, as one that was put elsewhere does
+        let had = (shells.iter()).filter_map(|&s| Some(self.body.shell(s)?.record().region));
+        self.left.extend(had);
         drop_unused(&mut self.draft, edges, ends, shells);
+        let used: BTreeSet<RegionId> = (self.draft.shells().map(|s| s.record().region)).collect();
+        for r in self.left {
+            if r != RegionId::OUTSIDE && !used.contains(&r) {
+                self.draft.remove_region(r);
+            }
+        }
         let (body, mut changes) = self.draft.finish(cx.doc).map_err(|_| defect())?;
         settle(&mut changes.faces, self.merged.faces, |f| {
             body.face(f).is_some()
@@ -720,12 +786,12 @@ fn settle<I: Tracked>(c: &mut EntityChanges<I>, of: EntityChanges<I>, live: impl
 }
 
 /// The steps of one operation, each on what the ones before left of its budget.
-struct Steps {
+struct Steps<'b> {
     limit: u64,
-    budget: Budget,
+    budget: &'b mut Budget,
 }
 
-impl Steps {
+impl Steps<'_> {
     /// `a` and `b` combined by `op` the one way.
     fn one(
         &mut self,
@@ -738,12 +804,8 @@ impl Steps {
         let limit = self.limit;
         let settings = (cx.settings).with_budget(limit.saturating_sub(self.budget.used()));
         let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
-        let done = one_way(a, b, op, across, &Incidences::NONE, &mut step).map_err(|mut f| {
-            if matches!(f.error, BooleanError::Exhausted { .. }) {
-                f.error = BooleanError::Exhausted { limit };
-            }
-            f
-        })?;
+        let done = one_way(a, b, op, across, &Incidences::NONE, &mut step)
+            .map_err(|f| f.of_limit(limit))?;
         self.budget
             .charge(done.report.work)
             .map_err(|_| steps(BooleanError::Exhausted { limit }))?;
@@ -768,11 +830,12 @@ fn then(first: Done<NoItems>, next: Done<NoItems>) -> Done<NoItems> {
     Done::new(next.body, changes, report)
 }
 
-/// The Boolean `op` of `a` and `b`, one of them or both taken apart; `None` where that isn't taken
-/// (module docs). `spent` is what [`look`] spent.
+/// The Boolean `op` of `a` and `b`, one of them or both with pieces that touch; `None` where that isn't
+/// taken (module docs). `spent` is what [`look`] spent.
 ///
-/// perf: one Boolean for each group of `a` with each of `b`; a union is asked once for each near
-/// piece with each of the other operand's, and once more for each that joins.
+/// perf: a cut and an intersection are one Boolean for each group of `a` with each of `b`. A union is
+/// one for each near piece of `a` with each of `b` whose box it meets, one for each wall asked about,
+/// and one for each group of what joins.
 ///
 /// # Errors
 ///
@@ -785,49 +848,32 @@ pub(crate) fn apart(
     spent: u64,
     cx: &mut Cx<'_>,
 ) -> Option<Result<Done<NoItems>, Failed>> {
-    let whole = |x: Option<&Apart>, body: &Brep| {
-        x.is_none_or(|x| match op {
-            BooleanOp::Union => x.hollows_whole(body, &x.node()),
-            _ => x.hollows_whole(body, &x.group),
-        })
+    let taken = if op == BooleanOp::Union {
+        ![a, b].into_iter().any(has_sheet)
+    } else {
+        let whole = |x: Option<&Apart>, body: &Brep| x.is_none_or(|x| x.hollows_whole(body));
+        whole(found[0], a) && whole(found[1], b)
     };
-    if !(whole(found[0], a) && whole(found[1], b)) {
-        return None;
-    }
-    if [a, b].into_iter().any(crate::wires::has_wires)
-        || op == BooleanOp::Union && [a, b].into_iter().any(has_sheet)
-    {
+    if !taken || [a, b].into_iter().any(crate::wires::has_wires) {
         return None;
     }
     let limit = cx.settings.budget;
-    let mut budget = Budget::new(limit);
-    let mut steps = match budget.charge(spent) {
-        Ok(()) => Steps { limit, budget },
-        Err(_) => return Some(Err(steps(BooleanError::Exhausted { limit }))),
-    };
-    let made = if op == BooleanOp::Union {
-        union(a, b, found, across, &mut steps, cx)
-    } else {
-        by_groups(a, b, found, op, across, &mut steps, cx)
-    };
-    Some(match made {
-        Ok(mut done) => {
-            done.report.work = steps.budget.used();
-            Ok(done)
-        }
-        Err(f) => {
-            cx.scratch.note_unreported(steps.budget.used());
-            Err(f)
-        }
-    })
+    Some(cx.own_budget(|budget, cx| {
+        (budget.charge(spent)).map_err(|_| steps(BooleanError::Exhausted { limit }))?;
+        let mut steps = Steps { limit, budget };
+        let mut done = if op == BooleanOp::Union {
+            union([a, b], found, across, &mut steps, cx)
+        } else {
+            by_groups(a, b, found, op, across, &mut steps, cx)
+        }?;
+        done.report.work = steps.budget.used();
+        Ok(done)
+    }))
 }
 
 /// Whether `body` has a face with no solid on either side.
 fn has_sheet(body: &Brep) -> bool {
-    body.faces().any(|f| {
-        let solid = |s: ShellId| body.shell(s).is_some_and(|s| s.region().is_solid());
-        !f.record().sides.into_iter().any(solid)
-    })
+    body.faces().any(|f| bare(body, f))
 }
 
 /// The bodies of `body`'s groups, or `body` alone where it is not taken apart. What `body` records as
@@ -839,7 +885,7 @@ fn bodies<'a>(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Cow<'a, Brep>>, BooleanError> {
-    let Some(found) = found else {
+    let Some(found) = found.filter(|f| f.touches()) else {
         if carries || body.removed().is_empty() {
             return Ok(vec![Cow::Borrowed(body)]);
         }
@@ -862,17 +908,17 @@ fn by_groups(
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, Failed> {
     // the edit the results are put into has what `a` records
-    let of_a = bodies(a, found[0], false, &mut steps.budget, cx).map_err(self::steps)?;
-    let mut of_b = bodies(b, found[1], true, &mut steps.budget, cx).map_err(self::steps)?;
+    let of_a = bodies(a, found[0], false, steps.budget, cx).map_err(self::steps)?;
+    let mut of_b = bodies(b, found[1], true, steps.budget, cx).map_err(self::steps)?;
     let mut all = Joined::new(a);
     for (i, x) in of_a.iter().enumerate() {
         if i == 1 && !b.removed().is_empty() {
-            of_b = bodies(b, found[1], false, &mut steps.budget, cx).map_err(self::steps)?;
+            of_b = bodies(b, found[1], false, steps.budget, cx).map_err(self::steps)?;
         }
         if op == BooleanOp::Intersect {
             for y in &of_b {
                 let done = steps.one(x, y, op, across, cx)?;
-                (all.put(done, false, &mut steps.budget, cx.stop)).map_err(self::steps)?;
+                (all.put(done, false, steps.budget, cx.stop)).map_err(self::steps)?;
             }
             continue;
         }
@@ -891,59 +937,68 @@ fn by_groups(
             });
         }
         let done = made.ok_or_else(|| self::steps(defect()))?;
-        (all.put(done, false, &mut steps.budget, cx.stop)).map_err(self::steps)?;
+        (all.put(done, false, steps.budget, cx.stop)).map_err(self::steps)?;
     }
-    let asked = a.faces().map(scx_brep::Face::id).collect();
+    let asked: BTreeSet<FaceId> = a.faces().map(scx_brep::Face::id).collect();
+    pay(asked.len() as u64, steps.budget, cx.stop).map_err(self::steps)?;
     all.finish(&asked, &[a, b], cx).map_err(self::steps)
 }
 
-/// A body a union is asked of, and the operand it is a part of.
-struct Node {
+/// A body a union is asked of: one near piece of an operand, or all its others together.
+struct Node<'a> {
     first: bool,
+    /// The piece, where it is one of several; `None` for the others together.
+    piece: Option<usize>,
+    /// Its group among the operand's pieces.
+    group: usize,
     faces: BTreeSet<FaceId>,
-    body: Brep,
+    body: Cow<'a, Brep>,
     /// Whether the other operand's box meets it.
     near: bool,
+    /// Whether what the second operand records as left out goes with it.
+    carries: bool,
 }
 
-/// The nodes of one operand: its near pieces that touch none as one, each that touches another by
-/// itself, and the pieces that the other operand's box doesn't meet as one.
-fn nodes(
-    body: &Brep,
+/// The nodes of one operand: each near piece by itself, and then the others.
+fn nodes<'a>(
+    body: &'a Brep,
     found: Option<&Apart>,
     first: bool,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<Node>, BooleanError> {
+) -> Result<Vec<Node<'a>>, BooleanError> {
     let Some(found) = found else {
-        let one = bodies(body, None, !first, budget, cx)?;
-        return Ok(one
-            .into_iter()
-            .map(|b| Node {
-                first,
-                faces: body.faces().map(scx_brep::Face::id).collect(),
-                body: b.into_owned(),
-                near: true,
-            })
-            .collect());
+        pay(body.faces().len() as u64, budget, cx.stop)?;
+        return Ok(vec![Node {
+            first,
+            piece: None,
+            group: 0,
+            faces: body.faces().map(scx_brep::Face::id).collect(),
+            body: Cow::Borrowed(body),
+            near: true,
+            carries: !first,
+        }]);
     };
-    let (mut plain, mut far, mut lists) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
-    for (faces, at) in found.pieces.iter().zip(found.node()) {
-        match at {
-            0 => plain.extend(faces),
-            1 => far.extend(faces),
-            _ => lists.push((faces.clone(), true)),
-        }
-    }
-    let mut out = Vec::with_capacity(lists.len() + 2);
-    let lists = [(plain, true), (far, false)].into_iter().chain(lists);
-    for (i, (faces, near)) in lists.filter(|(f, _)| !f.is_empty()).enumerate() {
+    pay(body.faces().len() as u64, budget, cx.stop)?;
+    let far: BTreeSet<FaceId> = (found.pieces.iter().enumerate())
+        .filter(|(i, _)| !found.near.contains(i))
+        .flat_map(|(_, faces)| faces.iter().copied())
+        .collect();
+    let lists = (found.near.iter())
+        .filter_map(|&i| Some((Some(i), *found.group.get(i)?, found.pieces.get(i)?.clone())))
+        .chain((!far.is_empty()).then_some((None, 0, far)));
+    let mut out = Vec::with_capacity(found.near.len() + 1);
+    for (piece, group, faces) in lists {
+        let carries = !first && out.is_empty();
+        let made = alone(body, &faces, carries, budget, cx)?.ok_or_else(defect)?;
         out.push(Node {
             first,
-            // what the operand records as left out goes with one part of it
-            body: part(body, &faces, i == 0 && !first, budget, cx)?,
+            piece,
+            group,
             faces,
-            near,
+            body: Cow::Owned(made),
+            near: piece.is_some(),
+            carries,
         });
     }
     Ok(out)
@@ -953,58 +1008,43 @@ fn solids(body: &Brep) -> usize {
     body.regions().filter(|r| r.is_solid()).count()
 }
 
-/// How many pieces `body` has.
-fn count(body: &Brep, stop: &Stop) -> Result<usize, Failed> {
-    Ok(pieces(body, stop)
-        .map_err(steps)?
-        .map_or(1, |found| found.len()))
+/// Which nodes a union makes one: the set of each, and the unions already made of two.
+struct Joins {
+    parent: Vec<usize>,
+    held: BTreeMap<[usize; 2], Done<NoItems>>,
 }
 
-/// The nodes joined to `from`, itself among them, by way of any others.
-fn reached(from: usize, joins: &BTreeMap<usize, Vec<usize>>) -> BTreeSet<usize> {
-    let (mut out, mut todo) = (BTreeSet::new(), vec![from]);
-    while let Some(k) = todo.pop() {
-        if out.insert(k) {
-            todo.extend(joins.get(&k).into_iter().flatten());
-        }
-    }
-    out
-}
-
-/// The union: the nodes that join another's over an area, joined; the others as they are.
-fn union(
-    a: &Brep,
-    b: &Brep,
+/// Which of `all` become one (module docs). Each pair is asked by itself and the places that are only
+/// shared are judged together, so the answer doesn't depend on the order of the pieces.
+fn joins(
+    all: &[Node<'_>],
     found: [Option<&Apart>; 2],
     across: MergeFaces,
-    steps: &mut Steps,
+    steps: &mut Steps<'_>,
     cx: &mut Cx<'_>,
-) -> Result<Done<NoItems>, Failed> {
-    let coin = a.resolution().zone().mm();
-    let mut all_nodes = nodes(a, found[0], true, &mut steps.budget, cx).map_err(self::steps)?;
-    all_nodes.extend(nodes(b, found[1], false, &mut steps.budget, cx).map_err(self::steps)?);
-    let boxes: Vec<Option<Extent3d>> = all_nodes.iter().map(|n| n.body.bounding_box()).collect();
+) -> Result<Joins, Failed> {
+    let coin = cx.doc.resolution().zone().mm();
+    let boxes: Vec<Option<Extent3d>> = all.iter().map(|n| n.body.bounding_box()).collect();
     let meet = |i: usize, j: usize| match (boxes.get(i), boxes.get(j)) {
         (Some(Some(p)), Some(Some(q))) => !p.are_disjoint(q, coin),
         _ => true,
     };
-    // Which of the first operand's nodes joins which of the second's, with their unions; those that
-    // only share an edge or a vertex in theirs are looked at once the bodies are known.
+    let mut parent: Vec<usize> = (0..all.len()).collect();
+    let mut held = BTreeMap::new();
+    // those that only share an edge or a vertex in their union
     let mut slight: Vec<[usize; 2]> = Vec::new();
-    let mut joins: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let mut held: BTreeMap<[usize; 2], Done<NoItems>> = BTreeMap::new();
-    for (i, x) in all_nodes.iter().enumerate().filter(|(_, n)| n.first) {
-        for (j, y) in all_nodes.iter().enumerate().filter(|(_, n)| !n.first) {
-            pay(1, &mut steps.budget, cx.stop).map_err(self::steps)?;
-            if !(x.near && y.near && meet(i, j)) {
+    for (i, x) in all.iter().enumerate().filter(|(_, n)| n.first && n.near) {
+        for (j, y) in all.iter().enumerate().filter(|(_, n)| !n.first) {
+            pay(1, steps.budget, cx.stop).map_err(self::steps)?;
+            if !y.near || !meet(i, j) {
                 continue;
             }
             let done = steps.one(&x.body, &y.body, BooleanOp::Union, across, cx)?;
             if solids(&done.body) < solids(&x.body) + solids(&y.body) {
-                joins.entry(i).or_default().push(j);
-                joins.entry(j).or_default().push(i);
-            } else if count(&done.body, cx.stop)?
-                < count(&x.body, cx.stop)? + count(&y.body, cx.stop)?
+                union_find::join(&mut parent, i, j);
+            } else if pieces(&done.body, steps.budget, cx.stop)
+                .map_err(self::steps)?
+                .is_none()
             {
                 slight.push([i, j]);
             } else {
@@ -1013,83 +1053,167 @@ fn union(
             held.insert([i, j], done);
         }
     }
-    // A line or a point the two share is one in the union, as of any two operands, where joining them
-    // takes no wall of an operand's own away.
-    for [i, j] in slight {
-        let [p, q] = [i, j].map(|k| reached(k, &joins));
-        if p.contains(&j) {
-            continue;
-        }
-        let mut wall = false;
-        for (&m, &n) in p.iter().flat_map(|m| q.iter().map(move |n| (m, n))) {
-            pay(1, &mut steps.budget, cx.stop).map_err(self::steps)?;
-            let (Some(x), Some(y)) = (all_nodes.get(m), all_nodes.get(n)) else {
-                return Err(self::steps(defect()));
+    if slight.is_empty() {
+        return Ok(Joins { parent, held });
+    }
+    // Would the shared places take away a wall between two pieces of one operand that nothing else
+    // joins?
+    let mut with = parent.clone();
+    for &[i, j] in &slight {
+        union_find::join(&mut with, i, j);
+    }
+    let at: BTreeMap<(bool, usize), usize> = (all.iter().enumerate())
+        .filter_map(|(k, n)| Some(((n.first, n.piece?), k)))
+        .collect();
+    let mut walls: BTreeSet<usize> = BTreeSet::new();
+    for (first, found) in [(true, found[0]), (false, found[1])] {
+        for pair in found.into_iter().flat_map(|f| f.touching.keys()) {
+            pay(1, steps.budget, cx.stop).map_err(self::steps)?;
+            let [Some(&m), Some(&n)] = pair.map(|p| at.get(&(first, p))) else {
+                continue;
             };
-            if wall || x.first != y.first || !meet(m, n) {
+            let root = union_find::root(&mut with, m);
+            if root != union_find::root(&mut with, n)
+                || union_find::root(&mut parent, m) == union_find::root(&mut parent, n)
+                || walls.contains(&root)
+            {
                 continue;
             }
+            let [Some(x), Some(y)] = [m, n].map(|k| all.get(k)) else {
+                return Err(self::steps(defect()));
+            };
             let both = (steps.one(&x.body, &y.body, BooleanOp::Union, across, cx))
                 .map_err(|f| self::steps(f.error))?;
-            wall = solids(&both.body) < solids(&x.body) + solids(&y.body);
+            if solids(&both.body) < solids(&x.body) + solids(&y.body) {
+                walls.insert(root);
+            }
         }
-        if !wall {
-            joins.entry(i).or_default().push(j);
-            joins.entry(j).or_default().push(i);
+    }
+    for [i, j] in slight {
+        if !walls.contains(&union_find::root(&mut with, i)) {
+            union_find::join(&mut parent, i, j);
         }
+    }
+    Ok(Joins { parent, held })
+}
+
+/// The union: the nodes that join, one body for each set of them; the others as they are.
+fn union(
+    [a, b]: [&Brep; 2],
+    found: [Option<&Apart>; 2],
+    across: MergeFaces,
+    steps: &mut Steps<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, Failed> {
+    let mut all_nodes = nodes(a, found[0], true, steps.budget, cx).map_err(self::steps)?;
+    all_nodes.extend(nodes(b, found[1], false, steps.budget, cx).map_err(self::steps)?);
+    let Joins {
+        mut parent,
+        mut held,
+    } = joins(&all_nodes, found, across, steps, cx)?;
+    let mut sets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..all_nodes.len() {
+        sets.entry(union_find::root(&mut parent, i))
+            .or_default()
+            .push(i);
     }
     let mut all = Joined::new(a);
     let mut asked: BTreeSet<FaceId> = BTreeSet::new();
-    let mut seen: BTreeSet<usize> = BTreeSet::new();
-    // What stands in the body: each as made, and whether a union made it.
-    let mut standing: Vec<(Brep, bool)> = Vec::new();
-    for (i, x) in all_nodes.iter().enumerate() {
-        if !seen.insert(i) {
+    let mut standing: Vec<Standing<'_>> = Vec::new();
+    for set in sets.into_values() {
+        let of: Vec<&Node<'_>> = set.iter().filter_map(|&i| all_nodes.get(i)).collect();
+        if let [one] = of.as_slice() {
+            let to = if one.first {
+                None
+            } else {
+                let made = copied(&one.body);
+                Some(
+                    all.put(made, true, steps.budget, cx.stop)
+                        .map_err(self::steps)?,
+                )
+            };
+            standing.push(Standing {
+                body: Cow::Borrowed(&*one.body),
+                to,
+            });
             continue;
         }
-        let Some(&j) = joins.get(&i).and_then(|l| l.first()) else {
-            if !x.first {
-                (all.put(copied(&x.body), true, &mut steps.budget, cx.stop))
-                    .map_err(self::steps)?;
-            }
-            standing.push((x.body.clone(), false));
-            continue;
+        for n in of.iter().filter(|n| n.first) {
+            asked.extend(&n.faces);
+        }
+        let ready = match set.as_slice() {
+            &[i, j] => held.remove(&[i, j]),
+            _ => None,
         };
-        // `i` is the first operand's: its nodes come first, and each of the second's that joins is
-        // reached from one.
-        let mut made = held.remove(&[i, j]).ok_or_else(|| self::steps(defect()))?;
-        seen.insert(j);
-        asked.extend(&x.faces);
-        let mut todo: Vec<usize> = [i, j]
-            .iter()
-            .filter_map(|k| joins.get(k))
-            .flatten()
-            .copied()
-            .collect();
-        while let Some(k) = todo.pop() {
-            if !seen.insert(k) {
-                continue;
-            }
-            let n = all_nodes.get(k).ok_or_else(|| self::steps(defect()))?;
-            let mut next = (steps.one(&made.body, &n.body, BooleanOp::Union, across, cx))
-                .map_err(|f| self::steps(f.error))?;
-            if n.first {
-                asked.extend(&n.faces);
-                let one = Operand::from_raw(1);
-                next.changes = crate::rejoin::own(next.changes, one, &BTreeMap::new(), true);
-            }
-            made = then(made, next);
-            todo.extend(joins.get(&k).into_iter().flatten());
-        }
-        made.changes = crate::rejoin::settled(made.changes, &made.body);
-        standing.push((made.body.clone(), true));
-        (all.put(made, false, &mut steps.budget, cx.stop)).map_err(self::steps)?;
+        let made = match ready {
+            Some(made) => made,
+            None => joined([a, b], &of, across, steps, cx)?,
+        };
+        let body = Cow::Owned(made.body.clone());
+        let to = all
+            .put(made, false, steps.budget, cx.stop)
+            .map_err(self::steps)?;
+        standing.push(Standing { body, to: Some(to) });
     }
-    if closed_in(&standing, &mut steps.budget, cx.stop).map_err(self::steps)? {
-        let named = found.into_iter().flatten().next().map(Apart::refusal);
+    if !place(&standing, &mut all, steps.budget, cx.stop).map_err(self::steps)? {
+        let named = (found.into_iter().flatten()).find_map(|f| f.refusal(None));
         return Err(self::steps(named.unwrap_or_else(defect)));
     }
+    pay(a.faces().len() as u64, steps.budget, cx.stop).map_err(self::steps)?;
     all.finish(&asked, &[a, b], cx).map_err(self::steps)
+}
+
+/// The nodes `set` made one: those of each group of each operand in one body, one after the other.
+fn joined(
+    [a, b]: [&Brep; 2],
+    set: &[&Node<'_>],
+    across: MergeFaces,
+    steps: &mut Steps<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, Failed> {
+    // (of the second operand, group), so that the first is one of the first operand's
+    let mut groups: BTreeMap<(bool, usize), (BTreeSet<FaceId>, bool)> = BTreeMap::new();
+    for n in set {
+        let (faces, carries) = groups.entry((!n.first, n.group)).or_default();
+        faces.extend(&n.faces);
+        *carries |= n.carries;
+    }
+    let (mut of_a, mut of_b) = (Vec::new(), Vec::new());
+    for ((second, _), (faces, carries)) in groups {
+        let body = alone(
+            if second { b } else { a },
+            &faces,
+            carries,
+            steps.budget,
+            cx,
+        )
+        .and_then(|made| made.ok_or_else(defect))
+        .map_err(self::steps)?;
+        if second { &mut of_b } else { &mut of_a }.push(body);
+    }
+    let mut of_a = of_a.into_iter();
+    // the second operand's first: each of them stands on one of the first's, maybe of a later group
+    let base = of_a.next().ok_or_else(|| self::steps(defect()))?;
+    let mut made: Option<Done<NoItems>> = None;
+    for (tool, own) in
+        (of_b.iter().map(|t| (Cow::Borrowed(t), false))).chain(of_a.map(|t| (Cow::Owned(t), true)))
+    {
+        made = Some(match made {
+            None => steps.one(&base, &tool, BooleanOp::Union, across, cx)?,
+            Some(m) => {
+                let mut next = (steps.one(&m.body, &tool, BooleanOp::Union, across, cx))
+                    .map_err(|f| self::steps(f.error))?;
+                if own {
+                    let one = Operand::from_raw(1);
+                    next.changes = crate::rejoin::own(next.changes, one, &BTreeMap::new(), true);
+                }
+                then(m, next)
+            }
+        });
+    }
+    let mut made = made.ok_or_else(|| self::steps(defect()))?;
+    made.changes = crate::rejoin::settled(made.changes, &made.body);
+    Ok(made)
 }
 
 /// `body`, a part of the second operand, as a result of its own.
@@ -1111,62 +1235,167 @@ fn copied(body: &Brep) -> Done<NoItems> {
     Done::new(body.clone(), changes, Report::empty(0))
 }
 
-/// Whether a union closed a hollow round another body that stands beside it, or may have: that body
-/// would be in the hollow's space, where nothing here puts it.
-fn closed_in(
-    standing: &[(Brep, bool)],
+/// A body that stands in a union's result, and where its entities went, `None` for one that stays as
+/// the first operand has it.
+struct Standing<'n> {
+    body: Cow<'n, Brep>,
+    to: Option<Moved>,
+}
+
+/// Puts each piece of each of `standing` into the space it stands in: the innermost hollow of another
+/// of them that holds it, else the outside. `false` where that isn't told for one. A piece in a hollow
+/// of its own body is there already.
+fn place(
+    standing: &[Standing<'_>],
+    all: &mut Joined<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    for (i, (made, _)) in standing.iter().enumerate().filter(|(_, (_, m))| *m) {
-        pay(made.faces().len() as u64, budget, stop)?;
-        let mut hollows: BTreeMap<RegionId, Extent3d> = BTreeMap::new();
-        for f in made.faces() {
-            for s in f.record().sides {
-                let Some(r) = made.shell(s).map(scx_brep::Shell::region) else {
+    let coin = all.body.resolution().zone().mm();
+    let mut hollows: Vec<(usize, RegionId, Extent3d)> = Vec::new();
+    for (k, s) in standing.iter().enumerate() {
+        pay(s.body.faces().len() as u64, budget, stop)?;
+        let mut of: BTreeMap<RegionId, Extent3d> = BTreeMap::new();
+        for f in s.body.faces() {
+            for side in f.record().sides {
+                let Some(r) = s.body.shell(side).map(scx_brep::Shell::region) else {
                     continue;
                 };
-                if r.is_solid() || r.is_outside() {
-                    continue;
-                }
-                if let Some(b) = f.bounding_box() {
-                    (hollows.entry(r.id()).and_modify(|o| *o = o.union(b))).or_insert(b);
+                if !r.is_solid()
+                    && !r.is_outside()
+                    && let Some(b) = f.bounding_box()
+                {
+                    of.entry(r.id())
+                        .and_modify(|o| *o = o.union(b))
+                        .or_insert(b);
                 }
             }
         }
-        if hollows.is_empty() {
-            continue;
-        }
-        let coin = made.resolution().zone().mm();
-        for (_, (other, _)) in standing.iter().enumerate().filter(|(j, _)| *j != i) {
-            pay(hollows.len() as u64, budget, stop)?;
-            let Some(b) = other.bounding_box() else {
+        hollows.extend(of.into_iter().map(|(r, b)| (k, r, b)));
+    }
+    if hollows.is_empty() {
+        return Ok(true);
+    }
+    for (k, s) in standing.iter().enumerate() {
+        let list = pieces(&s.body, budget, stop)?
+            .unwrap_or_else(|| vec![s.body.faces().map(scx_brep::Face::id).collect()]);
+        for piece in &list {
+            pay((piece.len() + hollows.len()) as u64, budget, stop)?;
+            let mut shells: BTreeSet<ShellId> = BTreeSet::new();
+            let mut whole: Option<Extent3d> = None;
+            for f in piece.iter().filter_map(|&f| s.body.face(f)) {
+                let open = |x: &ShellId| s.body.shell(*x).is_some_and(|x| x.region().is_outside());
+                shells.extend(f.record().sides.into_iter().filter(open));
+                if let Some(b) = f.bounding_box() {
+                    whole = Some(whole.map_or(b, |w| w.union(b)));
+                }
+            }
+            let Some(whole) = whole.filter(|_| !shells.is_empty()) else {
                 continue;
             };
-            let holds =
-                |h: &Extent3d| h.contains_point(b.min(), coin) && h.contains_point(b.max(), coin);
-            if !hollows.values().any(holds) {
-                continue;
-            }
-            // Where a corner of it stands off the made body says which space it is in.
-            let mut out = false;
-            for v in other.vertices() {
-                match classify_point(made, v.record().point, budget, stop).map_err(query)? {
-                    PointClass::On(_) => {}
-                    PointClass::In(r) => {
-                        out = r == RegionId::OUTSIDE;
-                        break;
-                    }
-                    // not told: as closed in
-                    _ => break,
+            // the hollows that hold it, at most one of each body
+            let mut holds: Vec<(usize, RegionId, Extent3d)> = Vec::new();
+            let mut told: BTreeMap<usize, RegionId> = BTreeMap::new();
+            for &(h, r, b) in hollows.iter().filter(|x| x.0 != k) {
+                if !whole.is_contained_by(&b, coin) {
+                    continue;
+                }
+                let space = if let Some(&space) = told.get(&h) {
+                    space
+                } else {
+                    let Some(other) = standing.get(h) else {
+                        return Ok(false);
+                    };
+                    let Some(space) = space_of(&s.body, piece, &other.body, budget, stop)? else {
+                        return Ok(false);
+                    };
+                    told.insert(h, space);
+                    space
+                };
+                if space == r {
+                    holds.push((h, r, b));
                 }
             }
-            if !out {
-                return Ok(true);
+            // of two hollows that hold one piece, one lies in the other
+            let inner = (holds.iter())
+                .find(|x| holds.iter().all(|y| x.2.is_contained_by(&y.2, 0.0)))
+                .copied();
+            let home = match inner {
+                Some((h, r, _)) => (standing.get(h).and_then(|s| s.to.as_ref()))
+                    .and_then(|to| to.regions.get(&r).copied())
+                    .unwrap_or(r),
+                None if holds.is_empty() => RegionId::OUTSIDE,
+                None => return Ok(false),
+            };
+            for x in shells {
+                let x = (s.to.as_ref())
+                    .and_then(|to| to.shells.get(&x).copied())
+                    .unwrap_or(x);
+                let was = all.draft.shell(x).map(|s| s.record().region);
+                if was != Some(home)
+                    && let Some(rec) = all.draft.shell_mut(x)
+                {
+                    all.left.insert(core::mem::replace(&mut rec.region, home));
+                }
             }
         }
     }
-    Ok(false)
+    Ok(true)
+}
+
+/// The space of `other` that the piece `faces` of `body` stands in, read at the first place of it that
+/// is off `other`'s faces: a corner, the middle of an edge or a point inside a face. `None` where none
+/// tells. The two touch at most, so one place speaks for the whole piece.
+fn space_of(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    other: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RegionId>, BooleanError> {
+    let at = |p: Point3, budget: &mut Budget| {
+        pay(1, budget, stop)?;
+        match classify_point(other, p, budget, stop).map_err(query) {
+            Ok(PointClass::In(r)) => Ok(Some(r)),
+            Err(e @ (BooleanError::Exhausted { .. } | BooleanError::Cancelled)) => Err(e),
+            // on a face, or not told
+            _ => Ok(None),
+        }
+    };
+    let (mut ends, mut edges) = (BTreeSet::new(), BTreeSet::new());
+    for f in faces.iter().filter_map(|&f| body.face(f)) {
+        for u in f.uses() {
+            pay(1, budget, stop)?;
+            edges.insert(u.record().edge);
+        }
+    }
+    for e in edges.iter().filter_map(|&e| body.edge(e)) {
+        for v in e.geometry().ends {
+            if ends.insert(v)
+                && let Some(v) = body.vertex(v)
+                && let Some(r) = at(v.point(), budget)?
+            {
+                return Ok(Some(r));
+            }
+        }
+    }
+    for e in edges.iter().filter_map(|&e| body.edge(e)) {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let p = curve.point(interval.mid());
+        if let Some(r) = at(p, budget)? {
+            return Ok(Some(r));
+        }
+    }
+    for f in faces.iter().filter_map(|&f| body.face(f)) {
+        if let Some(p) = f.inner_point_by(|n| pay(n, budget, stop))?
+            && let Some(r) = at(p, budget)?
+        {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
 }
 
 /// Where a result's regions went, and what was said beside it.
@@ -1201,8 +1430,43 @@ pub(crate) fn each<T>(
             told.push((all.put(done, false, budget, cx.stop)?.regions, tells));
         }
         let asked = body.faces().map(scx_brep::Face::id).collect();
+        pay(body.faces().len() as u64, budget, cx.stop)?;
         let mut done = all.finish(&asked, &[body], cx)?;
         done.report.work = budget.used();
         Ok((done, told))
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// An internal error is given as the pieces' only where two touch for certain, and stays readable
+    /// there; any other error is itself.
+    #[test]
+    fn a_fault_keeps_its_cause() {
+        let faces = [1, 2].map(FaceId::from_raw);
+        let found = |certain| Apart {
+            operand: Operand::from_raw(1),
+            pieces: faces.map(|f| BTreeSet::from([f])).to_vec(),
+            near: BTreeSet::from([0, 1]),
+            touching: BTreeMap::from([([0, 1], certain)]),
+            group: vec![0, 1],
+        };
+        let fault = BooleanError::Defect(BooleanDefect::Build);
+        assert_eq!(found(false).named(fault), fault);
+        let BooleanError::Unsupported(BooleanUnsupported::TouchingPieces {
+            operand,
+            faces: named,
+            cause,
+        }) = found(true).named(fault)
+        else {
+            unreachable!("not the pieces' refusal");
+        };
+        assert_eq!((operand.raw(), named), (1, faces));
+        assert_eq!(cause, Some(BooleanDefect::Build));
+        let stopped = BooleanError::Cancelled;
+        assert_eq!(found(true).named(stopped), stopped);
+    }
 }

@@ -2,7 +2,7 @@
 //! A Boolean and a split on a body of two solids that touch and share nothing, as two boxes
 //! stitched flush against each other are (row `PF13836`). Each solid is worked on by itself: a cut
 //! and an intersection leave the pieces touching, a union joins the solids the tool reaches over an
-//! area, and a split divides each.
+//! area, and a split divides each. Each of them is then in the space it stands in.
 //!
 //! All sizes are plain: a 50 x 30 x 12 block at the origin (18000, 4920) and beside it, from
 //! x = 50, a 20 x 12 x 12 block (2880, 1248). Volumes and areas are derived by hand at each test.
@@ -16,14 +16,15 @@ use scx_boolean::{
 };
 use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Proofs, Removal, Removed, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, FaceSide, Origin, RegionId, compound};
+use scx_check::Finding;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{Want, stitch};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface};
 use scx_testkit::bodies::{Kind, generate, made};
 use scx_testkit::relations::explode;
 
@@ -92,6 +93,19 @@ fn sizes(body: &Brep) -> [f64; 2] {
 fn solids(body: &Brep) -> Vec<RegionId> {
     let solid = body.regions().filter(|r| r.is_solid());
     solid.map(scx_brep::Region::id).collect()
+}
+
+/// The whole body has no finding, but for the contact of two pieces where some are `beside` each other.
+fn clean(body: &Brep, beside: bool, what: &str) {
+    let doc = Document::default();
+    let full =
+        scx_check::check(body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full).unwrap();
+    let contact =
+        |f: &Finding| matches!(f, Finding::ShellsTouch { .. } | Finding::FacesCross { .. });
+    assert!(
+        full.list.iter().all(|f| beside && contact(f)) && full.undecided.is_empty(),
+        "{what}: {full:?}"
+    );
 }
 
 /// The body has `count` solids of `want` volume and area together, each without a finding.
@@ -551,7 +565,11 @@ fn a_solid_in_a_hollow_is_refused_by_name() {
     let body = d.finish(&doc).unwrap().0;
     let tool = blk([14.0, 14.0, 5.0], [2.0, 2.0, 7.0]);
     let got = run(&body, &tool, BooleanOp::Subtract, &settings, &Stop::new());
-    let Err(BooleanError::Unsupported(BooleanUnsupported::TouchingPieces { operand, faces })) = got
+    let Err(BooleanError::Unsupported(BooleanUnsupported::TouchingPieces {
+        operand,
+        faces,
+        cause: Some(_),
+    })) = got
     else {
         panic!("{got:?}");
     };
@@ -562,4 +580,337 @@ fn a_solid_in_a_hollow_is_refused_by_name() {
         sides.into_iter().find(|r| r.is_solid()).unwrap().id()
     };
     assert_ne!(solid(faces[0]), solid(faces[1]));
+    // A union takes each piece by itself: 2 x 2 x 4 of the bar in the 10 mm hollow is in the cube, and
+    // the cube's 4 x 4 of the floor goes from both.
+    for (a, b) in [(&body, &tool), (&tool, &body)] {
+        let done = run(a, b, BooleanOp::Union, &settings, &Stop::new()).unwrap();
+        holds(&done.body, 1, [26064.0, 5400.0 + 600.0 + 64.0], "floor");
+        clean(&done.body, false, "floor");
+        named(a, b, &done, "floor");
+    }
+}
+
+/// A 20 mm cube with a 15 x 10 x 10 pocket open at x = 20, a slab flush against its side, and a lid
+/// over the pocket's mouth that reaches both: 6500 + 4000 + 1200. Loose 2 mm cubes stand in the pocket
+/// and far away. The lid makes the pocket a hollow, and the cube in it stands in the hollow's space,
+/// whatever else is loose.
+#[test]
+fn a_union_that_closes_a_hollow_puts_what_is_loose_in_it_there() {
+    let pocket = run(
+        &blk([0.0; 3], [20.0; 3]),
+        &blk([5.0, 5.0, 5.0], [20.0, 10.0, 10.0]),
+        BooleanOp::Subtract,
+        &Settings::new(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .body;
+    let pair = both(&pocket, &blk([0.0, 20.0, 0.0], [20.0, 10.0, 20.0]));
+    let lid = blk([20.0, 0.0, 0.0], [2.0, 30.0, 20.0]);
+    let small = |o: [f64; 3]| blk(o, [2.0; 3]);
+    let loose = [
+        vec![],
+        vec![[8.0; 3]],
+        vec![[8.0; 3], [60.0; 3]],
+        vec![[60.0; 3], [8.0; 3]],
+        vec![[8.0; 3], [12.0, 8.0, 8.0], [-60.0; 3]],
+        // on the pocket's floor, and near its mouth
+        vec![[8.0, 8.0, 5.0], [60.0; 3]],
+        vec![[17.0, 8.0, 8.0], [60.0; 3]],
+    ];
+    for places in loose {
+        let body = places
+            .iter()
+            .fold(pair.clone(), |b, &o| both(&b, &small(o)));
+        let n = places.len();
+        let inside = places.iter().filter(|o| o[0] > 0.0 && o[0] < 20.0).count();
+        let want = [11700.0 + 8.0 * n as f64, 4200.0 + 24.0 * n as f64];
+        for (a, b) in [(&body, &lid), (&lid, &body)] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{places:?} {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let done = run(a, b, BooleanOp::Union, &settings, &Stop::new()).unwrap();
+                holds(&done.body, n + 1, want, &what);
+                clean(&done.body, places.contains(&[8.0, 8.0, 5.0]), &what);
+                let hollow = (done.body.regions())
+                    .find(|r| !r.is_solid() && !r.is_outside())
+                    .unwrap()
+                    .id();
+                let there = done.body.shells().filter(|s| s.region().id() == hollow);
+                assert_eq!(there.count(), 1 + inside, "{what}");
+            }
+        }
+    }
+}
+
+/// Two separate 2 mm cubes, each on or in one of two flush 10 mm cubes, join nothing to each other: the
+/// wall stays. So do two that touch each other over the wall.
+#[test]
+fn two_tools_do_not_join_two_solids() {
+    let body = both(&blk([0.0; 3], [10.0; 3]), &blk([10.0, 0.0, 0.0], [10.0; 3]));
+    let cube = |x: f64, z: f64| blk([x, 3.0, z], [2.0; 3]);
+    let asked = [
+        (both(&cube(2.0, 10.0), &cube(15.0, 10.0)), [2016.0, 1232.0]),
+        (both(&cube(15.0, 10.0), &cube(2.0, 10.0)), [2016.0, 1232.0]),
+        (both(&cube(8.0, 10.0), &cube(10.0, 10.0)), [2016.0, 1232.0]),
+        (both(&cube(2.0, 3.0), &cube(15.0, 3.0)), [2000.0, 1200.0]),
+    ];
+    for (i, (tool, want)) in asked.iter().enumerate() {
+        for (a, b) in [(&body, tool), (tool, &body)] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{i} {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let done = run(a, b, BooleanOp::Union, &settings, &Stop::new()).unwrap();
+                holds(&done.body, 2, *want, &what);
+                named(a, b, &done, &what);
+            }
+        }
+    }
+}
+
+/// Nor do two tools that each reach one of the two cubes and one of two loose ones, 2 mm above: 10 mm
+/// cubes on 2 x 2 x 2 posts. A loose piece is no bridge for the other tool.
+#[test]
+fn loose_pieces_are_no_bridge() {
+    let doc = Document::default();
+    let cubes = [
+        blk([0.0; 3], [10.0; 3]),
+        blk([10.0, 0.0, 0.0], [10.0; 3]),
+        blk([-2.0, 0.0, 12.0], [10.0; 3]),
+        blk([12.0, 0.0, 12.0], [10.0; 3]),
+    ];
+    let body = compound(&cubes.each_ref(), &doc).unwrap().0;
+    let tool = both(
+        &blk([3.0, 3.0, 10.0], [2.0; 3]),
+        &blk([15.0, 3.0, 10.0], [2.0; 3]),
+    );
+    for (a, b) in [(&body, &tool), (&tool, &body)] {
+        let done = run(a, b, BooleanOp::Union, &Settings::new(), &Stop::new()).unwrap();
+        // 4 x 600 and the sides of two posts, 16 each, less 2 x 4 for each post's ends
+        holds(&done.body, 2, [4016.0, 2416.0], "posts");
+        clean_each_side(&done.body);
+    }
+}
+
+/// No hollow was made.
+fn clean_each_side(body: &Brep) {
+    assert!(body.regions().all(|r| r.is_solid() || r.is_outside()));
+}
+
+/// Three 10 mm cubes in a row. A bar through all three lengthwise, one over the first wall, and a
+/// bridge that stands on the first and the last alone: the middle one keeps both its walls.
+#[test]
+fn three_solids_in_a_row() {
+    let doc = Document::default();
+    let cubes = [0.0, 10.0, 20.0].map(|x| blk([x, 0.0, 0.0], [10.0; 3]));
+    let body = compound(&cubes.each_ref(), &doc).unwrap().0;
+    let through = blk([-5.0, 3.0, 3.0], [40.0, 4.0, 4.0]);
+    let want = [
+        // 4 x 4 out of each of six faces and 4 x 4 x 10 inside each
+        Some((3, [3000.0 - 480.0, 1800.0 - 96.0 + 480.0])),
+        Some((1, [3000.0 + 160.0, 1400.0 + 160.0])),
+        Some((3, [480.0, 3.0 * 192.0])),
+        Some((2, [160.0, 2.0 * 112.0])),
+    ];
+    all_ways(&body, &through, want, "row, through");
+    let over = blk([8.0, 3.0, 10.0], [4.0, 2.0, 2.0]);
+    let want = [
+        Some((3, [3000.0, 1800.0])),
+        Some((2, [3016.0, 1600.0 + 24.0])),
+        None,
+        Some((1, [16.0, 40.0])),
+    ];
+    all_ways(&body, &over, want, "row, over a wall");
+    let feet = both(
+        &blk([4.0, 3.0, 10.0], [2.0, 2.0, 2.0]),
+        &blk([24.0, 3.0, 10.0], [2.0, 2.0, 2.0]),
+    );
+    let beam = blk([4.0, 3.0, 12.0], [22.0, 2.0, 2.0]);
+    let bridge = run(
+        &feet,
+        &beam,
+        BooleanOp::Union,
+        &Settings::new(),
+        &Stop::new(),
+    );
+    let bridge = bridge.unwrap().body;
+    for (a, b) in [(&body, &bridge), (&bridge, &body)] {
+        let done = run(a, b, BooleanOp::Union, &Settings::new(), &Stop::new()).unwrap();
+        // the beam's 2 x 2 x 22 has 184 of area, each foot 16 of sides, its top off the beam and its
+        // foot off the cube
+        holds(
+            &done.body,
+            2,
+            [3104.0, 1800.0 + 184.0 + 32.0 - 16.0],
+            "bridge",
+        );
+    }
+}
+
+/// A 2 mm bar that meets both cubes along an edge of each alone is no reason to take their wall away,
+/// and neither cube is preferred: the answer is the same for both orders of the cubes.
+#[test]
+fn a_bar_on_the_edges_of_both_takes_no_wall() {
+    let (left, right) = (blk([0.0; 3], [10.0; 3]), blk([10.0, 0.0, 0.0], [10.0; 3]));
+    let tool = blk([5.0, -2.0, 10.0], [10.0, 2.0, 2.0]);
+    let mut made = Vec::new();
+    for body in [both(&left, &right), both(&right, &left)] {
+        for (a, b) in [(&body, &tool), (&tool, &body)] {
+            let done = run(a, b, BooleanOp::Union, &Settings::new(), &Stop::new()).unwrap();
+            holds(&done.body, 3, [2040.0, 1288.0], "edges");
+            made.push([
+                done.body.faces().len(),
+                done.body.edges().len(),
+                done.body.vertices().len(),
+            ]);
+        }
+    }
+    assert!(made.iter().all(|m| *m == made[0]), "{made:?}");
+}
+
+/// A split by a sheet across both, by a cylinder through both lengthwise, and by one that stands in the
+/// second block alone.
+#[test]
+fn a_split_by_a_sheet_and_by_a_cylinder() {
+    let (doc, body) = (Document::default(), pair());
+    let volume = |b: &Brep, r: &[RegionId]| -> f64 {
+        r.iter()
+            .map(|&r| sizes(&b.part(&[r], &doc).unwrap().0)[0])
+            .sum()
+    };
+    let mut d = generate(Kind::QuadSheet, 0, 1).unwrap().draft;
+    for map in [
+        Affine::uniform_scaling(Point3::ORIGIN, 100.0).unwrap(),
+        Affine::translation(Vec3::new(-10.0, -10.0, 4.0)),
+    ] {
+        d.transform(&map, &doc).unwrap();
+    }
+    let sheet = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let facing = sheet.faces().next().unwrap().id();
+    let tube = |o: [f64; 3], z: Vec3, x: Vec3| {
+        let f = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(3.0), Sense::Forward).unwrap())
+    };
+    let along = tube([0.0, 6.0, 6.0], Vec3::X, Vec3::Y);
+    let one = tube([60.0, 6.0, 0.0], Vec3::Z, Vec3::X);
+    let sheet = Tool::Sheet {
+        sheet: &sheet,
+        facing,
+    };
+    let asked = [
+        (&sheet, [2, 2], [6960.0, 13920.0]),
+        (
+            &Tool::Surface(&along),
+            [2, 2],
+            [630.0 * PI, 20880.0 - 630.0 * PI],
+        ),
+        (
+            &Tool::Surface(&one),
+            [1, 2],
+            [108.0 * PI, 20880.0 - 108.0 * PI],
+        ),
+    ];
+    for (i, (tool, counts, want)) in asked.into_iter().enumerate() {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let sides = split(&body, tool, &mut cx).unwrap();
+        let made = &sides.done.body;
+        assert!(sides.clear.is_empty(), "{i}");
+        let mut got = [&sides.front, &sides.back].map(|r| (volume(made, r), r.len()));
+        got.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for ((v, n), (count, want)) in got.into_iter().zip(counts.into_iter().zip(want)) {
+            assert_eq!(n, count, "{i}: {got:?}");
+            assert!((v - want).abs() < 1e-7 * want, "{i}: {got:?}");
+        }
+        let work = sides.done.report.work;
+        for (limit, fits) in [(work, true), (work - 1, false)] {
+            let settings = Settings::new().with_budget(limit);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match split(&body, tool, &mut cx) {
+                Ok(s) => assert!(fits && s.done.report.work == work, "{i}"),
+                Err(BooleanError::Exhausted { limit: l }) => assert!(!fits && l == limit, "{i}"),
+                Err(e) => panic!("{i}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// The work reported is the smallest grant that suffices, and no report has more than the grant: for
+/// solids that touch, for two 0.5 mm apart whose faces' boxes meet when turned, and by the proved call.
+#[test]
+fn the_work_reported_is_the_grant_that_suffices() {
+    let doc = Document::default();
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.7).unwrap();
+    let apart = both(&blk([0.0; 3], [10.0; 3]), &blk([10.5, 0.0, 0.0], [10.0; 3]));
+    let tool = blk([8.0, 3.0, -1.0], [5.0, 2.0, 12.0]);
+    let bodies = [
+        (pair(), blk([45.0, 4.0, -5.0], [10.0, 4.0, 30.0])),
+        (moved(&apart, &turn), moved(&tool, &turn)),
+    ];
+    for (body, tool) in &bodies {
+        for op in OPS {
+            for proved in [false, true] {
+                let asked = |limit: Option<u64>| {
+                    let settings = Settings::new();
+                    let settings = limit.map_or(settings, |l| settings.with_budget(l));
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    if proved {
+                        boolean_proved(body, tool, op, &mut cx).map(|d| d.0.report.work)
+                    } else {
+                        boolean(body, tool, op, &mut cx).map(|d| d.report.work)
+                    }
+                };
+                let work = asked(None).unwrap();
+                assert_eq!(asked(Some(work)).unwrap(), work, "{op:?} {proved}");
+                let limit = work - 1;
+                let short = asked(Some(limit));
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { limit: l }) if l == limit),
+                    "{op:?} {proved}: {short:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `n` rods of 1000 x 0.5 x 0.5, 0.5 apart and turned, so that the box of each meets the others'.
+fn rods(n: usize) -> Brep {
+    let rods: Vec<Brep> = (0..n)
+        .map(|k| blk([0.0, k as f64, 0.0], [1000.0, 0.5, 0.5]))
+        .collect();
+    let body = compound(&rods.iter().collect::<Vec<_>>(), &Document::default());
+    moved(
+        &body.unwrap().0,
+        &Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.7).unwrap(),
+    )
+}
+
+/// The look for solids that touch stops where the grant ends, however many pairs of boxes meet, and
+/// what it spent past the grant is no more than one step: the going over the faces.
+#[test]
+fn the_look_stays_within_the_grant() {
+    let doc = Document::default();
+    let cube = blk([-1000.0; 3], [2000.0; 3]);
+    for n in [16, 64] {
+        let body = rods(n);
+        for limit in [0, 100, 2000] {
+            for op in OPS {
+                let settings = Settings::new().with_budget(limit);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = boolean(&body, &cube, op, &mut cx);
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { limit: l }) if l == limit),
+                    "{n} {limit} {op:?}"
+                );
+                let spent = scratch.unreported();
+                let step = 6 * n as u64 * 10;
+                assert!(
+                    spent > limit && spent <= limit + step,
+                    "{n} {limit}: {spent}"
+                );
+            }
+        }
+    }
 }

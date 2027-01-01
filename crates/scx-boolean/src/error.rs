@@ -344,14 +344,18 @@ pub enum BooleanUnsupported {
         /// The wire edge.
         edge: EdgeId,
     },
-    /// Two pieces of one operand, solids or whole sheets, touch and share nothing there, where the
-    /// other operand meets both. Such an operand is taken a piece at a time; not yet where one piece
-    /// stands in a hollow of another or is closed in by the result, nor in a union of sheets.
+    /// Two pieces of one operand, solids or whole sheets, touch and share nothing there, and the boxes
+    /// of both meet the other operand's. Such an operand is taken a piece at a time; not yet in a cut,
+    /// an intersection or a split where a piece stands in a hollow of another, nor in a union with
+    /// sheets.
     TouchingPieces {
         /// The operand.
         operand: Operand,
-        /// A face of each piece.
+        /// A face of each piece, not always the ones that touch.
         faces: [FaceId; 2],
+        /// The internal error the operation ended in with the operand taken whole, which may have
+        /// another reason; `None` where a piece could not be put into the space it stands in.
+        cause: Option<BooleanDefect>,
     },
     /// A face of a horn torus that the other operand cuts: its pole is one vertex with a
     /// collapsed edge at each end of the face's `v` range (two lobes meeting), and the cut
@@ -779,7 +783,7 @@ impl BooleanError {
                 | BooleanUnsupported::PoleEdgeAlong { operand, edge, .. } => {
                     vec![(*operand, (*edge).into())]
                 }
-                BooleanUnsupported::TouchingPieces { operand, faces } => {
+                BooleanUnsupported::TouchingPieces { operand, faces, .. } => {
                     faces.iter().map(|f| (*operand, (*f).into())).collect()
                 }
                 BooleanUnsupported::PoleBetweenFaces { operand, vertex } => {
@@ -976,6 +980,15 @@ impl BooleanError {
     /// The budget's exhaustion.
     pub(crate) const fn of_budget(e: Exhausted) -> Self {
         Self::Exhausted { limit: e.limit }
+    }
+
+    /// The error of a step on a part of an operation's budget, as the operation's: what runs out of
+    /// the part ran out of `limit`.
+    pub(crate) const fn of_limit(self, limit: u64) -> Self {
+        match self {
+            Self::Exhausted { .. } => Self::Exhausted { limit },
+            other => other,
+        }
     }
 }
 
@@ -1281,11 +1294,18 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::TouchingPieces {
                 operand,
                 faces: [a, b],
-            }) => write!(
-                f,
-                "{operand}: the piece with {a} and the piece with {b} touch without sharing \
-                 anything, and they cannot be worked on one at a time here"
-            ),
+                cause,
+            }) => {
+                write!(
+                    f,
+                    "{operand}: the piece with {a} and the piece with {b} touch without sharing \
+                     anything, and they cannot be worked on one at a time here"
+                )?;
+                match cause {
+                    Some(cause) => write!(f, " ({})", Self::Defect(cause)),
+                    None => Ok(()),
+                }
+            }
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
                 "{operand}: {face}: a horn torus's face cut across its pole is not built yet"

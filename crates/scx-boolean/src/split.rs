@@ -39,7 +39,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::one_to_one::Halted;
 use scx_surface::{Carried, CarryError, NotCarried, Plane, Surface, SurfaceKind, carry_across};
 
-use crate::boolean::{Meet, NoItems, meet, same_document};
+use crate::boolean::{Meet, NoItems, meet, on_rest, same_document};
 use crate::build::{Built, build};
 use crate::cells::{Faces, Labels, Membership, Rule};
 use crate::classify::Class;
@@ -47,6 +47,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::geom::{Operands, Side, pay};
 use crate::given::Incidences;
 use crate::interference::query;
+use crate::touching::Apart;
 use crate::{iso_tool, quadric, section};
 
 /// What a body is cut by.
@@ -218,34 +219,29 @@ const fn defect() -> BooleanError {
 pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
     solid(body.faces())?;
     same_document(body, Operand::from_raw(0), cx)?;
-    let reach = match *tool {
-        Tool::Sheet { sheet, .. } => sheet.bounding_box(),
+    let other = match *tool {
+        Tool::Sheet { sheet, .. } => Some(sheet),
         Tool::Surface(_) => None,
     };
     let (found, spent) = cx.own_budget(|budget, cx| {
-        let found = crate::touching::look(body, Operand::from_raw(0), reach, budget, cx)?;
+        let found = crate::touching::look(body, Operand::from_raw(0), other, budget, cx.stop)?;
         Ok::<_, BooleanError>((found, budget.used()))
     })?;
-    let Some(found) = found else {
-        let mut sides = one_way(body, tool, Alone::Yes, cx)?;
-        sides.done.report.work = sides.done.report.work.saturating_add(spent);
-        return Ok(sides);
-    };
-    if !found.takes(body) {
-        let made = one_way(body, tool, Alone::Yes, cx);
+    let found = found.filter(Apart::touches);
+    let Some(found) = found.as_ref().filter(|f| f.takes(body)) else {
+        let made = on_rest(spent, cx, BooleanError::of_limit, |cx| {
+            one_way(body, tool, Alone::Yes, cx)
+        });
         return match made {
             Ok(mut sides) => {
                 sides.done.report.work = sides.done.report.work.saturating_add(spent);
                 Ok(sides)
             }
-            Err(e) => {
-                cx.scratch.note_unreported(spent);
-                Err(found.named(e))
-            }
+            Err(e) => Err(found.as_ref().map_or(e, |f| f.named(e))),
         };
-    }
+    };
     // Solids that touch, each by itself ([`crate::touching`]).
-    let (done, told) = crate::touching::each(body, &found, spent, cx, |part, cx| {
+    let (done, told) = crate::touching::each(body, found, spent, cx, |part, cx| {
         let Sides {
             done,
             front,
@@ -262,6 +258,7 @@ pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, Boo
     }
     let [mut front, mut back, mut clear] = lists;
     if front.is_empty() && back.is_empty() {
+        cx.scratch.note_unreported(done.report.work);
         return Err(refused(SplitRefusal::DoesNotDivide));
     }
     for list in [&mut front, &mut back, &mut clear] {

@@ -25,6 +25,7 @@ use crate::one_touch::without_twin_touches;
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
 use crate::rim_touch;
+use crate::touching::Apart;
 use crate::witness::refute_empty;
 
 /// Which Boolean.
@@ -176,6 +177,14 @@ pub struct Failed {
     pub entities: Vec<(Operand, Entity)>,
 }
 
+impl Failed {
+    /// [`BooleanError::of_limit`].
+    pub(crate) fn of_limit(mut self, limit: u64) -> Self {
+        self.error = self.error.of_limit(limit);
+        self
+    }
+}
+
 /// [`boolean`], its failure with the operands' entities it names ([`Failed`]).
 ///
 /// # Errors
@@ -234,17 +243,31 @@ pub(crate) fn marked_given(
     if one_body(a, b) {
         return same_body(a, op, cx).map_err(operands);
     }
-    let ([of_a, of_b], spent) = touching_of(a, b, cx).map_err(operands)?;
-    if of_a.is_none() && of_b.is_none() {
-        return one_way(a, b, op, across, facts, cx)
-            .map(|d| searched(d, spent))
-            .inspect_err(|_| cx.scratch.note_unreported(spent));
+    let (found, spent) = touching_of(a, b, cx).map_err(operands)?;
+    if !found.iter().flatten().any(Apart::touches) {
+        return on_rest(spent, cx, Failed::of_limit, |cx| {
+            one_way(a, b, op, across, facts, cx)
+        })
+        .map(|d| searched(d, spent));
     }
+    marked_apart([a, b], &found, op, across, facts, spent, cx)
+}
+
+/// [`marked_given`] of operands with pieces that touch, `found` by a look that spent `spent`.
+fn marked_apart(
+    [a, b]: [&Brep; 2],
+    found: &[Option<Apart>; 2],
+    op: BooleanOp,
+    across: MergeFaces,
+    facts: &Incidences,
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, Failed> {
     // A facts' entity is not in every part, so stated facts are asked of the whole.
     if facts.facts().is_empty()
         && let Some(done) = crate::touching::apart(
             [a, b],
-            [of_a.as_ref(), of_b.as_ref()],
+            found.each_ref().map(Option::as_ref),
             op,
             across,
             spent,
@@ -253,40 +276,61 @@ pub(crate) fn marked_given(
     {
         return done;
     }
-    one_way(a, b, op, across, facts, cx)
-        .map(|d| searched(d, spent))
-        .map_err(|f| {
-            cx.scratch.note_unreported(spent);
-            let error = [&of_a, &of_b]
-                .into_iter()
-                .flatten()
-                .fold(f.error, |e, x| x.named(e));
-            if error == f.error { f } else { operands(error) }
-        })
+    on_rest(spent, cx, Failed::of_limit, |cx| {
+        one_way(a, b, op, across, facts, cx)
+    })
+    .map(|d| searched(d, spent))
+    .map_err(|f| {
+        let error = (found.iter().flatten()).fold(f.error, |e, x| x.named(e));
+        if error == f.error {
+            f
+        } else {
+            failed(error, Named::Operands)
+        }
+    })
 }
 
-/// `done` with the work `spent` on the distances between an operand's pieces.
+/// `f` on what `spent` leaves of the operation's budget: where that runs out the error has the limit
+/// of the operation (`of_limit`), and a failure's work has `spent` in it.
+pub(crate) fn on_rest<T, E>(
+    spent: u64,
+    cx: &mut Cx<'_>,
+    of_limit: impl FnOnce(E, u64) -> E,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+) -> Result<T, E> {
+    if spent == 0 {
+        return f(cx);
+    }
+    let limit = cx.settings.budget;
+    let settings = cx.settings.with_budget(limit.saturating_sub(spent));
+    let made = f(&mut Cx::new(
+        cx.doc, &settings, cx.scratch, cx.stop, cx.trace,
+    ));
+    made.map_err(|e| {
+        cx.scratch.note_unreported(spent);
+        of_limit(e, limit)
+    })
+}
+
+/// `done` with the work `spent` on the look for pieces that touch.
 fn searched(mut done: Done<NoItems>, spent: u64) -> Done<NoItems> {
     done.report.work = done.report.work.saturating_add(spent);
     done
 }
 
-/// The operands that hold one place twice where the other meets it ([`crate::touching`]), and what
-/// the search for them spent.
+/// The pieces of each operand that has several ([`crate::touching`]), and what the look spent.
 fn touching_of(
     a: &Brep,
     b: &Brep,
     cx: &mut Cx<'_>,
-) -> Result<([Option<crate::touching::Apart>; 2], u64), BooleanError> {
+) -> Result<([Option<Apart>; 2], u64), BooleanError> {
     let res = cx.doc.resolution();
     if a.resolution() != res || b.resolution() != res {
         return Ok(([None, None], 0));
     }
     cx.own_budget(|budget, cx| {
-        let mut of = |x: &Brep, side: Side, other: &Brep| match other.bounding_box() {
-            // nothing to meet
-            None if other.faces().len() == 0 => Ok(None),
-            reach => crate::touching::look(x, side.operand(), reach, budget, cx),
+        let mut of = |x: &Brep, side: Side, other: &Brep| {
+            crate::touching::look(x, side.operand(), Some(other), budget, cx.stop)
         };
         let found = [of(a, Side::A, b)?, of(b, Side::B, a)?];
         Ok((found, budget.used()))
@@ -384,21 +428,29 @@ pub(crate) fn proved_with(
         let proof = CrossProof::new(&done.body, []);
         return Ok((done, proof));
     }
-    // A body put together from its pieces' results: no pair of it is held.
     let (found, spent) = touching_of(a, b, cx)?;
-    if found.iter().any(Option::is_some) {
-        let done = marked_given(
-            a,
-            b,
-            op,
-            MergeFaces::KeepOperandEdges,
-            &Incidences::NONE,
-            cx,
-        )
-        .map_err(|f| f.error)?;
+    // A body put together from its pieces' results: no pair of it is held.
+    if found.iter().flatten().any(Apart::touches) {
+        let across = MergeFaces::KeepOperandEdges;
+        let done = marked_apart([a, b], &found, op, across, &Incidences::NONE, spent, cx)
+            .map_err(|f| f.error)?;
         let proof = CrossProof::new(&done.body, []);
         return Ok((done, proof));
     }
+    on_rest(spent, cx, BooleanError::of_limit, |cx| {
+        proved_one_way(a, b, op, inherit, cx)
+    })
+    .map(|(done, proof)| (searched(done, spent), proof))
+}
+
+/// [`proved_with`] with both operands taken whole.
+fn proved_one_way(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    inherit: [bool; 2],
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
     // PF3407 ([`crate::rejoin`]): the steps' bodies are built on the way, so no pair of the
     // result is held.
     if op == BooleanOp::Union
@@ -417,7 +469,7 @@ pub(crate) fn proved_with(
     )?
     .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
     check_empty(a, b, op, &mut done, cx)?;
-    Ok((searched(done, spent), proof))
+    Ok((done, proof))
 }
 
 /// Whether the empty result records or names a wall it opened ([`scx_brep::op::Removal::Opened`]):
