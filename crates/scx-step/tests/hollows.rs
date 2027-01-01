@@ -1368,6 +1368,32 @@ fn a_void_left_out_keeps_its_numbers_of_0_8() {
     }
 }
 
+/// The same on the route that closes gaps: a void listed twice, the outer cube with a loose face, and
+/// another void after it. The rules of 0.8.0 build the sheet of each face once there too.
+#[test]
+fn a_void_listed_twice_keeps_its_numbers_of_0_8_where_gaps_are_closed() {
+    let (outer, a, b) = (cube(0.0, 10.0), cube(2.0, 5.0), cube(6.0, 8.0));
+    let shell = |k: u64| format!("#{}", STEP * (k + 1));
+    let two = voids_file((&outer, false), &[(&a, true), (&b, true)]);
+    let pair = format!("({},{}))", shell(1), shell(2));
+    assert_eq!(two.matches(&pair).count(), 1);
+    let again = format!("({},{},{}))", shell(1), shell(1), shell(2));
+    let text = with_a_loose_face(&two.replace(&pair, &again));
+    let opts = ReadOptions::default().closing_gaps();
+    let now = imported(&text, &opts).built.remove(0);
+    let old = imported(&text, &opts.numbering_by(Numbering::V0_8))
+        .built
+        .remove(0);
+    assert!(now.stitch.is_some() && old.stitch.is_some());
+    assert_eq!(format!("{:?}", now.body), format!("{:?}", old.body));
+    assert_eq!((&now.notes, old.body.faces().len()), (&old.notes, 18));
+    for n in 0..18 {
+        let want = OldFace::Face(old.faces[n].1);
+        assert_eq!(old.face_of_0_8(n), Some(want), "{n} {:?}", old.notes);
+    }
+    assert_eq!(old.face_of_0_8(18), Some(OldFace::None));
+}
+
 /// The lists of the entities `kind` in `text` turned by `by` places: a shell's faces in another
 /// order, a loop from another edge. Only those of the shell with the number `of`.
 fn turned_lists(text: &str, of: u64, kind: &str, by: usize) -> String {
