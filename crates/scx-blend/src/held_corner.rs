@@ -17,26 +17,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Report, carried, settle};
+use scx_boolean::{BooleanOp, NoItems, boolean};
+use scx_brep::op::{Became, Cx, Done, Report, Warning, settle};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_make::Span;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::Segment;
+use scx_planar::{Region, Segment};
 
-use crate::carry_on::{self, concave_edge, wedge_read};
+use crate::balance::{nested_blend, on_balance, route, swept};
+use crate::carry_on::{concave_edge, failed, own_by, wedge_read};
 use crate::fill_past_rim::frame_square_to;
 use crate::flat::Flats;
-use crate::insert::{Blended, InsertError, MadeFace, stops_at};
+use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy, stops_at};
 use crate::opening::pay;
-use crate::past_opening::{op, prism};
 use crate::round_into_wall::{
-    GROW, Pick, REACH, Reached, asks_of, backs_of, followed, joined_on, leaving, picks_by,
+    GROW, Pick, REACH, Reached, asks_of, backs_of, followed_by, joined_by, leaving, picks_by,
 };
 use crate::side_trim::covering;
-use crate::straight_on::{noted, reading, within_budget};
 use crate::{BlendAsk, BlendOptions};
 
 /// A wall that holds the blend of some of the picks past a corner they make with others.
@@ -343,14 +344,41 @@ fn edge_end(body: &Brep, v: VertexId) -> Option<Point3> {
     body.vertex(v).map(scx_brep::Vertex::point)
 }
 
-/// All behind the plane `(at, out)` that `body` reaches: a block with one side in it.
+/// Pays for `n` entries about to be read, the stop looked at first.
+fn paid(n: usize, left: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+    Ok(crate::flat::pay(n as u64, left, cx.stop)?)
+}
+
+/// What a step for `wall` made; where it gives nothing, the refusal of the wall.
+///
+/// # Errors
+///
+/// A spent budget, a stop, the step's defect as itself ([`failed`]), and [`Held::refused`] for the rest.
+fn step<T>(
+    made: Result<T, impl Into<RunOutWhy>>,
+    wall: &Held,
+    cx: &Cx<'_>,
+) -> Result<T, InsertError> {
+    let made = made.map_err(Into::into);
+    #[cfg(test)]
+    let made = tests::injected(made, cx.stop);
+    made.or_else(|why| {
+        failed(why, wall.reached.pick, cx)?;
+        Err(wall.refused())
+    })
+}
+
+/// All behind the plane of `wall` that `body` reaches: a block with one side in it.
 fn behind(
     body: &Brep,
-    (at, out): (Point3, Vec3),
+    wall: &Held,
+    left: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, InsertError> {
+) -> Result<Brep, InsertError> {
+    let (at, out) = wall.plane;
+    body.read_boxes_by(|n| paid(n, left, cx))?;
     let (Some(frame), Some(all)) = (frame_square_to(at, -out), body.bounding_box()) else {
-        return Ok(None);
+        return Err(wall.refused());
     };
     let corners = all.corners();
     let far = corners
@@ -365,7 +393,76 @@ fn behind(
         Segment::line(c[2], c[3]),
         Segment::line(c[3], c[0]),
     ];
-    prism(&frame, square, Vec::new(), [0.0, w], cx)
+    let Ok(region) = Region::new(square, Vec::new(), cx.doc.resolution()) else {
+        return Err(wall.refused());
+    };
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(w));
+    let made = swept(left, cx, |cx| {
+        Ok::<_, InsertError>(scx_make::extrude(&region, &frame, span, cx))
+    })?;
+    Ok(step(made, wall, cx)?.body)
+}
+
+/// `a` with `b` by `how`, a [`step`] for `wall` on the balance `left`.
+fn op(
+    (a, b, how): (&Brep, &Brep, BooleanOp),
+    wall: &Held,
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, InsertError> {
+    let work = |r: &Result<Done<NoItems>, _>| r.as_ref().map_or(0, |d| d.report.work);
+    let made = on_balance(left, cx, |cx| boolean(a, b, how, cx), work)?;
+    step(made, wall, cx)
+}
+
+/// The faces the blend made, `made`, and those it made of the others alone, `on_kept`, on the union `joined` of the
+/// two bodies: in the order of `made`, each of the second list after the last face of its edge, by the ask and the
+/// chain `made` has the edge by. A face that came of several edges is listed for each, and once for each.
+fn on_both(
+    (made, on_kept): (&[MadeFace], &[MadeFace]),
+    joined: &Done<NoItems>,
+    asks: &[BlendAsk],
+    left: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<MadeFace>, InsertError> {
+    let mut pay = |n: usize| paid(n, left, cx);
+    let (mut of, mut chains) = (BTreeMap::new(), 0);
+    for (i, m) in made.iter().enumerate() {
+        pay(1)?;
+        of.insert(m.edge, (i, m.ask, Some(m.chain)));
+        chains = chains.max(m.chain + 1);
+    }
+    // (an edge the first blend made nothing of goes last, a chain of its own)
+    for (i, a) in asks.iter().enumerate() {
+        for &e in &a.edges {
+            pay(1)?;
+            of.entry(e).or_insert((made.len(), i, None));
+        }
+    }
+    let faces = joined.changes.faces.kept_index(&mut pay)?;
+    let mut all: Vec<(usize, MadeFace)> = Vec::new();
+    let mut named = BTreeSet::new();
+    for (i, m) in made.iter().enumerate() {
+        pay(1)?;
+        for face in faces.of(m.face) {
+            pay(1)?;
+            if joined.body.face(face).is_some() && named.insert((face, m.edge)) {
+                all.push((i, MadeFace { face, ..m.clone() }));
+            }
+        }
+    }
+    for m in joined_by(on_kept, &joined.changes, &joined.body, &mut pay)? {
+        pay(1)?;
+        let (at, ask, chain) = (of.get(&m.edge).copied()).unwrap_or((made.len(), m.ask, None));
+        let chain = chain.unwrap_or(chains + m.chain);
+        if named.insert((m.face, m.edge)) {
+            all.push((at, MadeFace { ask, chain, ..m }));
+        }
+    }
+    // (a stable sort: what stands at one place stays in the order listed)
+    pay(all.len())?;
+    all.sort_by_key(|(at, _)| *at);
+    Ok(all.into_iter().map(|(_, m)| m).collect())
 }
 
 /// The blend of `asks`, which `all` builds as if no wall held it past the corner, with what each of `walls` holds.
@@ -382,98 +479,87 @@ pub(crate) fn blend(
     cx: &mut Cx<'_>,
     all: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
 ) -> Result<Blended, InsertError> {
-    let Some(given) = walls.first() else {
+    if walls.is_empty() {
         return all(cx);
-    };
-    let since = cx.scratch.charged();
-    let mark = cx.scratch.owed_mark();
-    let first = noted(since, cx, all, |m| m.done.report.work)?;
-    let mut out = first.done.body;
-    let mut passes = crate::made_corner::Passes::default();
-    passes.end(
-        first.done.changes,
-        first.made,
-        first.corners,
-        Vec::new(),
-        &out,
-    );
-    let warnings = first.done.report.warnings.into_iter();
-    let (mut said, mut of_body): (Vec<_>, Vec<_>) =
-        warnings.partition(|w| crate::split_back::gone(&out, w.entity));
-    for wall in walls {
-        let refused = wall.refused();
-        let on: Vec<EdgeId> = wall.picks.iter().copied().collect();
-        let Some((rest, mut alone)) = asks_of(body, asks, opts, &on, false) else {
-            return Err(refused);
-        };
-        alone.end_at.retain(|e| !wall.picks.contains(&e.edge));
-        alone.old_ends.retain(|(e, _)| !wall.picks.contains(e));
-        alone
-            .edge_extensions
-            .retain(|e| !wall.picks.contains(&e.edge));
-        let made = noted(
-            since,
-            cx,
-            |cx| crate::insert::blend_given(body, &rest, &alone, cx),
-            |m| m.done.report.work,
-        );
-        let others = match made {
-            Ok(made) => made,
-            Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => {
-                return Err(refused);
+    }
+    route(cx, |left, cx| {
+        let mark = cx.scratch.owed_mark();
+        let first = nested_blend(left, cx, all)?;
+        let (mut out, mut changes) = (first.done.body, first.done.changes);
+        let (mut made, mut corners) = (first.made, first.corners);
+        let (mut said, mut of_body) = (Vec::new(), Vec::new());
+        for w in first.done.report.warnings {
+            paid(1, left, cx)?;
+            if crate::split_back::gone(&out, w.entity) {
+                said.push(w);
+            } else {
+                of_body.push(w);
             }
-            Err(e) => return Err(e),
-        };
-        let step = |a: &Brep, b: &Brep, how, cx: &mut Cx<'_>| {
-            let report = |d: &Option<Done<_>>| d.as_ref().map_or(0, |d| d.report.work);
-            noted(since, cx, |cx| op(a, b, how, cx), report)
-        };
-        let Some(block) = noted(since, cx, |cx| behind(body, wall.plane, cx), |_| 0)? else {
-            return Err(refused);
-        };
-        let Some(kept) = step(&others.done.body, &block, BooleanOp::Intersect, cx)? else {
-            return Err(refused);
-        };
-        let on_kept = followed(&others.made, &kept.changes, &kept.body);
-        let Some(joined) = step(&out, &kept.body, BooleanOp::Union, cx)? else {
-            return Err(refused);
-        };
-        of_body = carried(&of_body, None, &joined.changes, &joined.body);
-        passes.cut(&joined.changes, &joined.body);
-        let mut more: Vec<MadeFace> = Vec::new();
-        reading(since, cx, |budget, cx| {
-            let mut named = BTreeSet::new();
-            for m in passes.made() {
-                pay(budget, cx.stop)?;
-                named.insert(m.face);
-            }
-            for m in joined_on(&on_kept, &joined.changes, &joined.body) {
-                pay(budget, cx.stop)?;
-                if named.insert(m.face) {
-                    let ask = asks.iter().position(|a| a.edges.contains(&m.edge));
-                    more.push(MadeFace {
-                        ask: ask.unwrap_or(m.ask),
-                        ..m
-                    });
+        }
+        for wall in walls {
+            // (each pick, and each entry of the options, is looked for among the wall's)
+            let listed = asks.iter().map(|a| 1 + a.edges.len()).sum::<usize>()
+                + opts.setbacks.len()
+                + opts.corner_at.len()
+                + opts.end_at.len()
+                + opts.old_ends.len()
+                + opts.edge_extensions.len();
+            paid(listed.saturating_mul(wall.picks.len()), left, cx)?;
+            let on: Vec<EdgeId> = wall.picks.iter().copied().collect();
+            let Some((rest, mut alone)) = asks_of(body, asks, opts, &on, false) else {
+                return Err(wall.refused());
+            };
+            alone.end_at.retain(|e| !wall.picks.contains(&e.edge));
+            alone.old_ends.retain(|(e, _)| !wall.picks.contains(e));
+            alone
+                .edge_extensions
+                .retain(|e| !wall.picks.contains(&e.edge));
+            let others = nested_blend(left, cx, |cx| {
+                crate::insert::blend_given(body, &rest, &alone, cx)
+            });
+            let others = others.map_err(|e| match e.kind() {
+                ErrorKind::Refused | ErrorKind::Unsupported => wall.refused(),
+                _ => e,
+            })?;
+            let block = behind(body, wall, left, cx)?;
+            let cut = (&others.done.body, &block, BooleanOp::Intersect);
+            let kept = op(cut, wall, left, cx)?;
+            let on_kept = followed_by(&others.made, &kept.changes, &kept.body, |n| {
+                paid(n, left, cx)
+            })?;
+            let joined = op((&out, &kept.body, BooleanOp::Union), wall, left, cx)?;
+            made = on_both((&made, &on_kept), &joined, asks, left, cx)?;
+            if !corners.is_empty() {
+                let faces = (joined.changes.faces).kept_index(|n| paid(n, left, cx))?;
+                for c in &mut corners {
+                    c.followed(&faces, &joined.body, &mut |n| paid(n, left, cx))?;
                 }
             }
-            Ok::<(), InsertError>(())
-        })?;
-        out = joined.body;
-        passes.end(joined.changes, more, Vec::new(), Vec::new(), &out);
-    }
-    let (Some(changes), made, corners) = passes.into_parts() else {
-        return Err(given.refused());
-    };
-    let changes = carry_on::own(changes, &made);
-    said.append(&mut of_body);
-    said.extend(settle(&mut out, cx.scratch, mark));
-    said.sort();
-    said.dedup();
-    within_budget(since, cx)?;
-    let work = cx.scratch.charged().saturating_sub(since);
-    let report = Report::new(said, Vec::new(), Vec::new(), work);
-    Ok(Blended::new(Done::new(out, changes, report), made, corners))
+            if !of_body.is_empty() {
+                let became =
+                    Became::read(None, &joined.changes, &joined.body, |n| paid(n, left, cx))?;
+                let mut told = Vec::new();
+                for w in &of_body {
+                    let kind = w.kind;
+                    let to = became.of(w.entity, |n| paid(n, left, cx))?;
+                    told.extend(to.into_iter().map(|entity| Warning { entity, kind }));
+                }
+                of_body = told;
+            }
+            changes =
+                changes.then_by(joined.changes, &joined.body, |o| o, |n| paid(n, left, cx))?;
+            out = joined.body;
+        }
+        let changes = own_by(changes, &made, |n| paid(n, left, cx))?;
+        said.append(&mut of_body);
+        said.extend(settle(&mut out, cx.scratch, mark));
+        paid(said.len(), left, cx)?;
+        said.sort();
+        said.dedup();
+        // (the work is `route`'s to state)
+        let report = Report::new(said, Vec::new(), Vec::new(), 0);
+        Ok(Blended::new(Done::new(out, changes, report), made, corners))
+    })
 }
 
 #[cfg(test)]
@@ -483,13 +569,14 @@ mod tests {
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeId};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Proofs;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
 
-    use super::{Held, held};
+    use super::{Blended, Held, RunOutWhy, held};
     use crate::round_into_wall::tests::dented;
-    use crate::{BlendAsk, BlendOptions, InsertError, Size};
+    use crate::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
 
     fn with<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -576,6 +663,71 @@ mod tests {
             let asks = rounds(&[top], r);
             let got = read((&body, &asks), &mut Budget::unlimited(), &Stop::new());
             assert!(got.unwrap().is_empty());
+        }
+    }
+
+    /// The failures put in the steps of calls: the call's stop (by address, so the tests beside it run as they
+    /// are), the steps to let through first, and the failure.
+    static INJECT: std::sync::Mutex<Vec<(usize, usize, RunOutWhy)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// `made`, or the failure asked for this step of the call `stop` is of ([`INJECT`]).
+    pub(super) fn injected<T>(made: Result<T, RunOutWhy>, stop: &Stop) -> Result<T, RunOutWhy> {
+        let mut asked = INJECT.lock().unwrap();
+        let key = std::ptr::from_ref(stop) as usize;
+        let Some(i) = asked.iter().position(|(k, _, _)| *k == key) else {
+            return made;
+        };
+        if asked[i].1 == 0 {
+            return Err(asked.remove(i).2);
+        }
+        asked[i].1 -= 1;
+        made
+    }
+
+    /// The blend of `asks` on the grant `grant`, and what the scratch counted.
+    fn whole(
+        (body, asks): (&Brep, &[BlendAsk]),
+        grant: u64,
+        stop: &Stop,
+    ) -> (Result<Blended, InsertError>, u64) {
+        let (doc, mut scratch) = (Document::default(), Scratch::new());
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(grant);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let made = blend_with(body, asks, &BlendOptions::default(), &mut cx);
+        (made, scratch.charged())
+    }
+
+    #[test]
+    fn zz_look() {
+        let (body, [top, back]) = slanted(57.3);
+        let asks = rounds(&[top, back], 2.0);
+        let (made, used) = whole((&body, &asks), u64::MAX, &Stop::new());
+        let made = made.unwrap();
+        println!("ZZ whole {used} report {}", made.done.report.work);
+        for m in &made.made {
+            println!(
+                "ZZ made {:?} {:?} ask {} chain {}",
+                m.face, m.edge, m.ask, m.chain
+            );
+        }
+        for e in &made.ends {
+            println!("ZZ end {:?} {:?} {:?}", e.edge, e.vertex, e.made);
+        }
+        let mut last = (String::new(), 0);
+        for grant in (0..used + 2).step_by(5) {
+            let (made, spent) = whole((&body, &asks), grant, &Stop::new());
+            let what = match &made {
+                Ok(m) => format!("ok {}", m.done.report.work),
+                Err(e) => e.name().to_string(),
+            };
+            let over = spent.saturating_sub(grant);
+            if last.0 != what || over.abs_diff(last.1) > 40 {
+                println!("ZZ {grant} {spent} over {over} {what}");
+            }
+            last = (what, over);
         }
     }
 

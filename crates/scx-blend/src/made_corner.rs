@@ -14,7 +14,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, FaceId, Origin, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, FaceId, KeptIndex, Origin, VertexId};
 use scx_num::vector3d::Point3;
 use scx_surface::certificate::SpanBound;
 
@@ -221,6 +221,32 @@ impl MadeCorner {
         self.faces = faces;
         Ok(())
     }
+
+    /// This corner's faces on `out` by what an edit kept of each (`kept`), a face another took in included; `pay`
+    /// is told of each before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, the corner as it was.
+    pub(crate) fn followed<E>(
+        &mut self,
+        kept: &KeptIndex<FaceId>,
+        out: &Brep,
+        pay: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let (mut faces, mut listed) = (Vec::with_capacity(self.faces.len()), BTreeSet::new());
+        for &f in &self.faces {
+            pay(1)?;
+            for to in kept.of(f) {
+                pay(1)?;
+                if out.face(to).is_some() && listed.insert(to) {
+                    faces.push(to);
+                }
+            }
+        }
+        self.faces = faces;
+        Ok(())
+    }
 }
 
 /// Where an edit left some faces of the body it edited: found in one pass over its lists, however many the
@@ -406,11 +432,6 @@ impl Passes {
     /// What the passes so far changed of the body the first was given; `None` before the first.
     pub(crate) const fn changes(&self) -> Option<&Changes> {
         self.changes.as_ref()
-    }
-
-    /// The faces made so far, as the last pass left them.
-    pub(crate) fn made(&self) -> &[MadeFace] {
-        &self.made
     }
 
     /// Takes in a pass that ended at `out`: what it changed, its faces, its `corners` by the
