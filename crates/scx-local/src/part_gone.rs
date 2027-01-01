@@ -21,9 +21,16 @@
 //! whether the crest stood out past the face as it was: one in a deep groove, lower than the face, goes the
 //! same way.
 //!
-//! **Once for each part.** A drawn wall has an edge at each side, and each shows the same crest. The
-//! parts of two edges that share a face are one, the first along the one with the first along the
-//! other. It is named by the face that most of its edges bound, a bent one before a flat one.
+//! **Once for each part.** A drawn wall has an edge at each side, and each shows the same crest. Two
+//! edges show one part where they bound one bent face, the heights between the crest and the place
+//! overlap on both, and each is the other's nearest by how far the face had gone. A flat face joins
+//! nothing: the end caps of a drawn part touch every wall of it, and two walls that lose a crest each are
+//! two parts. The warning names the bent face that most of the part's edges bound, and its place and
+//! distance are those of one edge of that face, the first to go.
+//!
+//! **How exact.** The distance and the crest's height are read to a 64th of the resolution ([`FINE`]). The
+//! place is about there: across the way the curve is level at its crest, so it may be off by far more. A
+//! fall of the resolution or more is told always, one under 62/64 of it never, one between may be.
 //!
 //! **Not told**, and the move is as it was:
 //! - what no edge at a corner of the moved face shows: a bump in the middle of a wall;
@@ -35,9 +42,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_base::union_find::Sets;
 use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind};
-use scx_brep::{Brep, Edge, EdgeShape, Entity, FaceId, FaceSide, Use, VertexId};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId, FaceSide, KeptIndex, Use,
+    VertexId,
+};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
@@ -65,6 +74,8 @@ struct Meter<'a> {
 impl Meter<'_> {
     /// Pays `work` units before they are done.
     fn pay(&mut self, work: u64) -> Result<(), LocalError> {
+        #[cfg(test)]
+        crate::crossing::paid::told(self.stop, work);
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         Ok(self.budget.charge(work).map_err(CurveError::Exhausted)?)
     }
@@ -85,7 +96,9 @@ impl Meter<'_> {
 struct Gone {
     /// How far the face had gone.
     after: f64,
-    /// The point of it farthest back against the face's way.
+    /// The height of its lowest point along the face's way, from where the face was.
+    low: f64,
+    /// That point.
     at: Point3,
 }
 
@@ -138,15 +151,16 @@ fn parts(
             gone.extend(
                 low.take()
                     .filter(|l| most - l.after >= (1.0 - 2.0 * FINE) * zone)
-                    .map(|l| Gone {
-                        after: most,
-                        at: l.at,
-                    }),
+                    .map(|l| Gone { after: most, ..l }),
             );
             most = h;
         } else if low.is_none_or(|l| h < l.after) {
             // until it is known to go, `after` holds its own height
-            low = Some(Gone { after: h, at });
+            low = Some(Gone {
+                after: h,
+                low: h,
+                at,
+            });
         }
     }
     Ok(gone)
@@ -240,18 +254,26 @@ fn flat(
     Ok(Some((p.frame().origin(), if back { z } else { -z })))
 }
 
+/// What each old edge went to, every change read and paid for once.
+fn history(
+    changes: &EntityChanges<EdgeId>,
+    meter: &mut Meter<'_>,
+) -> Result<KeptIndex<EdgeId>, LocalError> {
+    changes.kept_index(|n| meter.pay(u64::try_from(n).unwrap_or(u64::MAX)))
+}
+
 /// The parameter on the edge of `side` over which the corner of `made` stands that the edge starts at
 /// now: of the ends of what is left of the edge the nearest along it. `None` where nothing is left, or
 /// where no end lies on the plane through `q` across `way`, and on the edge itself where that is `still`.
 fn now<K>(
-    made: &Done<K>,
+    (made, edges): (&Done<K>, &KeptIndex<EdgeId>),
     side: &Side<'_>,
     (q, way, still): (Point3, Vec3, bool),
     zone: f64,
     meter: &mut Meter<'_>,
 ) -> Result<Option<f64>, LocalError> {
     let mut nearest: Option<f64> = None;
-    for id in made.changes.edges.kept(side.edge.id()) {
+    for id in edges.of(side.edge.id()) {
         let Some(left) = made.body.edge(id) else {
             continue;
         };
@@ -284,69 +306,156 @@ fn now<K>(
 
 /// A part gone as one edge shows it.
 struct Shown {
-    faces: BTreeSet<FaceId>,
-    /// Which one it is along the edge.
-    nth: usize,
+    /// Which of the edges.
+    edge: usize,
+    /// The bent faces of the edge; its flat ones where it has no other.
+    walls: BTreeSet<FaceId>,
     gone: Gone,
     still: bool,
 }
 
-/// The warnings for the parts that the edges at the face `by` show, one for each part.
-fn told(
+/// Whether `id` is a face that is not flat, a net read as what it is. Each is read once.
+fn bent(
     body: &Brep,
-    by: FaceId,
-    shown: &[Shown],
+    id: FaceId,
+    known: &mut BTreeMap<FaceId, bool>,
     meter: &mut Meter<'_>,
-) -> Result<Vec<Warning>, LocalError> {
-    let mut sets = Sets::default();
-    let mut first: BTreeMap<(FaceId, usize), usize> = BTreeMap::new();
+) -> Result<bool, LocalError> {
+    meter.step()?;
+    if let Some(&is) = known.get(&id) {
+        return Ok(is);
+    }
+    let is = match body.face(id).map(Face::surface) {
+        None | Some(Surface::Plane(_)) => false,
+        Some(s @ Surface::Nurbs(_)) => {
+            meter.pay(1)?;
+            let read =
+                scx_boolean::analytic_reading(s, body.resolution(), meter.budget, meter.stop)
+                    .map_err(LocalError::Boolean)?;
+            !matches!(read.map(|r| r.surface), Some(Surface::Plane(_)))
+        }
+        Some(_) => true,
+    };
+    known.insert(id, is);
+    Ok(is)
+}
+
+/// Which of `shown` are one part ([module](self)): a number for each, the same for one part. `bent` are
+/// the faces that may join two.
+fn parts_of(
+    shown: &[Shown],
+    bent: &BTreeMap<FaceId, bool>,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<usize>, LocalError> {
+    let mut on: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
     for (i, s) in shown.iter().enumerate() {
-        sets.add(i);
-        for &f in &s.faces {
+        for &f in &s.walls {
             meter.step()?;
-            sets.join(i, *first.entry((f, s.nth)).or_insert(i));
+            if bent.get(&f) == Some(&true) {
+                on.entry(f).or_default().push(i);
+            }
         }
     }
+    let mut pairs = Vec::new();
+    for all in on.values() {
+        // for each showing the nearest one on each other edge of the face
+        let mut nearest: BTreeMap<(usize, usize), (f64, f64, usize)> = BTreeMap::new();
+        for &i in all {
+            for &j in all {
+                meter.step()?;
+                let (Some(a), Some(b)) = (shown.get(i), shown.get(j)) else {
+                    continue;
+                };
+                let (g, h) = (a.gone, b.gone);
+                if a.edge == b.edge || g.low > h.after || h.low > g.after {
+                    continue;
+                }
+                let new = ((g.after - h.after).abs(), h.after, j);
+                let best = nearest.entry((i, b.edge)).or_insert(new);
+                if (new.0, new.1) < (best.0, best.1) {
+                    *best = new;
+                }
+            }
+        }
+        for (&(i, _), &(off, _, j)) in &nearest {
+            meter.step()?;
+            let back = shown.get(i).and_then(|a| nearest.get(&(j, a.edge)));
+            if i < j && back.is_some_and(|b| b.2 == i) {
+                pairs.push((off, i, j));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    let mut part: Vec<usize> = (0..shown.len()).collect();
+    for (_, i, j) in pairs {
+        let (Some(&a), Some(&b)) = (part.get(i), part.get(j)) else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        // one edge shows a part once: two parts that it shows apart stay two
+        let (mut of_a, mut of_b) = (BTreeSet::new(), BTreeSet::new());
+        for (s, &p) in shown.iter().zip(&part) {
+            meter.step()?;
+            if p == a {
+                of_a.insert(s.edge);
+            } else if p == b {
+                of_b.insert(s.edge);
+            }
+        }
+        if of_a.is_disjoint(&of_b) {
+            for p in &mut part {
+                meter.step()?;
+                if *p == b {
+                    *p = a;
+                }
+            }
+        }
+    }
+    Ok(part)
+}
+
+/// The warnings for the parts that the edges at the face `by` show, one for each part.
+fn told(
+    by: FaceId,
+    shown: &[Shown],
+    bent: &BTreeMap<FaceId, bool>,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Warning>, LocalError> {
     let mut groups: BTreeMap<usize, Vec<&Shown>> = BTreeMap::new();
-    for (i, s) in shown.iter().enumerate() {
+    for (s, part) in shown.iter().zip(parts_of(shown, bent, meter)?) {
         meter.step()?;
-        groups.entry(sets.root(i)).or_default().push(s);
+        groups.entry(part).or_default().push(s);
     }
     let mut out = Vec::new();
     for group in groups.values() {
         let mut bounds: BTreeMap<FaceId, usize> = BTreeMap::new();
-        for &f in group.iter().flat_map(|s| &s.faces) {
+        for &f in group.iter().flat_map(|s| &s.walls) {
             meter.step()?;
             *bounds.entry(f).or_default() += 1;
         }
-        let bent = |f: FaceId| {
-            body.face(f)
-                .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
-        };
-        let face = bounds
+        let most = bounds
             .iter()
-            .max_by_key(|&(&f, &n)| (n, bent(f), core::cmp::Reverse(f)))
-            .map(|(&f, _)| f);
-        // the first to go; of two that go together the one at the least place
+            .max_by_key(|&(&f, &n)| (n, core::cmp::Reverse(f)));
+        let Some((&face, _)) = most else { continue };
+        // what the warning says is what one edge of that face shows: the first to go, and of two that go
+        // together the one at the least place
+        let on = || group.iter().filter(|s| s.walls.contains(&face));
         let key = |s: &Shown| [s.gone.after, s.gone.at.x, s.gone.at.y, s.gone.at.z];
-        let least = group.iter().min_by(|a, b| {
+        let first = on().min_by(|a, b| {
             let pairs = key(a).into_iter().zip(key(b));
             pairs.fold(core::cmp::Ordering::Equal, |o, (a, b)| {
                 o.then(a.total_cmp(&b))
             })
         });
-        let (Some(face), Some(least)) = (face, least) else {
-            continue;
-        };
-        let at = least.gone.at;
+        let Some(first) = first else { continue };
+        let at = first.gone.at;
         out.push(Warning {
             entity: Entity::Face(face),
             kind: WarningKind::PartOfFaceGone {
                 at: [at.x, at.y, at.z].map(Mm::new),
-                after: group
-                    .iter()
-                    .all(|s| s.still)
-                    .then(|| Mm::new(least.gone.after)),
+                after: on().all(|s| s.still).then(|| Mm::new(first.gone.after)),
                 by,
             },
         });
@@ -377,6 +486,8 @@ fn read<K>(
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
+    let mut known = BTreeMap::new();
+    let mut edges: Option<KeptIndex<EdgeId>> = None;
     for (&id, goes) in &picked {
         meter.step()?;
         if !body.face(id).is_some_and(|f| goes.may_travel(f, zone)) {
@@ -395,10 +506,19 @@ fn read<K>(
         };
         let way = normal * travel.signum();
         let goal = at + normal * travel;
+        let index = match edges.take() {
+            Some(index) => index,
+            None => history(&made.changes.edges, meter)?,
+        };
+        let index = edges.insert(index);
         let mut shown = Vec::new();
-        for side in &sides {
+        for (edge, side) in sides.iter().enumerate() {
             meter.pay(1)?;
-            let faces: BTreeSet<FaceId> = side.edge.fins().map(|f| f.face).collect();
+            let mut faces = BTreeSet::new();
+            for fin in side.edge.fins() {
+                meter.step()?;
+                faces.insert(fin.face);
+            }
             // taken along whole, the edge keeps its corner
             let along = |f: &FaceId| match (picked.get(f), goes) {
                 (Some(Goes::By(a)), Goes::By(b)) => a == b,
@@ -408,18 +528,33 @@ fn read<K>(
                 continue;
             }
             let still = !faces.iter().any(|f| picked.contains_key(f));
-            let Some(to) = now(made, side, (goal, way, still), zone, meter)? else {
+            let Some(to) = now((made, index), side, (goal, way, still), zone, meter)? else {
                 continue;
             };
             let gone = parts(side.curve, [side.from, to], way, zone, meter)?;
-            shown.extend(gone.into_iter().enumerate().map(|(nth, gone)| Shown {
-                faces: faces.clone(),
-                nth,
-                gone,
-                still,
-            }));
+            if gone.is_empty() {
+                continue;
+            }
+            let mut walls = BTreeSet::new();
+            for &f in &faces {
+                if bent(body, f, &mut known, meter)? {
+                    walls.insert(f);
+                }
+            }
+            if walls.is_empty() {
+                walls = faces;
+            }
+            for gone in gone {
+                meter.pay(1 + u64::try_from(walls.len()).unwrap_or(u64::MAX) / u64::from(LONG))?;
+                shown.push(Shown {
+                    edge,
+                    walls: walls.clone(),
+                    gone,
+                    still,
+                });
+            }
         }
-        out.extend(told(body, id, &shown, meter)?);
+        out.extend(told(id, &shown, &known, meter)?);
     }
     Ok(out)
 }
@@ -590,5 +725,82 @@ mod tests {
         let stop = Stop::new();
         stop.set();
         assert!(matches!(read(used, &stop).0, Err(LocalError::Stopped)));
+    }
+
+    /// Each change is paid for before it is read: four times as many cost four times as much, a grant one
+    /// short ends it, and so does a stop set on the way.
+    #[test]
+    fn the_history_is_paid_for_and_stops() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let size = [scx_num::units::Length::from_mm(1.0); 3];
+        let block =
+            scx_make::block(&scx_num::frame::Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
+        let edge = block.body.edges().next().unwrap().id();
+        let read = |n: usize, grant: u64, stop: &Stop| {
+            let mut changes = EntityChanges::<EdgeId>::default();
+            changes.removed = vec![edge; n];
+            let mut budget = Budget::new(grant);
+            let mut meter = Meter {
+                budget: &mut budget,
+                stop,
+                steps: 0,
+            };
+            let found = history(&changes, &mut meter).map(|k| k.of(edge).count());
+            (found, budget.used())
+        };
+        for n in [50, 200] {
+            let units = u64::try_from(n).unwrap();
+            let (found, used) = read(n, units, &Stop::new());
+            assert_eq!((found.unwrap(), used), (0, units));
+            assert!(read(n, units - 1, &Stop::new()).0.unwrap_err().spent());
+            let stop = Stop::new();
+            let ((found, used), _) =
+                crate::crossing::paid::with(&stop, n / 2, || read(n, u64::MAX, &stop));
+            assert!(matches!(found, Err(LocalError::Stopped)));
+            assert_eq!(used, units / 2);
+        }
+    }
+
+    /// Two falls of one edge never become one part, and a fall on another edge goes with the nearer.
+    #[test]
+    fn a_part_is_what_two_edges_of_one_bent_face_show() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let size = [scx_num::units::Length::from_mm(1.0); 3];
+        let block =
+            scx_make::block(&scx_num::frame::Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
+        let f: Vec<FaceId> = block.body.faces().map(Face::id).collect();
+        let shown = |edge: usize, wall: usize, low: f64, after: f64| Shown {
+            edge,
+            walls: BTreeSet::from([f[wall]]),
+            gone: Gone {
+                after,
+                low,
+                at: Point3::new(0.0, 0.0, low),
+            },
+            still: true,
+        };
+        let parts = |list: &[Shown], bent: bool| {
+            let known = f.iter().map(|&f| (f, bent)).collect();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut meter = Meter {
+                budget: &mut budget,
+                stop: &stop,
+                steps: 0,
+            };
+            parts_of(list, &known, &mut meter).unwrap()
+        };
+        let list = [
+            shown(0, 0, -2.0, 1.0),
+            shown(0, 0, -1.0, 1.5),
+            shown(1, 0, -1.0, 1.4),
+            shown(2, 1, -1.0, 1.4),
+        ];
+        assert_eq!(parts(&list, true), [0, 1, 1, 3]);
+        assert_eq!(parts(&list, false), [0, 1, 2, 3]);
+        // the heights do not overlap
+        let apart = [shown(0, 0, -2.0, 1.0), shown(1, 0, 1.2, 1.4)];
+        assert_eq!(parts(&apart, true), [0, 1]);
     }
 }

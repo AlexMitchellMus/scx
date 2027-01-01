@@ -182178,6 +182178,10 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
 
 **How it is known** (`scx_local::part_gone`). The place search doesn't know: with the near meetings gone it takes the one that is left. So the finished body is read. An edge at a corner of the moved face gives the stretch that the move took off it. Where the height along the way falls back by the resolution or more and then rises past the same place again, that piece went at once. It is the same for a hollow filled by an end moved out, and for a crest lower than the end was. How many times the plane meets the wall doesn't come into it: beside a crest that stays under the end, its plane meets the wall once before the move and once after.
 
+**One part or two.** Two edges show one part where they bound one bent face and the falls overlap. A flat end cap joins nothing, so a drawn part with a crest on either side of the end gets two warnings, each with the place and distance read on an edge of the wall it names.
+
+**How exact.** Distance and crest height to a 64th of the resolution, the crest's place across only about there. A fall of the resolution or more counts always, one under 62/64 of it never.
+
 **Beside the others.** `FaceUsedUp` is a face with nothing left, `PieceGone` a separate piece of the body. This is a part of a face that stays. Place and distance are as in `FaceUsedUp` (`at`, `after`, the distance without a sign).
 
 **Not told.** A bump in the middle of a wall that no edge at a corner of the end shows; a closed edge; an end that turns. With a face of the edge moved as well, the distance is not given.

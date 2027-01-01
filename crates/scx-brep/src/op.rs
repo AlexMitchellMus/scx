@@ -1816,15 +1816,20 @@ pub enum WarningKind {
     /// issue #3743). A bore's flat end moved in past the shallow groove beside it takes off the crest that
     /// stands past the groove; moved out past the top of a ridge beside it, it fills the hollow behind. The
     /// body is right: it is cut off, or filled, flat. The entity is the face, of the body given. One
-    /// warning for each such part, read at the corners of the moved face; where walls side by side lose one
-    /// together it names one of them, the one with the most edges there.
+    /// warning for each such part, read at the corners of the moved face. Two walls with a part each give
+    /// two; where one part runs on over bent walls side by side it names one of them, the one with the most
+    /// edges there.
+    ///
+    /// The wall falls back behind the place by the resolution or more. One that falls back by between 62/64
+    /// of it and all of it may be said too, one by less never.
     ///
     /// A face of which nothing is left is [`FaceUsedUp`](WarningKind::FaceUsedUp) instead.
     PartOfFaceGone {
-        /// The point of the part that stood farthest back against the moved face's way, on an edge of the
-        /// body given: the top of the crest, x, y and z.
+        /// About where the part stood farthest back against the moved face's way, on an edge of the face:
+        /// the top of the crest, x, y and z. Along the way it is read to a 64th of the resolution; across it
+        /// may be off by far more, as the wall is level there.
         at: [Mm; 3],
-        /// How far the moved face had gone when the part went, in or out: by less than that it stays. Read to
+        /// How far the moved face had gone when the part went at that edge, in or out: by less it stays there. Read to
         /// a 64th of the resolution. `None` where a face at that edge was moved as well.
         after: Option<Mm>,
         /// The moved face, an id of the body given.

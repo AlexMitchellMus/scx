@@ -456,6 +456,115 @@ fn the_crest_is_named_on_spline_copies() {
     }
 }
 
+/// A part drawn from y = 0 to -5 with a crest on either side of its flat end: x and height of the walls'
+/// control points, the second of them at the heights `right` and `left`.
+fn two_sided(right: f64, left: f64) -> Part {
+    let side = |sign: f64, a: f64| {
+        let at = [
+            (9.0, 0.0),
+            (9.0 + 7.0 / 3.0, a),
+            (16.0 - 7.0 / 3.0, -6.0),
+            (16.0, 10.0),
+        ];
+        at.map(|(x, z)| Point2::new(sign * x, z))
+    };
+    let (r, l) = (side(1.0, right), side(-1.0, left));
+    let sides = vec![
+        Segment::Cubic {
+            start: r[0],
+            c1: r[1],
+            c2: r[2],
+            end: r[3],
+        },
+        Segment::line(r[3], l[3]),
+        Segment::Cubic {
+            start: l[3],
+            c1: l[2],
+            c2: l[1],
+            end: l[0],
+        },
+        Segment::line(l[0], r[0]),
+    ];
+    let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+    let [up, aside] = upright(0.0);
+    let frame = Frame::new(Point3::ORIGIN, aside.cross(up), aside).unwrap();
+    let span = scx_make::Span::new(Length::ZERO, Length::from_mm(5.0));
+    let body = cx_run(Proofs::Sample, |cx| {
+        scx_make::extrude(&region, &frame, span, cx).unwrap().body
+    });
+    Part {
+        made: Made::Drawn,
+        heights: ISSUE,
+        out: false,
+        body,
+        up,
+        aside,
+    }
+}
+
+/// The end caps touch both walls and join nothing: each wall's crest is told on that wall, with its own
+/// place and distance. Groove and crest are the roots of the slope of `3 a t (1 - t)^2 - 18 t^2 (1 - t) +
+/// 10 t^3` for a = 0.2 and 1.
+#[test]
+fn a_crest_on_either_side_of_the_end_is_told_on_its_own_wall() {
+    // how deep the groove, and the crest's x and height
+    let crest = |a: f64| {
+        if a == 0.2 {
+            (0.004_802_748_4, 12.019_381_18, -1.018_211_72)
+        } else {
+            (0.103_164_552_2, 12.103_610_92, -0.685_890_88)
+        }
+    };
+    for (right, left) in [(0.2, 1.0), (1.0, 0.2), (0.2, 0.2)] {
+        let plain = two_sided(right, left);
+        // the wall on the side of `sign`
+        let wall = |sign: f64| {
+            let on = |f: &scx_brep::Face<'_>| {
+                !matches!(f.surface(), Surface::Plane(_))
+                    && f.uses().all(|u| sign * u.start().point().x > 1.0)
+            };
+            plain.body.faces().find(on).unwrap().id()
+        };
+        let walls = [
+            (wall(1.0), 1.0, crest(right)),
+            (wall(-1.0), -1.0, crest(left)),
+        ];
+        let mut copy = two_sided(right, left);
+        copy.body = scx_bodyq::nurbs_twin(&plain.body, &[]).unwrap().body;
+        let flat = plain.flat();
+        for (form, part, calls) in [("planes", &plain, &CALLS[..]), ("nets", &copy, &CALLS[..1])] {
+            for by in [0.02, 0.5] {
+                // the offset refuses the copies at 0.02: a change of topology
+                if form == "nets" && by < 0.1 {
+                    continue;
+                }
+                for &call in calls {
+                    for proofs in [Proofs::Sample, Proofs::Prove] {
+                        let what = format!("{form} {right} {left} by {by} {call:?} {proofs:?}");
+                        let made = call.run(part, -by, proofs);
+                        let (body, warnings) = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                        let full = cx_run(proofs, |cx| {
+                            scx_check::check(&body, cx, scx_check::Scope::Full)
+                        });
+                        assert!(full.unwrap().list.is_empty(), "{what}");
+                        let told = told(&warnings);
+                        let gone = walls.iter().filter(|w| w.2.0 < by);
+                        assert_eq!(told.len(), gone.clone().count(), "{what}: {told:?}");
+                        for &(face, sign, (depth, x, high)) in gone {
+                            let one = told.iter().find(|t| t.0 == face);
+                            let &(_, at, after, moved) = one.unwrap();
+                            assert_eq!(moved, flat, "{what}");
+                            assert!((after.unwrap() - depth).abs() < 2e-7, "{what}: {after:?}");
+                            assert!((at.z - high).abs() < 2e-7, "{what}: {at:?}");
+                            assert!((sign * at.x - x).abs() < 2e-3, "{what}: {at:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The wall goes out as the end goes in past the groove: the crest goes, and how far the end had gone then
 /// is not stated.
 #[test]
