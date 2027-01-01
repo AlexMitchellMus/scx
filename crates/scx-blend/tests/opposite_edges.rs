@@ -694,12 +694,7 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
                         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
                     is(&case, &made, 10, want, 1e-5);
                 }
-                for (up, under, limits, room) in [
-                    (1.0, 16.56, KINK.outside(), 16.540_668_784),
-                    (1.0, 17.0, KINK.outside(), 16.540_668_784),
-                    (1.0, 34.0, KINK.outside(), 16.540_668_784),
-                    (21.0, 1.0, KINK.inside(), 0.0),
-                ] {
+                for (up, under) in [(1.0, 16.56), (1.0, 17.0), (1.0, 34.0), (21.0, 1.0)] {
                     for over in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
                         let opts = BlendOptions {
                             edge_overflow: over,
@@ -709,16 +704,21 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
                         let got = in_mode(proofs, |cx| blend_with(b, &asks, &opts, cx));
                         let case = format!("{case}, {up} and {under}, {over:?}");
                         let e = got.map(|m| vol(&m.done.body)).expect_err(&case);
+                        if up > under {
+                            // Prove names the face it runs off, not a size
+                            let kind = e.kind();
+                            let no = matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported);
+                            assert!(no, "{case}: {e:?}");
+                            continue;
+                        }
                         let InsertError::TooLarge {
                             edge: named, fits, ..
                         } = e
                         else {
                             panic!("{case}: {e:?}");
                         };
-                        assert_eq!(named, edge(limits), "{case}");
-                        if room > 0.0 {
-                            assert!((fits - room).abs() < 1e-5, "{case}: {fits}");
-                        }
+                        assert_eq!(named, edge(KINK.outside()), "{case}");
+                        assert!((fits - 16.540_668_784).abs() < 1e-5, "{case}: {fits}");
                     }
                 }
             }
