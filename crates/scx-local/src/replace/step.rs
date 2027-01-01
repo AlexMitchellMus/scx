@@ -549,6 +549,14 @@ enum ArcEnd {
     },
 }
 
+/// A step's end at a cone's apex ([`Work::at_apex`]).
+struct Apex {
+    /// The cone's axis, through the apex.
+    line: (Point3, Vec3),
+    /// The apex's collapsed edges.
+    poles: Vec<EdgeId>,
+}
+
 /// An arc step's end between pieces of one ball ([`Work::ball_fan`]).
 struct Fan {
     /// The other step's edge.
@@ -2090,7 +2098,7 @@ impl Work<'_, '_> {
             // Walls in one plane (a run-on mitre, [`Self::runs_on`]) meet along the normal
             // line through the old vertex: each wall is ruled along the normal there.
             let (axis, poles) = match self.at_apex(e, v, faces)? {
-                Some((line, poles)) => (Some(line), poles),
+                Some(Apex { line, poles }) => (Some(line), poles),
                 None => (None, Vec::new()),
             };
             let line = match &across {
@@ -2201,7 +2209,7 @@ impl Work<'_, '_> {
         e: EdgeId,
         v: VertexId,
         faces: [FaceId; 2],
-    ) -> Result<Option<((Point3, Vec3), Vec<EdgeId>)>, LocalError> {
+    ) -> Result<Option<Apex>, LocalError> {
         let at = (self.body.vertex(v)).ok_or_else(|| absent(v.into()))?;
         let apex = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
             Some(Surface::Cone(c)) if c.pole().point.distance(at.point()) <= self.tol => {
@@ -2213,7 +2221,8 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let Star { poles, .. } = star(self.body, e, v, false, |_| Ok(()))?;
-        Ok(Some((line, poles.into_iter().collect())))
+        let poles = poles.into_iter().collect();
+        Ok(Some(Apex { line, poles }))
     }
 
     /// The step across `x` another step's end may meet (module docs): a straight step with a
@@ -2972,7 +2981,7 @@ impl Work<'_, '_> {
         own: &[EdgeId],
     ) -> Result<Option<(Fan, [FaceId; 2])>, LocalError> {
         let sphere = |s: &Surface| match s {
-            Surface::Sphere(s) => Some(s.clone()),
+            Surface::Sphere(s) => Some(*s),
             _ => None,
         };
         let old = |f: FaceId| self.body.face(f).and_then(|x| sphere(x.surface()));
@@ -3049,7 +3058,7 @@ impl Work<'_, '_> {
             (run_b, run_a, in_a, [faces[1], faces[0]])
         };
         for &o in own {
-            let mut on = self.body.edge(o).into_iter().flat_map(|o| o.fins());
+            let mut on = self.body.edge(o).into_iter().flat_map(scx_brep::Edge::fins);
             let Some(f) = on.next().map(|f| f.face) else {
                 return Ok(None);
             };
@@ -3246,7 +3255,7 @@ impl Work<'_, '_> {
         let old = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
         let apex = self.at_apex(x, v, faces)?;
         let (line, poles) = match apex {
-            Some((line, poles)) => (Some(line), poles),
+            Some(Apex { line, poles }) => (Some(line), poles),
             None => (self.up_line(&across, Wall::Plane(w), at, old), Vec::new()),
         };
         let Some(line) = line else {
@@ -4512,6 +4521,58 @@ mod tests {
                 assert_eq!((at, paid), (Err(LocalError::Stopped), grant + 1), "{n}");
             }
         }
+    }
+
+    /// The quarters of a ball cut along two planes through its poles, one moved: both its arcs step,
+    /// one run of pieces at each pole. What the ends cost is paid before they are read: a grant one
+    /// unit short or any shorter runs out, and a stop is heard.
+    #[test]
+    fn the_runs_round_a_cut_balls_pole_are_paid() {
+        let doc = scx_brep::Document::default();
+        let mut cx = scx_brep::op::PlainCx::new();
+        let mut body = scx_make::sphere(&Frame::WORLD, Length::from_mm(10.0), &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        for (n, x) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::X)] {
+            let cut = Frame::new(Point3::ORIGIN, n, x).unwrap();
+            let cut = Surface::Plane(Plane::new(cut));
+            let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+            let tools = [scx_boolean::Tool::Surface(&cut)];
+            body = scx_boolean::split_faces(&body, &faces, &tools, &mut cx.cx(&doc))
+                .unwrap()
+                .body;
+        }
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let &[moved, .., still] = &faces[..] else {
+            panic!("four quarters")
+        };
+        let arcs: BTreeSet<EdgeId> = (body.face(moved).unwrap().uses())
+            .map(|u| u.edge().id())
+            .collect();
+        let steps = |budget: &mut Budget, stop: &Stop| {
+            let grown = Sphere::new(Frame::WORLD, Length::from_mm(10.5), Sense::Forward).unwrap();
+            let new = BTreeMap::from([(moved, Surface::Sphere(grown))]);
+            crate::replace::reach_extent_tests::beside_open(&body, new, still, budget, stop)
+                .steps(&arcs)
+                .map(|steps| steps.len())
+        };
+        let mut budget = Budget::unlimited();
+        assert_eq!(steps(&mut budget, &Stop::new()), Ok(2));
+        let paid = budget.charged();
+        assert!(paid > 0);
+        assert_eq!(steps(&mut Budget::new(paid), &Stop::new()), Ok(2));
+        for grant in 0..paid {
+            let short = steps(&mut Budget::new(grant), &Stop::new()).unwrap_err();
+            assert_eq!(
+                short.kind(),
+                scx_num::error::ErrorKind::Exhausted,
+                "{grant}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = steps(&mut Budget::unlimited(), &stop);
+        assert_eq!(stopped, Err(LocalError::Stopped));
     }
 
     /// A circle of 12 and two ellipses, each run both ways, about `o` in a frame turned `turn` in
