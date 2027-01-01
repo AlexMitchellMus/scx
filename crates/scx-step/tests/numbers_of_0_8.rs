@@ -29,7 +29,7 @@ struct Known {
     faces: usize,
 }
 
-const FILES: [Known; 7] = [
+const FILES: [Known; 10] = [
     // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
     // 0.8.0 refused the solid and gave the sheet of all five faces.
     Known {
