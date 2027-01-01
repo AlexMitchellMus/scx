@@ -181809,3 +181809,18 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Rounds and chamfers of 2 and 3** (3 to 8 sides, 12 discs from 17.2 to 24, above and below; five sides with both kinds of proof, the others sampled): of 672 rows main d15e41b913 and 0.10.0 build 322, each with the integral's volume and a clean full check. This builds those with the same volume and 290 more, also right; 60 stay refused, 48 of them at 17.2 and 17.3 and 12 as in (3).
 - **A disc off the axis, or with a leaning side,** is trimmed the same way: 0.3 off, and a side leaning in or out by 1 in 4, five discs at 0.5.
 - Tests: `pyramid_disc.rs`, each volume by an integral over the band's height, and the budget of a whole trimmed ring; `past_rims/tests.rs`, the reading of a round side on short grants and stops, and a circle that leans off it; `sides.rs`, a side close to the wall, a cut side in two pieces, and one whose one piece runs on into another region's. sampled: none new. retries: none. slow-downs: where a wall cuts a region, each later Boolean of its tool is read once more for the faces it cut.
+
+## PF13504 as built (12-31): a flat end is cut out round a notch that ends within it
+
+- **Was.** A blend that stops at a picked edge's end, in the plane of a notch's ceiling or floor, has a flat end of its own there. PF2525
+  cut the notch's flat face back by the blend's line only where that line crosses the notch's edge at the picked edge's end. Where the
+  notch is no deeper than the blend reaches, the line crosses a later edge, and the two flat faces lay over each other: the right volume,
+  a body that fails the full check, and no word of it. Where the line ran through the notch's inner corner the blend was refused (`blend_rib`).
+- **Now** (`Insert::step_wall`, `cut_step`): the notch's face is followed from the edge's end along its outline to the first edge the line
+  crosses. The edges before it bound the flat end whole. So too where the blend ends at the notch's far end (`SpokeKind::Whole`).
+- **Refused by name** (`InsertError::EndFaceCrossed`): the line crosses the notch's face at a second place, or another flat face in the same
+  plane lies in the section (`flush_alone`: a second notch of the same height in the other face). The second built a body that fails the full check.
+- pin-shape: none. The pin's `find_step_wall_crossing` asks the edge at the vertex alone (docs/12, `flat-end-covers-a-notch-that-ends-within-it`).
+- **Work** (`insert/flat_end.rs`): the notch's outline, the search for faces near the flat end and a net's own plane (`own_plane::flush_paid`) are
+  paid for before they are read, what is passed over too; the boxes of the body's faces once for a blend with a flat end.
+- Tests: scx-blend `step_face_in_cap` and `insert::flat_end`. sampled: none. retries: none. slow-downs: a flat end reads the faces near it once more, and a notch's outline.
