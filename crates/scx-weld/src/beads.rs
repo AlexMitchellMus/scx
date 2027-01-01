@@ -939,7 +939,7 @@ fn built(
         return Err(e);
     }
     let mut reads: Vec<CornerRead> = reads.into_iter().flatten().collect();
-    reads.sort_by(|a, b| order(a.at, b.at));
+    reads.sort_by(|a, b| a.at.value_cmp(b.at));
     let mut made: Vec<Option<Bead>> = Vec::with_capacity(units.len());
     for (i, unit) in units.iter().enumerate() {
         if failed.iter().any(|f| f.joint == i) {
@@ -1238,23 +1238,15 @@ fn weld_groups(
     Ok(welds)
 }
 
-/// `p` with each zero positive: the one way a place is compared and named.
+/// `p` with each zero positive: the one way a place is named.
 fn unsigned(p: Point3) -> Point3 {
     Point3::new(p.x + 0.0, p.y + 0.0, p.z + 0.0)
 }
 
-/// `p` against `q` by x, then y, then z; zero is one place, whatever its sign, and what is not
-/// a number has its place too, so the least of a list is the same in any order.
-fn order(p: Point3, q: Point3) -> core::cmp::Ordering {
-    let (p, q) = (unsigned(p), unsigned(q));
-    (p.x.total_cmp(&q.x))
-        .then(p.y.total_cmp(&q.y))
-        .then(p.z.total_cmp(&q.z))
-}
-
-/// Whether `p` comes before `q` by x, then y, then z.
+/// Whether `p` comes before `q` by x, then y, then z ([`Point3::value_cmp`]); what is not a number
+/// has its place too, so the least of a list is the same in any order.
 fn less(p: Point3, q: Point3) -> bool {
-    order(p, q).is_lt()
+    p.value_cmp(q).is_lt()
 }
 
 /// Ends that meet at a corner: its point (the least of them by x, then y, then z) and each

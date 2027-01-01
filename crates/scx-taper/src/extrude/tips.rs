@@ -309,7 +309,7 @@ impl Top<'_> {
     ) -> Result<Vec<Corner>, TaperError> {
         let corner = |mut members: Vec<usize>| -> Corner {
             let place = |m: &usize| group.get(*m).map_or(Point2::ORIGIN, |o| o.top);
-            members.sort_by(|a, b| in_order(place(a), place(b)));
+            members.sort_by(|a, b| place(a).value_cmp(place(b)));
             let n = members.len() as f64;
             let sum = members
                 .iter()
@@ -328,7 +328,7 @@ impl Top<'_> {
         pay(group.len())?;
         let mut all: Vec<Corner> = (0..group.len()).map(|i| corner(vec![i])).collect();
         loop {
-            all.sort_by(|a, b| in_order(a.at, b.at));
+            all.sort_by(|a, b| a.at.value_cmp(b.at));
             let mut up: Vec<usize> = (0..all.len()).collect();
             let mut joined = false;
             let reach = 2.0 * self.res.zone().mm();
@@ -407,12 +407,6 @@ fn bits(p: Point2) -> (u64, u64) {
 
 fn apart(a: Point2, b: Point2) -> f64 {
     fmath::hypot(a.x - b.x, a.y - b.y)
-}
-
-/// By `x`, then by `y`, the two zeros one number.
-fn in_order(a: Point2, b: Point2) -> core::cmp::Ordering {
-    let by = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0));
-    by(a.x, b.x).then(by(a.y, b.y))
 }
 
 #[cfg(test)]

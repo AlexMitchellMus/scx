@@ -293,9 +293,7 @@ fn keep_order(items: &[Item], i: usize, j: usize) -> core::cmp::Ordering {
         (Some(a), Some(b)) => a
             .reach
             .total_cmp(&b.reach)
-            .then(a.point.x.total_cmp(&b.point.x))
-            .then(a.point.y.total_cmp(&b.point.y))
-            .then(a.point.z.total_cmp(&b.point.z))
+            .then_with(|| a.point.value_cmp(b.point))
             .then(i.cmp(&j)),
         _ => i.cmp(&j),
     }
@@ -457,5 +455,44 @@ mod tests {
         assert_eq!(g[0].kept, 1, "the lower point");
         let g = run(&[b, a]).unwrap();
         assert_eq!(g[0].kept, 0, "the same point, whatever the order");
+    }
+
+    /// Of three vertices, two on the line x = 0, the lower of these is the lowest and has the others
+    /// within coincidence, which the upper has not; of three in a string on that line the lowest has
+    /// not. Both whichever of the zeros are -0.
+    #[test]
+    fn the_kept_vertex_does_not_turn_on_the_signs_of_zeros() {
+        let own = |items: &[Item]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            identify_own(items, |_, _| true, &mut budget, &stop).unwrap()
+        };
+        let all = vec![Group {
+            members: vec![0, 1, 2],
+            kept: 0,
+        }];
+        for signs in 0..16_u32 {
+            let z = |k: u32| if (signs >> k) & 1 == 1 { -0.0 } else { 0.0 };
+            // each a sheet of its own, or all of one
+            let on = |sheets: [u32; 3], third: (f64, f64)| {
+                [
+                    item(sheets[0], 0, z(0), z(1), 1.0),
+                    item(sheets[1], 1, z(2), 0.9, 1.0),
+                    item(sheets[2], 2, third.0, third.1, 1.0),
+                ]
+            };
+            let near = (0.1, -0.9);
+            assert_eq!(run(&on([0, 1, 2], near)).unwrap(), all, "{signs:04b}");
+            let one = on([0; 3], near);
+            assert_eq!(own(&one), all, "{signs:04b}");
+            assert_eq!(chained_own(&one, &all), Ok(()), "{signs:04b}");
+            let string = on([0; 3], (z(3), 1.8));
+            let groups = own(&string);
+            assert_eq!(groups, all, "{signs:04b}");
+            let e = chained_own(&string, &groups).unwrap_err();
+            assert!(
+                matches!(e, StitchError::Unsupported(StitchUnsupported::Chain { .. })),
+                "{signs:04b}: {e:?}"
+            );
+        }
     }
 }
