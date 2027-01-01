@@ -1220,7 +1220,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the wall's side of the plane over the stretch, or its crossings there, from the exact sign of the stored numbers.
 - Pin method: none (no pin twin)
-- Sites: 3: `scx-check/src/pair_debt.rs (owed)`, `scx-ssi/src/general/traced.rs (debts)`, `scx-ssi/src/general/traced.rs (may_meet_beside)`
+- Sites: 3: `scx-check/src/pair_debt.rs ()`, `scx-ssi/src/general/traced.rs (debts)`, `scx-ssi/src/general/traced.rs (may_meet_beside)`
 - Cases: none
 
 ### `NetPlaneUntold`
@@ -1402,7 +1402,7 @@ place leaves that table in the change that does.
 
 - Proof owed: that no side of either face runs through the lens, over the whole of it (row PF11930).
 - Pin method: none (no pin twin)
-- Sites: 2: `scx-boolean/src/build.rs (selected)`, `scx-check/src/pair_debt.rs (owed)`
+- Sites: 2: `scx-boolean/src/build.rs (selected)`, `scx-check/src/pair_debt.rs ()`
 - Cases: none
 
 ### `RingRodNet`

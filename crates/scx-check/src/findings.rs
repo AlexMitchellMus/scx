@@ -2445,8 +2445,8 @@ pub fn check_proved(
 /// asks, and its result keeps the faces whose pairs are unasked. Handed in here in a cx that proves, the pairs of those
 /// faces that the edit left alone are owed ([`Owed::CrossPairs`]), and nothing is proved until a check asks them:
 /// [`Scope::Full`], or this function at an edit that touches one of the two faces. So a chain that is to end proved
-/// starts at [`Scope::Full`] and goes on by this function. Where `earlier` has a pair of faces open or wrong, a pair in
-/// `cross` taken as [`CrossWhy::Inherited`] is asked.
+/// starts at [`Scope::Full`] and goes on by this function. In a cx that proves, a pair in `cross` taken as
+/// [`CrossWhy::Inherited`] is asked, unless `earlier` is handed in and clears every pair of faces.
 ///
 /// It is the caller's duty that `earlier` is of `base` as it is handed in. The findings of another body, or of an
 /// older state of `base` (a history that was rolled back or took another branch), say nothing about it, and no check
@@ -2919,13 +2919,14 @@ fn checked(
                     // which under Defer/Sample (`check_feature`) owed its pairs rather than
                     // proving them: owed here too, never taken (PF3765 review F1). `Met`
                     // (the op asked it) and `Tube` (re-proved here) stay taken.
-                    // One that proves asks it where the check of `base` left a pair open or found one wrong.
+                    // One that proves asks it unless the check of `base` was handed in and clears every pair: a
+                    // proof names what the operand's check has to have passed, and is no word that it did.
                     let inherited = (taken.into_iter())
                         .filter(|&(_, w)| w == Taken::Proof(CrossWhy::Inherited))
                         .map(|(p, _)| p);
                     if owes {
                         rest.extend(inherited);
-                    } else if known.is_some_and(|f| !f.clears_pairs()) {
+                    } else if known.is_none_or(|f| !f.clears_pairs()) {
                         asked.extend(inherited);
                         asked.sort_unstable();
                     }

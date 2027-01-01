@@ -1189,8 +1189,9 @@ fn the_pairs_of_faces_an_edit_left_unasked_are_owed_later() {
     assert!(owes(wall), "{:?}", later.unchecked);
 }
 
-/// A proof that a pair is as an operand's check passed it does not stand where that check found a crossing: the pair
-/// is asked. Without the earlier result it is taken, and the body's one entry stands.
+/// A proof that a pair is as an operand's check passed it stands only on that check's result. Where it found a
+/// crossing, did not ask the pairs of faces, or was not handed in, the pair is asked. It is so too where the edit
+/// touched every edge, and nothing else of the body before is left to owe.
 #[test]
 fn an_inherited_pair_is_asked_where_the_base_had_a_crossing() {
     let (b, wall, near) = poking(10.0 * ACC);
@@ -1202,6 +1203,27 @@ fn an_inherited_pair_is_asked_where_the_base_had_a_crossing() {
     let told = found(&b, Scope::Full);
     let since = edited(&now, &b, Some(&told), Some(&proofs), Proofs::Prove);
     assert_eq!(crossing(&since), known);
+    // nobody has said that the operand's pairs are clear, so the four are asked and found here too
     let without = edited(&now, &b, None, Some(&proofs), Proofs::Prove);
-    assert!(crossing(&without).is_empty() && !without.is_proved());
+    assert_eq!(crossing(&without), known);
+    assert!(!without.is_proved());
+
+    let mut d = b.edit();
+    for e in b.edges() {
+        d.edge_mut(e.id()).unwrap().accuracy = recorded(2.0 * ACC);
+    }
+    let now = finish(d);
+    assert_eq!(scx_check::faces_since(&now, &b).len(), b.faces().count());
+    let all = known.iter().map(|&p| (p, CrossWhy::Inherited));
+    let proofs = [CrossProof::new(&now, all)];
+    let scopes = [Scope::Import, Scope::Feature, Scope::Full];
+    let told = scopes.map(|scope| found(&b, scope));
+    for earlier in std::iter::once(None).chain(told.iter().map(Some)) {
+        let first = edited(&now, &b, earlier, Some(&proofs), Proofs::Prove);
+        let next = edited(&now, &now, Some(&first), Some(&[]), Proofs::Prove);
+        for f in [&first, &next] {
+            assert_eq!(crossing(f), known, "{:?}", earlier.map(|f| &f.list));
+            assert!(!f.is_proved());
+        }
+    }
 }
