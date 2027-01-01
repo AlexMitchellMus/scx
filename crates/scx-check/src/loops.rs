@@ -131,12 +131,13 @@ use std::collections::btree_map::{BTreeMap, Entry};
 use std::rc::Rc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId, ends_rounding};
+use scx_curve::circle_gap::arc_apart;
 use scx_curve::{Circle, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame as Axes, Sense};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -150,8 +151,10 @@ use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, NEAR, reach, stated};
 
+mod ovals;
 mod spans;
 
+use ovals::Oval;
 use spans::{BLOCK, Pay, Spans, unpaid};
 
 /// An overlap is longer than this many times the distance its edges lie within.
@@ -162,7 +165,7 @@ pub(crate) const LONG: f64 = 10.0;
 /// hundreds of turns are cut that many times finer than two short edges (row PF3298).
 const PIECES: u32 = 4096;
 
-/// How many stretches an edge that is no line or arc is proved apart from another loop's in ([`loop_contact`]).
+/// How many stretches an edge that is neither a line nor beside one is proved apart from another loop's in ([`loop_contact`]).
 const STRETCHES: u32 = 32;
 
 /// The most times one piece is halved.
@@ -2730,21 +2733,21 @@ fn two_in_flat(limit: Limit<'_>, up: Vec3, budget: &mut Budget) -> f64 {
     most.unwrap_or_else(|| limit.reach())
 }
 
-/// The circle `a` runs along with its range of angles, and how far the two are apart at most: an arc as it is,
+/// The circle `curve` runs along with its range of angles, and how far the two are apart at most: an arc as it is,
 /// a nearly round ellipse (a round wall's section a little off square) by its semi-axes, a rational quadratic by its
-/// proof, paid for. `None` for any other curve.
+/// proof, each piece of it asked of `pay` first. `None` for any other curve.
 fn as_circle(
-    a: &Bound<'_>,
+    curve: &Curve,
     over: Extent1d,
     zone: f64,
-    budget: &mut Budget,
+    pay: &mut impl FnMut(u64) -> Result<(), CurveError>,
 ) -> Result<Option<(Circle, Extent1d, f64)>, CurveError> {
     // Past a sixteenth of the zone the deviation would decide the answer.
     let most = zone / 16.0;
-    match a.curve {
+    match curve {
         Curve::Circle(c) => Ok(Some((*c, over, 0.0))),
         Curve::Ellipse(e) => {
-            budget.charge(1)?;
+            pay(1)?;
             // At one parameter the two differ by `(a - m) cos t` along x and `(b - m) sin t` along y: no more than
             // the larger of the two differences, on axes that are unit and square to `FRAME`.
             let (long, wide) = (e.semi_x().mm(), e.semi_y().mm());
@@ -2756,7 +2759,47 @@ fn as_circle(
                 .flatten()
                 .map(|c| (c, over, off)))
         }
-        c => c.as_arc_by(over, most, &mut |units| Ok(budget.charge(units)?)),
+        c => c.as_arc_by(over, most, pay),
+    }
+}
+
+/// Whether two edges, each a circle, an ellipse or a rational quadratic that runs along one, are proved `two` apart
+/// without cutting them into pieces: two arcs by their circles over their own ranges, then any two as one whole curve
+/// inside the other ([`ovals`]). `false` proves nothing, and is the answer for any other curve.
+fn whole_apart(
+    [(a, x), (b, y)]: [(&Curve, Extent1d); 2],
+    f: &Axes,
+    two: f64,
+    zone: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), CurveError>,
+) -> Result<bool, CurveError> {
+    // Two rims about one centre may stay close all the way round. A rim written as a spline is its circle to the
+    // distance proved.
+    if let Some((c, x, off)) = as_circle(a, x, zone, pay)?
+        && let Some((d, y, more)) = as_circle(b, y, zone, pay)?
+    {
+        pay(1)?;
+        let bar = round_up(round_up(two + off) + more);
+        if arc_apart(&c, x, &d) >= bar || arc_apart(&d, y, &c) >= bar {
+            return Ok(true);
+        }
+    }
+    let most = zone / 16.0;
+    let Some((p, off)) = Oval::of(a, x, f, most, pay)? else {
+        return Ok(false);
+    };
+    let Some((q, more)) = Oval::of(b, y, f, most, pay)? else {
+        return Ok(false);
+    };
+    let bar = round_up(round_up(two + off) + more);
+    ovals::apart(&p, &q, f, bar, pay)
+}
+
+/// A line or an arc as it is stored; `None` for any other curve.
+fn as_plain(c: &Curve) -> Option<Curve> {
+    match c {
+        Curve::Circle(_) => Some(c.clone()),
+        _ => c.as_line().map(Curve::Line),
     }
 }
 
@@ -2773,11 +2816,10 @@ fn nearest_open(
     let [one, two] = pair;
     for ((c, plain, i), (other, against, j)) in [(one, two), (two, one)] {
         let ends = [Some(c.curve.point(c.lo)), Some(c.curve.point(c.hi))];
-        for p in ends
-            .into_iter()
-            .chain(outmost(plain, &i, against))
-            .flatten()
-        {
+        let Some(places) = outmost(plain, &i, against) else {
+            return Ok(Some(Why::Enclosure));
+        };
+        for p in ends.into_iter().chain(places).flatten() {
             let off = off_curve(p, other.curve).unwrap_or(Off {
                 lo: 0.0,
                 across: None,
@@ -2834,41 +2876,35 @@ fn loop_contact(
     let two = two_in_flat(limit, flat.frame().z().as_vec(), budget);
     // The extent's read ends early at a stop.
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    // Two concentric rims may stay close over their entire length. Bound the
-    // distance to the other circle at once, before cutting the arcs into pieces.
-    // A rim written as a spline is its circle to the distance proved.
-    let round = as_circle(a, x, zone.mm(), budget).and_then(|c| {
-        Ok(match c {
-            Some(c) => as_circle(b, y, zone.mm(), budget)?.map(|d| (c, d)),
-            None => None,
-        })
-    });
-    match round {
-        Ok(Some(((c, x, off), (d, y, more)))) => {
-            if budget.charge(1).is_err() {
-                return Ok(open(Why::Exhausted));
-            }
-            let bar = round_up(round_up(two + off) + more);
-            if scx_curve::circle_gap::arc_apart(&c, x, &d) >= bar
-                || scx_curve::circle_gap::arc_apart(&d, y, &c) >= bar
-            {
-                return Ok(None);
-            }
-        }
-        Ok(None) => {}
+    // The closed forms first, which tell rims near each other all the way round without cutting them.
+    let whole = whole_apart(
+        [(a.curve, x), (b.curve, y)],
+        flat.frame(),
+        two,
+        zone.mm(),
+        &mut |units| {
+            stop.check()?;
+            Ok(budget.charge(units)?)
+        },
+    );
+    match whole {
+        Ok(true) => return Ok(None),
+        Ok(false) => {}
+        Err(CurveError::Stopped) => return Err(CheckError::Cancelled),
         Err(_) => return Ok(open(Why::Exhausted)),
     }
     // Two lines or arcs: no crossing first, then their nearest places one by one.
-    let plain = |c: &Curve| match c {
-        Curve::Circle(_) => Some(c.clone()),
-        _ => c.as_line().map(Curve::Line),
-    };
-    let told = plain(a.curve).zip(plain(b.curve));
+    let told = as_plain(a.curve).zip(as_plain(b.curve));
     let apart = Length::from_mm(if told.is_some() { 0.5 * two } else { two });
     // One proof reads `MAX_PIECES` pairs of pieces at most, which two ellipses of radius 300 a thousandth apart
     // all round are past: so a stretch at a time. A true touch ends the first proof that comes to it.
     // perf: a stretch asks for the whole other edge again, a few pairs each.
-    let stretches = if told.is_some() { 1 } else { STRETCHES };
+    let straight = a.curve.as_line().or_else(|| b.curve.as_line());
+    let stretches = if straight.is_some() && told.is_some() {
+        1
+    } else {
+        STRETCHES
+    };
     let at = |k: u32| x.min() + (x.max() - x.min()) * (f64::from(k) / f64::from(stretches));
     let mut proof = Ok(true);
     for k in 0..stretches {

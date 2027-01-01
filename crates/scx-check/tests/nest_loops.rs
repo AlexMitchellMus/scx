@@ -617,6 +617,7 @@ fn a_short_budget_is_no_doubt_of_two_rims() {
         annulus(5., 1e-5, false),
         annulus(5., 1e-4, true),
         ring_of(long, false, false),
+        nested(near_rims(3., 1e-5)[7].1, [0.; 2], [false; 2], false),
     ] {
         let whole = full(&b).spent.work;
         for limit in (1..40).map(|i| whole * i / 20) {
@@ -632,4 +633,223 @@ fn a_short_budget_is_no_doubt_of_two_rims() {
             }
         }
     }
+}
+
+/// Two whole rims, a circle or an ellipse each, by centre, turn and semi-axes.
+#[derive(Clone, Copy, Debug)]
+struct Rim {
+    at: [f64; 2],
+    turn: f64,
+    semi: [f64; 2],
+}
+
+impl Rim {
+    fn round(r: f64) -> Self {
+        Self::oval(r, r)
+    }
+
+    fn oval(a: f64, b: f64) -> Self {
+        Self {
+            at: [0.; 2],
+            turn: 0.,
+            semi: [a, b],
+        }
+    }
+
+    fn curve(self) -> Curve {
+        let (s, c) = scx_num::fmath::sin_cos(self.turn);
+        let at = Point3::new(self.at[0], self.at[1], 0.);
+        let f = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.)).unwrap();
+        let [a, b] = self.semi.map(Length::from_mm);
+        if self.semi[0] == self.semi[1] {
+            Curve::Circle(Circle::new(f, a, Sense::Forward).unwrap())
+        } else {
+            Curve::Ellipse(Ellipse::new(f, a, b, Sense::Forward).unwrap())
+        }
+    }
+}
+
+/// The least distance from the rim `b` inside the rim `a` to `a`: over every direction, how much farther `a` reaches.
+/// Directions a thousandth of a turn apart and then, about the least, by thirds.
+fn least_gap(a: Rim, b: Rim) -> f64 {
+    let d = [b.at[0] - a.at[0], b.at[1] - a.at[1]];
+    let f = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let [[ca, sa], [cb, sb]] = [a, b].map(|r| {
+            let (s, c) = scx_num::fmath::sin_cos(t - r.turn);
+            [r.semi[0] * c, r.semi[1] * s]
+        });
+        // The difference of the squares without the squares.
+        let apart = (ca - cb) * (ca + cb) + (sa - sb) * (sa + sb);
+        let reach = (ca * ca + sa * sa).sqrt() + (cb * cb + sb * sb).sqrt();
+        apart / reach - d[0] * c - d[1] * s
+    };
+    let step = TAU / 1000.;
+    let at = (0..1000)
+        .map(|k| step * f64::from(k))
+        .min_by(|x, y| f(*x).total_cmp(&f(*y)))
+        .unwrap();
+    let (mut lo, mut hi) = (at - step, at + step);
+    for _ in 0..80 {
+        let (p, q) = (lo + (hi - lo) / 3., hi - (hi - lo) / 3.);
+        if f(p) < f(q) { hi = q } else { lo = p }
+    }
+    f(at).min(f(lo.midpoint(hi)))
+}
+
+/// One rim round another, each from its own seam, as curves or as the splines they are.
+fn nested(rims: [Rim; 2], seams: [f64; 2], splines: [bool; 2], turned: bool) -> Brep {
+    let curves = [0, 1].map(|i| {
+        let (c, lo) = (rims[i].curve(), seams[i]);
+        if splines[i] {
+            let n = c.nurbs_over(Extent1d::new(lo, lo + TAU).unwrap()).unwrap();
+            let d = n.domain();
+            (Curve::Nurbs(n.into()), [d.min(), d.max()])
+        } else {
+            (c, [lo, lo + TAU])
+        }
+    });
+    let at = curves.each_ref().map(|(c, [lo, _])| c.point(*lo));
+    let mut s = Sheet::new(&at.map(|p| [p.x, p.y]));
+    let mut uses = [None; 2];
+    for i in if turned { [1, 0] } else { [0, 1] } {
+        let (c, [lo, hi]) = curves[i].clone();
+        uses[i] = Some(s.edge(c, lo, hi, i, i));
+    }
+    let [a, b] = uses.map(Option::unwrap);
+    s.on(&[vec![(a, Sense::Forward)], vec![(b, Sense::Reversed)]])
+}
+
+/// The pairs of rims of radius about `r` whose gap is about `g`, by kind.
+fn near_rims(r: f64, g: f64) -> Vec<(&'static str, [Rim; 2])> {
+    let (w, q) = (0.8 * r, r - g);
+    let mut out = vec![
+        ("circles", [Rim::round(r), Rim::round(q)]),
+        ("circle, oval 8e-7", [Rim::round(r), Rim::oval(q, q - 8e-7)]),
+        (
+            "circle, oval 1.3e-6",
+            [Rim::round(r), Rim::oval(q, q - 1.3e-6)],
+        ),
+        ("circle, oval 1e-4", [Rim::round(r), Rim::oval(q, q - 1e-4)]),
+        ("circle, oval 0.7", [Rim::round(r), Rim::oval(q, 0.7 * q)]),
+        (
+            "oval 1.3e-6, circle",
+            [Rim::oval(r + 1.3e-6, r), Rim::round(q)],
+        ),
+        ("oval 1.4, circle", [Rim::oval(1.4 * r, r), Rim::round(q)]),
+        (
+            "similar ovals",
+            [Rim::oval(r, w), Rim::oval(r - 1.25 * g, w - g)],
+        ),
+        (
+            "drawn-in ovals",
+            [Rim::oval(r, w), Rim::oval(r - 1.02 * g, w - 1.02 * g)],
+        ),
+        (
+            "long ovals",
+            [Rim::oval(r, 0.2 * r), Rim::oval(r - 5. * g, 0.2 * r - g)],
+        ),
+    ];
+    let mut lean = out[7];
+    lean.0 = "ovals turned 1e-7";
+    lean.1[1].turn = 1e-7;
+    out.push(lean);
+    out
+}
+
+/// Rims near each other all the way round are two from exactly the resolution on, and a doubt nearer, whatever they
+/// are, wherever their seams lie and however little their centres are off. The gap is worked out on its own.
+#[test]
+fn near_rims_are_two_from_the_resolution_on() {
+    let mut counts = [0; 2];
+    for r in [0.1, 3., 300.] {
+        for g in [9.9e-6, 1e-5, 1.001e-5, 1.01e-5] {
+            for (kind, pair) in near_rims(r, g) {
+                for off in [[0., 0.], [9.95e-13, 0.], [6e-8, 8e-8]] {
+                    for seams in [[0., 0.], [0.25 * TAU, 0.6131]] {
+                        for turned in [false, true] {
+                            let mut rims = pair;
+                            rims[1].at = off;
+                            let truth = least_gap(rims[0], rims[1]);
+                            let clear = truth >= 1e-5 - 32. * f64::EPSILON * r;
+                            let found = full(&nested(rims, seams, [false; 2], turned));
+                            let tag =
+                                format!("{kind} {r} {g} {off:?} {seams:?} {turned}: {truth:e}");
+                            assert!(!found.ran_short(), "{tag}");
+                            // The crossing test leaves some of radius 300 open.
+                            let crossing =
+                                |u: &Undecided| matches!(u, Undecided::LoopsCross { .. });
+                            if r == 300. && found.undecided.iter().any(crossing) {
+                                continue;
+                            }
+                            assert_eq!(found.is_clean(), clear, "{tag}: {found:?}");
+                            counts[usize::from(clear)] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(counts.iter().all(|n| *n > 200), "{counts:?}");
+}
+
+/// Two circles whose centres are off by less than 1e-12 are nearest on the line through those, not at their seams:
+/// 2.5e-13 over the resolution less the offset there.
+#[test]
+fn rims_a_hair_off_one_centre_are_asked_where_they_are_nearest() {
+    for r in [0.001, 0.01, 0.1] {
+        for (off, clear) in [
+            (0., true),
+            (1e-13, true),
+            (5e-13, false),
+            (9.95e-13, false),
+            (1.005e-12, false),
+        ] {
+            for seam in [0., 0.25 * TAU, 4.] {
+                for turned in [false, true] {
+                    let mut rims = [Rim::round(r), Rim::round(r - (1e-5 + 2.5e-13))];
+                    rims[1].at = [off, 0.];
+                    let found = full(&nested(rims, [seam; 2], [false; 2], turned));
+                    assert_eq!(
+                        found.is_clean(),
+                        clear,
+                        "{r} {off} {seam} {turned}: {found:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Rims written as splines are told apart as what they are, one of the two or both. Where the crossing test leaves two
+/// this near open, as it does for most, nothing is said of them here.
+#[test]
+fn spline_rims_are_as_clear_as_what_they_are() {
+    let mut wrong = Vec::new();
+    for g in [9.9e-6, 1e-5, 1.001e-5] {
+        for (kind, rims) in near_rims(3., g) {
+            let near = least_gap(rims[0], rims[1]) < 1e-5 - 32. * f64::EPSILON * 3.;
+            for splines in [[true, false], [false, true], [true, true]] {
+                for (seams, turned) in [([0.; 2], false), ([0.25 * TAU, 0.6131], true)] {
+                    let found = full(&nested(rims, seams, splines, turned));
+                    let (mut ours, mut other) = (false, false);
+                    for u in &found.undecided {
+                        let contact = matches!(u, Undecided::LoopContact { .. });
+                        ours |= contact;
+                        other |= !contact;
+                    }
+                    let tag = format!("{kind} {g} {splines:?} {turned}: {found:?}");
+                    if !if near {
+                        ours || other || !found.list.is_empty()
+                    } else {
+                        !ours
+                    } {
+                        wrong.push(tag.clone());
+                    }
+                    assert!(!found.ran_short(), "{tag}");
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
