@@ -182169,3 +182169,17 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
   - Spline copies with the seam under the boss are mostly refused, and so are most rounds under `Proofs::Prove` and sizes just past touching.
   - An oval rim that passes the foot twice is refused at some places of the foot's seam; solidcore builds it.
 - Tests: `rim_over_post_seam.rs`. sampled: no new kind. retries: none. slow-downs: not timed.
+
+## PF13972 as built (01-01): a boundary surface between edges whose joints differ by a rounding
+- **Case:** two flat sheets at z = 0 and 300 cut along one cubic, and a boundary surface G1 to both edges. Each edge runs by its
+  length with its joints at the same shares, rounded apart by up to 5e-15. The surface held the knots of both, with spans of that
+  width between them, and the full check found `Folds`, `Crease` and `CurveShape` (no tangent, kink or radius) there. The edges
+  themselves are regular.
+- **Now:** `patch/gordon.rs`, `one_knot_for_one_place`: after a family of curves is made to run by its length, inner knots of different
+  curves that follow one another at no more than `BREAK_GAP` (1e-12 of the curve) take one value, whichever order the curves are in.
+  Two knots of one curve stay two. Used by lofts between curves, by networks and by the
+  four-sided boundary surface (`coons_by_length`). The sheet is proved against the curves as given.
+- **The pin:** `nurbs::network` refits every curve on one mesh, so it has no such pair; its `BREAK_GAP` merges the breaks of that mesh.
+- sampled: none new. retries: none. slow-downs: none expected (a pass over the knots); not measured.
+- Left: joints further apart than that and nearer than the resolution keep their thin span. The sheet loft (#4561) has its own path.
+- Tests: `scx-surfacing/tests/joints_a_rounding_apart.rs`; `knots_*` and `making_knots_one_is_paid_for_and_stopped` in `gordon.rs`.
