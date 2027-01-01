@@ -1,0 +1,358 @@
+// Written for solidcorex. Apache-2.0.
+//! A flat face moved beside or around another one that lies in its plane (row PF14074). The other one is not passed: it
+//! was not asked to go, so it stays where it is, and the moved one gets step walls round it. On bodies of planes alone it
+//! was taken along as the top of a boss of height 0, and no message told of it.
+//!
+//! **Truth.** By hand: the area asked for times the distance, as every outer wall stands along the way the face goes, or
+//! leans in the one direction in which the face has the same width everywhere.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_boolean::Imprint;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_local::{Motion, PastEnd};
+use scx_num::Proofs;
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
+use scx_offset::{Join, direct, offset_faces_with};
+
+use crate::sc_b12::{
+    block, cut, extrude_in, face_at, frame, mm, polygon, sound, union, vol, with_cx,
+};
+
+const STYLES: [PastEnd; 3] = [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore];
+
+/// A body, its moved faces each by a point on it and how far it goes, what that adds, and a point on each face that stays.
+struct Part {
+    name: &'static str,
+    body: Brep,
+    asks: Vec<([f64; 3], f64)>,
+    adds: f64,
+    stay: Vec<[f64; 3]>,
+}
+
+fn slab(from: [f64; 3], to: [f64; 3]) -> Brep {
+    block(from, [0, 1, 2].map(|i| to[i] - from[i]))
+}
+
+/// The plate 100 x 100 x 10.
+fn plate() -> Brep {
+    slab([0.0; 3], [100.0, 100.0, 10.0])
+}
+
+/// The top of `b` cut by the outlines of the upright bars over the rectangles `[x, y, x, y]`; nothing under 5 is cut.
+fn drawn(b: &Brep, rects: &[[f64; 4]]) -> Brep {
+    rects.iter().fold(b.clone(), |b, &[x, y, u, v]| {
+        let bar = slab([x, y, 5.0], [u, v, 90.0]);
+        with_cx(|cx| scx_boolean::imprint(&b, &bar, Imprint::Edges, cx))
+            .unwrap()
+            .body
+    })
+}
+
+const MID: [f64; 4] = [40.0, 40.0, 60.0, 60.0];
+const ON: [f64; 3] = [50.0, 50.0, 10.0];
+const OUT: [f64; 3] = [95.0, 95.0, 10.0];
+
+fn parts() -> Vec<Part> {
+    let part = |name, body, asks: &[([f64; 3], f64)], adds, stay: &[[f64; 3]]| Part {
+        name,
+        body,
+        asks: asks.to_vec(),
+        adds,
+        stay: stay.to_vec(),
+    };
+    let one = || drawn(&plate(), &[MID]);
+    let two = || drawn(&plate(), &[MID, [70.0, 70.0, 90.0, 90.0]]);
+    let ring = || drawn(&plate(), &[[30.0, 30.0, 70.0, 70.0], MID]);
+    let (in_ring, other) = ([35.0, 50.0, 10.0], [80.0, 80.0, 10.0]);
+    // The top leans by 1 in 4 along x: its length is sqrt(17)/4 for each unit of x.
+    let side = [[0.0, 0.0], [100.0, 0.0], [100.0, 35.0], [0.0, 10.0]];
+    let upright = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let wedge = extrude_in(&upright, polygon(&side), Vec::new(), -100.0, 0.0);
+    let long = 17.0_f64.sqrt() / 4.0;
+    let boss =
+        |b: &Brep, [x, y, u, v]: [f64; 4], h: f64| union(b, &slab([x, y, 5.0], [u, v, 10.0 + h]));
+    // A hole in the face that is half level middle and half a boss 5 high.
+    let half = || {
+        drawn(
+            &boss(&plate(), [50.0, 40.0, 60.0, 60.0], 5.0),
+            &[[40.0, 40.0, 50.0, 60.0]],
+        )
+    };
+    let pit = || {
+        let pocket = slab([50.0, 40.0, 6.0], [60.0, 60.0, 20.0]);
+        drawn(&cut(&plate(), &pocket), &[[40.0, 40.0, 50.0, 60.0]])
+    };
+    let tunnel = slab([45.0, -5.0, 4.0], [55.0, 105.0, 7.0]);
+    vec![
+        part("outer up", one(), &[(OUT, 2.0)], 19200.0, &[ON]),
+        part("outer up a little", one(), &[(OUT, 0.01)], 96.0, &[ON]),
+        part("outer down", one(), &[(OUT, -2.0)], -19200.0, &[ON]),
+        part("outer down a little", one(), &[(OUT, -0.01)], -96.0, &[ON]),
+        part("middle up", one(), &[(ON, 2.0)], 800.0, &[OUT]),
+        part("middle down", one(), &[(ON, -2.0)], -800.0, &[OUT]),
+        part(
+            "outer up, middle half as far",
+            one(),
+            &[(OUT, 2.0), (ON, 1.0)],
+            19600.0,
+            &[],
+        ),
+        part(
+            "outer up, middle down",
+            one(),
+            &[(OUT, 2.0), (ON, -1.0)],
+            18800.0,
+            &[],
+        ),
+        part(
+            "outer and middle up",
+            one(),
+            &[(OUT, 2.0), (ON, 2.0)],
+            20000.0,
+            &[],
+        ),
+        part(
+            "outer up round two",
+            two(),
+            &[(OUT, 2.0)],
+            18400.0,
+            &[ON, other],
+        ),
+        part(
+            "outer down round two",
+            two(),
+            &[(OUT, -2.0)],
+            -18400.0,
+            &[ON, other],
+        ),
+        part("ring up", ring(), &[(in_ring, 2.0)], 2400.0, &[ON, OUT]),
+        part("ring down", ring(), &[(in_ring, -2.0)], -2400.0, &[ON, OUT]),
+        part(
+            "outer up round a ring",
+            ring(),
+            &[(OUT, 2.0)],
+            16800.0,
+            &[ON, in_ring],
+        ),
+        part(
+            "middle runs out over the edge",
+            drawn(&plate(), &[[40.0, -5.0, 60.0, 60.0]]),
+            &[(OUT, 2.0)],
+            17600.0,
+            &[ON],
+        ),
+        part(
+            "middle in a corner",
+            drawn(&plate(), &[[-5.0, -5.0, 60.0, 60.0]]),
+            &[(OUT, 2.0)],
+            12800.0,
+            &[ON],
+        ),
+        part(
+            "leaning up",
+            drawn(&wedge, &[MID]),
+            &[([90.0, 90.0, 32.5], 2.0)],
+            19200.0 * long,
+            &[[50.0, 50.0, 22.5]],
+        ),
+        part(
+            "leaning down",
+            drawn(&wedge, &[MID]),
+            &[([90.0, 90.0, 32.5], -2.0)],
+            -19200.0 * long,
+            &[[50.0, 50.0, 22.5]],
+        ),
+        part(
+            "a boss beside the middle is passed",
+            half(),
+            &[(OUT, 8.0)],
+            9600.0 * 8.0 + 200.0 * 3.0,
+            &[[45.0, 50.0, 10.0]],
+        ),
+        part(
+            "a boss beside the middle is not passed",
+            half(),
+            &[(OUT, 2.0)],
+            19200.0,
+            &[[45.0, 50.0, 10.0], [55.0, 50.0, 15.0]],
+        ),
+        part(
+            "a pit beside the middle, up",
+            pit(),
+            &[(OUT, 2.0)],
+            19200.0,
+            &[[45.0, 50.0, 10.0], [55.0, 50.0, 6.0]],
+        ),
+        part(
+            "a boss on the middle",
+            boss(&one(), [45.0, 45.0, 55.0, 55.0], 5.0),
+            &[(OUT, 8.0)],
+            9600.0 * 8.0,
+            &[[42.0, 42.0, 10.0], [50.0, 50.0, 15.0]],
+        ),
+        part(
+            "a boss elsewhere is passed",
+            boss(&one(), [75.0, 75.0, 85.0, 85.0], 5.0),
+            &[(OUT, 8.0)],
+            9500.0 * 8.0 + 100.0 * 3.0,
+            &[ON],
+        ),
+        part(
+            "a tunnel under the middle, down",
+            drawn(&cut(&plate(), &tunnel), &[MID]),
+            &[(OUT, -2.0)],
+            -19200.0,
+            &[ON],
+        ),
+        part(
+            "a middle 2e-5 high is passed",
+            boss(&plate(), MID, 2e-5),
+            &[(OUT, 2.0)],
+            20000.0 - 400.0 * 2e-5,
+            &[],
+        ),
+        part(
+            "a middle 2e-5 deep stays",
+            cut(
+                &plate(),
+                &slab([40.0, 40.0, 10.0 - 2e-5], [60.0, 60.0, 20.0]),
+            ),
+            &[(OUT, 2.0)],
+            19200.0,
+            &[[50.0, 50.0, 10.0 - 2e-5]],
+        ),
+    ]
+}
+
+/// The part as it is, and as a spline copy of itself, with the faces at the points given.
+fn forms(p: &Part) -> [(&'static str, Brep); 2] {
+    let nets = scx_bodyq::nurbs_twin(&p.body, &[]).unwrap().body;
+    [("planes", p.body.clone()), ("nets", nets)]
+}
+
+/// The face of `b` at the place in its list of the face of `p` at `at`.
+fn there(p: &Part, b: &Brep, at: [f64; 3]) -> FaceId {
+    let f = face_at(&p.body, at);
+    let i = p.body.faces().position(|x| x.id() == f).unwrap();
+    b.faces().nth(i).unwrap().id()
+}
+
+/// The move by the face offset or, for one face, by the direct move: the body, where the faces `stay` went, and the work.
+fn made(
+    call: &str,
+    (b, asks, stay): (&Brep, &[(FaceId, f64)], &[FaceId]),
+    past: PastEnd,
+    (settings, stop): (&Settings, &Stop),
+) -> Result<(Brep, Vec<Vec<FaceId>>, u64), (ErrorKind, String)> {
+    let (doc, mut scratch) = (Document::default(), Scratch::new());
+    let cx = &mut Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
+    if call == "offset" {
+        let asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
+        let d = offset_faces_with(b, &asks, Join::Extend, past, cx)
+            .map_err(|e| (e.kind(), format!("{e:?}")))?;
+        let kept = stay
+            .iter()
+            .map(|&f| d.changes.faces.kept(f).to_vec())
+            .collect();
+        return Ok((d.body, kept, d.report.work));
+    }
+    let by = Motion::Offset(mm(asks[0].1));
+    let d = direct::move_faces_with(b, &[asks[0].0], by, past, cx)
+        .map_err(|e| (e.kind(), format!("{e:?}")))?;
+    let kept = stay
+        .iter()
+        .map(|&f| d.changes.faces.kept(f).to_vec())
+        .collect();
+    Ok((d.body, kept, d.report.work))
+}
+
+/// Every part in every style, by both calls, as planes and as nets, under both proof modes: the volume, a clean check, and
+/// each face that was not asked for still there under its own name.
+#[test]
+fn a_face_level_with_the_moved_one_stays() {
+    let mut wrong = Vec::new();
+    for p in &parts() {
+        sound(p.name, &p.body);
+        for (form, b) in &forms(p) {
+            let asks: Vec<_> = p.asks.iter().map(|&(at, d)| (there(p, b, at), d)).collect();
+            let stay: Vec<_> = p.stay.iter().map(|&at| there(p, b, at)).collect();
+            for (call, past) in ["offset", "direct"]
+                .into_iter()
+                .flat_map(|c| STYLES.map(|s| (c, s)))
+            {
+                if call == "direct" && asks.len() > 1 {
+                    continue;
+                }
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("{}, {form}, {call}, {past:?}, {proofs:?}", p.name);
+                    let settings = Settings::new().with_proofs(proofs);
+                    let got = match made(call, (b, &asks, &stay), past, (&settings, &Stop::new())) {
+                        Ok(got) => got,
+                        Err((_, e)) => {
+                            wrong.push(format!("{case}: {e}"));
+                            continue;
+                        }
+                    };
+                    sound(&case, &got.0);
+                    let more = vol(&got.0) - vol(b);
+                    if (more - p.adds).abs() > 1e-5 {
+                        wrong.push(format!("{case}: adds {more} for {}", p.adds));
+                    }
+                    for (&at, kept) in p.stay.iter().zip(&got.1) {
+                        if kept[..] != [face_at(&got.0, at)] {
+                            wrong.push(format!("{case}: the face at {at:?} is now {kept:?}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The ring goes up on the work it reports and on no unit less, and a stop ends it as a stop.
+#[test]
+fn a_move_beside_a_level_face_is_paid_and_stops() {
+    let parts = parts();
+    let p = parts.iter().find(|p| p.name == "ring up").unwrap();
+    let asks = [(face_at(&p.body, p.asks[0].0), p.asks[0].1)];
+    for call in ["offset", "direct"] {
+        let run = |grant: u64, stop: &Stop| {
+            let settings = Settings::new().with_budget(grant);
+            made(
+                call,
+                (&p.body, &asks, &[]),
+                PastEnd::Stop,
+                (&settings, stop),
+            )
+            .map_err(|e| e.0)
+        };
+        let whole = run(u64::MAX, &Stop::new()).unwrap().2;
+        let again = run(whole, &Stop::new()).unwrap();
+        assert!(
+            (vol(&again.0) - vol(&p.body) - p.adds).abs() < 1e-5,
+            "{call}"
+        );
+        for grant in (0..12).map(|k| whole * k / 12).chain([whole - 1]) {
+            assert_eq!(
+                run(grant, &Stop::new()).err(),
+                Some(ErrorKind::Exhausted),
+                "{call}, {grant} of {whole}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(
+            run(u64::MAX, &stop).err(),
+            Some(ErrorKind::Stopped),
+            "{call}"
+        );
+    }
+}
