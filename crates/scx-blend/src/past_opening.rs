@@ -4522,7 +4522,7 @@ fn built(
     }
     // the filled part is asked the same blend: where nothing was filled and no end is cut short, it
     // is the part itself, and the blend would ask itself the same again without an end (scx issue
-    // 4736). So each blend asked within another has more of an opening filled, or an end cut short
+    // 4736). Only that case ends here: this says nothing of how deep other blends may nest
     let filled_any = all_fills.iter().flatten().any(|f| f.faces().len() > 0);
     if notches.is_empty() && !filled_any {
         return Ok(None);
