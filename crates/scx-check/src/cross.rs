@@ -2021,11 +2021,11 @@ impl Read {
 /// `face`'s uv box clipped to its surface's domain: the box is grown by rounding past a
 /// NURBS surface's own knots, so it is read inside (as `scx_bodyq`'s face recognition does).
 fn inside_box(face: Face<'_>) -> Option<Extent2d> {
-    let bx = face.uv_box()?;
+    let bx = scx_surface::up_to_cut(face.surface(), face.uv_box()?)?;
     let dom = face.surface().domain();
     let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
         ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-        _ => d.up_to_cut(lo, hi),
+        _ => (lo, hi),
     };
     let (x0, x1) = clip(bx.x_min(), bx.x_max(), dom.u);
     let (y0, y1) = clip(bx.y_min(), bx.y_max(), dom.v);
@@ -10206,7 +10206,9 @@ mod tests {
     use scx_brep::Document;
     use scx_num::math::Point2;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_testkit::bodies::{Kind, generate};
+    use scx_testkit::bodies::{
+        Kind, ROUNDED_LATE, ROUNDED_SHORT, generate, quarter_arcs, round_net, round_sheet,
+    };
 
     use super::*;
 
@@ -14839,6 +14841,108 @@ mod tests {
             }
         }
         assert_eq!(Read::of(side.surface(), &on), Read::Cylinder);
+    }
+
+    /// The wall of radius 12 about z, 10 high, between the knots `corners[from]` and `corners[to]` of
+    /// its net closed along `axis`, which starts `quarter` quarters past the y axis; the middle of the
+    /// net's quarter `bent` `out` times as far off. And its face.
+    fn round_wall(
+        axis: ParamAxis,
+        corners: [f64; 5],
+        (quarter, bent, out): (usize, usize, f64),
+        [from, to]: [usize; 2],
+    ) -> (Brep, FaceId) {
+        let mut ring = quarter_arcs(12.0, quarter);
+        ring[2 * bent + 1] = ring[2 * bent + 1].map(|x| out * x);
+        let rows = [0.0, 10.0].map(|z| ring.map(|[x, y]| [x, y, z]));
+        let net = round_net(axis, corners, &rows).unwrap();
+        let over = [corners[from], corners[to]];
+        round_sheet(&net, axis, over, &Document::default()).unwrap()
+    }
+
+    /// Knots a quarter apart, ones whose first and period round to an end a quarter before the last, and
+    /// ones whose last less the period rounds to a start a quarter after the first.
+    const ROUND: [[f64; 5]; 3] = [[0.0, 0.25, 0.5, 0.75, 1.0], ROUNDED_SHORT, ROUNDED_LATE];
+
+    /// The box of a round wall in its cylinder holds the wall from where it starts to where it ends, also
+    /// past the place its net's first knot and period round to; a wall over one quarter has a box of that.
+    #[test]
+    fn a_cylinder_box_holds_a_wall_past_its_rounded_period() {
+        use scx_num::frame::Sense;
+        let wide = Length::from_mm(12.0);
+        let on = scx_surface::Cylinder::new(Frame::WORLD, wide, Sense::Forward).unwrap();
+        let turn = on.from_step(Point2::new(2.0 * PI, 0.0)).x;
+        for (axis, corners) in [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .flat_map(|axis| ROUND.map(|corners| (axis, corners)))
+        {
+            let parts = [[2, 4], [3, 4], [2, 3], [0, 4], [0, 2], [0, 1], [1, 2]];
+            for (quarter, part) in (0..4).flat_map(|quarter| parts.map(|part| (quarter, part))) {
+                let what = format!("{axis:?} {corners:?} from {quarter}: {part:?}");
+                let (body, id) = round_wall(axis, corners, (quarter, 0, 1.0), part);
+                let face = body.face(id).unwrap();
+                let uv = face.uv_box().unwrap();
+                let held = cylinder_box(face, &Surface::Cylinder(on), uv).unwrap();
+                for w in corners[part[0]..=part[1]].windows(2) {
+                    for i in 1..8 {
+                        let t = w[0] + (w[1] - w[0]) * f64::from(i) / 8.0;
+                        let q = match axis {
+                            ParamAxis::U => Point2::new(t, 0.5),
+                            ParamAxis::V => Point2::new(0.5, t),
+                        };
+                        let foot = on.invert(face.surface().point(q), Some(&held));
+                        assert!(
+                            matches!(foot, Inversion::Inside(_)),
+                            "{what}: {q:?} {foot:?}"
+                        );
+                    }
+                }
+                if part[1] - part[0] == 1 {
+                    assert!(held.x_interval().length() < 0.3 * turn, "{what}: {held:?}");
+                }
+            }
+        }
+    }
+
+    /// A round wall whose net leaves its cylinder past the place the first knot and the period round to
+    /// is not read as that cylinder by the part before; one that ends there is. So too one that leaves it
+    /// from the first knot on, and one that starts only after that quarter.
+    ///
+    /// That a wall on its cylinder is read is asked on the even knots, and on the far ones over the two
+    /// short quarters at the rounded place. A wall over the quarters up to `2^39` wide may stay a net: the
+    /// recognition rounds its length to the whole turn, or a sample of it past its end.
+    #[test]
+    fn a_wall_off_its_cylinder_past_its_rounded_period_is_not_read_as_it() {
+        let [even, short, late] = ROUND;
+        let on = [
+            (even, 3, 1.01, [2, 3]),
+            (even, 3, 1.0, [2, 4]),
+            (even, 0, 1.01, [1, 2]),
+            (even, 0, 1.0, [0, 2]),
+            (short, 3, 1.01, [2, 3]),
+            (short, 3, 1.0, [2, 4]),
+        ];
+        let off = [even, short, late]
+            .into_iter()
+            .flat_map(|corners| [(corners, 3, 1.01, [2, 4]), (corners, 0, 1.01, [0, 2])]);
+        let walls = on.map(|wall| (wall, true)).into_iter();
+        for ((corners, bent, out, part), read) in walls.chain(off.map(|wall| (wall, false))) {
+            for (axis, quarter) in [ParamAxis::U, ParamAxis::V]
+                .into_iter()
+                .flat_map(|axis| (0..4).map(move |quarter| (axis, quarter)))
+            {
+                let (body, id) = round_wall(axis, corners, (quarter, bent, out), part);
+                let got = read_as(
+                    body.face(id).unwrap(),
+                    Read::Cylinder,
+                    body.resolution().zone().mm(),
+                    &Stop::new(),
+                    &mut Budget::unlimited(),
+                );
+                let what = format!("{axis:?} {corners:?} from {quarter}: {part:?} {out}");
+                assert_eq!(got.is_some(), read, "{what}: {got:?}");
+            }
+        }
     }
 
     /// Row PF3001: a net read as its plane is also proved on its partner's reading itself.

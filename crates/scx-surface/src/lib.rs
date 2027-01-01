@@ -289,7 +289,7 @@ pub use procedural::{
     offset_screwed, revolution_axis, revolution_twin, same_revolution, screw_line, turning,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use read::{one_period, read_as, read_stated};
+pub use read::{one_period, read_as, read_stated, up_to_cut};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RepairedPole, RepairedSide, RevolvedShape,
     RuledShape, Rulings, SurfaceShape, Written, candidates, leans_from_quadric, normals_oppose,

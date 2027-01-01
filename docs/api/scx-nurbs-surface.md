@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`.
 
-**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 645 (645 with a doc comment)
+**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 646 (646 with a doc comment)
 
 ### Entry-point functions
 
@@ -338,6 +338,7 @@
 | `NurbsSurface::steps_at_cut` | `const fn steps_at_cut(&self, axis: ParamAxis) -> bool` | [surface.rs](../../crates/scx-nurbs-surface/src/surface.rs) | Whether the surface may step at the cut of `axis`, where one copy of it meets the next: its two ends are not the same to the bit. |
 | `NurbsSurface::param_domain` | `fn param_domain(&self, axis: ParamAxis) -> ParamDomain` | [surface.rs](../../crates/scx-nurbs-surface/src/surface.rs) | The parameter domain of `axis`: `ParamDomain::Periodic` from the domain's start where the surface repeats along it, else `ParamDomain::Bounded` by its knots. |
 | `NurbsSurface::period_meets_knots` | `fn period_meets_knots(&self, axis: ParamAxis) -> bool` | [surface.rs](../../crates/scx-nurbs-surface/src/surface.rs) | Whether whole periods along `axis` take a range onto all of the net's own knots: the domain's start and the period make its stored last knot, to the bit. |
+| `NurbsSurface::period_end` | `fn period_end(&self, axis: ParamAxis) -> Option<f64>` | [surface.rs](../../crates/scx-nurbs-surface/src/surface.rs) | Where the net's own copy ends along `axis`, a direction with a period: at the domain's start and the period, or at the stored last knot where that sum rounds to less (`NurbsSurface::period_meets_knots`), which can be whole spans before it. |
 | `NurbsSurface::home` | `fn home(&self, axis: ParamAxis, t: f64, side: Approach) -> (f64, Approach)` | [surface.rs](../../crates/scx-nurbs-surface/src/surface.rs) | `t` on `side` taken into the domain of `axis` by whole periods where the surface repeats along it: a parameter inside the domain is kept, and one on an end approached from outside is read at the other end from inside, so the piece the side picks is the one the period continues with. |
 | `NurbsSurface::home_off` | `fn home_off(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<f64>` | [surface.rs](../../crates/scx-nurbs-surface/src/surface.rs) | How far at most a parameter of `lo..hi` along `axis` moved home (`NurbsSurface::home`) is from the same one moved by whole periods exactly, a period further or nearer where it comes out past an end of the domain. |
 | `NurbsSurface::knot_lines` | `fn knot_lines(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<impl Iterator<Item = KnotLine> + '_>` | [surface.rs](../../crates/scx-nurbs-surface/src/surface.rs) | The distinct knots of `axis` strictly inside `(lo, hi)`, lowest first, as a range on any copy of the surface reads them (PF826). |

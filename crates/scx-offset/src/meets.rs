@@ -473,7 +473,7 @@ pub(crate) fn folds_first(
             return Ok(());
         }
         let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-        let Some(over) = clamped(fb, &face.surface().domain()) else {
+        let Some(over) = clamped(fb, face.surface()) else {
             return Ok(());
         };
         fold_on(face.surface(), along, over, &OnFace(face), budget, stop)
@@ -827,10 +827,10 @@ pub(crate) fn continued_ruled(
 /// [`RevolvedError::CrossesAxis`] at the parameter a revolution's offset was cut at, where all of the box
 /// lies past that; [`OffsetSurfaceError::NoBox`] for any other offset that holds none of it.
 fn held_box(fb: Extent2d, made: &SurfaceOffset) -> Result<Extent2d, OffsetSurfaceError> {
-    let held = made.surface.domain();
-    if let Some(b) = clamped(fb, &held) {
+    if let Some(b) = clamped(fb, &made.surface) {
         return Ok(b);
     }
+    let held = made.surface.domain();
     let passed = |e: Extent1d, p: &ParamDomain| match *p {
         ParamDomain::Bounded(k) if e.max() < k.min() => Some(k.min()),
         ParamDomain::Bounded(k) if e.min() > k.max() => Some(k.max()),
@@ -1267,7 +1267,7 @@ pub(crate) fn meet_surface(
                 }
                 (grown, to, owed)
             };
-            let over = clamped(to, &base.domain()).ok_or(OffsetSurfaceError::NoBox)?;
+            let over = clamped(to, &base).ok_or(OffsetSurfaceError::NoBox)?;
             // The fold is proved over the face's own box (module docs, "Folds on the face").
             (base, Some(over), Some(fb), owed)
         }
