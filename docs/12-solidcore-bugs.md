@@ -11282,3 +11282,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #4224): the part once, in a list of its own (`Sides::clear`). A sheet that reaches no part is refused, `DoesNotDivide`.
 - Evidence: scx-boolean `tests/split.rs` `the_parts_a_sheet_does_not_reach_are_given_apart` and `a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it`.
 - Row: PF13615.
+
+### `step-shallow-cone-read-as-cylinder`
+
+**A STEP file that states a coarse accuracy gets its shallow cones back as cylinders.**
+
+- Input: a pin along z, radius 4.5 at the bottom, half angle 0.02 degrees, 18 long, in a file that states 0.01; the same at 0.12 degrees and at 0.5 degrees (radius 3, 2 long), stated 0.05, and at 0.001 degrees (radius 6, 12 long), stated 0.001.
+- Truth: 1146.7101424, 1154.7305812, 56.8783010 and 1357.2154010, by the frustum's formula.
+- solidcore (pin ad0b97bd24, run): 1145.1105222, 1145.1105222, 56.5486678 and 1357.1680264, no failure: the cylinder of the radius at the bottom. With the sides written as rational splines all four are right, and so are the cones at a stated 1e-5.
+- scx (PF13423, issue 4145): the cone in all four, right at every stated accuracy from 1e-5 to 0.1. A surface is read as another kind only within the resolution.
+- Evidence: scx-step `tests/stated_accuracy.rs`.

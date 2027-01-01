@@ -308,7 +308,7 @@ pub use stand_in::{StandIn, StandInError};
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets, principal_mean_and_gap};
 pub use swept_quadric::{
     Crossing, RevolvedHalf, Swept, SweptCurve, SweptError, axis_offset, conic_centre, extruded,
-    parameter_of, revolved, revolved_halves,
+    parameter_of, revolved, revolved_apart, revolved_halves,
 };
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
