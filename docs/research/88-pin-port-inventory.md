@@ -181439,3 +181439,12 @@ Tests: `post_in_groove`.
 - The ridge below the disc of the issue's pyramid: its faces go on past curved lines, not straight ones. Refused (`trace_roll_on`); the pin refuses it as well. PF13441 (#4156).
 - Chamfers between spline copies by `AsBefore`, as before.
 - A post whose foot has unlike radii edge by edge: the third foot edge is refused (`blend_face_closes_to_point`), before any upright is asked.
+
+## PF13599 as built (12-31): a saved loft's end angle by the normals of the control points
+
+`LeaveRule::ControlNormals`, a third value beside `AlongEnd` (the default, for new lofts) and `ControlPoints`. It is what solidcore's `turned_field` does since 0.72.0 (#37908): on an end whose weights differ, a control point off the curve turns by `M = N + κ (P − X)` in place of the unit normal `N`, and a smooth joint takes the change its two neighbours make there. Corners, joints on the curve and ends of equal weights are as under `ControlPoints`; equal weights give the same body bit for bit.
+
+- Whether an end's weights differ is asked of the end's own section after matching, not of the loft: a square under a circle is turned as before.
+- Being a value of `LeaveRule`, it can't be asked for together with another way to hold the angle. It goes with every `LoftRules` and with `Swell::Limited`. Nothing is refused for a combination.
+- As under `ControlPoints`, the drift off the angle is not reported.
+- Tests: `scx-make/tests/loft_control_normals.rs` (eight solids and a sheet against the rule integrated by hand, both senses, both orders of the sections, a leaning place, both proof modes, Full check) and `loft/leave.rs::control_normals_keep_a_leaning_wall_smooth_at_its_knots`.
