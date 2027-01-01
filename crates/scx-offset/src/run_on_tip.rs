@@ -18,38 +18,59 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, coons};
-use scx_surface::{Surface, ruled_short_of_crossing};
+use scx_surface::{Surface, SurfaceError, ruled_short_of_crossing};
 
+use crate::error::OffsetSurfaceError;
+use crate::meets::surface_error;
 use crate::surface::{clamped, implicit};
 
 /// `grown`, the net `own` continued Ruled, short of where its lines come together, and of the box `over` of
 /// it what lies short of where those of its offset by `along` do. `None` where the net itself loses nothing
 /// of `over`, or a place to stop is not found.
 ///
-/// perf: the end rows of the two nets, and an offset point for each of `own`'s control points
+/// perf: a unit for each control point of `grown`, whose end rows are read and which is cut, and one for each
+/// offset point, paid before it is read; the stop is asked before each row of them.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
 pub(crate) fn short_of_tip(
     grown: &Surface,
     own: &NurbsSurface<3>,
     along: Length,
     over: Extent2d,
-) -> Option<(Surface, Extent2d)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, Extent2d)>, OffsetSurfaceError> {
     let Surface::Nurbs(grown) = grown else {
-        return None;
+        return Ok(None);
     };
-    let cut = ruled_short_of_crossing(Arc::clone(grown), own.domain())?;
+    pay(grown.points().points().len(), budget, stop)?;
+    let Some(cut) = ruled_short_of_crossing(Arc::clone(grown), own.domain()) else {
+        return Ok(None);
+    };
     let cut = Surface::Nurbs(cut);
-    let left = clamped(over, &cut.domain())?;
-    if left == over {
-        return None;
-    }
-    let moved = offset_short_of_tip(&cut, own, along, left)?;
-    Some((cut, moved))
+    let Some(left) = clamped(over, &cut.domain()).filter(|left| *left != over) else {
+        return Ok(None);
+    };
+    let moved = offset_short_of_tip(&cut, own, along, left, budget, stop)?;
+    Ok(moved.map(|moved| (cut, moved)))
+}
+
+/// Pays for `n` reads, the stop asked first.
+fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetSurfaceError> {
+    stop.check()
+        .map_err(|_| surface_error(SurfaceError::Stopped))?;
+    budget
+        .charge(u64::try_from(n).unwrap_or(u64::MAX))
+        .map_err(|e| surface_error(SurfaceError::Exhausted(e)))
 }
 
 /// The part of the box `over` of `base`, which continues the net `own`, that lies short of where the lines
@@ -60,9 +81,15 @@ fn offset_short_of_tip(
     own: &NurbsSurface<3>,
     along: Length,
     over: Extent2d,
-) -> Option<Extent2d> {
-    let held = own.domain().intersect(over)?;
-    let offset = implicit(base, along, over).ok()?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, OffsetSurfaceError> {
+    let Some(held) = own.domain().intersect(over) else {
+        return Ok(None);
+    };
+    let Ok(offset) = implicit(base, along, over) else {
+        return Ok(None);
+    };
     let places = |axis, held: Extent1d, over: Extent1d| -> Option<Vec<f64>> {
         let inner = coons::greville(own.knot_vector(axis)).ok()?;
         let inner = inner
@@ -74,13 +101,26 @@ fn offset_short_of_tip(
         at.dedup();
         Some(at)
     };
-    let us = places(ParamAxis::U, held.x_interval(), over.x_interval())?;
-    let vs = places(ParamAxis::V, held.y_interval(), over.y_interval())?;
-    let points = us
-        .iter()
-        .flat_map(|&u| vs.iter().map(move |&v| Point2::new(u, v)))
-        .map(|uv| offset.point(uv).to_array())
-        .collect();
+    let (Some(us), Some(vs)) = (
+        places(ParamAxis::U, held.x_interval(), over.x_interval()),
+        places(ParamAxis::V, held.y_interval(), over.y_interval()),
+    ) else {
+        return Ok(None);
+    };
+    let mut points = Vec::new();
+    for &u in &us {
+        pay(vs.len(), budget, stop)?;
+        points.extend(
+            vs.iter()
+                .map(|&v| offset.point(Point2::new(u, v)).to_array()),
+        );
+    }
+    Ok(stops_at(us, vs, points, held))
+}
+
+/// Where the net of lines through `points`, over the places `us` and `vs`, stops short of where the
+/// lines past `held` come together.
+fn stops_at(us: Vec<f64>, vs: Vec<f64>, points: Vec<[f64; 3]>, held: Extent2d) -> Option<Extent2d> {
     let net = Net::new(us.len(), vs.len(), points).ok()?;
     let lines = |at: Vec<f64>| {
         let ends = (at.first().copied()?, at.last().copied()?);
@@ -92,11 +132,10 @@ fn offset_short_of_tip(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use scx_num::budget::{Budget, Stop};
+    #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+    use crate::OffsetError;
 
     /// A quarter of a cone's side, of radius 10 at the height 0 and 5 at the height 10, where `v` is 0
     /// and 1: its tip is at `v = 2`.
@@ -123,7 +162,8 @@ mod tests {
         let (grown, to, _) =
             scx_surface::extend_ruled_by_margin(&s, own.domain(), margin, budget, &stop);
         let over = clamped(to, &grown.domain()).unwrap();
-        let (net, left) = short_of_tip(&grown, &own, Length::from_mm(along), over)?;
+        let along = Length::from_mm(along);
+        let (net, left) = short_of_tip(&grown, &own, along, over, budget, &stop).unwrap()?;
         let Surface::Nurbs(net) = net else {
             return None;
         };
@@ -148,5 +188,38 @@ mod tests {
         near(stops(20.0, -1.0), [1.999, 1.820_293]);
         near(stops(20.0, 1.0), [1.999, 1.999]);
         assert_eq!(stops(5.0, -1.0), None);
+    }
+
+    /// Every grant short of what the two places cost is spent, and a stop is heard; neither is taken for a net
+    /// without a place to stop.
+    #[test]
+    fn the_places_to_stop_are_paid_for_and_hear_the_stop() {
+        let own = cone();
+        let s = Surface::from(own.clone());
+        let (all, stop) = (&mut Budget::unlimited(), Stop::new());
+        let (grown, to, _) =
+            scx_surface::extend_ruled_by_margin(&s, own.domain(), 20.0, all, &stop);
+        let over = clamped(to, &grown.domain()).unwrap();
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            short_of_tip(&grown, &own, Length::from_mm(-1.0), over, budget, stop)
+        };
+        let mut paid = Budget::unlimited();
+        assert!(ask(&mut paid, &stop).unwrap().is_some());
+        let Surface::Nurbs(net) = &grown else {
+            panic!("a net");
+        };
+        let points = u64::try_from(net.points().points().len()).unwrap();
+        assert!(paid.used() > points, "{} of {points}", paid.used());
+        for limit in 0..paid.used() {
+            let short = ask(&mut Budget::new(limit), &stop).unwrap_err().halt();
+            assert!(
+                matches!(short, Some(OffsetError::Exhausted)),
+                "{limit}: {short:?}"
+            );
+        }
+        assert!(ask(&mut Budget::new(paid.used()), &stop).unwrap().is_some());
+        stop.set();
+        let stopped = ask(&mut Budget::unlimited(), &stop).unwrap_err().halt();
+        assert!(matches!(stopped, Some(OffsetError::Stopped)), "{stopped:?}");
     }
 }

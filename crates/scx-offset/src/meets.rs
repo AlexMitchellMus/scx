@@ -791,7 +791,7 @@ impl FaceRegion for Within<'_> {
 }
 
 /// A surface query's refusal as the offset's: the stop, the budget, else no box to read.
-fn surface_error(e: SurfaceError) -> OffsetSurfaceError {
+pub(crate) fn surface_error(e: SurfaceError) -> OffsetSurfaceError {
     match e {
         SurfaceError::Stopped => OffsetSurfaceError::Stopped,
         SurfaceError::Exhausted(e) => OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
@@ -1316,18 +1316,23 @@ pub(crate) fn meet_surface(
             }
             return Ok(Meet::Exact(made.surface));
         }
-        let mut defined = |base: &Surface, over: Extent2d| {
+        let defined = |base: &Surface, over: Extent2d, budget: &mut Budget| {
             crate::surface::defined_past(base, along, (over, regular), budget, stop)
         };
-        let (base, over, whole) = match (defined(&base, over), s) {
+        let (base, over, whole) = match (defined(&base, over, budget), s) {
             (Ok(()), _) => (base, over, None),
             // the margin reached the point the run-on narrows to: shorter it is asked once more
             (Err(e), Surface::Nurbs(own)) if straight && loses_normal(&e) => {
-                let Some((base, over)) = short_of_tip(&base, own, along, over) else {
+                let cut = short_of_tip(&base, own, along, over, budget, stop)?;
+                let Some((base, over)) = cut else {
                     return Err(e);
                 };
-                defined(&base, over)?;
-                (base, over, Some(e))
+                match defined(&base, over, budget) {
+                    Ok(()) => (base, over, Some(e)),
+                    // a spent budget or a stop says nothing of the shorter run-on
+                    Err(again) if again.halt().is_some() => return Err(again),
+                    Err(_) => return Err(e),
+                }
             }
             (Err(e), _) => return Err(e),
         };
