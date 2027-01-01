@@ -147,13 +147,14 @@ use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Face, FaceId, LoopRecord, UseGeom, VertexId, ends_rounding,
 };
+use scx_curve::circle_gap::arc_apart;
 use scx_curve::{Circle, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame as Axes, Sense};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -161,15 +162,17 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap};
 
-use crate::clearance::{Extent, Limit, Off, Place, Sought, seek};
+use crate::clearance::{Extent, Limit, Off, Place, Sought, outmost, seek};
 use crate::cross::off_curve;
 use crate::edited::{Changed, Edited};
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, NEAR, reach, stated};
 
+mod ovals;
 mod spans;
 
+use ovals::Oval;
 use spans::{BLOCK, Pay, Spans, unpaid};
 
 /// An overlap is longer than this many times the distance its edges lie within.
@@ -179,6 +182,9 @@ pub(crate) const LONG: f64 = 10.0;
 /// (its stretches of at most half a turn of tangent, `radial::bends`): a coil's two helices of
 /// hundreds of turns are cut that many times finer than two short edges (row PF3298).
 const PIECES: u32 = 4096;
+
+/// How many stretches an edge that is neither a line nor beside one is proved apart from another loop's in ([`loop_contact`]).
+const STRETCHES: u32 = 32;
 
 /// The most times one piece is halved.
 const CUTS: u32 = 40;
@@ -373,10 +379,12 @@ fn is_spline(e: Edge<'_>) -> bool {
 }
 
 /// Every crossing and overlap of a face's own edges, or with `edit` of those pairs alone that the edit could
-/// have changed (see the module doc).
+/// have changed (see the module doc). The full check also asks for `separation` between
+/// different loops of a plane face.
 pub(crate) fn run(
     body: &Brep,
     edit: Option<&Edited<'_>>,
+    separation: Option<Length>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -404,8 +412,10 @@ pub(crate) fn run(
             budget.record(sub.used().min(share));
             continue;
         }
+        let apart =
+            separation.filter(|_| f.loops().len() > 1 && matches!(f.surface(), Surface::Plane(_)));
         let asked = (f, asked.as_ref());
-        face((body, &far), asked, &mut read, &mut sub, stop, &mut out)?;
+        face((body, &far, apart), asked, &mut read, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
     }
@@ -2834,7 +2844,7 @@ fn bounds<'a>(
 /// The face's pairs (see the module doc), or of the loops `only` reads those with a fresh edge, and each
 /// edge that is asked against itself.
 fn face<'a>(
-    (body, far): (&Brep, &Extent<'_>),
+    (body, far, separation): (&Brep, &Extent<'_>, Option<Length>),
     (f, only): (Face<'a>, Option<&Asked>),
     read: &mut Read<'a>,
     budget: &mut Budget,
@@ -2875,12 +2885,12 @@ fn face<'a>(
         }
     }
     near.sort_unstable();
-    each_pair((body, far), f, &edges, near, budget, stop, out)
+    each_pair((body, far, separation), f, &edges, near, budget, stop, out)
 }
 
 /// The pairs `near` of the face's `edges`, by index, each given an equal share of what is left.
 fn each_pair<'a>(
-    (body, far): (&Brep, &Extent<'_>),
+    (body, far, separation): (&Brep, &Extent<'_>, Option<Length>),
     f: Face<'a>,
     edges: &[Bound<'a>],
     near: Vec<(usize, usize)>,
@@ -2898,13 +2908,250 @@ fn each_pair<'a>(
         if i == j {
             own((body, far), f, a, &mut sub, stop, out)?;
         } else {
+            let before = out.list.len();
             two((body, far), f, [a, b], edges, &mut sub, stop, out)?;
+            if let Some(zone) = separation
+                && out.list.len() == before
+                && let Some(open) = loop_contact((body, far), f, [a, b], zone, &mut sub, stop)?
+            {
+                out.undecided.push(open);
+            }
         }
         // The pair's entry keeps its first reason; that its share ran out is told here.
         out.short |= sub.used() > share;
         budget.record(sub.used().min(share));
     }
     Ok(())
+}
+
+/// The distance from which two places of the flat with normal `up` are two, parted whichever way in it: what is
+/// drawn a resolution apart in doubles is a rounding over or under it, and is two (Brett's D190, [`Limit`]).
+/// The rounding along `n` is a sum of `|n|`'s terms, so between two directions of the flat that lie in a
+/// coordinate plane it is no less than at the lesser of them: the least is at one of those three.
+fn two_in_flat(limit: Limit<'_>, up: Vec3, budget: &mut Budget) -> f64 {
+    let mut most = None;
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let n = up.cross(axis);
+        // The flat is square to this axis: it has the other two.
+        if n.length() <= FRAME {
+            continue;
+        }
+        let Some(bar) = limit.bar(n, budget) else {
+            return limit.reach();
+        };
+        most = Some(most.map_or(bar, |m: f64| m.max(bar)));
+    }
+    most.unwrap_or_else(|| limit.reach())
+}
+
+/// The circle `curve` runs along with its range of angles, and how far the two are apart at most: an arc as it is,
+/// a nearly round ellipse (a round wall's section a little off square) by its semi-axes, a rational quadratic by its
+/// proof, each piece of it asked of `pay` first. `None` for any other curve.
+fn as_circle(
+    curve: &Curve,
+    over: Extent1d,
+    zone: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), CurveError>,
+) -> Result<Option<(Circle, Extent1d, f64)>, CurveError> {
+    // Past a sixteenth of the zone the deviation would decide the answer.
+    let most = zone / 16.0;
+    match curve {
+        Curve::Circle(c) => Ok(Some((*c, over, 0.0))),
+        Curve::Ellipse(e) => {
+            pay(1)?;
+            // At one parameter the two differ by `(a - m) cos t` along x and `(b - m) sin t` along y: no more than
+            // the larger of the two differences, on axes that are unit and square to `FRAME`.
+            let (long, wide) = (e.semi_x().mm(), e.semi_y().mm());
+            let mid = long.midpoint(wide);
+            let off = round_up((long - mid).abs().max((wide - mid).abs()));
+            let off = round_up(off * (1.0 + 2.0 * FRAME));
+            Ok((off <= most)
+                .then(|| Circle::new(*e.frame(), Length::from_mm(mid), e.sense()).ok())
+                .flatten()
+                .map(|c| (c, over, off)))
+        }
+        c => c.as_arc_by(over, most, pay),
+    }
+}
+
+/// Whether two edges, each a circle, an ellipse or a rational quadratic that runs along one, are proved `two` apart
+/// without cutting them into pieces: two arcs by their circles over their own ranges, then any two as one whole curve
+/// inside the other ([`ovals`]). `false` proves nothing, and is the answer for any other curve.
+fn whole_apart(
+    [(a, x), (b, y)]: [(&Curve, Extent1d); 2],
+    f: &Axes,
+    two: f64,
+    zone: f64,
+    pay: &mut impl FnMut(u64) -> Result<(), CurveError>,
+) -> Result<bool, CurveError> {
+    // Two rims about one centre may stay close all the way round. A rim written as a spline is its circle to the
+    // distance proved.
+    if let Some((c, x, off)) = as_circle(a, x, zone, pay)?
+        && let Some((d, y, more)) = as_circle(b, y, zone, pay)?
+    {
+        pay(1)?;
+        let bar = round_up(round_up(two + off) + more);
+        if arc_apart(&c, x, &d) >= bar || arc_apart(&d, y, &c) >= bar {
+            return Ok(true);
+        }
+    }
+    let most = zone / 16.0;
+    let Some((p, off)) = Oval::of(a, x, f, most, pay)? else {
+        return Ok(false);
+    };
+    let Some((q, more)) = Oval::of(b, y, f, most, pay)? else {
+        return Ok(false);
+    };
+    let bar = round_up(round_up(two + off) + more);
+    ovals::apart(&p, &q, f, bar, pay)
+}
+
+/// A line or an arc as it is stored; `None` for any other curve.
+fn as_plain(c: &Curve) -> Option<Curve> {
+    match c {
+        Curve::Circle(_) => Some(c.clone()),
+        _ => c.as_line().map(Curve::Line),
+    }
+}
+
+/// Why two lines or arcs of a flat that do not meet are not told to be two, `None` where they are. Their
+/// nearest places are at an end of one, or where an arc stands straight out from the other ([`outmost`]): each
+/// of those against the whole of the other edge, with the rounding along the way the two are parted. So two
+/// corners exactly a resolution apart are two, which no cutting into pieces tells.
+fn nearest_open(
+    pair: [(&Bound<'_>, &Curve, Extent1d); 2],
+    limit: Limit<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Why>, CheckError> {
+    let [one, two] = pair;
+    for ((c, plain, i), (other, against, j)) in [(one, two), (two, one)] {
+        let ends = [Some(c.curve.point(c.lo)), Some(c.curve.point(c.hi))];
+        let Some(places) = outmost(plain, &i, against) else {
+            return Ok(Some(Why::Enclosure));
+        };
+        for p in ends.into_iter().chain(places).flatten() {
+            let off = off_curve(p, other.curve).unwrap_or(Off {
+                lo: 0.0,
+                across: None,
+            });
+            match seek(p, other.curve, &j, off, limit, budget, stop)? {
+                Sought::Off => {}
+                Sought::At(_) => return Ok(Some(Why::Enclosure)),
+                Sought::Open(why) => return Ok(Some(why)),
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A tangent dip passes the crossing test. The sample of [`crate::nest_loops`] can
+/// lie on the far side of the hole (#4365). On a plane, ask whether the two
+/// trimmed edges stay a resolution apart. A failed separation proof alone cannot
+/// establish a touch, so name both loops and leave that question open.
+// perf: reuse the crossing sweep and its pair shares. No second walk over holes.
+fn loop_contact(
+    (body, far): (&Brep, &Extent<'_>),
+    face: Face<'_>,
+    [a, b]: [&Bound<'_>; 2],
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Undecided>, CheckError> {
+    if a.ends.iter().any(|v| b.ends.contains(v)) || gap(&a.bx, &b.bx) >= zone.mm() {
+        return Ok(None);
+    }
+    let Surface::Plane(flat) = face.surface() else {
+        return Ok(None);
+    };
+    let Some(loops) =
+        a.uv.iter()
+            .find_map(|&(i, _)| b.uv.iter().find_map(|&(j, _)| (i != j).then_some([i, j])))
+    else {
+        return Ok(None);
+    };
+    let open = |why| {
+        Some(Undecided::LoopContact {
+            face: face.id(),
+            loops,
+            edges: [a.id, b.id],
+            why,
+        })
+    };
+    let (Some(x), Some(y)) = (Extent1d::new(a.lo, a.hi), Extent1d::new(b.lo, b.hi)) else {
+        return Ok(open(Why::Enclosure));
+    };
+    let limit = Limit::new(zone.mm(), body.resolution(), far)
+        .drawn(&[a.curve, b.curve])
+        .knowing(a.known + b.known);
+    let two = two_in_flat(limit, flat.frame().z().as_vec(), budget);
+    // The extent's read ends early at a stop.
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    // The closed forms first, which tell rims near each other all the way round without cutting them.
+    let whole = whole_apart(
+        [(a.curve, x), (b.curve, y)],
+        flat.frame(),
+        two,
+        zone.mm(),
+        &mut |units| {
+            stop.check()?;
+            Ok(budget.charge(units)?)
+        },
+    );
+    match whole {
+        Ok(true) => return Ok(None),
+        Ok(false) => {}
+        Err(CurveError::Stopped) => return Err(CheckError::Cancelled),
+        Err(_) => return Ok(open(Why::Exhausted)),
+    }
+    // Two lines or arcs: no crossing first, then their nearest places one by one.
+    let told = as_plain(a.curve).zip(as_plain(b.curve));
+    let apart = Length::from_mm(if told.is_some() { 0.5 * two } else { two });
+    // One proof reads `MAX_PIECES` pairs of pieces at most, which two ellipses of radius 300 a thousandth apart
+    // all round are past: so a stretch at a time. A true touch ends the first proof that comes to it.
+    // perf: a stretch asks for the whole other edge again, a few pairs each.
+    let straight = a.curve.as_line().or_else(|| b.curve.as_line());
+    let stretches = if straight.is_some() && told.is_some() {
+        1
+    } else {
+        STRETCHES
+    };
+    // The smaller of the two is the one cut, whichever comes first: all of its stretches lie by the other, where a
+    // short arc under a long one would leave most of the long one's with nothing beside them.
+    let [(cut, run), (other, all)] = if side(&b.bx) < side(&a.bx) {
+        [(b, y), (a, x)]
+    } else {
+        [(a, x), (b, y)]
+    };
+    let at = |k: u32| run.min() + (run.max() - run.min()) * (f64::from(k) / f64::from(stretches));
+    let mut proof = Ok(true);
+    for k in 0..stretches {
+        let to = if k + 1 == stretches {
+            run.max()
+        } else {
+            at(k + 1)
+        };
+        proof = match Extent1d::new(at(k), to) {
+            Some(part) => {
+                cut.curve
+                    .proved_apart_within(part, other.curve, all, apart, budget, stop)
+            }
+            None => Ok(false),
+        };
+        if !matches!(proof, Ok(true)) {
+            break;
+        }
+    }
+    match proof {
+        Ok(true) if let Some((c, d)) = told => {
+            let why = nearest_open([(a, &c, x), (b, &d, y)], limit, budget, stop)?;
+            Ok(why.and_then(open))
+        }
+        Ok(true) => Ok(None),
+        Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+        Err(CurveError::Exhausted(_)) => Ok(open(Why::Exhausted)),
+        Ok(false) | Err(_) => Ok(open(Why::Enclosure)),
+    }
 }
 
 /// One pair of different edges of the face's `edges`.
@@ -3300,7 +3547,15 @@ pub fn loops_cross_beside(
         }
         let share = budget.remaining() / (n - k).max(1) as u64;
         let mut sub = Budget::new(share);
-        each_pair((body, &far), f, &edges, near, &mut sub, stop, &mut out)?;
+        each_pair(
+            (body, &far, None),
+            f,
+            &edges,
+            near,
+            &mut sub,
+            stop,
+            &mut out,
+        )?;
         step(budget, sub.used().min(share))?;
     }
     if out.list.is_empty() && (out.short || out.undecided.iter().any(Undecided::ran_short)) {

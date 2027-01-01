@@ -95,6 +95,9 @@
 //! - [`Finding::LoopNotNested`]: an inner loop lies outside the outer loop or on it, or
 //!   inside another inner loop, at its sample point. Certified containment; a containment
 //!   the enclosures leave open passes, as the pin's unknown containment does.
+//! - [`Undecided::LoopContact`]: under [`Scope::Full`], two loops of a plane face whose
+//!   edges, two with no vertex in common, could not be proved a resolution apart, even where
+//!   neither crosses the other. Exactly the resolution is apart.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the NURBS faces that fold
 //! ([`crate::fold`], `PF3003`, `PF7027`, not in the pin):
@@ -202,6 +205,7 @@ pub enum Scope {
     /// clearance; [`Finding::WideEdge`]), an edge's record bridging its curve's end
     /// ([`Finding::LooseEdge`], `PF3406`), faces crossing ([`Finding::FacesCross`], `CF3`),
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
+    /// and different loops of a plane face coming together ([`Undecided::LoopContact`]),
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
     /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a NURBS face folding over
     /// itself ([`Finding::FaceFolds`], `PF3003`) or drawn to a point ([`Finding::FacePinched`],
@@ -227,8 +231,9 @@ pub enum Scope {
     /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) is held as under [`Scope::Full`].
     ///
     /// What it leaves to [`Scope::Full`]: whether two faces of the body cross, whether
-    /// two shells touch, and the certified side of each shell (`Draft::finish` estimates it).
-    /// The first two cost 91% to 99.9% of [`Scope::Full`] on result bodies (12-09
+    /// two shells touch, whether two loops of a plane face stay apart, and the certified side
+    /// of each shell (`Draft::finish` estimates it).
+    /// The face and shell pairs cost 91% to 99.9% of [`Scope::Full`] on result bodies (12-09
     /// census, PF2570: [`Scope::Full`] 42x to 1510x the pin's `All` on the loft-shell results,
     /// this scope 0.2x to 16x), so a caller that must know them (an export, an explicit
     /// validation, a test about crossing) asks [`Scope::Full`].
@@ -678,6 +683,7 @@ impl Undecided {
             | Self::FacesCross { why, .. }
             | Self::ShellsTouch { why, .. }
             | Self::LoopsCross { why, .. }
+            | Self::LoopContact { why, .. }
             | Self::RadialOrder { why, .. }
             | Self::InsideOut { why, .. }
             | Self::ShellMisplaced { why, .. } => *why == Why::Exhausted,
@@ -973,6 +979,18 @@ pub enum Undecided {
         /// The two edges' reaches, summed.
         allowed: Length,
         /// Why.
+        why: Why,
+    },
+    /// Under [`Scope::Full`], two edges of different loops of a plane face, with no
+    /// vertex in common, that could not be proved at least a resolution apart.
+    LoopContact {
+        /// The face.
+        face: FaceId,
+        /// Indices in the face's loops, in the order of `edges`.
+        loops: [usize; 2],
+        /// The two edges, lower id first.
+        edges: [EdgeId; 2],
+        /// Why the separation could not be proved.
         why: Why,
     },
     /// As [`Finding::RadialOrder`], undecided over `at`: a piece the certificate could not
@@ -1624,7 +1642,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             mut undecided,
             short,
             ..
-        } = loops::run(body, None, budget, cx.stop)?;
+        } = loops::run(body, None, None, budget, cx.stop)?;
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
@@ -2984,7 +3002,8 @@ fn checked(
             list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, moved.as_deref(), budget, cx.stop)?);
             let same = edited.as_ref().filter(|_| steady);
-            let looped = loops::run(body, same, budget, cx.stop)?;
+            let separation = (scope == Scope::Full).then(|| body.resolution().zone());
+            let looped = loops::run(body, same, separation, budget, cx.stop)?;
             list.extend(looped.list);
             // read before the site below may file one of them as owed
             short |= looped.short || looped.undecided.iter().any(Undecided::ran_short);

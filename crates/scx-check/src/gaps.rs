@@ -1860,6 +1860,11 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
             (13, Entity::Face(*a), Some(Entity::Face(*b)), 0, 0)
         }
         Undecided::LoopsCross { face, a, b, .. } => loops_key(18, *face, *a, *b),
+        Undecided::LoopContact {
+            face,
+            edges: [a, b],
+            ..
+        } => loops_key(31, *face, *a, *b),
         Undecided::RadialOrder { edge, at, .. } => {
             (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
         }

@@ -118,6 +118,29 @@ impl Left<'_> {
                 Undecided::LoopsCross { face, a, b, .. } => {
                     self.steady && loops.has(face, [a, b], budget, stop)?
                 }
+                // only the full check asks it: kept with its loops' places now
+                Undecided::LoopContact {
+                    face,
+                    loops: [i, j],
+                    edges,
+                    why,
+                } => {
+                    let at = places
+                        .entry(face)
+                        .or_insert_with(|| self.edited.places(face));
+                    if self.steady
+                        && let Some(at) = at.as_ref()
+                        && let (Some(&i), Some(&j)) = (at.get(&i), at.get(&j))
+                    {
+                        found.undecided.push(Undecided::LoopContact {
+                            face,
+                            loops: [i, j],
+                            edges,
+                            why,
+                        });
+                    }
+                    false
+                }
                 // the edge is listed as owed, by its own rule, and that it ran short is kept here
                 Undecided::RadialOrder { edge, .. } => {
                     found.short |= u.ran_short() && self.has_edges(&[edge]);

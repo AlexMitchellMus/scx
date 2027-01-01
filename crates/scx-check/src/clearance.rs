@@ -852,20 +852,24 @@ fn twins(
     // One place of either that is two with the other edge parts them, and an arc cut off its middle has it
     // elsewhere: asked where the middles leave the pair open, and where the search does or ends about the reach.
     // perf: two inversions and two points an arc, only there.
-    let parted = |budget: &mut Budget| -> Result<bool, CheckError> {
+    // `None` where none does and one of the places can't be told.
+    let parted = |budget: &mut Budget| -> Result<Option<bool>, CheckError> {
+        let mut all = true;
         if limit.wide() {
-            return Ok(false);
+            return Ok(Some(false));
         }
         for (c, i, other, j) in [(ca, ia, cb, ib), (cb, ib, ca, ia)] {
-            for p in outmost(c, i, other).into_iter().flatten() {
+            let places = outmost(c, i, other);
+            all &= places.is_some();
+            for p in places.into_iter().flatten().flatten() {
                 if let Err(Twins::Apart) = middle(p, other, j, limit, budget, stop)? {
-                    return Ok(true);
+                    return Ok(Some(true));
                 }
             }
         }
-        Ok(false)
+        Ok(all.then_some(false))
     };
-    if (open.is_some() || !told) && parted(budget)? {
+    if (open.is_some() || !told) && parted(budget)? == Some(true) {
         return Ok(Twins::Apart);
     }
     if let Some(t) = open {
@@ -880,21 +884,28 @@ fn twins(
                     _ => g,
                 });
             }
-            Err(Twins::Open(..)) if told && parted(budget)? => return Ok(Twins::Apart),
+            Err(Twins::Open(..)) if told && parted(budget)? == Some(true) => {
+                return Ok(Twins::Apart);
+            }
             Err(t) => return Ok(t),
         }
     }
-    if told && most.is_some_and(|g| g.upper() >= 0.5 * allowed) && parted(budget)? {
+    let about = told && most.is_some_and(|g| g.upper() >= 0.5 * allowed);
+    let asked = if about { parted(budget)? } else { Some(false) };
+    if asked == Some(true) {
         return Ok(Twins::Apart);
     }
-    Ok(within(most, told))
+    Ok(within(most, told && asked.is_some()))
 }
 
 /// The places of the arc `c` over `i` straight out from a line or a circle, either way, that lie inside it: where it
-/// stands farthest from the other, or nearest. Places to ask at, which prove nothing themselves.
-fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> [Option<Point3>; 2] {
+/// stands farthest from the other, or nearest. Places to ask at, which prove nothing themselves. Two circles about one
+/// centre have none, as each is everywhere as far from the other; however little their centres are off, they have
+/// two, and the gap differs by twice that between them. `None` where the way out can't be told: a centre too far off
+/// for a double.
+pub(crate) fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> Option<[Option<Point3>; 2]> {
     let Curve::Circle(arc) = c else {
-        return [None; 2];
+        return Some([None; 2]);
     };
     let (o, r) = (arc.frame().origin(), arc.radius().mm());
     let out = match other {
@@ -903,16 +914,20 @@ fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> [Option<Point3>; 2] {
             w - d * (w.dot(d) / d.dot(d))
         }
         Curve::Circle(k) => k.frame().origin() - o,
-        _ => return [None; 2],
+        _ => return Some([None; 2]),
     };
     let n = arc.frame().z().as_vec();
-    let Some(out) = (out - n * out.dot(n)).normalized() else {
-        return [None; 2];
-    };
-    [r, -r].map(|r| match c.invert(o + out.as_vec() * r, Some(i)) {
-        Ok(Inversion::Inside(foot)) => Some(c.point(foot.at)),
+    let out = out - n * out.dot(n);
+    if out.max_dimension() == 0.0 {
+        return Some([None; 2]);
+    }
+    let (_, out) = out.length_and_unit()?;
+    let at = |r: f64| match c.invert(o + out.as_vec() * r, Some(i)) {
+        Ok(Inversion::Inside(foot)) => Some(Some(c.point(foot.at))),
+        Ok(Inversion::Outside(foot)) if foot.at.is_finite() => Some(None),
         _ => None,
-    })
+    };
+    Some([at(r)?, at(-r)?])
 }
 
 /// Two proved within the reach of each other: one place where their middles were `told` so.
@@ -1473,7 +1488,7 @@ fn distance(p: Point3, q: Point3) -> Option<Bracket> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::panic, clippy::unwrap_used)]
 
     use super::*;
 
@@ -1502,6 +1517,31 @@ mod tests {
             let one = limit.one_any_way(&mut budget).unwrap();
             assert!(one < limit.any_way(&mut budget), "{at:?}");
         }
+    }
+
+    /// Two circles have a farthest and a nearest place however little their centres are off, and none about one.
+    #[test]
+    fn the_places_straight_out_are_read_at_any_offset() {
+        let circle = |x: f64, r: f64| {
+            let f = scx_num::frame::Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::Y).unwrap();
+            let sense = scx_num::frame::Sense::Forward;
+            Curve::Circle(scx_curve::Circle::new(f, Length::from_mm(r), sense).unwrap())
+        };
+        let over = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        for x in [1e-200, 1e-15, 9.95e-13, 1.005e-12, 1.0] {
+            let [Some(p), Some(q)] = outmost(&circle(0.0, 3.0), &over, &circle(x, 2.0)).unwrap()
+            else {
+                panic!("{x}");
+            };
+            assert!(
+                (p.x - 3.0).abs() < 1e-14 && (q.x + 3.0).abs() < 1e-14,
+                "{x}"
+            );
+        }
+        let about = outmost(&circle(0.0, 3.0), &over, &circle(0.0, 2.0));
+        assert_eq!(about, Some([None; 2]));
+        let far = outmost(&circle(-1e308, 3.0), &over, &circle(1e308, 2.0));
+        assert_eq!(far, None);
     }
 
     /// The nearest place of the whole line or circle lies past the edge's end, 9.977e-6 off and leaning along an axis 80 km

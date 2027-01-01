@@ -459,3 +459,29 @@ fn a_hole_against_an_older_one_is_not_passed_over() {
         assert_eq!(open(&scoped), open(&all), "{off}");
     }
 }
+
+/// Two loops a full check could not prove apart: the doubt is handed on by a step that leaves both as they were, whose
+/// own check does not ask it.
+#[test]
+fn a_contact_of_two_loops_left_open_stays_open_past_an_edit() {
+    let [x, y] = [5e-6, 8.0];
+    let tip = [[x, y], [x + 2.0, y + 2.0], [x + 4.0, y], [x + 2.0, y - 2.0]];
+    let base = holed(&plate(), &tip);
+    let b = holed(&base, &square([30.0, 5.0], 3.0));
+    let contacts = |f: &Findings| -> Vec<scx_check::Undecided> {
+        let open = f.undecided.iter().copied();
+        open.filter(|u| matches!(u, scx_check::Undecided::LoopContact { .. }))
+            .collect()
+    };
+    for proofs in Proofs::ALL {
+        let before = with_cx(&base, proofs, |cx| {
+            scx_check::check(&base, cx, Scope::Full).unwrap()
+        });
+        let was = contacts(&before);
+        assert!(!was.is_empty(), "{proofs:?}: {before:?}");
+        let after = with_cx(&b, proofs, |cx| {
+            scx_check::check_edit(&b, &base, Some(&before), cx, Scope::Feature).unwrap()
+        });
+        assert_eq!(contacts(&after), was, "{proofs:?}");
+    }
+}
