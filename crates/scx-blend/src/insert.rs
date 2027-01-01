@@ -10225,8 +10225,8 @@ fn round_draws_back(
     found
 }
 
-/// The contact of a constant round refused as too large or as running into the material (`e`),
-/// where its band holds the foot of a wall that hangs on the one its edge ends at (#4657, a rib
+/// The contact of a constant round refused as too large, as running into the material or as not
+/// told from a curved foot (`e`), where its band holds the foot of a wall that hangs on the one its edge ends at (#4657, a rib
 /// in the corner): under [`WallFoot::Stop`] the round goes into the walls, as a chamfer does.
 /// `None` for any other refusal or round.
 ///
@@ -10240,12 +10240,30 @@ fn round_by_end_wall(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
-    let Some((ask, edge)) = round_too_large(asks, e) else {
-        return Ok(None);
-    };
     if opts.wall_foot != WallFoot::Stop {
         return Ok(None);
     }
+    // a curved foot not told in closed form or out of the band is refused as such
+    let untold = match e {
+        InsertError::Unrolled {
+            overflow,
+            why: RollWhy::WallFoot { .. },
+        } => match **overflow {
+            Overflow::Off { edge, .. } => asks
+                .iter()
+                .find(|a| a.edges.contains(&edge))
+                .filter(|a| {
+                    a.section != scx_surface::blend::Section::Chord
+                        && matches!(a.size, crate::Size::Radius(_))
+                })
+                .map(|a| (a, edge)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((ask, edge)) = untold.or_else(|| round_too_large(asks, e)) else {
+        return Ok(None);
+    };
     let mut budget = cx.budget();
     let mut flats = crate::flat::Flats::default();
     let mut on = FeetOn::default();
@@ -55562,7 +55580,7 @@ mod wall_band_tests {
                 .iter()
                 .all(|&v| body.vertex(v).is_some_and(|v| v.point().z > 4.0))
         };
-        let edges: Vec<EdgeId> = body.edges().filter(up).map(|e| e.id()).collect();
+        let edges: Vec<EdgeId> = body.edges().filter(up).map(scx_brep::Edge::id).collect();
         assert_eq!(edges.len(), n as usize);
         let size = Length::from_mm(0.5);
         let ask = BlendAsk {
