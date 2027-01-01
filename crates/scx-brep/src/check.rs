@@ -173,6 +173,16 @@ pub(crate) fn stored(t: &Tables) -> usize {
 /// each vertex gathered from both sides of every face, sorted and joined, and each piece's root.
 const SHELL_PASSES: usize = 8;
 
+/// What is asked before anything is paid for, in the same order of a whole body and of an edit: the
+/// stop, an edge without its curve, and the outside region.
+fn entry(t: &Tables, pending: &BTreeSet<EdgeId>, purse: &mut Purse<'_>) -> Result<(), FinishCause> {
+    purse.look()?;
+    if let Some(&edge) = pending.first() {
+        return Err(FinishCause::MissingCurve { edge });
+    }
+    outside(t).map_err(FinishCause::Structure)
+}
+
 /// Every check over the whole body, in order; the first failure is the cause. `purse` pays for the
 /// structure checks and the radial order before each step of them, not yet for the geometry and the
 /// orientation.
@@ -183,9 +193,7 @@ pub(crate) fn run(
     oriented: bool,
     purse: &mut Purse<'_>,
 ) -> Result<Option<Owed>, FinishCause> {
-    if let Some(&edge) = pending.first() {
-        return Err(FinishCause::MissingCurve { edge });
-    }
+    entry(t, pending, purse)?;
     references(t, purse)?;
     structure(t, purse)?;
     geometry::check(t, res, Sel::All, Sel::All).map_err(FinishCause::Geometry)?;
@@ -209,14 +217,11 @@ pub(crate) fn run_touched(
     schedule: Option<&Schedule<'_>>,
     purse: &mut Purse<'_>,
 ) -> Result<(Vec<FaceId>, Option<Owed>), FinishCause> {
-    if let Some(&edge) = pending.first() {
-        return Err(FinishCause::MissingCurve { edge });
-    }
+    entry(t, pending, purse)?;
     purse.pass::<FinishCause>(|| touched.reads(t))?;
     let plan = touched.plan(t);
     let some_shells = plan.shells.as_deref().map_or(Sel::All, Sel::Only);
     let s = |e| FinishCause::Structure(e);
-    outside(t).map_err(s)?;
     each_paid(&t.shells, some_shells, purse, listed, |id, r| {
         shell_refs(t, id, r)
     })?;

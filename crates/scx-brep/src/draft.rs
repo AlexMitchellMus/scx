@@ -163,7 +163,6 @@ fn drawn(u: &UseGeom) -> usize {
 #[derive(Default)]
 struct Were {
     nets: usize,
-    uses: usize,
     /// The points of the uses' images.
     points: usize,
 }
@@ -181,7 +180,6 @@ impl Were {
             purse.count::<FinishCause>(|| uses)?;
             let images = was.loops.iter().flat_map(|l| &l.uses);
             all.nets += net(&was.surface);
-            all.uses += uses;
             all.points += images.map(|u| drawn(&u.geom)).sum::<usize>();
         }
         Ok(all)
@@ -195,16 +193,7 @@ impl After {
         let were = Were::read(log, purse)?;
         let mut left = false;
         for x in t.along() {
-            purse.record::<FinishCause>(|| {
-                if let Some(stood) = &x.stood {
-                    let faces = stood.faces.iter().map(|(_, was)| net(was));
-                    return x.edges.len() * (stood.lengths.len() + log.merges())
-                        + faces.sum::<usize>();
-                }
-                let each = log.edges_were().len() + log.merges() + were.uses;
-                x.edges.len() * each + were.nets
-            })?;
-            if outgrown(x, t, log, reach) {
+            if outgrown(x, t, log, reach, purse)? {
                 left = true;
                 break;
             }
@@ -320,8 +309,21 @@ fn settled(
 /// what a vertex may be off. The edges and faces are read against what the draft started with, or,
 /// where the contact was moved whole since, against that as it was moved ([`Stood`]).
 ///
-/// perf: for each edge named, a pass over the edges and faces written.
-fn outgrown(x: &Along, t: &Tables, log: &Log, reach: f64) -> bool {
+/// Each edge named and each face is paid for by `purse` before it is read.
+///
+/// perf: for each edge named a pass over the edges written and the merges, and one pass over the uses of
+/// the faces written, each looked for among the edges named.
+///
+/// # Errors
+///
+/// Of the budget and the stop of `purse`.
+fn outgrown(
+    x: &Along,
+    t: &Tables,
+    log: &Log,
+    reach: f64,
+    purse: &mut Purse<'_>,
+) -> Result<bool, FinishCause> {
     let differs = |f: FaceId, was: &Surface| t.faces.get(f).is_some_and(|now| now.surface != *was);
     let longer = |e: EdgeId| {
         let grown = length_was(x, e, log)
@@ -329,14 +331,41 @@ fn outgrown(x: &Along, t: &Tables, log: &Log, reach: f64) -> bool {
             .is_some_and(|(was, now)| now > was + reach);
         grown && !log.took_in(e.into())
     };
-    x.edges.iter().any(|&e| longer(e))
-        || match &x.stood {
-            Some(stood) => stood.faces.iter().any(|(f, was)| differs(*f, was)),
-            None => log.faces_were().iter().any(|(f, was)| {
-                let mut uses = was.loops.iter().flat_map(|l| &l.uses);
-                differs(*f, &was.surface) && uses.any(|u| x.edges.contains(&u.edge))
-            }),
+    let lengths = match &x.stood {
+        Some(stood) => stood.lengths.len(),
+        None => log.edges_were().len(),
+    };
+    for &e in &x.edges {
+        purse.record::<FinishCause>(|| lengths + log.merges())?;
+        if longer(e) {
+            return Ok(true);
         }
+    }
+    if let Some(stood) = &x.stood {
+        for (f, was) in &stood.faces {
+            purse.record::<FinishCause>(|| net(was))?;
+            if differs(*f, was) {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    purse.pass::<FinishCause>(|| x.edges.len())?;
+    let mut named = x.edges.clone();
+    named.sort_unstable();
+    for (f, was) in log.faces_were() {
+        purse.record::<FinishCause>(|| net(&was.surface))?;
+        if !differs(*f, &was.surface) {
+            continue;
+        }
+        purse.record::<FinishCause>(|| was.loops.len())?;
+        purse.record::<FinishCause>(|| check::uses_in(was))?;
+        let mut uses = was.loops.iter().flat_map(|l| &l.uses);
+        if uses.any(|u| named.binary_search(&u.edge).is_ok()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// How long contact `x`'s edge `e` was when its feature's bound was last known to hold: as the
@@ -475,6 +504,10 @@ impl Draft {
     ///   draft stays whole.
     ///
     /// Not paid for yet, nor ended by `stop`: the geometry checks and the orientation.
+    ///
+    /// Three things are asked first, for nothing, in this order: whether `stop` is set, whether an edge is
+    /// still without its curve, and whether the outside region is there and void. So a stop that was set
+    /// before the call is told of every draft, and those two causes are told with a budget of nothing too.
     ///
     /// # Errors
     ///

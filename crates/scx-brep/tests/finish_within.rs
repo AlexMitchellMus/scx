@@ -10,7 +10,8 @@ use std::sync::Arc;
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EntityKind, FaceId, FaceRecord, Fin,
-    FinishCause, LinePiece, LoopRecord, StructureCause, Unfinished, UseGeom, VertexId,
+    FinishCause, LinePiece, LoopRecord, RegionId, ShellRecord, StructureCause, Unfinished, UseGeom,
+    VertexId,
 };
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -230,6 +231,82 @@ fn a_cause_is_found_within_a_budget_too() {
     let loose = StructureCause::LooseVertex { vertex };
     assert_eq!(cause, FinishCause::Structure(loose));
     holds(&d, every, "a loose vertex");
+}
+
+/// What is asked before anything is paid for: the stop first, then an edge without its curve, then the
+/// outside region; of a new draft and of an edit, by both ways.
+#[test]
+fn a_stop_comes_before_what_is_told_for_nothing() {
+    let base = body(Kind::Block, 1);
+    let pend = |mut d: Draft| {
+        let point = base.vertices().next().unwrap().point();
+        let v = d.add_vertex(scx_brep::VertexRecord::new(point)).unwrap();
+        (d.add_edge_pending([v, v]).unwrap(), d)
+    };
+    let solid = |mut d: Draft| {
+        d.region_mut(RegionId::OUTSIDE).unwrap().solid = true;
+        d
+    };
+    let outside = FinishCause::Structure(StructureCause::Outside);
+    for of in [Draft::new, || body(Kind::Block, 1).edit()] {
+        let (edge, pending) = pend(of());
+        let missing = FinishCause::MissingCurve { edge };
+        let cases = [
+            (pending.clone(), Some(missing.clone())),
+            (solid(of()), Some(outside.clone())),
+            (solid(pending), Some(missing)),
+            (of(), None),
+        ];
+        for (n, (d, told)) in cases.iter().enumerate() {
+            for way in &WAYS {
+                let label = format!("{n} {}", way.0);
+                let (done, used) = within(way, d, 0);
+                let cause = done.unwrap_err().cause;
+                match told {
+                    Some(told) => assert_eq!((cause, used), (told.clone(), 0), "{label}"),
+                    None => assert!(matches!(cause, FinishCause::Exhausted(_)), "{label}"),
+                }
+                let stop = Stop::new();
+                stop.set();
+                for limit in [0, u64::MAX] {
+                    let mut budget = Budget::new(limit);
+                    let done = way.1(d.clone(), &doc(), &mut budget, &stop);
+                    let cause = done.unwrap_err().cause;
+                    assert!(
+                        matches!(cause, FinishCause::Stopped(_)),
+                        "{label}: {cause:?}"
+                    );
+                    assert_eq!(budget.used(), 0, "{label}");
+                }
+            }
+        }
+    }
+}
+
+/// Vertices that stand alone, each in a shell of its own, all merged into the first: the units grow
+/// with their number, not with its square.
+#[test]
+fn many_merges_into_one_are_paid_for_once_each() {
+    let merged = |n: usize| {
+        let mut d = Draft::new();
+        let all: Vec<_> = (0..=n)
+            .map(|i| {
+                let at = scx_num::vector3d::Point3::new(i as f64, 0.0, 0.0);
+                let v = d.add_vertex(scx_brep::VertexRecord::new(at)).unwrap();
+                let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+                shell.lone_vertices.push(v);
+                (v, d.add_shell(shell).unwrap())
+            })
+            .collect();
+        let mut d = d.finish(&doc()).unwrap().0.edit();
+        for &(v, shell) in &all[1..] {
+            d.remove_shell(shell).unwrap();
+            d.merge_vertex(v, all[0].0).unwrap();
+        }
+        units(&d)
+    };
+    let (few, many) = (merged(512), merged(2048));
+    assert!(many <= 4 * few + 64, "{few} {many}");
 }
 
 /// The units of a whole `finish_within` of `d`, which one unit less does not finish.

@@ -86,6 +86,8 @@ struct Base {
     adj_was: Vec<EdgeId>,
     /// Base shells written, as the base had them.
     shells_was: Vec<(ShellId, ShellRecord)>,
+    /// The lone vertices of `shells_was`, counted as each was kept.
+    lone_was: usize,
     /// Base vertices written.
     vertices: Vec<VertexId>,
     /// Base vertices removed.
@@ -156,6 +158,7 @@ impl Touched {
             ends_was: Vec::new(),
             adj_was: Vec::new(),
             shells_was: Vec::new(),
+            lone_was: 0,
             vertices: Vec::new(),
             removed_vertices: Vec::new(),
             faces: Vec::new(),
@@ -267,6 +270,7 @@ impl Touched {
         }
         if let Some(rec) = t.shells.get(id) {
             b.edges.extend(rec.wires.iter().copied());
+            b.lone_was += rec.lone_vertices.len();
             b.shells_was.push((id, rec.clone()));
         }
     }
@@ -284,20 +288,20 @@ impl Touched {
 
     /// What one pass over the edit goes through: the records it wrote, made and removed, and every
     /// edge's ends where it wrote or removed a vertex or an edge ([`Touched::star`] may read them all).
+    /// Of lengths kept: nothing is gone through for it.
     pub(crate) fn reads(&self, t: &Tables) -> usize {
         let Some(b) = self.0.as_deref() else {
             return t.faces.slots() + t.edges.slots();
         };
         let new = |slots: usize, start: usize| slots.saturating_sub(start);
-        // What a written shell listed: its wires are in `edges` too, its lone vertices nowhere else.
-        let was = b.shells_was.iter().map(|(_, s)| s.lone_vertices.len());
         let listed = b.faces.len()
             + b.faces_was.len()
             + b.edges.len()
             + b.ends_was.len()
             + b.adj_was.len()
             + b.shells_was.len()
-            + was.sum::<usize>()
+            // A written shell's wires are in `edges` too, its lone vertices nowhere else.
+            + b.lone_was
             + b.vertices.len()
             + b.removed_vertices.len()
             + new(t.faces.slots(), b.start.faces)
@@ -472,6 +476,7 @@ impl Touched {
         }
         faces.extend(new_faces.filter(|&f| t.faces.get(f).is_some()));
         for &(e, ends) in &b.ends_was {
+            purse.look()?;
             match t.edges.get(e) {
                 Some(g) if g.ends == ends => {}
                 _ => {
@@ -483,6 +488,7 @@ impl Touched {
         }
         let mut shells: Vec<ShellId> = Vec::new();
         for (id, was) in &b.shells_was {
+            purse.look()?;
             match t.shells.get(*id) {
                 Some(now) if now.wires == was.wires && now.lone_vertices == was.lone_vertices => {}
                 _ => shells.push(*id),
@@ -552,6 +558,7 @@ impl Touched {
             }
         }
         for &s in &shells {
+            purse.look()?;
             if let Some(rec) = t.shells.get(s) {
                 for &e in &rec.wires {
                     if let Some(g) = t.edges.get(e) {

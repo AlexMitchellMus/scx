@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use scx_num::error::ErrorKind;
 
-use crate::content::{Pay, in_blocks};
+use crate::content::{BLOCK, Pay, in_blocks};
 use crate::id::{EdgeId, Entity, FaceId, IdMap, VertexId};
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
 use crate::table::{Id, Table};
@@ -1141,11 +1141,15 @@ impl Log {
     ) -> Result<EntityChanges<I>, E> {
         let live = |id: I| table.get(id).is_some();
         let before = |id: I| id.slot() < start;
-        let mut origins: BTreeMap<I, Vec<Origin>> = self
-            .origins
-            .iter()
-            .filter_map(|(&e, o)| Some((I::of(e)?, o.clone())))
-            .collect();
+        let mut origins: BTreeMap<I, Vec<Origin>> = BTreeMap::new();
+        for (n, (&e, o)) in self.origins.iter().enumerate() {
+            if n % HEARD == 0 {
+                pay(0)?;
+            }
+            if let Some(id) = I::of(e) {
+                origins.insert(id, o.clone());
+            }
+        }
         let heir = |mut id: I, pay: &mut Pay<'_, E>| {
             while let Some(next) = self.heirs.get(&id.into()).and_then(|&e| I::of(e)) {
                 pay(1)?;
@@ -1188,6 +1192,11 @@ impl Log {
             };
             created.push((id, o));
         }
+        // Each list in order, so that whether it holds an entity is found without going through it.
+        for absorbed in merged.values_mut() {
+            pay(0)?;
+            absorbed.sort_unstable();
+        }
         // What new entities merged into a kept survivor came from: its holdings less the
         // old entities it absorbed, which `absorbed` lists.
         let mut taken: BTreeMap<I, Vec<Origin>> = BTreeMap::new();
@@ -1197,18 +1206,20 @@ impl Log {
             else {
                 continue;
             };
-            let absorbed = merged.get(&s);
-            let old = absorbed.map_or(0, Vec::len);
-            in_blocks(held.len().saturating_mul(old), pay)?;
-            let mut new: Vec<Origin> = held
-                .iter()
-                .filter(|&&o| {
-                    o != Origin::Free
-                        && o != s.origin()
-                        && !absorbed.is_some_and(|a| a.iter().any(|a| a.origin() == o))
-                })
-                .copied()
-                .collect();
+            let absorbed = merged.get(&s).map_or(&[][..], Vec::as_slice);
+            let mut new: Vec<Origin> = Vec::new();
+            // Each origin is looked for among the absorbed ones, and a stop heard between blocks.
+            for some in held.chunks(BLOCK) {
+                pay(some.len())?;
+                new.extend(some.iter().copied().filter(|&o| {
+                    let old = || {
+                        o.part_of()
+                            .and_then(I::of)
+                            .is_some_and(|o| absorbed.binary_search(&o).is_ok())
+                    };
+                    o != Origin::Free && o != s.origin() && !old()
+                }));
+            }
             new.sort_unstable();
             new.dedup();
             if !new.is_empty() {
@@ -1218,13 +1229,10 @@ impl Log {
         }
         let merged: Vec<Merge<I>> = merged
             .into_iter()
-            .map(|(survivor, mut absorbed)| {
-                absorbed.sort_unstable();
-                Merge {
-                    survivor,
-                    absorbed,
-                    taken: taken.remove(&survivor).unwrap_or_default(),
-                }
+            .map(|(survivor, absorbed)| Merge {
+                survivor,
+                absorbed,
+                taken: taken.remove(&survivor).unwrap_or_default(),
             })
             .collect();
         let mut coincident: Vec<Coincidence<I>> = Vec::new();
@@ -1255,8 +1263,11 @@ impl Log {
             if n % HEARD == 0 {
                 pay(0)?;
             }
-            for f in o.iter().filter_map(|o| I::of(o.part_of()?)) {
-                if f != id {
+            for (n, o) in o.iter().enumerate() {
+                if n % HEARD == HEARD - 1 {
+                    pay(0)?;
+                }
+                if let Some(f) = o.part_of().and_then(I::of).filter(|&f| f != id) {
                     pieces.entry(f).or_default().push(id);
                 }
             }
