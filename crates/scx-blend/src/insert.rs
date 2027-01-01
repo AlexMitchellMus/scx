@@ -22455,13 +22455,13 @@ struct Hung {
     passed: bool,
 }
 
-/// The rib on `face` that hangs on a wall the straight edge `edge` ends at (#4657), inside the
-/// band `ask` lays there: from the foot the edge ends at, the run of walls' feet comes forward of
-/// that foot's line, over the face beside the edge, and holds the contact line or comes back to the
-/// foot's line before it. A run that stays on the line or goes behind it, also after a piece that
-/// steps in, is the end's own, which the blend's end rule decides ([`WallBand::follows`]), and one
-/// that ends with the face before the contact line leaves a blend too large. `None` where there is none, where the foot the edge ends at is no straight line, or where the band is not
-/// read in closed form.
+/// The rib on `face` that hangs on a wall the straight edge `edge` ends at (#4657), inside the band
+/// `ask` lays there: from the foot the edge ends at, the run of walls' feet comes forward of that
+/// foot's line, over the face beside the edge, and holds the contact line or comes back to the foot's
+/// line before it. A run that stays on the line or goes behind it, also after a piece that steps in, is
+/// the end's own, which the blend's end rule decides ([`WallBand::follows`]), and one that ends with
+/// the face before the contact line leaves a blend too large. `None` where there is none, where the
+/// foot the edge ends at is no straight line, or where the band is not read in closed form.
 ///
 /// # Errors
 ///
