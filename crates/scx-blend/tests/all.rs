@@ -266,6 +266,7 @@ mod foot_past_top;
 mod foot_round_then_edge;
 mod foot_then_upright;
 mod foot_touches_side;
+mod foot_under_rising_overhang;
 mod full_faces;
 mod full_middle_faces;
 mod full_roll_over;

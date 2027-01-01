@@ -6462,6 +6462,7 @@ fn plan_body(
                         asks,
                         ask_of: &ask_of,
                         earlier,
+                        own_styles,
                         tolerance: tolerance.mm(),
                     },
                     &mut spans,
@@ -6651,6 +6652,8 @@ struct Ctx<'a> {
     ask_of: &'a BTreeMap<EdgeId, usize>,
     /// What the asks meet of the same blend's other passes ([`plan_after`]).
     earlier: Earlier<'a>,
+    /// The ends with a style of their own ([`Reads::end_at`]).
+    own_styles: &'a [crate::EndAt],
     /// The approximation tolerance, mm.
     tolerance: f64,
 }
@@ -6886,7 +6889,10 @@ fn corner_at(
         (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
             Some(mine) => {
                 let cliffs = sides.is_some_and(|s| s.iter().all(|&(_, same)| !same));
-                crate::free_cap::end_hold(body, (v, *e), &others, mine, cliffs, budget, stop)?
+                let own = crate::ends::own_style(ctx.own_styles, (*e, v));
+                let stops = ctx.earlier.stops && own.is_none_or(|x| x == crate::EndStyle::Square);
+                let read = (cliffs, stops);
+                crate::free_cap::end_hold(body, (v, *e), &others, mine, read, budget, stop)?
             }
             None => None,
         },
@@ -6935,7 +6941,7 @@ pub(crate) struct EndSides {
 /// side is then not the same, and its normal curvatures across it are not compared here.
 /// `None` at any other end, or where a side edge is not read.
 #[allow(clippy::too_many_arguments)]
-fn same_sides(
+pub(crate) fn same_sides(
     body: &Brep,
     v: VertexId,
     e: EdgeId,
@@ -7052,7 +7058,7 @@ fn asked_reach(ask_of: &BTreeMap<EdgeId, usize>, asks: &[BlendAsk], e: EdgeId) -
 /// Nor is a ball's own seam that ends there, `v` on the ball's pole, the pole inside the band of the
 /// one round over both edges beside it (each of `blended` has its round's reach), or the seam along
 /// a `blended` arc ([`crate::ball_seam`], rows `PF7447`, `PF7490`): the face lies on both its sides.
-fn others_at(
+pub(crate) fn others_at(
     body: &Brep,
     v: VertexId,
     blended: &[(EdgeId, Reach)],
@@ -7075,7 +7081,7 @@ fn corner_edges(
         if matches!(e.shape(), EdgeShape::Collapsed) {
             continue;
         }
-        if blended.iter().all(|b| b.0 != id) && !others.contains(&id) {
+        if blended.iter().all(|b| b.0 != id) {
             others.push(id);
         }
     }

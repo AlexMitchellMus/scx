@@ -4269,11 +4269,11 @@ fn step_read(
         ends: own_ends,
         end_at: (wide
             .iter()
-            .filter(|w| w.style != own_ends && !w.goes_straight()))
+            .filter(|w| w.built_by() != own_ends && !w.goes_straight()))
         .map(|w| crate::EndAt {
             edge: w.piece,
             vertex: w.vertex,
-            style: w.style,
+            style: w.built_by(),
         })
         .collect(),
         old_ends: (first.iter().flatten())
@@ -4282,6 +4282,12 @@ fn step_read(
             .collect(),
         ..opts.clone()
     };
+    if own.ends.stops() {
+        let met = counted((since, &mut *read), cx, |b, cx| {
+            crate::ends::met_under_overhangs(body, asks, b, cx.stop)
+        })?;
+        own.end_at.extend(met);
+    }
     let ordered = counted((since, &mut *read), cx, |b, cx| {
         Ok(crate::ends::in_order(&own.end_at, b, cx.stop)?.into_owned())
     })?;
@@ -4306,6 +4312,16 @@ fn step_read(
         }
     }
     let runs = |(_, s): &&(crate::BlendEnd, crate::EndStyle)| *s == crate::EndStyle::RunOn;
+    // beside a run-on straight on, one under an overhang that rises is no piece of its own: cut by both faces
+    // there, as where a blend has no choice, the blend ends on the underside
+    if built.iter().any(|x| runs(&x) && !over(&x.0)) {
+        for (x, style) in &mut built {
+            if *style == crate::EndStyle::RunOn && x.foot.is_some_and(|f| f.under.is_some()) {
+                x.choice = crate::EndChoice::None(crate::NoChoice::EndsOnFace);
+                *style = crate::EndStyle::Square;
+            }
+        }
+    }
     let on = built.iter().filter(runs).find(|(x, _)| !over(x));
     if on.is_some()
         && let Some((x, _)) = built.iter().filter(runs).find(|(x, _)| over(x))
@@ -4350,9 +4366,26 @@ fn step_read(
     let beside = counted((since, &mut *read), cx, |b, cx| {
         rises(body, asks, &ends, crate::EndStyle::stops, b, cx)
     })?;
-    // where the slope starts at the end itself the blend above went on up it
+    // where the slope starts at the end itself the blend above went on up it, but one held by the end face
+    let mut held = BTreeSet::new();
+    if beside.iter().any(|r| r.from_end) {
+        held = counted((since, &mut *read), cx, |b, cx| {
+            let mut held = BTreeSet::new();
+            for (x, _) in &ends {
+                spend(b, cx.stop)?;
+                if x.held {
+                    held.insert((x.edge, x.vertex));
+                }
+            }
+            Ok(held)
+        })?;
+    }
     let past: Vec<Rise> = (beside.iter())
-        .filter(|r| r.from_end && !up.iter().any(|x| (x.edge, x.v) == (r.edge, r.v)))
+        .filter(|r| {
+            r.from_end
+                && !held.contains(&(r.edge, r.v))
+                && !up.iter().any(|x| (x.edge, x.v) == (r.edge, r.v))
+        })
         .cloned()
         .collect();
     let done = if past.is_empty() {
@@ -4557,9 +4590,21 @@ struct Widening {
     /// Where nothing widens and `face` is one a chamfer goes on over ([`crate::BlendEnd`]'s `foot`): the unit
     /// normal of the plane through the end that a chamfer which stops ends on.
     foot: Option<Vec3>,
+    /// Where `face` is an underside that rises from the end ([`crate::BlendEnd`]'s `foot` too): what a blend that
+    /// stops leaves there.
+    left: Option<scx_brep::op::LeftUnderRise>,
 }
 
 impl Widening {
+    /// The style the blend is built by there. Under an overhang that rises from the end a run-on is what the rule
+    /// before did: the blend ends on the underside by itself, in a cavity too, and no wall behind is asked for.
+    fn built_by(&self) -> crate::EndStyle {
+        match self.style {
+            crate::EndStyle::RunOn if self.left.is_some() => crate::EndStyle::AsBefore,
+            style => style,
+        }
+    }
+
     /// Whether the end runs on, and not over an opening.
     fn goes_straight(&self) -> bool {
         self.straight && self.style == crate::EndStyle::RunOn
@@ -4609,10 +4654,19 @@ impl Widening {
     fn said(&self) -> Option<Warning> {
         (self.style == crate::EndStyle::Square).then(|| Warning {
             entity: Entity::Edge(self.edge),
-            kind: WarningKind::BlendStoppedAtEnd {
-                end: self.vertex,
-                face: self.face,
-                by: self.past.map(scx_brep::op::Mm::new),
+            kind: if let Some(left) = self.left {
+                WarningKind::BlendStoppedUnderRise {
+                    end: self.vertex,
+                    face: self.face,
+                    by: None,
+                    left,
+                }
+            } else {
+                WarningKind::BlendStoppedAtEnd {
+                    end: self.vertex,
+                    face: self.face,
+                    by: self.past.map(scx_brep::op::Mm::new),
+                }
             },
         })
     }
@@ -4811,6 +4865,7 @@ fn widening(
                 past: None,
                 straight: false,
                 foot: Some(over.normal),
+                left: over.under.map(|x| x.left),
             });
             continue;
         }
@@ -4836,6 +4891,7 @@ fn widening(
             past,
             straight: doubt || read.fill,
             foot: None,
+            left: None,
         }));
     }
     Ok(out)
