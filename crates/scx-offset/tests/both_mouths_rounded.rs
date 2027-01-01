@@ -22,11 +22,12 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces, shell};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
 use scx_surface::Surface;
 
 use crate::foot_over_a_seam::{moved, stands, under};
@@ -329,6 +330,15 @@ fn a_plane_that_leaves_the_ring_on_one_side_is_refused() {
                 ErrorKind::Unsupported,
                 "{seam} {r:?} {proofs:?}: {e:?}"
             );
+            // by its name, where the loop is of two sharp edges: one in pieces or both whole
+            if r == [0.0; 2] {
+                let OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(why))) = &e
+                else {
+                    panic!("{seam} {proofs:?}: {e:?}");
+                };
+                let named = matches!(why, ReplaceUnsupported::ClosedTraced { .. });
+                assert!(named, "{seam} {proofs:?}: {why:?}");
+            }
         }
     }
 }

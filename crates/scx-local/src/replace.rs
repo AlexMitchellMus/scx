@@ -8162,8 +8162,10 @@ impl Work<'_, '_> {
     /// their section, once its vertices are where `vertices` puts them: the two edges became one (a
     /// leaning plane moved up till it clears the low side of a ring it cut in two circles, the outer one
     /// in pieces where the ring's seam crosses it), and the loop is not `e`'s alone. A vertex of `e` is
-    /// passed over. Both faces are walked side by side, as far as the one with fewer
-    /// edges goes; a unit is paid for each step.
+    /// passed over. Both faces are walked side by side, as far as the one with fewer edges goes: a unit
+    /// a step, and for each place one more and what its search on `whole` costs. No place is asked
+    /// twice, so the searches are not kept ([`Feet`] would be read from its start for each). At a
+    /// capped vertex each edge ends in a place of its own.
     fn also_on(
         &mut self,
         e: EdgeId,
@@ -8177,7 +8179,9 @@ impl Work<'_, '_> {
         let body = self.body;
         let face = |f: FaceId| body.face(f).ok_or_else(|| absent(f.into()));
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-        let mut seen: BTreeSet<VertexId> = edge.ends().into();
+        let own = edge.ends();
+        // the vertex, with the edge where it is capped
+        let mut seen: BTreeSet<(VertexId, Option<EdgeId>)> = BTreeSet::new();
         for (u, w) in face(a)?.uses().zip(face(b)?.uses()) {
             shared_corner::pay(self.budget, self.stop)?;
             for (edge, across) in [(u.edge(), b), (w.edge(), a)] {
@@ -8185,18 +8189,22 @@ impl Work<'_, '_> {
                     continue;
                 }
                 for v in edge.ends() {
-                    if !seen.insert(v) {
+                    let ends = self.sampled.as_ref().map(|s| &s.ends);
+                    let capped = ends.and_then(|ends| ends.get(&(edge.id(), v)).copied());
+                    if own.contains(&v) || !seen.insert((v, capped.map(|_| edge.id()))) {
                         continue;
                     }
-                    let own = self.sampled.as_ref();
-                    let at = own
-                        .and_then(|s| s.ends.get(&(edge.id(), v)).copied())
+                    let at = capped
                         .or_else(|| vertices.place(v))
                         .or_else(|| Some(body.vertex(v)?.point()))
                         .ok_or_else(|| absent(v.into()))?;
-                    let foot = self.feet.nearest(whole, at, self.budget, self.stop)?;
-                    if foot.is_some_and(|f| f.distance <= self.tol) {
-                        return Ok(true);
+                    shared_corner::pay(self.budget, self.stop)?;
+                    match whole.invert_within(at, None, self.budget, self.stop) {
+                        Ok(i) if i.foot().distance <= self.tol => return Ok(true),
+                        Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
+                            return Err(e.into());
+                        }
+                        Ok(_) | Err(_) => {}
                     }
                 }
             }
@@ -8356,7 +8364,9 @@ impl Work<'_, '_> {
                         self.other_arc_nearer(sure, &pc.curve, [p0, p1], old.point(old_ivl.mid()))?
                     }
                     // A closed edge's section that a surface's seam cuts (a leaning plane's across a
-                    // ring's outer equator, issue 2828) is the loop of all its pieces.
+                    // ring's outer equator, issue 2828) is the loop joined from its pieces. Where the
+                    // section branches, the first piece that goes on is taken: nothing here tells the
+                    // ways apart.
                     Some(pc) if closed && sure.len() > 1 && !shut(&pc.curve, self.tol) => self
                         .across_joint(sure, [p0, p1])?
                         .filter(|(joint, _)| shut(joint, self.tol)),
