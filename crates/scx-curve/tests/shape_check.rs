@@ -659,7 +659,7 @@ fn run_in(curve: &Arc<NurbsCurve<3>>, proofs: Proofs) -> ShapeVerdict {
         res: Resolution::DEFAULT,
     };
     let (budget, stop) = (&mut Budget::new(1 << 22), Stop::new());
-    let mut pass = |_: ShapeTest, _: f64, _: &mut Budget| Ok(scx_curve::Pass::No);
+    let mut pass = |_: ShapeTest, _: f64, _: &mut Budget| Ok(Pass::No);
     let scanned = check.run_passing_in(proofs, &mut pass, budget, &stop);
     scanned.settle_with(|_| {}).unwrap().0
 }

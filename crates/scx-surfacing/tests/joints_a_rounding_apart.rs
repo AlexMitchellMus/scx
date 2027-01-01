@@ -161,7 +161,7 @@ fn sheet(edge: NurbsCurve<3>, to: f64, order: EndOrder) -> (Brep, BoundaryCurve)
             edge,
         },
         order,
-        strength: 1.0,
+        strength: Some(1.0),
     };
     (body, curve)
 }
@@ -259,7 +259,7 @@ fn networks_over_such_edges_have_one_knot_for_a_joint_too() {
         BoundaryCurve {
             source: CurveSource::Points(on.collect()),
             order: EndOrder::G0,
-            strength: 1.0,
+            strength: Some(1.0),
         }
     };
     for v in [vec![], vec![0, 64], vec![0, 32, 64], vec![32]] {
