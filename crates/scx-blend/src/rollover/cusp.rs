@@ -233,7 +233,9 @@ pub(crate) fn roll(
         let e = crate::insert::asks_as_given(e, places);
         Ok(Rolled::Refused(Some(Box::new(e))))
     };
-    let first = match crate::insert::blend_given(body, &lead, opts, cx) {
+    let first = match crate::balance::nested_blend(budget, cx, |cx| {
+        crate::insert::blend_given(body, &lead, opts, cx)
+    }) {
         Ok(first) => first,
         Err(e) if passes_on(&e) => return Err(e),
         Err(e) => return refused(e, &holds(&|e| !concave.contains(&e))),
@@ -317,8 +319,9 @@ pub(crate) fn roll(
         .chain(made_corner::fill_faces(&first.corners))
         .collect();
     let earlier = crate::plan::Earlier::of(opts, &before, &[]);
-    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, earlier, cx)
-    {
+    let second = match crate::balance::nested_blend(budget, cx, |cx| {
+        crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, earlier, cx)
+    }) {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
         // its one ask is every concave round's, of one size: the ask named is the first that

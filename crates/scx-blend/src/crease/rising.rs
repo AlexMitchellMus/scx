@@ -1143,7 +1143,7 @@ pub(crate) fn join(
             } else {
                 BooleanOp::Subtract
             };
-            let step = super::paid_whole(budget, cx, |cx| {
+            let step = crate::balance::nested(budget, cx, |cx| {
                 boolean(&going.at, &w, op, cx).map_err(CreaseError::Boolean)
             })
             .map_err(|e| rise.of(e))?;
@@ -1338,7 +1338,7 @@ pub(crate) fn stopped(
         for run in &follow.runs {
             let (w, _) = piece((rise, follow), run, body, budget, cx)?;
             let mut step = |a: &Brep, b: &Brep, op: BooleanOp| {
-                super::paid_whole(budget, cx, |cx| {
+                crate::balance::nested(budget, cx, |cx| {
                     boolean(a, b, op, cx).map_err(CreaseError::Boolean)
                 })
                 .map_err(|e| rise.of(e))

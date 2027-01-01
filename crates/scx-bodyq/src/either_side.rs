@@ -251,7 +251,7 @@ fn asked(
     {
         return Ok(None);
     }
-    let mut own = Budget::new(budget.remaining().min(MOST_WORK));
+    let mut own = budget.part(MOST_WORK);
     let near = on_either_side(faces, reach, known, &mut own, stop);
     settled(near, &own, budget)
 }
@@ -264,18 +264,16 @@ fn settled<T>(
     own: &Budget,
     budget: &mut Budget,
 ) -> Result<Option<T>, BodyqError> {
-    let alone = own.limit() < budget.remaining();
-    budget.record(if alone {
-        own.used().min(own.limit())
-    } else {
-        own.used()
-    });
+    let paid = budget.charge(own.charged().min(own.limit()));
     match answer {
-        Err(BodyqError::Exhausted { .. }) if alone => Ok(None),
-        Err(BodyqError::Exhausted { .. }) => Err(BodyqError::Exhausted {
-            limit: budget.limit(),
-        }),
-        answer => answer,
+        Err(e @ BodyqError::Cancelled) => Err(e),
+        answer => {
+            paid?;
+            match answer {
+                Err(BodyqError::Exhausted { .. }) => Ok(None),
+                answer => answer,
+            }
+        }
     }
 }
 
@@ -687,7 +685,7 @@ fn on_a_share<T>(
     budget: &mut Budget,
     ask: impl FnOnce(&mut Budget) -> Result<Option<T>, BodyqError>,
 ) -> Result<Option<T>, BodyqError> {
-    let mut own = Budget::new(budget.remaining().min(ALONG_WORK));
+    let mut own = budget.part(ALONG_WORK);
     let answer = ask(&mut own);
     settled(answer, &own, budget)
 }
@@ -1185,7 +1183,7 @@ mod tests {
     fn a_failed_charge_is_not_taken_from_a_caller_with_more_to_give() {
         let ask = |left: u64, first: u64, next: u64, stop: &Stop| {
             let (mut budget, free) = (Budget::new(left), Stop::new());
-            let mut own = Budget::new(left.min(MOST_WORK));
+            let mut own = budget.part(MOST_WORK);
             let answer = reads(first, &mut own, &free)
                 .and_then(|()| reads(next, &mut own, stop))
                 .map(Some);
@@ -1195,8 +1193,10 @@ mod tests {
         assert!(matches!(ask(10_050, 9_900, 250, &go), (Ok(None), 50)));
         assert!(matches!(ask(10_050, 9_900, 100, &go), (Ok(Some(())), 50)));
         assert!(matches!(ask(30_000, 1, 20_000, &go), (Ok(None), 20_000)));
-        // the caller's own end: with less than the limit left, and with just that
-        for left in [9_950, MOST_WORK] {
+        // with just the limit left it is the proof's own end, as with more (row PF13345); with less,
+        // the caller's
+        assert!(matches!(ask(MOST_WORK, 9_900, 250, &go), (Ok(None), 0)));
+        for left in [9_950, MOST_WORK - 1] {
             let (answer, rest) = ask(left, 9_900, 250, &go);
             assert!(matches!(answer, Err(BodyqError::Exhausted { limit }) if limit == left));
             assert_eq!(rest, 0);
@@ -1215,9 +1215,10 @@ mod tests {
         };
         assert!(matches!(along(ALONG_WORK + 50), (Ok(None), 50)));
         assert!(matches!(
-            along(ALONG_WORK),
+            along(ALONG_WORK - 1),
             (Err(BodyqError::Exhausted { .. }), 0)
         ));
+        assert!(matches!(along(ALONG_WORK), (Ok(None), 0)));
     }
 
     /// A plane through the rim's centre exposes half the circle. A span over the

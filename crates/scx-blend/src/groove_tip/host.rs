@@ -223,11 +223,11 @@ pub(super) fn option_f(
             match round {
                 Ok(true) => None,
                 Ok(false) => {
-                    cx.scratch.note_charged(budget.used());
+                    cx.scratch.note_charged(budget.uncounted());
                     return Ok(None);
                 }
                 Err(e) => {
-                    cx.scratch.note_unreported(budget.used());
+                    cx.scratch.note_unreported(budget.uncounted());
                     return Err(e);
                 }
             }

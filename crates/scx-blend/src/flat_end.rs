@@ -259,7 +259,7 @@ fn with_ends_that(
             None => Ok(out),
         }
     });
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     out
 }
 

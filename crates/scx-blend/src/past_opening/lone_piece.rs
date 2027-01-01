@@ -840,7 +840,7 @@ pub(crate) fn lone_ends(
     let mut budget = cx.budget();
     let mut unread = Vec::new();
     let found = read_ends(body, asks, forms, &mut unread, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     if found.is_ok() {
         for (edge, wall) in unread {
             cx.scratch.note_warning(Warning {

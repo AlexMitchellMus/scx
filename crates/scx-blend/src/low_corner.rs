@@ -64,6 +64,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::balance::nested;
 use crate::cliff::outward_at;
 use crate::crease::{CreaseError, solids};
 use crate::insert::reported;
@@ -1056,7 +1057,11 @@ pub(crate) fn build(
                 .map(|(k, m)| (m.face, Stands::Blend(k))),
         )
         .collect();
-    let mut tool = boolean(&slab, &first.done.body, BooleanOp::Subtract, cx).map_err(cut)?;
+    let mut left_over = cx.budget();
+    let mut joined = |a: &Brep, b: &Brep, how: BooleanOp, cx: &mut Cx<'_>| {
+        nested(&mut left_over, cx, |cx| boolean(a, b, how, cx).map_err(cut))
+    };
+    let mut tool = joined(&slab, &first.done.body, BooleanOp::Subtract, cx)?;
     let mut work = first.done.report.work + tool.report.work;
     let mut stands = stood(&tool, &BTreeMap::new(), &own);
     if low.kept {
@@ -1073,16 +1078,16 @@ pub(crate) fn build(
                 .into_iter()
                 .map(|f| (f, Stands::Turn(j)))
                 .collect();
-            let beside = boolean(&tool.body, &wedge, BooleanOp::Subtract, cx).map_err(cut)?;
-            let within = boolean(&wedge, &ball.body, BooleanOp::Subtract, cx).map_err(cut)?;
+            let beside = joined(&tool.body, &wedge, BooleanOp::Subtract, cx)?;
+            let within = joined(&wedge, &ball.body, BooleanOp::Subtract, cx)?;
             let sides = stood(&beside, &stands, &BTreeMap::new());
             let turn = stood(&within, &BTreeMap::new(), &round);
-            tool = boolean(&beside.body, &within.body, BooleanOp::Union, cx).map_err(cut)?;
+            tool = joined(&beside.body, &within.body, BooleanOp::Union, cx)?;
             work += beside.report.work + within.report.work + tool.report.work;
             stands = stood(&tool, &sides, &turn);
         }
     }
-    let left = boolean(body, &tool.body, BooleanOp::Subtract, cx).map_err(cut)?;
+    let left = joined(body, &tool.body, BooleanOp::Subtract, cx)?;
     work += left.report.work;
     if solids(&left.body) != solids(body) {
         let edge = low.edges().into_iter().next().ok_or_else(none)?;

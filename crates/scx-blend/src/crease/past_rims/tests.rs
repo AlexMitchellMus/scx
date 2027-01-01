@@ -159,8 +159,8 @@ fn a_floor_is_read_in_even_work_and_no_halt_answers_for_it() {
     }
 }
 
-/// The cut along a wall is on its caller's budget, built or not, and leaves nothing in the scratch
-/// for another to count: with all but one unit of its work it is out of budget.
+/// The cut along a wall is on its caller's budget, built or not, and the scratch holds it once, with
+/// nothing left there for another to count: with all but one unit of its work it is out of budget.
 #[test]
 fn the_cut_along_a_wall_is_paid_on_both_ways_out() {
     let doc = Document::default();
@@ -173,7 +173,12 @@ fn the_cut_along_a_wall_is_paid_on_both_ways_out() {
         let made = paid(&mut budget, &mut cx, |cx| {
             half_of(&block, at, -Vec3::X, Vec3::Y, 100.0, cx)
         });
-        assert_eq!((scratch.unreported(), scratch.charged()), (0, 0), "{grant}");
+        assert_eq!(scratch.unreported(), 0, "{grant}");
+        assert_eq!(
+            (scratch.charged(), budget.uncounted()),
+            (budget.used(), 0),
+            "{grant}"
+        );
         (made, budget.used())
     };
     let (made, work) = cut(u64::MAX);

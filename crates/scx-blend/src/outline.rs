@@ -173,7 +173,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
 use scx_surface::{Surface, pcurve_of};
 
-use crate::balance::Share;
+use crate::balance::on_balance;
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
 use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
@@ -4327,7 +4327,7 @@ pub(crate) fn keep(
     if !foot {
         crate::insert::kept_over_foot(body, plan, asks, (e, &t.nets), budget, cx)?;
     }
-    cut_out(body, (body, None), &t, Share::Apart, budget, cx).map(Some)
+    cut_out(body, (body, None), &t, budget, cx).map(Some)
 }
 
 /// The ball of `plan`'s lone round that keeps an outer far edge ([`decided`], [`keep`]), for a request of
@@ -4443,13 +4443,13 @@ impl Still {
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Kept, InsertError> {
-        cut_out(body, (body, None), &self.0, Share::Apart, budget, cx)
+        cut_out(body, (body, None), &self.0, budget, cx)
     }
 }
 
 /// `at` less the region of the blend `t`, read on `body`, which keeps a far edge: `at` is `body`, or what
 /// the edits given made of it (other kept rounds of the request cut first, row `PF7336`). The strip and the
-/// Booleans are on `budget` by `share`.
+/// Booleans are on `budget`.
 ///
 /// # Errors
 ///
@@ -4458,7 +4458,6 @@ pub(crate) fn cut_out(
     body: &Brep,
     (at, so_far): (&Brep, Option<&scx_brep::Changes>),
     t: &Touch,
-    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Kept, InsertError> {
@@ -4468,7 +4467,7 @@ pub(crate) fn cut_out(
         chain: 0,
         cause: CreaseError::NoRound,
     };
-    let built = region(body, (at, so_far), t, res, share, budget, cx)?;
+    let built = region(body, (at, so_far), t, res, budget, cx)?;
     let def_res = Resolution::new(res.approx() * 2.0).ok_or_else(unmade)?;
     let (done, changes, rounds, round) = built;
     // what the Boolean states of the edges it made is of the planes the faces were read as
@@ -4592,7 +4591,7 @@ pub(crate) fn roll_past(
     };
     let res = cx.doc.resolution();
     let refused = |cause: CreaseError| InsertError::Crease { chain: 0, cause };
-    let (done, changes, rounds, _) = region(body, (body, None), &t, res, Share::Apart, budget, cx)?;
+    let (done, changes, rounds, _) = region(body, (body, None), &t, res, budget, cx)?;
     if let Some(refused) = crate::room::opened(body, (body, None), (e, 0), Some(r), &done, &changes)
     {
         return Err(refused);
@@ -6249,7 +6248,6 @@ fn region(
     (at, so_far): (&Brep, Option<&scx_brep::Changes>),
     t: &Touch,
     res: Resolution,
-    share: Share,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<
@@ -6272,32 +6270,30 @@ fn region(
         crate::on_edge::section_of(t, res).ok_or_else(|| refused(CreaseError::NoRound))?;
     budget.charge(1)?;
     let w = if t.sect.circle {
-        share
-            .run(
-                budget,
-                cx,
-                |cx| revolve(&section, &t.sect.frame, t.turn, cx),
-                |_| 0,
-            )?
-            .map(|m| m.body)
-            .map_err(|e| refused(CreaseError::Make(e)))?
+        on_balance(
+            budget,
+            cx,
+            |cx| revolve(&section, &t.sect.frame, t.turn, cx),
+            |_| 0,
+        )?
+        .map(|m| m.body)
+        .map_err(|e| refused(CreaseError::Make(e)))?
     } else if t.cuts.is_empty() {
         let [from, to] = t.run.unwrap_or([0.0, t.length]);
         let span = Span {
             start: Length::from_mm(from),
             end: Length::from_mm(to),
         };
-        share
-            .run(
-                budget,
-                cx,
-                |cx| extrude(&section, &t.sect.frame, span, cx),
-                |_| 0,
-            )?
-            .map(|m| m.body)
-            .map_err(|e| refused(CreaseError::Make(e)))?
+        on_balance(
+            budget,
+            cx,
+            |cx| extrude(&section, &t.sect.frame, span, cx),
+            |_| 0,
+        )?
+        .map(|m| m.body)
+        .map_err(|e| refused(CreaseError::Make(e)))?
     } else {
-        crate::on_edge::cut_strip(&section, t, share, budget, cx)?
+        crate::on_edge::cut_strip(&section, t, budget, cx)?
             .ok_or_else(|| refused(CreaseError::NoRound))?
     };
     let tol = res.approx().mm();
@@ -6329,17 +6325,13 @@ fn region(
             .collect();
         }
     }
-    let shared = match share {
-        Share::One => Some(budget),
-        Share::Apart => None,
-    };
-    let done = match crate::set_aside::cut_of(at, &|e| on.contains(&e), &w, shared, cx) {
+    let done = match crate::set_aside::cut_of(at, &|e| on.contains(&e), &w, budget, cx) {
         Ok(Some(done)) => done,
         Ok(None) => return Err(InsertError::InTheWay { edge: t.edge }),
-        Err(e) => {
-            cx.stop.check()?;
-            return Err(refused(CreaseError::Boolean(e)));
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
         }
+        Err(e) => return Err(refused(CreaseError::Boolean(e))),
     };
     let (changes, rounds) = crate::crease::own(done.changes, &[(round, t.edge)]);
     Ok((done.body, changes, rounds, exact))

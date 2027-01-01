@@ -46,7 +46,7 @@ use super::{
     Recorded, START, SheetFace, StitchError, Surface, Tool, Want, place, section_plane,
     split_faces, trimmed_in, written,
 };
-use crate::balance::{Share, on_balance};
+use crate::balance::on_balance;
 use crate::{Trace, TraceError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -169,7 +169,7 @@ pub(crate) fn rims_trim(
     };
     // its passes over the body and the sheet, beside the operations it runs
     steps(whole(body) + whole(&sheet.body), budget, cx.stop)?;
-    let made = trimmed_in(body, &sheet, (Share::One, budget), cx)?;
+    let made = trimmed_in(body, &sheet, budget, cx)?;
     Ok(made.ok_or(Uncut(None)))
 }
 

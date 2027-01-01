@@ -62,13 +62,16 @@ s7-all-union-chain-5-boxes 1996
 # 5 over its other branches, not traced one by one
 # 147 before join 1322, when it was 156 already, not traced: 4 more to look whether the edge runs on past both of its faces at its ends
 # (PF11307), and 4 to look for an end on several faces, two for each end of the edge (PF13001)
-s7-blend-box-edge 191
+# 191 before PF13345: the sweep and the Boolean of its cut and the check whether it cuts the part are told now, the same
+# work as before (705 charge calls and 706 when it was 164)
+s7-blend-box-edge 675
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 # 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces);
 # one more for the look at the seam at a closed rim's vertex (issue 2623)
 # 95 before join 1318, when it was 98 already: 6 more to look for an old edge's record at the new corners (PF12829), and
 # 4 over the join's other branches, not traced one by one
-s7-blend-cylinder-rim 108
+# 108 before PF13345: told now as for the box's edge, the same work as before (1,138 charge calls, 1,139 now)
+s7-blend-cylinder-rim 818
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8

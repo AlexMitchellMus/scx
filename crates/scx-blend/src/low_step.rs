@@ -801,7 +801,7 @@ impl Steps {
         let edges = picks().map(|p| p.edge).collect();
         let mut budget = cx.budget();
         let on = crate::flat::Flats::default().round_edges(body, &edges, &mut budget, cx);
-        cx.scratch.note_unreported(budget.used());
+        cx.scratch.note_unreported(budget.uncounted());
         on
     }
 
