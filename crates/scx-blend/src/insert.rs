@@ -55525,6 +55525,7 @@ mod wall_band_tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_num::fmath;
+    use scx_num::frame::Frame;
     use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
     /// A second face whose query fails is judged, never passed over (t2's 1222cH); only a
@@ -55547,7 +55548,7 @@ mod wall_band_tests {
     fn round_the_top(n: u32, budget: &mut Budget, stop: &Stop) -> Result<usize, InsertError> {
         let doc = Document::default();
         let corner = |k: u32| {
-            let at = core::f64::consts::TAU * f64::from(k % n) / f64::from(n);
+            let at = TAU * f64::from(k % n) / f64::from(n);
             Point2::new(100.0 * fmath::cos(at), 100.0 * fmath::sin(at))
         };
         let sides = (0..n).map(|k| Segment::line(corner(k), corner(k + 1)));

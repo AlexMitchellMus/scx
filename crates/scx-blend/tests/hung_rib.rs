@@ -19,8 +19,8 @@ use scx_num::fmath;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    blended, block, chamfer, chamfer_cut_under, edge_at, mm, rel, round, round_cut_under, sound,
-    union, vol,
+    blended, block, chamfer, chamfer_cut_under, cylinder, edge_at, mm, rel, round, round_cut_under,
+    sound, union, vol,
 };
 
 /// A rib's foot: its span in from the picked edge, and its span along it.
