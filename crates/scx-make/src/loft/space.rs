@@ -70,6 +70,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, CurveError, Foot};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::line::nearest_on_segments;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
@@ -1477,8 +1478,8 @@ pub struct SegmentsNearest {
 }
 
 /// The nearest points of the segments `p0 p1` and `q0 q1`: the share along the first, and
-/// their distance (Ericson, Real-Time Collision Detection §5.1.9). Where the segments are
-/// parallel the share is the one from the first's start (any share on the overlap is
+/// their distance ([`nearest_on_segments`]). Where the segments are parallel the share is the
+/// one from the first's start, unless rounding hides that they are (any share on the overlap is
 /// nearest); a segment of no length is its point.
 ///
 /// Public for SolidCraft's guide-rail lofts (kernel `loft_rails`: `rail_points` and
@@ -1486,38 +1487,10 @@ pub struct SegmentsNearest {
 /// pin's `sweep::railed::segment_segment_closest`; the space loft's rail stations use it here.
 #[must_use]
 pub fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> SegmentsNearest {
-    let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
-    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
-    let (s, t) = if a <= f64::MIN_POSITIVE && e <= f64::MIN_POSITIVE {
-        (0.0, 0.0)
-    } else if a <= f64::MIN_POSITIVE {
-        (0.0, (f / e).clamp(0.0, 1.0))
-    } else {
-        let c = d1.dot(r);
-        if e <= f64::MIN_POSITIVE {
-            ((-c / a).clamp(0.0, 1.0), 0.0)
-        } else {
-            let b = d1.dot(d2);
-            let denom = a * e - b * b;
-            let mut s = if denom > 0.0 {
-                ((b * f - c * e) / denom).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut t = (b * s + f) / e;
-            if t < 0.0 {
-                t = 0.0;
-                s = (-c / a).clamp(0.0, 1.0);
-            } else if t > 1.0 {
-                t = 1.0;
-                s = ((b - c) / a).clamp(0.0, 1.0);
-            }
-            (s, t)
-        }
-    };
+    let [s, t] = nearest_on_segments([p0, p1], [q0, q1]);
     SegmentsNearest {
         along: s,
-        distance: (p0 + d1 * s).distance(q0 + d2 * t),
+        distance: (p0 + (p1 - p0) * s).distance(q0 + (q1 - q0) * t),
     }
 }
 

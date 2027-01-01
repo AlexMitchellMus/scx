@@ -2626,16 +2626,7 @@ fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
         bound: grow(c.bound),
         ..c
     };
-    let basis = match r.basis {
-        Basis::Certified(c) => Basis::Certified(with(c)),
-        Basis::Unproven(c) => Basis::Unproven(with(c)),
-        b @ (Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => b,
-    };
+    let basis = r.basis.map_cert(with);
     Some(Arc::new(Recorded {
         acc: Accuracy::new(grow(r.acc.length()))?,
         basis,
@@ -3590,16 +3581,7 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
         method: c.method,
         reads: Reads::NONE,
     };
-    let basis = match edge.basis {
-        Basis::Certified(c) => Basis::Certified(with(c)),
-        Basis::Unproven(c) => Basis::Unproven(with(c)),
-        b @ (Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => b,
-    };
+    let basis = edge.basis.map_cert(with);
     Some(Arc::new(Recorded {
         acc: Accuracy::new(bound)?,
         basis,
@@ -5572,31 +5554,16 @@ fn move_use_by(surface: &Surface, u: &mut EdgeUse, m: [f64; 2], proved: bool) ->
         }
         (had, rounds) => match (shift.lifted(surface), had) {
             (Some(by), _) => Some(widened(had, by)?),
-            (None, Some(had)) if rounds && !proved => Some(Arc::new(unproven(*had))),
+            (None, Some(had)) if rounds && !proved => Some(Arc::new(Recorded {
+                basis: had.basis.unproven(),
+                ..*had
+            })),
             (None, _) => return None,
         },
     };
     u.bound = bound;
     u.geom = to;
     Some(())
-}
-
-/// `r` with nothing proved of it any more: a certified bound is kept as a stated one, with the
-/// certificate that would prove it.
-fn unproven(r: Recorded) -> Recorded {
-    Recorded {
-        basis: match r.basis {
-            Basis::Certified(c) => Basis::Unproven(c),
-            b @ (Basis::Unproven(_)
-            | Basis::Measured
-            | Basis::Stated
-            | Basis::Sampled { .. }
-            | Basis::Deferred { .. }
-            | Basis::Decided { .. }
-            | Basis::Several(_)) => b,
-        },
-        ..r
-    }
 }
 
 /// How the pcurve [`moved`] stored stands to the one it moved by whole periods: the numbers a kind

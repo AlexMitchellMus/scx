@@ -2635,18 +2635,10 @@ pub fn spanning(
 ) -> Option<Arc<Recorded>> {
     let larger = crate::draft::larger(a, b)?;
     let acc = Accuracy::new(larger.acc.length().max(off))?;
-    let basis = match larger.basis {
-        Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(Cert {
-            bound: c.bound.max(acc.length()),
-            ..c
-        }),
-        other @ (Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => other,
-    };
+    let basis = larger.basis.unproven().map_cert(|c| Cert {
+        bound: c.bound.max(acc.length()),
+        ..c
+    });
     Some(Arc::new(Recorded { acc, basis }))
 }
 
