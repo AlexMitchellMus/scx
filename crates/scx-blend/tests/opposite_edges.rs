@@ -619,3 +619,46 @@ fn a_corner_style_at_a_kink_is_not_dropped() {
         "{kind:?}"
     );
 }
+
+/// Twisted walls beside the kink: the block's side stands upright where its loft's leans, or the
+/// loft's bottom turns along its length. On some of them one order of the two rounds is refused and
+/// the other is built. The volumes are summed without the kernel from the envelopes of the balls
+/// whose centres are solved to touch both walls.
+#[test]
+fn the_edges_at_a_kink_beside_twisted_walls_are_rounded_in_one_request() {
+    // how far the sides lean over their height, how far the bottom turns, and the volume at 1 and 4
+    for (lean, turn, faces, want) in [
+        (-6.0, 0.0, 11, [24_656.395_5, 24_657.859_4]),
+        (6.0, 0.0, 11, [24_656.469_4, 24_659.051_4]),
+        (0.0, 2.0, 10, [24_463.103_1, 24_464.692_6]),
+        (-6.0, 2.0, 11, [24_508.063_4, 24_509.053_1]),
+    ] {
+        let section = |x: f64| {
+            let s = (x - KINK.at).max(0.0);
+            let (n, u) = (-s * KINK.near, s * KINK.rise);
+            let far = if s > 0.0 { u + turn } else { u };
+            let outline = [[n, u], [20.0, far], [20.0 + lean, 34.0], [n + lean, 34.0]];
+            LoftSection::new(frame([x, 0.0, 0.0], X, [0.0, 1.0, 0.0]), polygon(&outline))
+        };
+        let piece = |a: f64, b: f64| {
+            let sections = [section(a), section(b)];
+            with_cx(|cx| {
+                loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+                    .unwrap()
+                    .body
+            })
+        };
+        let b = union(&piece(0.0, KINK.at), &piece(KINK.at, KINK.end));
+        for (r, want) in [1.0, 4.0].into_iter().zip(want) {
+            let mut picks = vec![
+                ([KINK.at, 0.5 * lean, 17.0], round(r)),
+                (KINK.outside(), round(r)),
+            ];
+            for _ in 0..2 {
+                picks.reverse();
+                let case = format!("lean {lean}, turn {turn}, {r}");
+                is(&case, &at_once(&b, &picks).unwrap(), faces, want, 2e-4);
+            }
+        }
+    }
+}
