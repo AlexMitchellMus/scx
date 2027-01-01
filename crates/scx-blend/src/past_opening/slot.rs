@@ -3116,8 +3116,9 @@ mod tests {
     use scx_num::error::ErrorKind;
     use scx_num::units::Length;
 
+    use super::super::edge_middle;
     use super::super::lone_piece::lone_ends;
-    use super::super::{edge_middle, tests::in_cx};
+    use super::super::tests::{fail_after, in_cx, steps};
     use super::*;
     use crate::Chamfer;
 
@@ -3280,6 +3281,101 @@ mod tests {
                 "{none} {two} {twenty} {beside}"
             );
         }
+    }
+
+    /// Whether the G2 blend of 2.5 takes something of `posts` from `from` behind the edge, on the limit
+    /// `limit`, and the work of that question alone.
+    fn g2_cuts(
+        (part, slot): &(Brep, Slot),
+        posts: u32,
+        from: f64,
+        (limit, stop): (u64, &Stop),
+    ) -> (u64, Result<bool, InsertError>) {
+        // what of the part stands in the slot
+        let stood = in_cx(|cx| {
+            let (up, along) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let at = Frame::new(Point3::new(29.0, from - 0.1, 19.0), up, along).unwrap();
+            let size = [2.0, f64::from(posts) + 0.1, 1.0].map(Length::from_mm);
+            let room = scx_make::block(&at, size, cx).unwrap().body;
+            boolean(part, &room, BooleanOp::Intersect, cx).unwrap().body
+        });
+        assert_eq!(stood.faces().len(), 6 * posts as usize);
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let mut meter = Meter::new(&cx, 0, false, None).unwrap();
+        let cut = slot.cuts(&stood, &mut meter, &mut cx);
+        (cx.scratch.charged(), cut)
+    }
+
+    /// The part of [`with_posts`] and its slot, read for a round of continuous curvature.
+    fn g2_slot(posts: u32, from: f64) -> (Brep, Slot) {
+        let (body, [ask]) = with_posts(posts, from, false);
+        let asks = [BlendAsk {
+            size: Size::Radius(Length::from_mm(2.5)),
+            section: Section::Smooth {
+                order: scx_surface::blend::SmoothOrder::G2,
+                fullness: scx_surface::blend::Fullness::EqualArea,
+            },
+            ..ask
+        }];
+        let (mut found, _) = in_cx(|cx| {
+            let none = |_, _| false;
+            slots(&body, (&asks, &none), &mut Forms::default(), 0, cx).unwrap()
+        });
+        (body, found.remove(0))
+    }
+
+    /// Whether a post is clear of a blend of another section than a chamfer's or a circle's is told on the
+    /// call's budget: no grant short of the whole cost is an answer, nor is a stop at any step of it. The
+    /// posts end 0.5 under the top, where the chord is 2 behind the edge.
+    #[test]
+    fn a_short_grant_does_not_tell_a_post_clear() {
+        for (from, cut) in [(2.1, false), (1.9, true)] {
+            let part = g2_slot(1, from);
+            let free = Stop::new();
+            let (whole, told) = g2_cuts(&part, 1, from, (u64::MAX / 2, &free));
+            assert_eq!(told.unwrap(), cut, "{from}");
+            for limit in 0..whole {
+                let told = g2_cuts(&part, 1, from, (limit, &free)).1;
+                assert!(
+                    matches!(&told, Err(e) if e.kind() == ErrorKind::Exhausted),
+                    "{limit} of {whole}: {told:?}"
+                );
+            }
+            assert_eq!(g2_cuts(&part, 1, from, (whole, &free)).1.unwrap(), cut);
+            let steps = steps(&free, "pay", || {
+                g2_cuts(&part, 1, from, (u64::MAX / 2, &free)).1.unwrap();
+            });
+            assert!(steps > 1, "{steps}");
+            for after in 0..steps {
+                let stop = Stop::new();
+                let _fails = fail_after(&stop, ("pay", after));
+                let told = g2_cuts(&part, 1, from, (u64::MAX / 2, &stop)).1;
+                assert!(
+                    matches!(&told, Err(e) if e.kind() == ErrorKind::Cancelled),
+                    "{after} of {steps}: {told:?}"
+                );
+            }
+        }
+    }
+
+    /// Four times as many posts cost four times as much there.
+    #[test]
+    fn a_row_of_posts_told_clear_costs_what_it_has() {
+        let work = |posts| {
+            let (work, cut) = g2_cuts(
+                &g2_slot(posts, 2.1),
+                posts,
+                2.1,
+                (u64::MAX / 2, &Stop::new()),
+            );
+            assert!(!cut.unwrap(), "{posts}");
+            work
+        };
+        let [four, sixteen] = [4, 16].map(work);
+        assert!(sixteen >= 4 * four - 8, "{four} {sixteen}");
+        assert!(sixteen <= 5 * four, "{four} {sixteen}");
     }
 
     /// A wall on a plate of 400 sides, its window open at the wall's end, 3 high; the plate's top.

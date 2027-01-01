@@ -10,7 +10,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Blended, InsertError};
+use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Blended, GeomError, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::budget::Stop;
@@ -243,6 +243,77 @@ fn a_g2_round_crosses_the_slot_too() {
     for (from, high) in [(4.0, 1.0), (2.6, 1.0), (2.6, 3.0)] {
         let b = union(&plain, &square(from, high));
         takes(&format!("G2, {from}, {high}"), &b, &ask(&b), truth);
+    }
+}
+
+/// Where a blend ends does not depend on its section: a round of continuous curvature ends on the slot's
+/// walls where a post is in its reach, as a circular one does, also where the post stands out over the
+/// top and the round could be led round it. Where that end is not built it is refused by name.
+#[test]
+fn a_g2_round_ends_on_the_walls_before_a_post_in_reach() {
+    let ask = |b: &Brep, at: &[[f64; 3]]| [g2_ask(edges_at(b, at), SIZE)];
+    // what it takes of an edge 60 long with nothing in it
+    let whole = block([0.0; 3], [60.0, 30.0, 20.0]);
+    let done = blended(&whole, &ask(&whole, &[[30.0, 0.0, 20.0]]), Proofs::Prove).unwrap();
+    let walls = 58.0 / 60.0 * (vol(&whole) - vol(&done.done.body));
+    for from in [0.5, 1.0, 2.0, 2.4] {
+        let b = union(&slotted(), &square(from, 3.0));
+        takes(
+            &format!("G2, {from}, tall"),
+            &b,
+            &ask(&b, &[LEFT, RIGHT]),
+            walls,
+        );
+    }
+    for high in [0.99, 1.0] {
+        let b = union(&slotted(), &square(1.0, high));
+        for proofs in MODES {
+            let refused = blended(&b, &ask(&b, &[LEFT, RIGHT]), proofs);
+            assert!(
+                matches!(
+                    refused,
+                    Err(InsertError::Geom {
+                        cause: GeomError::RibNeedsGeneral { .. },
+                        ..
+                    })
+                ),
+                "{high} {proofs:?}: {refused:?}"
+            );
+        }
+    }
+}
+
+/// Two slots, in each a ball that stands with its seam away from the edge. Only the built blend tells that
+/// it takes some of the first ball: then the edge's pieces end on that slot's walls and go on across the
+/// other. Of the 187.5 of the whole edge the one slot has taken 4, and 2 by 3.125 are left at the other.
+/// All that is charged is enough, and one less is not.
+#[test]
+fn a_slot_found_cut_after_the_blend_leaves_the_others_crossed() {
+    let touch = 1.8 + 0.6 * core::f64::consts::SQRT_2;
+    let ball = |x: f64, y: f64| {
+        let at = frame([x, y, 19.3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        with_cx(|cx| scx_make::sphere(&at, mm(0.6), cx).unwrap().body)
+    };
+    for (first, second) in [(-1e-3, 0.1), (0.1, -1e-3)] {
+        let two = cut(&slotted(), &block([9.0, -1.0, 19.0], [2.0, 40.0, 5.0]));
+        let b = union(&two, &ball(30.0, touch + first));
+        let b = union(&b, &ball(10.0, touch + second));
+        let at = [[4.0, 0.0, 20.0], [20.0, 0.0, 20.0], RIGHT];
+        let asks = [asked(&b, &at, false)];
+        takes("two slots", &b, &asks, 187.5 - 4.0 - 6.25);
+        let run = |limit: u64| {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new().with_budget(limit);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = scx_blend::blend_with(&b, &asks, &BlendOptions::default(), &mut cx);
+            (cx.scratch.charged(), done.map(|_| ()))
+        };
+        let (whole, done) = run(u64::MAX / 2);
+        done.unwrap();
+        run(whole).1.unwrap();
+        let short = run(whole - 1).1.unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::Exhausted, "{short:?}");
     }
 }
 
