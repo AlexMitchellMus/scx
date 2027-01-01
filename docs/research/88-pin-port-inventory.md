@@ -181724,3 +181724,25 @@ A hole cut open by a block's end, beside a top edge that is rounded: a round of 
 - Side edges that aren't alike: a disc 0.00001 or more off the pyramid's axis, or joints of two radii.
 - A round so wide that its rails end past the short curved joints: 2 at discs 17 and 17.2.
 - Discs from 17.3 to 18: the joints themselves are refused (#4219). So are they where the disc's seam crosses one of the short joints.
+
+## `Untrim::Whole`, as built (12-31): a piece of a turned surface goes back to all of it
+
+`Untrim::Outer` puts a face's outer loop back on the box of the old one. `Untrim::Whole` takes a larger box (#1540, `scx_local::untrim`).
+
+- **The box.** Where the surface closes on itself it takes a full period, and the new seam is where the old box starts. The outline of a face can wind round further than once, and a hole that stays can then lie over that place, a turn on. The seam goes to the middle of the widest stretch that no hole reaches (`seam_start`), and where there is none the face is refused (`NoUvBox`). With the seam at the old box's start such a face had the right area and a clean Full check, and its seam ran through the hole. solidcore starts at the old box in every case (`closed_whole`). On a sphere it goes to both poles. A direction that does not close keeps the old box: the length of a cylinder, a cone, whose apex is an end on one side only, a plane.
+- **Everything else is as for `Outer`:** a solid's face is copied out, a border another face shares is refused (`SharedBoundary`), holes go or stay as given.
+- **Refused by name** (`LocalCause::WholeThroughPole`): all of a torus whose tube touches its axis. Its one face would run through the pole, which has to be a vertex, and `scx_make::face` does not end a box there. `Outer` takes it as before.
+- **A hole on the face's own seam or pole** is part of its outer loop, so it goes with that, as with `Outer` and in solidcore.
+- **Work:** nothing on a face whose box is no longer than a turn. Else a unit for each use of a hole that stays, one for each cell of a pcurve's search, and two for each hole and closed direction.
+- **Against solidcore** (`Outer::Full`): a torus whose tube touches its axis goes round the axis there and keeps its tube's span; here it is refused, since that is not the whole of it.
+- Tests: scx-local `sc_b23_untrim`, areas in closed form, the Full check on pieces of solids with their own seam in several places. sampled: none. retries: none. slow-downs: none.
+
+## The parts a sheet does not reach, as built (12-31): `Sides::clear`
+
+A split by a sheet names each part of the body by the pieces of the sheet on its boundary. A part with none is on neither side, and used to refuse the whole split (#3140, `scx_boolean::split`).
+
+- **`Sides::clear`** lists those parts, ascending. Each solid region is in one of `front`, `back` and `clear`. A part the sheet touches from outside, or enters by no more than the resolution, is among them. A void belongs to the part round it, and a block loose in the void is a part of its own.
+- **Still `DoesNotDivide`:** a sheet that reaches no part, and one that ends inside a part, also where it cuts through another.
+- **A plane or quadric** leaves `clear` empty.
+- **Callers that need every part on a side** ask `Sides::all_on_a_side` and refuse what they refused before: the blends, the offsets and the STEP reader.
+- Tests: scx-boolean `split` and `split_carried`, scx-blend `net_wall`. sampled: none. retries: none. slow-downs: none.
