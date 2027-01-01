@@ -269,7 +269,7 @@ fn a_shallow_side_clears_nothing_within_its_bulge() {
 fn an_arc_side_counts_with_its_whole_circle() {
     let r = 10.;
     for (a, loose) in [(1_f64, 1e-9), (0.1, 1e-7), (0.01, 1e-4), (1e-3, 1e-1)] {
-        let (s, c) = (a.sin(), a.cos());
+        let (s, c) = scx_num::fmath::sin_cos(a);
         let mut hull = vec![
             [r * c, -r * s, 0., 1.],
             [r, 0., 0., c],
