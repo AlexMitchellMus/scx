@@ -11371,3 +11371,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run): 181.25 and 77.793166. The wedge under the slot's floor is left, 2.25 and 0.478. The same with the post from 2.6, with one 0.4 high from 2, and with one that stands 2 over the block's top.
 - scx: 183.5 and 78.271284, proved and sampled, Full clean. Until #3597 it gave solidcore's body.
 - Row: PF13794. Evidence: scx-blend `tests/slot_with_post.rs`.
+
+### `ball-at-a-block-s-edge-shell-refused`
+
+**A closed shell of a block with a ball on its corner, or a little inside its edge or corner, is refused.**
+
+- Input: a block 40 x 40 x 20 from the origin, a ball of radius 10 joined to it, shelled inwards or outwards. Its middle at the corner (40, 0, 20), any wall; at (39, 1, 18), 1.01 and more; at (20, 0.5, 19.5), 1; at (20, 0.01, 19.99), 1.
+- Truth: the cavity is the smaller block joined to the ball of radius 10 less the wall. With the middle on the corner and wall 1 the shell has the difference of the two bodies' volumes, summed by hand.
+- solidcore (pin ad0b97bd24, run with every fix on): `LoopGapOpen`, `EdgeVanishes`, or `NotSolidBecause(PointersInvalid)`. Of 173 such shells with the ball's axis upright it builds 114, all right (the middle exactly on the edge among them), and refuses 59; none is wrong.
+- scx (PF12021): builds the sizes above, Full clean; with the middle on the edge or the corner and wall 1 or -1 also with the ball's poles and its seam in twelve places.
+- Row: none. Evidence: scx-offset `tests/ball_on_an_edge_shell.rs`.

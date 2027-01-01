@@ -6,6 +6,7 @@ mod acid_shells;
 mod acid_tower_shells;
 mod arc_between;
 mod at_zone_edges;
+mod ball_on_an_edge_shell;
 mod ball_pin;
 mod ball_pocket_band;
 mod ball_side_shell;
