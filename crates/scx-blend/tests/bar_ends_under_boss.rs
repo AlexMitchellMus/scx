@@ -16,10 +16,14 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_surface::blend::Section;
 
-use crate::sc::{block, cut, edges_at, frame, mm, sound, union, vol, with_cx};
+use crate::between_lids::moved;
+use crate::sc::{
+    block, cut, edges_at, extrude_in, frame, mm, p3, polygon, sound, union, vol, with_cx,
+};
 
 /// The bar's radius, the boss's, and how far apart their axes are.
 const BAR: f64 = 12.0;
@@ -433,32 +437,246 @@ fn whole(
     (made, scratch.charged())
 }
 
+/// The part as it stands, turned by 40, 45 and 50 degrees about Z, and turned about no axis of the world.
+fn turns() -> [Affine; 5] {
+    let about = |[x, y, z]: [f64; 3], d: f64| {
+        Affine::rotation(p3([0.0; 3]), Vec3::new(x, y, z), d.to_radians()).unwrap()
+    };
+    let up = [0.0, 0.0, 1.0];
+    [
+        about(up, 0.0),
+        about(up, 40.0),
+        about(up, 45.0),
+        about(up, 50.0),
+        about([0.6, 0.48, 0.64], 63.0),
+    ]
+}
+
+/// A block 40 x 24 x 20, on a foot 5 high that goes on past it by 10 all round where `footed`, with bosses of
+/// 0.7 x 0.7 on it, 3 high and 0.2 from the front, each from its `x` on.
+fn small(footed: bool, xs: &[f64]) -> Brep {
+    let mut part = block([0.0; 3], [40.0, 24.0, 20.0]);
+    if footed {
+        part = union(&part, &block([-10.0, -10.0, -5.0], [60.0, 44.0, 5.0]));
+    }
+    xs.iter().fold(part, |b, x| {
+        union(&b, &block([*x, 0.2, 19.0], [0.7, 0.7, 4.0]))
+    })
+}
+
+/// The front top edge by 2 and the upright edge at the corner by 5.
+const TOP_AND_UPRIGHT: [([f64; 3], f64); 2] = [([20.0, 0.0, 20.0], 2.0), ([0.0, 0.0, 10.0], 5.0)];
+
+fn turned(sizes: &[([f64; 3], f64)], map: &Affine) -> Vec<([f64; 3], f64)> {
+    let at = |&(p, r): &([f64; 3], f64)| {
+        let q = map.apply(p3(p));
+        ([q.x, q.y, q.z], r)
+    };
+    sizes.iter().map(at).collect()
+}
+
 /// A small boss near the upright edge of a block that stands on a wider foot. All of its column is in what the
-/// upright edge's round of 5 takes and never comes to that round's face, so nothing below the boss would tell
-/// that a pillar down to the foot fills it. The round is in the way, whichever edge is first.
+/// upright edge's round of 5 takes and never comes to that round's face: no blend's face would end a pillar
+/// 0.7 x 0.7 x 20 down to the foot. The round is in the way, whichever edge is first and however the part is
+/// turned: at 45 degrees the boxes of the round's face and of the column are clear of each other. So it is
+/// where another boss, clear of the round, is put back too. Without the foot, and on nets, some step
+/// refuses it.
 #[test]
 fn a_boss_all_inside_what_an_upright_round_takes_is_no_pillar() {
-    let part = union(
-        &block([0.0; 3], [40.0, 24.0, 20.0]),
-        &block([-10.0, -10.0, -5.0], [60.0, 44.0, 5.0]),
-    );
-    let b = union(&part, &block([0.2, 0.2, 19.0], [0.7, 0.7, 4.0]));
-    let sizes = [([20.0, 0.0, 20.0], 2.0), ([0.0, 0.0, 10.0], 5.0)];
-    for bevel in [true, false] {
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            for sizes in [sizes, [sizes[1], sizes[0]]] {
-                let made = asked(&b, &sizes, (bevel, false), proofs);
+    let footed = small(true, &[0.2]);
+    let net = scx_bodyq::nurbs_twin(&footed, &[]).unwrap().body;
+    for (k, map) in turns().iter().enumerate() {
+        let [first, second] = [0, 1].map(|i| turned(&TOP_AND_UPRIGHT, map)[i]);
+        for (on, b) in [
+            ("planes", &footed),
+            ("two bosses", &small(true, &[0.2, 12.0])),
+            ("two, the other first", &small(true, &[12.0, 0.2])),
+        ] {
+            let b = moved(b, map);
+            for (bevel, proofs) in [
+                (true, Proofs::Prove),
+                (true, Proofs::Sample),
+                (false, Proofs::Prove),
+                (false, Proofs::Sample),
+            ] {
+                for sizes in [[first, second], [second, first]] {
+                    let made = asked(&b, &sizes, (bevel, false), proofs);
+                    let other = |e: &InsertError| {
+                        let InsertError::Kept { cause, .. } = e else {
+                            return false;
+                        };
+                        matches!(cause, KeepError::OtherRound { .. })
+                    };
+                    assert!(
+                        made.as_ref().is_err_and(other),
+                        "turn {k}, {on}, bevel {bevel}, {proofs:?}: {:?}",
+                        made.map(|b| vol(&b))
+                    );
+                }
+            }
+        }
+        for (on, b) in [("no foot", &small(false, &[0.2])), ("nets", &net)] {
+            let b = moved(b, map);
+            for (bevel, proofs) in [
+                (true, Proofs::Prove),
+                (true, Proofs::Sample),
+                (false, Proofs::Prove),
+                (false, Proofs::Sample),
+            ] {
+                let made = asked(&b, &[first, second], (bevel, false), proofs);
                 assert!(
-                    matches!(
-                        &made,
-                        Err(InsertError::Kept {
-                            cause: KeepError::OtherRound { .. },
-                            ..
-                        })
-                    ),
-                    "bevel {bevel}, {proofs:?}: {:?}",
+                    made.is_err(),
+                    "turn {k}, {on}, bevel {bevel}, {proofs:?}: {:?}",
                     made.map(|b| vol(&b))
                 );
+            }
+        }
+    }
+}
+
+/// The same boss 8 along the edge is clear of what the upright's round takes, and is built however the part is
+/// turned: the part blended without it, the boss, and by hand what the top edge's blend takes under it.
+#[test]
+fn a_boss_clear_of_an_upright_round_is_put_back_however_the_part_is_turned() {
+    let (b, bare) = (small(true, &[8.0]), small(true, &[]));
+    let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for (k, map) in turns().iter().enumerate() {
+        let sizes = turned(&TOP_AND_UPRIGHT, map);
+        for bevel in [true, false] {
+            let down = |y: f64| {
+                if bevel {
+                    2.0 - y
+                } else {
+                    2.0 - (4.0 - (2.0 - y) * (2.0 - y)).sqrt()
+                }
+            };
+            let without = asked(&bare, &TOP_AND_UPRIGHT, (bevel, false), Proofs::Sample).unwrap();
+            let want = vol(&without) + 0.7 * (0.7 * 3.0 + integral(0.2, 0.9, down));
+            for (on, b, proofs) in [
+                ("planes", &b, Proofs::Prove),
+                ("planes", &b, Proofs::Sample),
+                ("nets", &net, Proofs::Sample),
+            ] {
+                for sizes in [[sizes[0], sizes[1]], [sizes[1], sizes[0]]] {
+                    let made = asked(&moved(b, map), &sizes, (bevel, false), proofs);
+                    is(
+                        &format!("turn {k}, {on}, bevel {bevel}, {proofs:?}"),
+                        made,
+                        want,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The picked top edge runs into a taller block whose side leans away from the boss. That side goes on down in
+/// what the edge's own blend takes, and the stock under the boss ends on it as well as on the blend. An edge far
+/// off is blended in the same call, so the two are told apart by the own blend alone: the boss is built. By
+/// hand: under the foot the stock is as deep as the nearer of the blend and the leaning side.
+#[test]
+fn a_boss_s_stock_that_ends_on_a_leaning_side_is_the_boss_s() {
+    let front = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let outline = [
+        [0.0, 0.0],
+        [80.0, 0.0],
+        [80.0, 40.0],
+        [60.0, 40.0],
+        [40.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let bare = extrude_in(&front, polygon(&outline), vec![], -24.0, 0.0);
+    let b = union(&bare, &block([39.0, 0.4, 19.5], [0.6, 1.0, 3.5]));
+    let sizes = [([20.0, 0.0, 20.0], 2.0), ([80.0, 24.0, 20.0], 2.0)];
+    for bevel in [true, false] {
+        let blend = |y: f64| {
+            if bevel {
+                2.0 - y
+            } else {
+                2.0 - (4.0 - (2.0 - y) * (2.0 - y)).sqrt()
+            }
+        };
+        // over x from 39 to 39.6 the side is 40 - x deep: the integral of the lesser of that and `d`
+        let across = |d: f64| {
+            let d = d.clamp(0.4, 1.0);
+            d * (1.0 - d) + 0.5 * (d * d - 0.16)
+        };
+        let deep = integral(0.4, 1.4, |y| {
+            let d = blend(y);
+            if d <= 0.4 { 0.6 * d } else { across(d) }
+        });
+        let without = asked(&bare, &sizes, (bevel, false), Proofs::Sample).unwrap();
+        let want = vol(&without) + 0.6 * 3.0 + deep;
+        for (k, map) in turns().iter().enumerate() {
+            let [first, second] = [0, 1].map(|i| turned(&sizes, map)[i]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for sizes in [[first, second], [second, first]] {
+                    let made = asked(&moved(&b, map), &sizes, (bevel, false), proofs);
+                    is(&format!("turn {k}, bevel {bevel}, {proofs:?}"), made, want);
+                }
+            }
+        }
+    }
+}
+
+/// Three rounds of 3 meet at a block's corner in a ball, beside an 8 x 8 boss 3 high that starts 1.2 or 2.5
+/// from both sides. The ball is a corner of the top edges' rounds, so the stock under the boss stays down to it.
+/// The upright's round takes nothing under the boss, though it is a round of another edge. By hand: the bare
+/// block loses 75 of a round's section and the corner's cube less an eighth of the ball; under the boss the
+/// stock is as deep as the ball and the two rounds are below the top. However the part is turned, with the
+/// block on a wider foot too.
+#[test]
+fn a_boss_over_a_ball_corner_keeps_its_stock_down_to_the_ball() {
+    let r: f64 = 3.0;
+    let picks = [
+        ([20.0, 0.0, 20.0], r),
+        ([0.0, 12.0, 20.0], r),
+        ([0.0, 0.0, 10.0], r),
+    ];
+    let plate = block([-10.0, -10.0, -5.0], [60.0, 44.0, 5.0]);
+    for from in [1.2, 2.5] {
+        let deep = |x: f64, y: f64| {
+            let [dx, dy] = [x, y].map(|t| (r - t).max(0.0));
+            r - (r * r - dx * dx - dy * dy).max(0.0).sqrt()
+        };
+        // over the square where both count, and the two strips where one does
+        let n = 400_u32;
+        let step = (r - from) / f64::from(n);
+        let mid = |i: u32| from + (f64::from(i) + 0.5) * step;
+        let square: f64 = (0..n)
+            .flat_map(|i| (0..n).map(move |j| (i, j)))
+            .map(|(i, j)| deep(mid(i), mid(j)))
+            .sum::<f64>()
+            * step
+            * step;
+        let strip = (from + 8.0 - r) * integral(from, r, |t| deep(t, r));
+        let lost = 75.0 * r * r * (1.0 - PI / 4.0) + r * r * r * (1.0 - PI / 6.0);
+        let want = 40.0 * 24.0 * 20.0 - lost + 192.0 + square + 2.0 * strip;
+        let b = union(
+            &block([0.0; 3], [40.0, 24.0, 20.0]),
+            &block([from, from, 19.0], [8.0, 8.0, 4.0]),
+        );
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let footed = union(&b, &plate);
+        let foot = 60.0 * 44.0 * 5.0;
+        for (on, b, want, proofs) in [
+            ("planes", &b, want, Proofs::Prove),
+            ("planes", &b, want, Proofs::Sample),
+            ("nets", &net, want, Proofs::Sample),
+            ("a wider foot", &footed, want + foot, Proofs::Sample),
+        ] {
+            for (k, map) in turns().iter().enumerate() {
+                let sizes = turned(&picks, map);
+                let back: Vec<_> = sizes.iter().rev().copied().collect();
+                for sizes in [&sizes, &back] {
+                    let made = asked(&moved(b, map), sizes, (false, false), proofs);
+                    let what = format!("from {from}, turn {k}, {on}, {proofs:?}");
+                    let body = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    sound(&what, &body);
+                    let got = vol(&body);
+                    // the sum over the square is good to 4e-6
+                    assert!((got - want).abs() < 1e-5, "{what}: {got} for {want}");
+                }
             }
         }
     }

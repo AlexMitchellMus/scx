@@ -232,10 +232,12 @@ use crate::{BlendAsk, Blended, Chamfer, InsertError, MadeFace, Size, TraceError}
 
 mod alone;
 mod at_end;
+mod near;
 mod pocket;
 mod rolled;
 
 use alone::Alone;
+use near::{Met, Near};
 
 /// How many entities one unit of work reads, a unit being about a microsecond.
 const READ_PER_UNIT: u32 = 16;
@@ -8480,7 +8482,7 @@ fn kept_in_steps(
         let Some(Column {
             frame,
             segs,
-            footbox,
+            footbox: _,
             walls,
             over,
             slopes,
@@ -8538,28 +8540,6 @@ fn kept_in_steps(
                 stood = Some(alone);
                 Some(boss)
             }
-        };
-        // the column's box
-        let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
-        let rect_at = |[x0, y0, x1, y1]: [f64; 4], h: f64| {
-            [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[a, b]| o + x * a + y * b + up * h)
-        };
-        let column_box = match over {
-            _ if sloped.is_some() => sloped.as_ref().and_then(|c| c.body.bounding_box()),
-            None => Extent3d::hull(
-                footbox
-                    .corners()
-                    .into_iter()
-                    .flat_map(|c| [c - up * depth, c + up * height]),
-            ),
-            Some(r) => Extent3d::hull(
-                footbox
-                    .corners()
-                    .into_iter()
-                    .map(|c| c - up * depth)
-                    .chain(rect_at(*r, 0.0))
-                    .chain(rect_at(*r, height)),
-            ),
         };
         let mut plugs = None;
         let (mut column, cap) = if let Some(c) = sloped {
@@ -8681,6 +8661,8 @@ fn kept_in_steps(
         // down, that piece is not joined to the boss, and goes (row PF9565). Told by the solids the
         // round leaves of the tool, not by the faces that show once it is united: two that only
         // touch along a line or in a point may show as one face.
+        // The cells keep every wall, so a place thinner than the resolution is not refused here, as it
+        // would be of a Boolean asked for it.
         // perf: SD442: the cells of the round and the tool for each boss, about one Boolean; where
         // there are several, one Boolean more to part the tool. The whole blend, before and after, in
         // instructions under Sample (Prove): the user's cone r 8 153M to 220M (222M to 362M), and where
@@ -8692,16 +8674,31 @@ fn kept_in_steps(
         let near = reading(since, cx, |budget, cx| {
             let mut walk = Walk::new(budget, cx.stop);
             let rolls = |m: &MadeFace| reaching(m, f.support);
-            Near::of(body, round, (rounds, turned), rolls, column_box, &mut walk)
+            Near::of(body, (rounds, turned), rolls, &mut walk)
         })?;
-        let (places, _) = noted(since, cx, |cx| places_of(round, &tool.body, cx), |r| r.1)
-            .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        let cells = noted(
+            since,
+            cx,
+            |cx| merge(&[&tool.body, round], cx)?.cells(cx),
+            |c| c.done.report.work,
+        )
+        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        let left = |r: scx_brep::RegionId| cells.regions.get(&r) == Some(&Membership::A);
+        let (places, met) = reading(since, cx, |budget, cx| {
+            let mut walk = Walk::new(budget, cx.stop);
+            let (of, c) = (&cells.done.body, &cells.done.changes);
+            let met = near.met(of, c, left, (o, up), &mut walk)?;
+            walk.steps(cells.regions.len())?;
+            Ok((cells.regions.keys().filter(|r| left(**r)).count(), met))
+        })?;
         // what such a round takes under the boss is not the boss's: a piece of its own, it goes with
         // those above, as the rim of a short bar's other end (issue #4102). Only where the boss's
-        // own piece holds some of it is the round in the way: it would be filled there.
-        // perf: #4102: where the column's box meets such a round, refused before: a Boolean to part
-        // the tool, and one more where there are several pieces
-        if places > 1 || !near.others.is_empty() {
+        // own piece holds some of it is the round in the way: it would be filled there (`near`).
+        // perf: #4102: where the column comes to such a round, refused before: a Boolean to part the
+        // tool, and one more where there are several pieces. Where it comes to a face of the part
+        // below the support, and another round is asked: a Boolean to part it, the support's own
+        // rounds once more, and a Boolean with those
+        if places > 1 || met != Met::default() {
             let past = op(since, &tool.body, round, BooleanOp::Subtract, cx)
                 .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
             let apart = reading(since, cx, |budget, cx| {
@@ -8724,15 +8721,57 @@ fn kept_in_steps(
                 held.apart(&past.body, &mut walk)
             })?
             .ok_or_else(not_told)?;
-            let filled = reading(since, cx, |budget, cx| {
+            let met = reading(since, cx, |budget, cx| {
                 let mut walk = Walk::new(budget, cx.stop);
-                near.filled_by(&past.body, &past.changes, &apart, (o, up), &mut walk)
+                walk.steps(apart.len())?;
+                let gone: BTreeSet<_> = apart.iter().copied().collect();
+                let kept = |r| !gone.contains(&r);
+                near.met(&past.body, &past.changes, kept, (o, up), &mut walk)
             })?;
-            if let Some(face) = filled {
+            if let Some(face) = met.other {
                 return Err(refuse(f.support)(KeepError::OtherRound { face }));
             }
-            if !apart.is_empty() {
-                let piece = less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?;
+            let piece = if apart.is_empty() {
+                None
+            } else {
+                Some(less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?)
+            };
+            if let (true, Some(&face)) = (met.part, near.others.first()) {
+                let other = || refuse(f.support)(KeepError::OtherRound { face });
+                let own = reading(since, cx, |budget, cx| {
+                    near.own_asks(asks, &mut Walk::new(budget, cx.stop))
+                })?;
+                let alone = noted(
+                    since,
+                    cx,
+                    |cx| step_within(&deleted.body, &own, opts, cx),
+                    |b| b.done.report.work,
+                )
+                .map_err(|e| {
+                    if crate::carry_on::stops(e.kind()) {
+                        e
+                    } else {
+                        other()
+                    }
+                })?;
+                let held = piece.as_ref().unwrap_or(&past.body);
+                let filled = op(since, held, &alone.done.body, BooleanOp::Intersect, cx)
+                    .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+                let held = reading(since, cx, |budget, cx| {
+                    let mut walk = Walk::new(budget, cx.stop);
+                    for r in filled.body.regions() {
+                        walk.step()?;
+                        if r.is_solid() {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })?;
+                if held {
+                    return Err(other());
+                }
+            }
+            if let Some(piece) = piece {
                 let changes = reading(since, cx, |budget, cx| {
                     let walk = &mut Walk::new(budget, cx.stop);
                     let parted = tool_is_new(past.changes, walk)?;
@@ -9224,131 +9263,6 @@ fn copied(
     })
 }
 
-/// The faces of the rounds beside a boss's column.
-struct Near {
-    /// Those of the rounds that roll on the boss's support, and of the corners at their ends.
-    own: BTreeSet<FaceId>,
-    /// Those of the other rounds and corners that are not told to keep clear of the column's box.
-    others: BTreeSet<FaceId>,
-}
-
-impl Near {
-    /// Reads `round`, the blended body, its faces `made` and its `corners`: a round is the support's own where
-    /// it `rolls` on it. Without a box of the `column`, or of a face, nothing is told to keep clear.
-    ///
-    /// # Errors
-    ///
-    /// A spent budget and a stop.
-    fn of(
-        body: &Brep,
-        round: &Brep,
-        (made, corners): (&[MadeFace], &[crate::MadeCorner]),
-        rolls: impl Fn(&MadeFace) -> bool,
-        column: Option<Extent3d>,
-        walk: &mut Walk<'_>,
-    ) -> Result<Self, InsertError> {
-        let (mut own, mut rest) = (BTreeSet::new(), BTreeSet::new());
-        let mut ends = BTreeSet::new();
-        for m in made {
-            let edge = body.edge(m.edge);
-            walk.steps(1 + edge.map_or(0, |e| e.fins().count()))?;
-            if rolls(m) {
-                own.insert(m.face);
-                ends.extend(edge.into_iter().flat_map(scx_brep::Edge::ends));
-            } else {
-                rest.insert(m.face);
-            }
-        }
-        for c in corners {
-            walk.steps(1 + c.faces.len())?;
-            let of = if ends.contains(&c.vertex) {
-                &mut own
-            } else {
-                &mut rest
-            };
-            of.extend(c.faces.iter().copied());
-        }
-        let held = [column];
-        let mut others = BTreeSet::new();
-        for g in rest {
-            walk.step()?;
-            let of = match round.face(g) {
-                Some(face) => paid_box(face, true, walk)?,
-                None => None,
-            };
-            if not_clear(&held, &[(g, of)]).is_some() {
-                others.insert(g);
-            }
-        }
-        Ok(Self { own, others })
-    }
-
-    /// The face of another round that takes some of the boss's own piece, `None` where none does. The piece is
-    /// `past`, the column less the round, without its solids `apart`; `c` are the changes that made `past`,
-    /// and the support's plane goes through `o` square to `up`. It holds what another round takes where it
-    /// ends on that round. Or the column is all inside what that round takes and never comes to its face, as
-    /// under a small boss on the very corner of a block: then nothing below the support is left for the
-    /// support's own rounds to end it.
-    ///
-    /// # Errors
-    ///
-    /// A spent budget and a stop.
-    fn filled_by(
-        &self,
-        past: &Brep,
-        c: &Changes,
-        apart: &[scx_brep::RegionId],
-        (o, up): (Point3, Vec3),
-        walk: &mut Walk<'_>,
-    ) -> Result<Option<FaceId>, InsertError> {
-        let Some(&first) = self.others.first() else {
-            return Ok(None);
-        };
-        walk.steps(apart.len())?;
-        let apart: BTreeSet<_> = apart.iter().copied().collect();
-        let kept =
-            |f: FaceId| (past.face(f).into_iter().flat_map(solids)).any(|r| !apart.contains(&r));
-        let (mut ended, mut filled) = (false, None::<FaceId>);
-        let made = (c.faces.created.iter()).map(|(f, from)| (*f, from.as_slice()));
-        let merged = (c.faces.merged.iter()).map(|m| (m.survivor, m.taken.as_slice()));
-        for (f, from) in made.chain(merged) {
-            walk.steps(1 + from.len())?;
-            if !kept(f) {
-                continue;
-            }
-            for g in from {
-                let Origin::Operand(op, Entity::Face(g)) = g else {
-                    continue;
-                };
-                if op.raw() != 1 {
-                    continue;
-                }
-                ended |= self.own.contains(g);
-                if self.others.contains(g) {
-                    filled = Some(filled.map_or(*g, |least| least.min(*g)));
-                }
-            }
-        }
-        if ended || filled.is_some() {
-            return Ok(filled);
-        }
-        let zone = past.resolution().zone().mm();
-        for f in past.faces() {
-            walk.step()?;
-            if !kept(f.id()) {
-                continue;
-            }
-            for u in f.uses() {
-                walk.step()?;
-                if (u.start().point() - o).dot(up) < -zone {
-                    return Ok(Some(first));
-                }
-            }
-        }
-        Ok(None)
-    }
-}
-
 /// The faces of a Boolean's result that came from its tool's `faces`.
 fn from_tool(c: &Changes, faces: &[FaceId]) -> Vec<FaceId> {
     let named = |o: &Origin| matches!(*o, Origin::Operand(op, Entity::Face(f)) if op.raw() == 1 && faces.contains(&f));
@@ -9610,19 +9524,6 @@ fn boss_and_under(
         op(since, &grown.body, carried, BooleanOp::Intersect, cx).map_err(KeepError::Boolean)?;
     let work = grown.report.work + met.report.work;
     Ok((met.body, [grown.changes, met.changes], work))
-}
-
-/// How many solids `round` leaves of `tool`, and the work of telling. Two that touch along a line or
-/// in a point are two. The cells keep every wall, so a place thinner than the resolution is not
-/// refused here, as it would be of a Boolean asked for it.
-///
-/// # Errors
-///
-/// As [`merge`].
-fn places_of(round: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<(usize, u64), BooleanError> {
-    let cells = merge(&[round, tool], cx)?.cells(cx)?;
-    let left = cells.regions.values().filter(|m| **m == Membership::B);
-    Ok((left.count(), cells.done.report.work))
 }
 
 /// The edges between the body's face `support` and `walls`: the foot of a boss, or a mouth of a cut.
@@ -12778,12 +12679,13 @@ mod tests {
         assert!(paid((&bridge, flat)) > 0);
     }
 
-    /// What of another round is in a boss's own piece: 600 and 2400 round faces and as many corners are read
-    /// against a column, and as many entries of what a Boolean made against those. All is paid for before it is
-    /// read, the work grows with their number, and a stop or a spent budget ends it as that. A piece that ends
-    /// on no round is the other round's where it goes below the support, and the boss's where it does not.
+    /// What a boss's own piece lies against: 600 and 2400 round faces and as many corners are read, and as many
+    /// entries of what a Boolean made against those. All is paid for before it is read, the work grows with their
+    /// number, and a stop or a spent budget ends it as that. A face of another round is told as that whatever the
+    /// order, one of the support's own is passed over, one of the part counts where it goes below the support,
+    /// and none counts of a solid that is not kept.
     #[test]
-    fn what_another_round_has_of_a_boss_is_paid_for_and_stopped() {
+    fn what_a_boss_s_piece_lies_against_is_paid_for_and_stopped() {
         use alone::tests::at_every_unit;
         use scx_brep::Origins;
         let doc = scx_brep::Document::default();
@@ -12817,46 +12719,52 @@ mod tests {
                 .collect();
             (made, turned)
         };
-        let clear = Extent3d::hull([Point3::new(9.0, 9.0, 9.0)]);
         let mut work = Vec::new();
         for n in [600, 2400] {
             let (made, turned) = of(n);
-            let near = |column, w: &mut Walk<'_>| {
-                Near::of(&body, &body, (&made, &turned), |_| false, column, w)
-            };
-            let read = at_every_unit(&|w| near(None, w).map(|_| ()));
             let stop = Stop::new();
-            let (mut b0, mut b1) = (Budget::unlimited(), Budget::unlimited());
-            let all = near(None, &mut Walk::new(&mut b0, &stop)).unwrap();
+            let near = |w: &mut Walk<'_>| Near::of(&body, (&made, &turned), |_| false, w);
+            let read = at_every_unit(&|w| near(w).map(|_| ()));
+            let all = near(&mut Walk::new(&mut Budget::unlimited(), &stop)).unwrap();
             assert_eq!(all.others.len(), 6);
-            let none = near(clear, &mut Walk::new(&mut b1, &stop)).unwrap();
-            assert!(none.others.is_empty());
+            let rolls = Near::of(
+                &body,
+                (&made, &turned),
+                |_| true,
+                &mut Walk::new(&mut Budget::unlimited(), &stop),
+            );
+            assert!(rolls.unwrap().others.is_empty());
 
             let from = |f: FaceId| {
                 let of = Origin::Operand(scx_brep::Operand::from_raw(1), Entity::Face(f));
                 Origins::new(vec![of])
             };
+            // faces of the part: none that a blend made
+            let part = |i: usize| FaceId::from_raw(u32::try_from(9000 + i).unwrap());
             let mut c = Changes::default();
-            let other = |i: usize| FaceId::from_raw(u32::try_from(9000 + i).unwrap());
-            c.faces.created = (0..n).map(|i| (faces[i % 6], from(other(i)))).collect();
+            c.faces.created = (0..n).map(|i| (faces[i % 6], from(part(i)))).collect();
             let at = |z: f64| (Point3::new(0.0, 0.0, z), Vec3::Z);
-            let filled =
-                |c: &Changes, z: f64, w: &mut Walk<'_>| all.filled_by(&body, c, &[], at(z), w);
-            let sought = at_every_unit(&|w| filled(&c, 9.0, w).map(|_| ()));
-            work.push((read, sought));
-            let told = |c: &Changes, z: f64| {
-                filled(c, z, &mut Walk::new(&mut Budget::unlimited(), &stop)).unwrap()
+            let met = |c: &Changes, kept: bool, z: f64, w: &mut Walk<'_>| {
+                all.met(&body, c, |_| kept, at(z), w)
             };
-            assert_eq!(told(&c, -9.0), None);
-            assert_eq!(told(&c, 9.0), all.others.first().copied());
-            c.faces.created.push((faces[0], from(faces[3])));
-            assert_eq!(told(&c, -9.0), Some(faces[3]));
-            let solids: Vec<_> = (body.regions().filter(|r| r.is_solid()))
-                .map(scx_brep::Region::id)
-                .collect();
-            let w = &mut Budget::unlimited();
-            let gone = all.filled_by(&body, &c, &solids, at(9.0), &mut Walk::new(w, &stop));
-            assert_eq!(gone.unwrap(), None);
+            // every face lies above the plane, so each is read to the end
+            let sought = at_every_unit(&|w| met(&c, true, -9.0, w).map(|_| ()));
+            work.push((read, sought));
+            let told = |c: &Changes, kept: bool, z: f64| {
+                met(c, kept, z, &mut Walk::new(&mut Budget::unlimited(), &stop)).unwrap()
+            };
+            assert_eq!(told(&c, true, -9.0), Met::default());
+            assert!(told(&c, true, 9.0).part);
+            assert_eq!(told(&c, false, 9.0), Met::default());
+            let least = faces[2].min(faces[3]);
+            for two in [[2, 3], [3, 2]] {
+                let mut c = c.clone();
+                c.faces
+                    .created
+                    .extend(two.map(|i: usize| (faces[0], from(faces[i]))));
+                assert_eq!(told(&c, true, -9.0).other, Some(least));
+                assert_eq!(told(&c, false, -9.0), Met::default());
+            }
         }
         for (one, four) in [(work[0].0, work[1].0), (work[0].1, work[1].1)] {
             assert!(one >= 600 / u64::from(READ_PER_UNIT), "{one}");
