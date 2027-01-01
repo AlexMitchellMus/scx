@@ -805,8 +805,8 @@ fn own_points(body: &Brep) -> u64 {
 }
 
 /// `body` moved by `by`, which may mirror and scale it. Once `stop` is set the move ends
-/// ([`TransformError::Stopped`]), and one that is whole by then
-/// isn't checked any more.
+/// ([`TransformError::Stopped`]), and one that is whole by then isn't finished. The finish itself
+/// doesn't ask `stop`.
 fn copy(body: &Brep, by: &Affine, doc: Document, stop: &Stop) -> Result<Brep, TreeFault> {
     let mut draft = body.edit();
     draft
