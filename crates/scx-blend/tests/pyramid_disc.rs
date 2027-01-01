@@ -12,7 +12,7 @@
 )]
 
 use core::f64::consts::{PI, TAU};
-use std::time::Instant;
+use std::time::Duration;
 
 use scx_base::error::ErrorKind;
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
@@ -448,9 +448,7 @@ fn a_short_grant_or_a_stop_ends_a_trimmed_ring() {
             (got, scratch.charged())
         };
         let go = Stop::new();
-        let began = Instant::now();
         let (said, whole) = run(u64::MAX, &go);
-        let took = began.elapsed();
         // (a blend's report leaves out what is read before any route)
         let unsaid = whole - said.unwrap();
         assert!(unsaid < 10, "{proofs:?}: {unsaid}");
@@ -482,7 +480,7 @@ fn a_short_grant_or_a_stop_ends_a_trimmed_ring() {
             }
             let got = std::thread::scope(|s| {
                 s.spawn(|| {
-                    std::thread::sleep(took / 8 * part);
+                    std::thread::sleep(Duration::from_millis(4 * part));
                     stop.set();
                 });
                 run(u64::MAX, &stop).0
