@@ -403,6 +403,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-to-a-creased-posts-foot-refused`](#round-to-a-creased-posts-foot-refused): a rim round whose foot ends within 3e-5 of its post's end is refused where the post's net is creased inward by 5e-8, and built creased outward.
 - [`strip-over-the-resolution-taken`](#strip-over-the-resolution-taken): a face 1.5e-5 to 2.1e-5 wide left beside a chamfer or a G2 round is dropped, and its edge given a tolerance of 8e-5 to 1.2e-4.
 - [`vertex-box-band`](#vertex-box-band): a point is taken to be on a vertex when it is within the tolerance along each axis, so up to √3 times the tolerance away.
+- [`fit-of-repeated-conditions-moves-too-far`](#fit-of-repeated-conditions-moves-too-far): a damped fit whose conditions repeat does not give the least change, and a Forms Match moves its controls further than it has to.
 
 - [`ranges-stay-apart-from-a-hundred-on`](#ranges-stay-apart-from-a-hundred-on): with a hundred or more solutions held, the global solver no longer joins the ranges that touch.
 
@@ -3864,6 +3865,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: the same, carried for parity (`scx_bodyq` `on_kinds`, `within_box_band`). SolidCraft's `classify_points_handles_hollow_tube_boundary_grid_and_tolerance_band` depends on it. A Euclidean band is row PF4709 (X).
 - Evidence: scx-bodyq `classify::a_point_within_the_zone_of_a_corner_along_each_axis_is_on_its_vertex`.
 - Seen: current pin.
+
+### `fit-of-repeated-conditions-moves-too-far`
+
+**A damped least squares fit whose conditions repeat, or nearly repeat, is far from the least change.**
+- Input: two unknowns, three equal conditions 700 x + 700 y = 1, damping 1e-10. With 1000 in place of 700 as well.
+- Truth: both unknowns are 1 / (1400 + 1e-10 / 2100) = 0.000714285714, by symmetry. With 1000 both are 0.0005.
+- solidcore (f6b321b9ce, by reading; scx's port of it, with the same arithmetic, was run): `geom/regularized_fit.rs` `solve` factors the Gram matrix, whose rounding is larger than the damping: -0.000525 and 0.001953. With 1000 it is refused as ill-conditioned. Forms Match solves its steps with it.
+- scx (#4327): the triangle of the conditions with the damping's root below them, no Gram matrix; both answers to 1e-11.
+- Evidence: `crates/scx-num/src/regularized.rs` `equal_conditions_give_the_least_change`.
+- Row: none.
 
 ### `enclosing-ball-leaves-a-point-out`
 
