@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1146 (1146 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1147 (1147 with a doc comment)
 
 ### Entry-point functions
 
@@ -20,6 +20,7 @@
 | `scx_num::affine_fit::rigid_motion` | `fn rigid_motion(translation: Vec3, origin: Point3, axis: Vec3, angle: f64, angle_tolerance: f64) -> Option<Affine>` | [affine_fit.rs](../../crates/scx-num/src/affine_fit.rs) | The turn by `angle` about the line through `origin` along `axis`, then the move by `translation`. |
 | `scx_num::banded::solve_banded` | `fn solve_banded(size: usize, band: usize, rows: &[f64], right: &[f64], least_pivot: f64) -> Result<Vec<f64>, BandedError>` | [banded.rs](../../crates/scx-num/src/banded.rs) | The solution `x` of `A x = right` for the banded `size` by `size` matrix `rows` of half-width `band` (module docs). |
 | `scx_num::banded::solve_banded_many` | `fn solve_banded_many<const N: usize>(size: usize, band: usize, rows: &[f64], right: &[[f64; N]], least_pivot: f64) -> Result<Vec<[f64; N]>, BandedError>` | [banded.rs](../../crates/scx-num/src/banded.rs) | Solve `A X = B` for N right sides with one band decomposition. |
+| `scx_num::binomial::bernstein_product` | `fn bernstein_product(a: &[f64], b: &[f64]) -> Vec<f64>` | [binomial.rs](../../crates/scx-num/src/binomial.rs) | The Bernstein coefficients of the product of the polynomials whose coefficients are `a` (degree `p`, one less than their number) and `b` (degree `q`): degree `p + q`, each term `C(p, i) C(q, j) / C(p + q, i + j) a_i b_j` added into the coefficient `i + j` (Farouki and Rajan, "Algorithms for polynomials in Bernstein form", CAGD 5, 1988). |
 | `scx_num::binomial::binomial` | `fn binomial(n: usize, k: usize) -> f64` | [binomial.rs](../../crates/scx-num/src/binomial.rs) | `C(n, k)` as `f64`, for `n <= MAX_ROW`: exact for `n <= 56`, past it Pascal's sums, each rounded (an enclosure that takes it as exact needs `n <= 56`). |
 | `scx_num::binomial::binomials` | `fn binomials(n: usize) -> &'static [f64]` | [binomial.rs](../../crates/scx-num/src/binomial.rs) | Row `n` of Pascal's triangle, `C(n, k)` for `k = 0..=n`, matching `binomial`: read once by a loop over the row rather than looked up per term. Empty past `MAX_ROW`. |
 | `scx_num::certified::above` | `fn above(a: f64, b: f64) -> bool` | [certified.rs](../../crates/scx-num/src/certified.rs) | `a > b`, false for a NaN: a refusal written `!above(..)` refuses NaN too. |
@@ -121,8 +122,8 @@
 | `scx_num::mesh_edit::snap_to_plane` | `fn snap_to_plane(mut point: [f64; 3], axis: usize, tolerance: f64) -> [f64; 3]` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | `point` with its `axis` coordinate snapped to zero where it is within `tolerance` of the coordinate plane, on either side. |
 | `scx_num::polygon::contains` | `fn contains<P: Copy + Into<Point2>>(ring: &[P], p: Point2) -> bool` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | Even-odd containment: whether a ray from `p` along +x crosses the closed ring `ring` an odd number of times. |
 | `scx_num::polygon::convex_hull` | `fn convex_hull<P: Copy>(points: impl IntoIterator<Item = P>, at: impl Fn(P) -> Point2) -> Vec<P>` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The corners of the convex hull of `points`, each where `at` puts it in the plane: counter-clockwise from the least x (the least y among those), no three on a line. |
-| `scx_num::polygon::signed_area` | `fn signed_area<P: Copy + Into<Point2>>(ring: &[P]) -> f64` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The signed area of the closed ring `ring`: `½ Σ (p_i × p_{i+1})`, summed in the ring's order, positive when it runs counter-clockwise. 0 for fewer than three points. |
-| `scx_num::polygon::vector_area` | `fn vector_area(ring: &[Point3]) -> Vec3` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The vector area of the closed ring `ring` in space (Newell's method): `½ Σ p_i × p_{i+1}`. |
+| `scx_num::polygon::signed_area` | `fn signed_area<P: Copy + Into<Point2>>(ring: &[P]) -> f64` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The signed area of the closed ring `ring`, positive when it runs counter-clockwise (the shoelace sum). 0 for fewer than three points. |
+| `scx_num::polygon::vector_area` | `fn vector_area(ring: &[Point3]) -> Vec3` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The vector area of the closed ring `ring` in space (Newell's method), zero for fewer than three points. |
 | `scx_num::predicates::angle_dot_sign` | `fn angle_dot_sign(origin: Point3, a: Point3, b: Point3) -> Ordering` | [predicates.rs](../../crates/scx-num/src/predicates.rs) | Exact sign of `(a - origin) · (b - origin)` for finite points. |
 | `scx_num::predicates::cross_is_zero` | `fn cross_is_zero(a: Point3, b: Point3, v: Vec3) -> bool` | [predicates.rs](../../crates/scx-num/src/predicates.rs) | Whether `(b - a) × v` is exactly zero: `b - a` parallel to `v` (or either zero). |
 | `scx_num::predicates::dot_sign` | `fn dot_sign(a: Point3, b: Point3, v: Vec3) -> Ordering` | [predicates.rs](../../crates/scx-num/src/predicates.rs) | The sign of `(b - a) · v`: whether `b` lies ahead of `a` along `v` (`Greater`), behind it (`Less`) or on the plane through `a` normal to `v` (`Equal`, also when `v` is zero). |
@@ -1185,7 +1186,7 @@
 | `scx_num::affine_fit` | [affine_fit.rs](../../crates/scx-num/src/affine_fit.rs) | Corresponding point sets and the rigid or affine maps that carry one onto the other, every pair within the residual; and the small frame helpers the Forms cage placements use. |
 | `scx_num::angle` | [angle.rs](../../crates/scx-num/src/angle.rs) | An angle brought within half a turn of zero. |
 | `scx_num::banded` | [banded.rs](../../crates/scx-num/src/banded.rs) | The solve of a banded system whose pivots must stay positive: the normal equations of a least-squares fit, or any system the caller knows is positive definite (row `LP3-E`; the pin's `spline::solve_banded`). |
-| `scx_num::binomial` | [binomial.rs](../../crates/scx-num/src/binomial.rs) | Pascal's triangle of binomial coefficients `C(n, k)` in `f64`. |
+| `scx_num::binomial` | [binomial.rs](../../crates/scx-num/src/binomial.rs) | Pascal's triangle of binomial coefficients `C(n, k)` in `f64`, and the product of two polynomials in Bernstein form, which is read from it (`bernstein_product`). |
 | `scx_num::budget` | [budget.rs](../../crates/scx-num/src/budget.rs) | The work budget and the stop flag of an iterating routine (01 §6.3). |
 | `scx_num::cert` | [cert.rs](../../crates/scx-num/src/cert.rs) | Certificates: a stored claim, its proved bound, how it was proved and what it was computed from, and the accuracy record that carries one. |
 | `scx_num::certified` | [certified.rs](../../crates/scx-num/src/certified.rs) | Certified comparisons: a computed quantity with a bound on the rounding of computing it, and the three-way answer of comparing it with a tolerance. |

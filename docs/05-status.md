@@ -269,7 +269,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a bound of the distance between the two surfaces over the whole region (between the samples), so the face is proved to move by at most the tolerance.
 - Pin method: `solidcore::surface::surface::p3::Surface::cover_coincident_surface_inner` (`solidcore-kernel/src/surface/surface/p3.rs:1218`)
-- Sites: 3: `scx-bodyq/src/across_opening.rs (crossed)`, `scx-stitch/src/merge.rs (cover_group)`, `scx-surface/src/cover.rs (covers)`
+- Sites: 3: `scx-bodyq/src/across_opening.rs (crossed)`, `scx-stitch/src/merge.rs (move_covered)`, `scx-surface/src/cover.rs (covers)`
 - Cases: none
 
 ### `HelixTilt`
