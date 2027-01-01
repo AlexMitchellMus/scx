@@ -181795,3 +181795,32 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Cost**, build plus Full check, instructions, on b8ab11d29e4 over 43f17deb8bf, compared with 59431e369b4 (0.10.0) and 6a39924916 (0.9.0), the corpus case counted again on the rebase, 14.914 G on main 493fba0be02 and 1.310 G with the seam readers' change too. 0.9.0 / 0.10.0 / now: the corpus case `15858-round-spline-loft-equal-sections-rim` 1.326 G / 14.944 G / 1.307 G; four more rims 1.145 / 10.64 / 1.109, 1.435 / 15.5 / 1.416, 3.432 / 17.5 / 3.407, 1.534 / 17.1 / 1.516. The 1,047 cases of the cost list: 0.999 of 0.9.0 in all, every status as on 0.10.0; against 0.10.0 two move by more than 2 %, both down.
 - **Left.** A body that 0.10.0 made and that was saved keeps the bound it was given, and its check stays slow. `wall_copy` and `foot_copy` add their distance to the support's use in the same way; not looked into.
 - Tests: scx-blend `tests/rail_on_own_net_line.rs`: five rims, both ways up; the bounds under Sample and Prove, the volume by hand, the check within 20,000 units. `insert/seam_rail/tests.rs`: both rails above, the grant and the stop, the end reach. `insert/seam_foot/tests.rs`: on a cylinder and on a spline tube, a rail across the seam and one along it with the pcurve beside, another link's passage in both orders, a rail clear of the seam in space, the grant and the stop. `tests/split_seam.rs`, `a_seam_ends_at_one_rail_with_another_beside_it`: the post above. sampled: none new. retries: none. slow-downs: where a seam's foot goes, one gap search and one more reading for a rail its own gap leaves open, and one search in space where that does not decide it.
+
+## PF13345 as built (2027-01-01): work inside a blend is paid once and told once (#4077)
+
+**Seen.** In an optimised build a blend given exactly the work it was charged ran out of it. In every build the steps inside a blend that are operations of their own (Booleans, splits, sweeps, face replacements, inner blends) often took a fresh full budget, and their work was told nowhere or twice.
+
+**Causes.**
+- The room check asked a blend face's neighbours in debug builds only, and charged for it there. No charge depends on `debug_assertions` any more: no `cfg` on it is left in a crate's `src`.
+- A pair's share in the room check depended on what was left of the budget, so the same pair could be decided on one grant and not on another.
+- The check whether a blend cuts the part (`band_cut::judge`) told nobody its work, which was often most of a blend's.
+
+**Cure.**
+- `balance.rs` holds the one way to run an operation inside a blend: `on_balance`, with `nested`, `nested_blend` and `swept` for the usual kinds. It gives the operation what is left, charges what it spent to the budget and notes it in the scratch, built or not.
+- `Budget::record_counted` marks such work as told already, and `Budget::uncounted` is what is still to be told.
+- A pair's share is `Budget::part`, the same on every grant.
+- `blend_with` reports no less than the scratch counted.
+
+**Measured.** The first built blend of 1,343 tests against main 0aca3340fe, debug build:
+
+| | main | now |
+|---|---|---|
+| Least grant that builds lies over 2 % above the reported work | 537 of 1,332 | 25 of 1,370 |
+| Calls that charge a budget, median of now / main | | 1.0002 |
+| The same, most | | 1.007, and at most 94 calls more |
+| Least grant, median of now / main | | 1.22 |
+| Least grant over twice main's | | 72 |
+
+So a tight limit has to be higher, up to 8.5 times, for work that was always done.
+
+**Not covered.** The readings before a route is chosen and the search for a size a refusal names still take the whole limit each, and several tell nobody. `tight_box` and `tight_boxes` tell no work.
