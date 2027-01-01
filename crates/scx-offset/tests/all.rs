@@ -380,6 +380,7 @@ mod shell_walls_cross;
 mod sides_of_a_section;
 mod slab_under_pole;
 mod slant_cut_round;
+mod slanted_runs;
 mod slope_beside_level;
 mod slot_loft_top;
 mod smooth_point_shell;

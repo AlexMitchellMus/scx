@@ -837,6 +837,8 @@ pub fn replace_faces_walled(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let fits = Fit::read(fits, cx.settings.proofs);
+    let mut moves = Moves::new(alongs);
+    moves.inset = matches!(offsetting, Offsetting::Body { inset: true, .. });
     let opening = match offsetting {
         Offsetting::Faces => (BTreeSet::new(), false, Pinches::Part, reaches, walls),
         Offsetting::Body { open, inset } => (
@@ -851,7 +853,7 @@ pub fn replace_faces_walled(
         body,
         with,
         (given, images),
-        (records, fits, definitions, Moves::new(alongs)),
+        (records, fits, definitions, moves),
         (Finish::Crossing, Stage::Final),
         opening,
         cx,

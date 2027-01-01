@@ -181614,7 +181614,8 @@ A conic chamfer whose two leaning ends meet in a point is still refused at exact
   it had a notch. A hollow edge stays where no face at it moves out of the solid, a convex one where none moves into it: a
   bar's end wall under a roof that gets steeper has the same corners as such a groove, and there the faces part. What is solid
   is read from which edges at the corner are convex; a face that touches another along its edge is told by how the two
-  bend. Where the two faces part, the edge flips as before. Ends that just meet make one corner.
+  bend. Where the two faces part, the edge flips as before. Ends that just meet make one corner. Since PF13874 only a
+  body offset inward whole is asked, and only at a hollow edge.
 - **Now, the terms:** a term that keeps both sides of a concave pair is tried too. It joins the cavity where it adds to it and
   is proved inside the body; where a Boolean leaves that open the reading is given up. This cures a chamfer under
   a cylinder that hangs over by 1.3, walls 1.2 and 2 (17404.479 for 17381.688), which the edge's rule doesn't reach.
@@ -181824,3 +181825,19 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Work** (`insert/flat_end.rs`): the notch's outline, the search for faces near the flat end and a net's own plane (`own_plane::flush_paid`) are
   paid for before they are read, what is passed over too; the boxes of the body's faces once for a blend with a flat end.
 - Tests: scx-blend `step_face_in_cap` and `insert::flat_end`. sampled: none. retries: none. slow-downs: a flat end reads the faces near it once more, and a notch's outline.
+
+## PF13874 as built (01-01): faces moved past a fold run on over each other again (#3857)
+
+- **Was:** PF13144's rule (`replace/ear.rs`) kept an edge whose ends passed each other, turned over, for every offset. Where
+  two faces of a bar are moved, a slanted run of its wall and one of its roof, the edge between the runs beside them
+  can be gone: one run goes on under the other's next run. What they enclose was left open. Wall (-15, 8) (0, 8) (10, 9.5), roof
+  (-15, 10) (-1, 10) (1, 5) (10, 5), the wall's first and the roof's second run out by 0.3: 1697.389677 for 1697.409060,
+  silent. 0.10.0 had it right.
+- **Why the planes do not tell it:** the four planes round that edge are those of PF13144's notch with solid and air changed about, so
+  no look at where three of them meet the fourth tells the two apart. What was asked for does.
+- **Now:** the rule is asked only for a body offset inward whole (`Offsetting::Body` with `inset`, kept in `Moves::inset`), at a hollow
+  edge whose two faces go equally far, the faces at its ends as far or not at all. A point behind both moved faces is then as deep
+  below all four as the wall is thick, and belongs to the cavity. Moved faces and outward offsets go the way they went before PF13144.
+- sampled: none. retries: none. slow-downs: none expected (the rule is asked less often); not measured.
+- Tests: `scx-offset/tests/slanted_runs.rs`: ten pairs of moves, on a bar and a pocket, flat and on nets, both modes, either order,
+  volumes and corners by hand. `shell_under_bevel.rs` and `wall_past_round_under_post.rs` hold PF13144's shells.
