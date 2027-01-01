@@ -181798,7 +181798,7 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 
 ## PF13766 as built (01-01), issues #4204 and #4405: curves end at the touch the caller states
 - **Was:** two moved rounds touch where a tunnel changes its slope, at a vertex the caller names. The nets' own tangency lies a little beside it. Farther than the resolution, the curves ended at the vertex; nearer, they ended at the nets' tangency, up to 1e-5 beside the vertex. The shell had the right volume and the full check left the two rounds undecided at that vertex.
-- **Now** they end at the stated point either way (`touch_end::stated_in`), provided the point is within the resolution of both surfaces.
+- **Now** they end at the vertex either way where the caller tells of a touch (`touch_end::stated_touch`), provided it is within the resolution of both surfaces. A node the caller states (`stated_node`) keeps the nets' tangency within the resolution, as before.
 - **Table:** of 986 shells 962 are right, before 939: all 23 undecided ones are decided, 15 of them those of #4405. No other row changed. A second table of 432 other sizes is unchanged.
 - **Left:** a tunnel that climbs and falls again at round 2.9, wall 0.2 (the march meets a used seed beside the second touch); 3 refused at slope 0.05, round 2.5, wall 1 with exact proofs; 20 and 7 refused at the touch; 5 undecided in the second table, 2 to 3 mm from the touch.
 - sampled: none new. retries: none. Tests: `tunnel_kink_shell`, `a_rising_tunnel_s_rounds_meet_at_the_vertex_itself`.
