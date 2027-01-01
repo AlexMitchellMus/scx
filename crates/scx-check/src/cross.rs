@@ -983,6 +983,11 @@ pub(crate) use self::band::speeds;
 /// these charted curves against a plane only. Changing the domain
 /// against another curved surface can move a branch endpoint at a
 /// contact or a pole. Preserve those domains and ordinary line trims.
+///
+/// So for a net whose rims are splines in its parameters, against a plane. The control points of a smooth
+/// spline over a part of its knots lie past the part, by up to a span, and the box with them. Past the
+/// trim the wall may run on within the tolerance of the plane, where the tracer finds neither a curve nor a
+/// shared piece (row PF13385).
 /// perf: the pcurve extents are cached per face.
 fn asked_box(
     f: Face<'_>,
@@ -998,6 +1003,12 @@ fn asked_box(
     let loose = match f.surface() {
         Surface::Cone(_) => true,
         Surface::Cylinder(_) if against_plane => charted(f),
+        Surface::Nurbs(_) if against_plane => match splined(f, budget, stop) {
+            Ok(splined) => splined,
+            Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
+            // as a spent enclosure's ([`enclosed_box`])
+            Err(_) => return Ok(None),
+        },
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
@@ -1046,6 +1057,40 @@ fn pair_box(
         budget,
         stop,
     )
+}
+
+/// Whether a use of `f` has a pcurve whose box may pass its range: a spline of degree 2 or more.
+// perf: a unit for each use up to the first such, for each pair of a net and a plane.
+fn splined(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<bool, Halt> {
+    any_paid(f.uses(), budget, stop, |u| {
+        matches!(
+            u.geom(),
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } if n.degree() > 1
+        )
+    })
+}
+
+/// Whether `look` holds of one of the `items`, each paid for before it is looked at, the stop asked every so many.
+fn any_paid<T>(
+    items: impl Iterator<Item = T>,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut look: impl FnMut(T) -> bool,
+) -> Result<bool, Halt> {
+    const BLOCK: usize = 1024;
+    for (i, item) in items.enumerate() {
+        if i % BLOCK == 0 && stop.is_set() {
+            return Err(Halt::Cancelled);
+        }
+        budget.charge(1).map_err(|_| Halt::Exhausted)?;
+        if look(item) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a use of `f` has its pcurve read through the chart.
@@ -5062,11 +5107,28 @@ fn pair<'n, 'b: 'n>(
                     return Ok(());
                 }
                 Err(cause) => {
-                    out.undecided.push(Undecided::SsiRefused {
-                        a: ia,
-                        b: ib,
-                        cause,
-                    });
+                    // Two faces proved to part from an edge they share cross nowhere, whatever the
+                    // tracer could not follow beside it (module `parting`, row PF13385).
+                    // perf: asked only for a pair that is undecided else.
+                    let part = !shared.is_empty()
+                        && match parting::faces_only_part(
+                            [a.surface(), b.surface()],
+                            [&ba.list, &bb.list],
+                            &shared,
+                            [allowed, res.zone().mm()],
+                            budget,
+                            stop,
+                        ) {
+                            Ok(part) => part,
+                            Err(h) => return halt(h, open, out),
+                        };
+                    if !part {
+                        out.undecided.push(Undecided::SsiRefused {
+                            a: ia,
+                            b: ib,
+                            cause,
+                        });
+                    }
                     return Ok(());
                 }
             }
@@ -5502,7 +5564,7 @@ fn pair<'n, 'b: 'n>(
             [a.surface(), b.surface()],
             [&pair.bounds[0].list, &pair.bounds[1].list],
             &shared,
-            allowed,
+            [allowed, res.zone().mm()],
             budget,
             stop,
         );
@@ -12844,6 +12906,75 @@ mod tests {
             asked_box(wall, true, &mut all, &stop),
             Err(CheckError::Cancelled)
         ));
+    }
+
+    /// A stop set in the second block of a long look ends it there.
+    #[test]
+    fn a_long_look_stops_in_its_second_block() {
+        let (stop, mut looked) = (Stop::new(), 0);
+        let got = any_paid(0..4096, &mut Budget::unlimited(), &stop, |i| {
+            looked += 1;
+            if i == 1500 {
+                stop.set();
+            }
+            false
+        });
+        assert!(matches!(got, Err(Halt::Cancelled)));
+        assert_eq!(looked, 2048);
+    }
+
+    /// A net whose rims are lines keeps its box against a plane, and the look at its rims is paid for, a unit
+    /// a use, and stops.
+    #[test]
+    fn a_net_with_line_rims_pays_for_the_look_at_them() {
+        let (around, up) = (
+            vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        );
+        let section = [
+            [3.0, 0.0],
+            [3.0, 3.0],
+            [-3.0, 3.0],
+            [-3.0, -3.0],
+            [3.0, -3.0],
+            [3.0, 0.0],
+        ];
+        let points = (section.iter())
+            .flat_map(|&[x, y]| [0.0, 2.0].map(|z| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(2, around).unwrap(),
+            KnotVector::new(1, up).unwrap(),
+            scx_nurbs_surface::Net::new(6, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let cap = |z: f64, up: Vec3| Frame::new(Point3::new(0.0, 0.0, z), up, Vec3::X).unwrap();
+        let doc = Document::default();
+        let body =
+            scx_testkit::bodies::net_tube(&net, [cap(0.0, -Vec3::Z), cap(2.0, Vec3::Z)], &doc)
+                .unwrap()
+                .finish(&doc)
+                .unwrap()
+                .0;
+        let wall = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let uses = wall.uses().count() as u64;
+        let stop = Stop::new();
+        let mut exact = Budget::new(uses);
+        assert_eq!(
+            asked_box(wall, true, &mut exact, &stop).unwrap(),
+            wall.uv_box()
+        );
+        assert_eq!(exact.used(), uses);
+        let mut short = Budget::new(uses - 1);
+        assert_eq!(asked_box(wall, true, &mut short, &stop).unwrap(), None);
+        stop.set();
+        let got = asked_box(wall, true, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(CheckError::Cancelled)));
     }
 
     /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and
