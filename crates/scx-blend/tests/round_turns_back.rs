@@ -209,7 +209,8 @@ fn a_ball_turns_back_the_same_at_either_end_and_mirrored() {
         for r in [1.1, 1.25, 1.4] {
             let (fits, work) = named(body, top, r, Proofs::Prove);
             assert!((fits - fits_the_front(0.8)).abs() < 1e-6, "{r}: {fits}");
-            assert!(work < 60_000, "{r}: {work}");
+            let most = if r == 1.1 { 60_000 } else { 40_000 };
+            assert!(work < most, "{r}: {work}");
         }
         let b = rounded(body, vec![top], 1.0, Proofs::Prove).0.unwrap();
         assert!((vol(&b) - 2955.935862827).abs() < 1e-6);
@@ -234,7 +235,8 @@ fn a_ball_turns_back_the_same_turned_far_off_and_in_a_hollow() {
         for r in [1.1, 1.25, 1.4] {
             let (fits, work) = named(body, *top, r, Proofs::Prove);
             assert!((fits - fits_the_front(0.8)).abs() < 1e-6, "{r}: {fits}");
-            assert!(work < 60_000, "{r}: {work}");
+            let most = if r == 1.1 { 60_000 } else { 40_000 };
+            assert!(work < most, "{r}: {work}");
         }
         let b = rounded(body, vec![*top], 1.0, Proofs::Prove).0.unwrap();
         assert!(

@@ -8,7 +8,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, InsertError, Size};
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_brep::{Brep, EdgeId, EdgeShape};
-use scx_check::Scope;
+use scx_check::{Scope, Undecided};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
@@ -193,18 +193,36 @@ fn a_small_round_along_that_chamfer_runs_on_round_the_end() {
     for top in [Top::TwoCurves, Top::OneCurve] {
         for degrees in [-3.0_f64, 0.5, 3.0] {
             let lean = degrees.to_radians();
-            let b = chamfered_bar(&slanted_bar(lean, top), d, true);
+            let bar = slanted_bar(lean, top);
+            let b = chamfered_bar(&bar, d, true);
             for r in [0.05, 0.1, 0.2] {
                 let what = format!("{top:?} lean {degrees} r {r}");
                 let chain = chain_at(&b, &[edge_at(&b, [-10.0, d - 8.0, 8.0])], 0.17);
                 let got = round(&b, &chain, r);
                 let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 if degrees < 0.0 && (r == 0.1 || (r == 0.2 && matches!(top, Top::TwoCurves))) {
-                    // the pair of rounds beside the crease is left undecided there, no finding (at
-                    // 0.2 since a cylinder's normal in a round comes from its angle, scx#575)
+                    // the chamfer and the round may be left undecided beside the crease, no finding
+                    // (at 0.2 since a cylinder's normal in a round comes from its angle, scx#575)
                     let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
-                    assert!(report.list.is_empty(), "{what}: {report:?}");
-                    assert!(report.undecided.len() <= 1, "{what}: {report:?}");
+                    assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+                    assert!(
+                        report.list.is_empty()
+                            && report.unchecked.is_empty()
+                            && !report.ran_short(),
+                        "{what}: {report:?}"
+                    );
+                    let chamfer = |f| b.face(f).is_some() && bar.face(f).is_none();
+                    let made = |f| b.face(f).is_none();
+                    let beside = |u: &Undecided| {
+                        matches!(u, Undecided::SsiRefused {
+                            a, b, cause: scx_ssi::SsiError::Unresolved { .. },
+                        } if (chamfer(*a) && made(*b)) || (chamfer(*b) && made(*a)))
+                    };
+                    assert!(
+                        report.undecided.len() <= 1 && report.undecided.iter().all(beside),
+                        "{what}: {:?}",
+                        report.undecided
+                    );
                 } else {
                     sound(&what, &got);
                 }
