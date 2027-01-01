@@ -51865,8 +51865,9 @@ mod fit_named {
         use super::Fits;
         use crate::BlendOptions;
         use crate::plan::Earlier;
+        use scx_brep::Brep;
         use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-        use scx_num::budget::Stop;
+        use scx_num::budget::{Budget, Stop};
         use scx_num::vector3d::Vec3;
         let doc = scx_brep::Document::default();
         let opts = BlendOptions::default();
@@ -51880,17 +51881,41 @@ mod fit_named {
         run(None, &go, &mut |cx| {
             let hole = ([9.9, 0.0], 5.0, 1.0);
             bodies.push(bored(-1.0, &[hole], cx));
-            // a third hole 0.1 from the disc's rim and less deep than the chamfer that runs over it:
-            // the pair is not cut, wherever the seams lie
+            // a pit 0.1 from the disc's rim and less deep than the chamfer that runs over it: cut with the
+            // pair, as it is from the disc already chamfered (row PF13327). A post on its floor that the
+            // chamfer would cut is not: that pair is refused, wherever the seams lie
             let disc = bored(1.0, &[hole], cx);
             let at = Point3::new(-12.9, 0.0, 4.7);
             let at = scx_num::frame::Frame::new(at, Vec3::Z, Vec3::X).unwrap();
             let [r, high] = [2.0, 1.0].map(scx_num::units::Length::from_mm);
             let pit = scx_make::cylinder(&at, r, high, cx).unwrap().body;
-            let cut = scx_boolean::boolean(&disc, &pit, scx_boolean::BooleanOp::Subtract, cx);
-            bodies.push(cut.unwrap().body);
+            let less = |a: &Brep, cx: &mut Cx<'_>| {
+                let cut = scx_boolean::boolean(a, &pit, scx_boolean::BooleanOp::Subtract, cx);
+                cut.unwrap().body
+            };
+            let pitted = less(&disc, cx);
+            let pair =
+                |b: &Brep| [(0.0, 15.0), (9.9, 5.0)].map(|(x, r)| equal(top_rim(b, x, r), 0.5));
+            let volume = |b: &Brep| {
+                let accuracy = scx_mass::RelAccuracy::new(1e-11).unwrap();
+                let (mut scratch, mut free) = (Scratch::new(), Budget::unlimited());
+                scx_mass::volume(b, accuracy, &mut scratch, &mut free, &Stop::new())
+                    .unwrap()
+                    .value
+            };
+            let first = super::blend(&disc, &pair(&disc), cx).unwrap().done.body;
+            let last = super::blend(&pitted, &pair(&pitted), cx).unwrap().done.body;
+            let (first, last) = (volume(&less(&first, cx)), volume(&last));
+            assert!((first - last).abs() < 1e-7, "{first} {last}");
+            let at = Point3::new(-14.7, 0.0, 4.5);
+            let at = scx_num::frame::Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let [r, high] = [0.1, 0.45].map(scx_num::units::Length::from_mm);
+            let post = scx_make::cylinder(&at, r, high, cx).unwrap().body;
+            let stood =
+                scx_boolean::boolean(&pitted, &post, scx_boolean::BooleanOp::Union, cx).unwrap();
+            bodies.extend([pitted, stood.body]);
         });
-        for (body, builds) in bodies.iter().zip([true, false]) {
+        for (body, builds) in bodies.iter().zip([true, true, false]) {
             let asks = [(0.0, 15.0), (9.9, 5.0)].map(|(x, r)| equal(top_rim(body, x, r), 0.5));
             let mut read = 0;
             let mut trim = 0;
@@ -51908,7 +51933,7 @@ mod fit_named {
                 };
                 let before = cx.scratch.charged();
                 let made = super::blend_after(body, &asks, &opts, earlier, cx);
-                // the third hole's rim, which the disc's rail leaves the top over
+                // the pit's rim, which the disc's rail leaves the top over
                 let over = matches!(
                     &made,
                     Err(InsertError::Unrolled { overflow, .. })
