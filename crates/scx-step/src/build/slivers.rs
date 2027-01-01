@@ -476,7 +476,8 @@ impl Reading<'_> {
             // vertex being too far beside its end: the two edges would look like a wall, and the
             // face between them would go without a finding.
             // 0.8.0 took both for the whole curve.
-            if self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+            let over = (self.asm).over_the_gap(&curve, [s, t], [from, to], budget, stop);
+            if over.ok()? {
                 return None;
             }
             if s == hi && t == lo && !self.body.source.is_as_in_0_8() {

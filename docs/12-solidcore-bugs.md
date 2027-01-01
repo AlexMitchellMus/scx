@@ -11228,7 +11228,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **A round rim whose spline closes only within the file's uncertainty, with a second edge on it over the gap, is read as two whole rims.**
 - Input: a disk of radius 3 in a ring of radius 6, uncertainty 0.01 mm. The rim between them is one spline from (3, 0) round to (3, -0.005), and a second edge on the same spline runs from its end to its start.
 - Truth: 9 pi and 27 pi mm2. The second edge is the gap, 0.005 mm long.
-- solidcore (ad0b97bd24, by reading, not run): `topology.rs` `open_or_closed` moves a foot at the spline's end to its start and one at its start to its end, so the second edge is the whole spline too.
+- solidcore (ad0b97bd24, run with gaps of 0.0005, 0.005 and 0.0099): one face of 113.10 mm2, the disk gone and the ring without its hole, no failure told. By reading, `topology.rs` `open_or_closed` moves a foot at the spline's end to its start and one at its start to its end, so the second edge is the whole spline too. On a circle, or a spline that closes, it reads both faces.
 - scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
 - Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
 - Row: none.
