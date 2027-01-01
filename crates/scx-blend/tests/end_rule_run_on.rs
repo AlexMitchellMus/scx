@@ -1557,3 +1557,50 @@ fn a_rib_that_runs_smoothly_into_its_wall_holds_the_blend() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// In a recess closed at its back both ends of the edge are on one run of feet: a rib at the one and a piece set back
+/// behind it at the other are still told apart, either way round, also where the rib stands past the edge's middle
+/// (#4657).
+#[test]
+fn the_ends_of_an_edge_over_a_closed_recess_are_told_apart() {
+    let side = |half: f64, by: f64, back: f64| -> SideLine {
+        vec![
+            [-1.0, half],
+            [1.0, half],
+            [1.0, half - by],
+            [1.6, half - by],
+            [1.6, half + back],
+            [4.0, half + back],
+        ]
+    };
+    let mut wrong = Vec::new();
+    for (half, [rib, piece]) in [(15.0, [1.0, 1.0]), (2.7, [3.2, 1.5])] {
+        let (holds, stops) = (side(half, rib, 0.0), side(half, piece, 0.1));
+        for (near, far) in [(&holds, &stops), (&stops, &holds)] {
+            let mut ring: SideLine = near.iter().map(|[x, y]| [*x, -y]).collect();
+            ring.extend(far.iter().rev());
+            let b = cut(
+                &block([0.0, -80.0, 0.0], [8.0, 160.0, 60.0]),
+                &extrude_xy(polygon(&ring), Vec::new(), 15.0, 45.0),
+            );
+            for ask in [(false, 2.5), (true, 2.5)] {
+                let want = 2.0 * half * area(ask, 2.5) - rib * (area(ask, 1.6) - area(ask, 1.0));
+                for proofs in MODES {
+                    let what = format!("{half} {ask:?} {proofs:?}");
+                    let opts = styled(EndStyle::AsBefore, WallFoot::Stop);
+                    match blended(&b, &[TOP], ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(&b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
