@@ -408,6 +408,9 @@ fn a_rising_tunnel_s_rounds_meet_at_the_vertex_itself() {
         ],
         As::Made,
     );
+    for how in [As::Turned, As::Splines] {
+        shells(&[(Tunnel::once(0.25, 2.9), &[0.2], &ENDS)], how);
+    }
 }
 
 /// The same falling, which was shelled before, by the same rule.
