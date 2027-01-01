@@ -895,21 +895,29 @@ fn point_polygon_gap(poly: &[Point2], p: Point2) -> (f64, bool) {
     (gap, inside)
 }
 
-/// Whether the segments `a`-`b` and `c`-`d` cross: the ends of each lie strictly on either
-/// side of the other's line (exactly, [`orient2d`]). Segments that only touch, or that lie on
-/// one line, do not cross, however far apart they are.
-fn segments_cross(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
+/// Whether the segments `a`-`b` and `c`-`d` cross or touch, decided exactly ([`orient2d`]): the
+/// ends of each lie strictly on either side of the other's line, or an end of one lies on the
+/// other. Two that lie apart on one line do not meet.
+fn segments_meet(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
     let splits = |p: Point2, q: Point2, r: Point2, s: Point2| {
         let side = orient2d(p, q, r);
         side.is_ne() && orient2d(p, q, s) == side.reverse()
     };
-    splits(a, b, c, d) && splits(c, d, a, b)
+    let within = |p: f64, q: f64, r: f64| p.min(q) <= r && r <= p.max(q);
+    let holds = |p: Point2, q: Point2, r: Point2| {
+        within(p.x, q.x, r.x) && within(p.y, q.y, r.y) && orient2d(p, q, r).is_eq()
+    };
+    (splits(a, b, c, d) && splits(c, d, a, b))
+        || holds(a, b, c)
+        || holds(a, b, d)
+        || holds(c, d, a)
+        || holds(c, d, b)
 }
 
 /// The distance between the segment `a`-`b` and the convex counter-clockwise polygon
-/// `poly`: zero when they cross or `a` is inside. Where they only touch, or run along each
-/// other, an end of one is on the other, and the least distance of the ends is the zero (but
-/// for rounding).
+/// `poly`: zero when they meet or `a` is inside. Apart from that it is the least distance of an
+/// end of one from the other, rounded: by more than a fine resolution where a segment is very long,
+/// which is why a touch is not left to it.
 fn segment_polygon_gap(poly: &[Point2], a: Point2, b: Point2) -> f64 {
     let n = poly.len();
     if point_polygon_gap(poly, a).1 {
@@ -922,7 +930,7 @@ fn segment_polygon_gap(poly: &[Point2], a: Point2, b: Point2) -> f64 {
         let (Some(&c), Some(&d)) = (poly.get(k), poly.get((k + 1) % n)) else {
             continue;
         };
-        if segments_cross(a, b, c, d) {
+        if segments_meet(a, b, c, d) {
             return 0.0;
         }
         gap = gap.min(point_segment_gap(c, a, b));
@@ -2015,6 +2023,43 @@ mod tests {
                         "{name}, turned by {k} twelfths of pi: {gap}, not {want}"
                     );
                 }
+            }
+        }
+    }
+
+    /// A unit square whose lower side lies on a segment 2e7 long, or only touches it: the gap is
+    /// 0 itself, where the foot of an end on so long a segment is off by 4e-10.
+    #[test]
+    fn a_touch_of_a_very_long_segment_is_no_gap_at_all() {
+        let (l, r) = (0.099_999_999_999_999_87, 1.1);
+        let p = Point2::new;
+        let square = [p(l, 0.0), p(r, 0.0), p(r, 1.0), p(l, 1.0)];
+        for (name, a, b) in [
+            ("along the side", p(-1e7, 0.0), p(1e7, 0.0)),
+            ("from the side's end on", p(r, 0.0), p(1e7, 0.0)),
+            ("up to the side's start", p(-1e7, 0.0), p(l, 0.0)),
+            ("a point on the side", p(0.5, 0.0), p(0.5, 0.0)),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                assert!(segment_polygon_gap(&square, a, b) == 0.0, "{name}: {a:?}");
+            }
+        }
+        // Through the corner (2, 0) alone.
+        let other = [p(1.0, 0.0), p(2.0, 0.0), p(2.0, 1.0), p(1.0, 1.0)];
+        let (a, b) = (p(2.0 - 1e7, -1e7), p(2.0 + 1e7, 1e7));
+        for (a, b) in [(a, b), (b, a)] {
+            let gap = segment_polygon_gap(&other, a, b);
+            assert!(gap == 0.0, "through a corner: {gap}");
+        }
+        // Apart on the side's line, by 0.9 and by 1.1: measured.
+        for (a, b, want) in [
+            (p(2.0, 0.0), p(3.0, 0.0), 0.9),
+            (p(-3.0, 0.0), p(l - 1.1, 0.0), 1.1),
+            (p(2.0, 0.0), p(2.0, 0.0), 0.9),
+        ] {
+            for (a, b) in [(a, b), (b, a)] {
+                let gap = segment_polygon_gap(&square, a, b);
+                assert!((gap - want).abs() < 1e-12, "{gap}, not {want}");
             }
         }
     }

@@ -608,6 +608,36 @@ fn a_window_in_the_place_of_a_cell_drops_the_cells_next_to_it_only_within_its_ma
     }
 }
 
+/// Unit cells whose whole lower sides lie on a side of the field 2e7 long keep no margin,
+/// however fine the resolution and the margin: a foot on so long a side is off by more than
+/// both. Raised by a thousandth, the three cells that fit are kept.
+#[test]
+fn a_cell_on_a_very_long_side_keeps_no_margin() {
+    let fine = Resolution::new(Length::from_mm(1e-10)).unwrap();
+    let pts = rect_pts(-1e7, 0.0, 1e7, 10.0);
+    let field = Region::new(poly(&pts), vec![], fine).unwrap();
+    let whole = Clip::Whole { margin: 1e-10 };
+    for (x, y, want) in [
+        (0.6, 0.499_999_999_999_999_9, 0),
+        (0.5, 0.499_999_999_999_999_9, 0),
+        (0.6, 0.501, 3),
+    ] {
+        let l = Lattice::new(CellShape::Square, 1.0, 5e6, 0.0, p(x, y)).unwrap();
+        let mut budget = Budget::new(50_000_000);
+        let field = core::slice::from_ref(&field);
+        let got = plan(
+            field,
+            &l,
+            clips(whole, whole),
+            fine,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(got.cells.len(), want, "about ({x}, {y})");
+    }
+}
+
 #[test]
 fn a_triangle_field_the_size_of_one_cell_gets_that_cell_even_a_little_larger() {
     let l = lattice(CellShape::Triangle);
