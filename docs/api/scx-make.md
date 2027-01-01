@@ -5,7 +5,7 @@
 
 **Purpose:** Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role.
 
-**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 641 (641 with a doc comment)
+**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 642 (642 with a doc comment)
 
 ### Entry-point functions
 
@@ -528,11 +528,11 @@
 | `LoftRules::with_own_end_speeds` | `const fn with_own_end_speeds(self, own_end_speeds: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::own_end_speeds` as given. |
 | `LoftRules::with_leaning_stations` | `const fn with_leaning_stations(self, leaning_stations: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::leaning_stations` as given. |
 | `LoftRules::with_curve_spacing` | `const fn with_curve_spacing(self, curve_spacing: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::curve_spacing` as given. |
-| `LoftRules::with_curve_spacing_at_ends` | `const fn with_curve_spacing_at_ends(self, curve_spacing_at_ends: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::curve_spacing_at_ends` as given. |
 | `LoftRules::with_cubic_ends` | `const fn with_cubic_ends(self, cubic_ends: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::cubic_ends` as given. |
 | `LoftRules::with_whole_curves` | `const fn with_whole_curves(self, whole_curves: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::whole_curves` as given. |
 | `LoftRules::with_own_walls` | `const fn with_own_walls(self, own_walls: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::own_walls` as given. |
 | `LoftRules::with_mitre_chords` | `const fn with_mitre_chords(self, mitre_chords: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::mitre_chords` as given. |
+| `LoftRules::with_curve_spacing_at_ends` | `const fn with_curve_spacing_at_ends(self, curve_spacing_at_ends: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::curve_spacing_at_ends` as given. |
 | `scx_make::loft::LoftSheet` | `struct LoftSheet` | [sheet.rs](../../crates/scx-make/src/loft/sheet.rs) | The faces of a lofted sheet. |
 | `scx_make::loft::MatchedSection` | `struct MatchedSection` | [matching.rs](../../crates/scx-make/src/loft/matching.rs) | One section of a loft as the loft matches it: segment `j` of every section of one loft bounds the same wall, or the same run of walls. |
 | `scx_make::loft::Motion` | `struct Motion` | [build.rs](../../crates/scx-make/src/loft/build.rs) | How a section carried along a path moves there: at the loft's parameter `at`, its point `p` at the rate `way + turn x (p - about)`. |
