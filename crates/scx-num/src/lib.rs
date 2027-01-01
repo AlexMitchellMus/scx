@@ -11,9 +11,10 @@
 //! transcendental functions on them ([`fmath`]), and the exact orientation and in-circle
 //! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact
 //! rationals of bounded size that refuse past it ([`rational`]), and the binomial coefficients
-//! as doubles ([`binomial`]), and the free end of a round face as a frame ([`seat`]), and the bits
-//! of a number as a key ([`key_bits`]), and the order of numbers by value ([`value_cmp`]), and an
-//! angle brought into `(-π, π]` ([`wrap_angle`]).
+//! as doubles, with the product of two polynomials in Bernstein form ([`binomial`]), and the free
+//! end of a round face as a frame ([`seat`]), and the bits of a number as a key ([`key_bits`]), and
+//! the order of numbers by value ([`value_cmp`]), and an angle brought into `(-π, π]`
+//! ([`wrap_angle`]).
 //! [`eft`] and [`fmath`] are `scx-fmath`'s, re-exported for the crates that still take them from
 //! here. Depends only on `scx-base` and `scx-fmath`.
 //!
