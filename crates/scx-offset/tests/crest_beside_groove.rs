@@ -377,11 +377,15 @@ fn three_faces_moved_at_once_lose_no_second_crest() {
     for out in [-0.5, 0.2] {
         let asks = |d: f64| [(wall(&body), d), (flat(&body), -0.02), (far, out)];
         let done = offset(&body, &asks(0.04), Proofs::Sample).unwrap();
-        let ends = [
-            meet(&TWO, 0.04, 0.3, 0.02),
-            meet(&TWO, 0.04, 1.0, 9.0 + out),
-        ];
-        let want = swept(Made::Hole, &TWO, 0.04, ends);
+        let (from, top) = (meet(&TWO, 0.04, 0.3, 0.02), 9.0 + out);
+        // past its own end the wall runs on straight
+        let to = meet(&TWO, 0.04, 1.0, top).min(1.0);
+        let [x, z] = moved(&TWO, 0.04, to);
+        let before = moved(&TWO, 0.04, to - 1e-6);
+        let along = (top - z) * (x - before[0]) / (z - before[1]);
+        let area = |x: f64| PI * x * (60.0 - x);
+        let more = (area(x) + 4.0 * area(x + 0.5 * along) + area(x + along)) * (top - z) / 6.0;
+        let want = swept(Made::Hole, &TWO, 0.04, [from, to]) + more;
         holds(&done, want, &format!("far flat {out}"));
         let done = offset(&body, &asks(0.07), Proofs::Sample);
         ended(done, &format!("far flat {out}"));
