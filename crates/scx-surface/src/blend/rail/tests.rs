@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Curve2, Hyperbola, Line, Line2};
@@ -20,6 +21,11 @@ use super::{
     station,
 };
 use crate::{Cone, Cylinder, Plane, Surface};
+
+/// A knot no other test's line has, and the pieces [`Blend::piece`] was asked for at it: each cuts a
+/// whole net.
+pub(super) const COUNTED: f64 = 0.0625;
+pub(super) static CUTS: AtomicU32 = AtomicU32::new(0);
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
@@ -3621,7 +3627,7 @@ impl Ridge {
 
     /// The sampled joint over `[t0, t1]` across the ridge's line, from the near foot
     /// `u = h (t0 + s / q)` ([`Blend::rail_joint_sampled`]).
-    fn joint(&self, t0: f64, t1: f64) -> Result<Option<RailJoint>, RailError> {
+    fn joint(&self, t0: f64, t1: f64) -> Result<Option<RailJoint>, super::JointRefused> {
         let Self {
             s,
             h,
@@ -3830,4 +3836,69 @@ fn a_rate_is_read_again_over_a_span_its_test_passes_on() {
         }
     }
     assert!(crept > 0, "the knots' own rates ask for no such step");
+}
+
+/// Issue 2892: a wall `z = -s |x|`, its `u = x` up to the line `x = 0`, whose piece past the line
+/// runs on over it only to `x = -a^2 / (4 b)` (`x = a u + b u^2`; `u` less [`COUNTED`]): from `-0.01` that piece has no
+/// station. The refusal says so and names half the way to the line from that one failed solve: two
+/// pieces are cut, whatever the number of spans across. Nearer than the fold the step is joined,
+/// and a step whose far end alone has no station names no shorter one.
+#[test]
+fn a_far_piece_without_a_station_at_the_start_is_cut_once() {
+    let (s, a, b) = (1e-6, 0.01, 1.0);
+    for spans in [1_u32, 4, 16, 64] {
+        let rows = [-1.0, -0.5, 0.0, 0.5 * a, a + b];
+        let points = (rows.iter())
+            .flat_map(|x| {
+                (0..=spans).map(move |k| {
+                    [
+                        *x,
+                        -1.0 + 5.0 * f64::from(k) / f64::from(spans),
+                        -s * x.abs(),
+                    ]
+                })
+            })
+            .collect();
+        let ku = [-1.0, -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0].map(|u| u + COUNTED);
+        let ku = KnotVector::new(2, ku.to_vec()).unwrap();
+        let mut kv: Vec<f64> = (0..=spans).map(f64::from).collect();
+        kv.insert(0, 0.0);
+        kv.push(f64::from(spans));
+        let kv = KnotVector::new(1, kv).unwrap();
+        let net = Net::new(5, spans as usize + 1, points).unwrap();
+        let wall = NurbsSurface::new(ku, kv, net, None).unwrap();
+        let (ridge, line, _) = ridge_round(s);
+        let line = KnotLine {
+            knot: COUNTED,
+            ..line
+        };
+        let [_, floor] = ridge.supports().clone();
+        let wall = Support::new(
+            Arc::new(Surface::Nurbs(Arc::new(wall))),
+            ridge.supports()[0].side(),
+            ridge.supports()[0].rail().clone(),
+        );
+        let (spine, size) = (ridge.spine().clone(), ridge.size().clone());
+        let round = Blend::new([wall, floor], spine, size, ridge.section()).unwrap();
+        let v = 0.4 * f64::from(spans);
+        let at = |t: f64| {
+            let seed = [Point2::new(t + COUNTED, v), Point2::new(t, -1.0)];
+            knot(&round, t, seed, Approach::Above)
+        };
+        let ask = |t0: f64| {
+            CUTS.store(0, Ordering::Relaxed);
+            let got = round.rail_joint_sampled(line, &at(t0), None, 0.01, None, 1e-5);
+            (got, CUTS.load(Ordering::Relaxed))
+        };
+        let (got, cut) = ask(-0.01);
+        let refused = got.unwrap_err();
+        let t = [-0.01, 0.01];
+        assert_eq!(refused.cause, RailError::KnotLine { t }, "{spans}");
+        let nearer = refused.nearer.unwrap();
+        assert!((nearer + 0.005).abs() < 2.0 * s, "{spans}: {nearer}");
+        assert_eq!(cut, 2, "{spans}");
+        let (got, cut) = ask(-10.0 * s);
+        assert!(matches!(got, Ok(Some(_))), "{spans}: {got:?}");
+        assert_eq!(cut, 2, "{spans}");
+    }
 }
