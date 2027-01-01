@@ -15508,6 +15508,44 @@ fn a_ball_with_a_flat_on_each_edge_of_its_seam_is_not_left_out() {
     }
 }
 
+/// Read as surfaces by the numbers of 0.8.0, that ball and its flats keep them: 0.8.0 left the ball out as a
+/// wall of no width, so the flats had the numbers 0 and 1, and the ball's comes after them.
+#[test]
+fn the_flats_of_a_ball_left_out_in_0_8_keep_their_numbers() {
+    let opts = ReadOptions::default().keeping_refused_as_surfaces();
+    for turned in [false, true] {
+        for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0]] {
+            let ex = ball_between_flats(BallOn::Sphere, None, turned, &order);
+            let read = |opts: &ReadOptions| {
+                let doc = Document::default();
+                let mut cx = scx_brep::op::PlainCx::new();
+                let mut made = import(&ex, opts, &mut cx.cx(&doc)).unwrap();
+                assert!(made.unbuilt.is_empty(), "{:?}", made.unbuilt);
+                made.built.remove(0)
+            };
+            let (now, old) = (read(&opts), read(&opts.numbering_by(Numbering::V0_8)));
+            let what = format!("{turned}, {order:?}, {:?}, {:?}", old.faces, old.notes);
+            assert_eq!(
+                format!("{:?}", now.body),
+                format!("{:?}", old.body),
+                "{what}"
+            );
+            let is_flat = |f: &(u64, scx_brep::FaceId)| {
+                matches!(
+                    old.body.face(f.1).unwrap().surface(),
+                    scx_surface::Surface::Plane(_)
+                )
+            };
+            let (flats, ball): (Vec<_>, Vec<_>) = old.faces.iter().partition(|f| is_flat(f));
+            assert_eq!((flats.len(), ball.len()), (2, 1), "{what}");
+            for (n, flat) in flats.iter().enumerate() {
+                assert_eq!(old.face_of_0_8(n), Some(OldFace::Face(flat.1)), "{what}");
+            }
+            assert_eq!(old.face_of_0_8(2), Some(OldFace::None), "{what}");
+        }
+    }
+}
+
 /// The one body of `ex` as [`import`] builds it under `opts`.
 fn made_as_read(ex: &Exchange, opts: &ReadOptions) -> Result<Built, BuildError> {
     let r = read(ex, opts).unwrap();
