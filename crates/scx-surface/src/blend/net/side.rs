@@ -52,6 +52,10 @@ fn line_of(rows: &[Vec<Hom<f64>>; 4], j: usize) -> Option<[Vec3; 4]> {
 /// the span's ends, where the blend's own goes to the other side: by more than the rounding of the
 /// points. The place asked of the blend is the one where the stored line is farthest past it.
 ///
+/// Only where the support has no curvature at the foot, so that it bends away from the plane over the
+/// span by less than the line goes past it: on a cylinder a line that leaves a ruling goes past the
+/// tangent plane as little, and there is no flat face there to be cut.
+///
 /// Sampled, as the fit is: the blend's side is read at that one station. A line the plane is not
 /// read for (a support with no normal at the foot, a station not solved, weights that change along
 /// the line) has no dip known.
@@ -107,6 +111,13 @@ pub(super) fn dips(
                 continue;
             };
             if deep <= ROUNDING * size {
+                continue;
+            }
+            // A support that bends there leaves the plane by more than this itself, and nothing that
+            // lies in the plane runs along it: only one flat at the foot is asked about.
+            let way = far - foot;
+            let bends = support.surface().normal_curvature(uv, [side; 2], way);
+            if !bends.is_some_and(|k| 0.5 * k.largest * way.dot(way) < deep) {
                 continue;
             }
             let t = if at_end {
