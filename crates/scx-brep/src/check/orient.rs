@@ -40,6 +40,8 @@ use std::collections::BTreeMap;
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2};
+use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Hull3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -177,6 +179,9 @@ struct Measured {
     volume: f64,
     error: f64,
     verdict: Verdict,
+    /// Whether the volume is positive, where its size stands clear of its error and of the rounding
+    /// of the numbers behind it. An estimate, as the volume is.
+    leans: Option<bool>,
 }
 
 /// A value and its estimated integration and rounding error.
@@ -292,13 +297,29 @@ fn shell_measured(t: &Tables, faces: &ShellFaces, id: ShellId) -> Option<Measure
     let result = tried.map(|positive| Measured {
         volume: f64::NAN,
         error: 0.0,
+        leans: None,
         verdict: if positive {
             Verdict::Positive
         } else {
             Verdict::Negative
         },
     });
-    result.or_else(|| volume_of(t, parts))
+    let mut result = result.or_else(|| volume_of(t, parts))?;
+    // Flat is let through whichever way the shell is turned, so it is the last word: a bar may
+    // hold less than a flat shell's share of its length cubed and still have an inside. perf: only
+    // a shell with no volume to speak of, or none the levels decide, pays for this.
+    if matches!(result.verdict, Verdict::Flat | Verdict::Unknown) {
+        let flat = matches!(result.verdict, Verdict::Flat);
+        let leans = || result.leans.filter(|_| flat);
+        if let Some(positive) = corner_support(t, parts).or_else(leans) {
+            result.verdict = if positive {
+                Verdict::Positive
+            } else {
+                Verdict::Negative
+            };
+        }
+    }
+    Some(result)
 }
 
 /// For each shell of `ids`, whether it is closed and encloses a positive volume on its
@@ -354,6 +375,11 @@ fn volume_of(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<Meas
 /// body then lies on that side and the face's outward direction is the other, so the sign
 /// is whether the shell's normal away from its region points that way. `None` when no
 /// planar face of the shell is such a plane.
+///
+/// A face may pass the plane by what rounding can do to the numbers read here ([`Range::size`])
+/// and no more: a lip over the face, thin beside its distance from the origin but there, puts the
+/// material on the face's other side. A plane passed by more is no support, and the next way
+/// decides.
 fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> {
     let mut tried = 0;
     for &(face, side) in parts {
@@ -369,24 +395,26 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         let n = x.cross(y);
         let k = o.dot(n);
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut size = terms(o, n);
         let mut enclosed = true;
         for &(g, _) in parts {
-            let range = t.faces.get(g).and_then(|r| face_range(r, n));
-            let Some((rlo, rhi)) = range else {
+            let Some(range) = t.faces.get(g).and_then(|r| face_range(r, n)) else {
                 enclosed = false;
                 break;
             };
-            lo = lo.min(rlo);
-            hi = hi.max(rhi);
+            lo = lo.min(range.lo);
+            hi = hi.max(range.hi);
+            size = size.max(range.size);
         }
         if !enclosed {
             continue;
         }
-        let eps = 1e-9 * (hi - lo).abs().max(k.abs()).max(1e-3);
+        let eps = allowed(size);
+        let clear = 1e-6 * (hi - lo).abs().max(k.abs()).max(1e-3);
         // Below or above, and clear of being flat.
-        let outward = if hi <= k + eps && lo < k - 1e3 * eps {
+        let outward = if hi <= k + eps && lo < k - clear {
             1.0
-        } else if lo >= k - eps && hi > k + 1e3 * eps {
+        } else if lo >= k - eps && hi > k + clear {
             -1.0
         } else {
             continue;
@@ -399,6 +427,122 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         return Some(away * outward > 0.0);
     }
     None
+}
+
+/// [`support`] for a shell whose volume says nothing: every flat face is tried, and a face with
+/// straight edges is read at its corners. The box of its trims in its own chart reaches past the
+/// corners where the chart is turned against them, by 1e-9 on a metre for a turn of 1e-12, and
+/// then no plane of a square bar is a support. What stands clear of the plane is a corner, so the
+/// shell really leaves it.
+///
+/// perf: a plane is given up at the first face past it both ways, so a shell of many faces pays
+/// for all pairs only where most planes nearly are supports. A shell in one plane is left at once.
+fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> {
+    let straight = |rec: &FaceRecord| {
+        matches!(rec.surface, Surface::Plane(_))
+            && rec.loops.iter().flat_map(|l| &l.uses).all(|u| {
+                t.edges.get(u.edge).is_some_and(|e| {
+                    matches!(
+                        e.shape,
+                        EdgeShape::Curve {
+                            curve: Curve::Line(_),
+                            ..
+                        }
+                    )
+                })
+            })
+    };
+    let mut faces = Vec::with_capacity(parts.len());
+    for &(id, side) in parts {
+        let rec = t.faces.get(id)?;
+        faces.push((rec, side, straight(rec)));
+    }
+    'planes: for &(own, side, _) in &faces {
+        let Surface::Plane(plane) = &own.surface else {
+            continue;
+        };
+        let (o, x, y) = plane_axes(plane);
+        let n = x.cross(y);
+        let k = o.dot(n);
+        // Whether a face passes the plane in front and behind, each by its own numbers' rounding,
+        // so the faces' order has no say.
+        let (mut front, mut behind) = (false, false);
+        let (mut far, mut most) = (0.0_f64, 0.0_f64);
+        for &(rec, _, straight) in &faces {
+            let mut span = Ivl::from(0.0);
+            let mut size = terms(o, n);
+            for u in rec.loops.iter().flat_map(|l| &l.uses) {
+                for v in t.edges.get(u.edge)?.ends {
+                    let p = t.vertices.get(v)?.point.to_vec();
+                    let d = (p - o).dot(n);
+                    span = span.hull(Ivl::from(d));
+                    size = size.max(terms(p, n));
+                    if d.abs() > far.abs() {
+                        far = d;
+                    }
+                }
+            }
+            if !straight {
+                // A net by its points: its box is wide where the net is turned.
+                let range = match rec.surface {
+                    Surface::Nurbs(_) => face_bound(rec, n),
+                    _ => face_range(rec, n),
+                };
+                let Some(range) = range else {
+                    continue 'planes;
+                };
+                span = span.hull(Ivl::new(range.lo - k, range.hi - k));
+                size = size.max(range.size);
+            }
+            let eps = allowed(size);
+            front |= span.hi > eps;
+            behind |= span.lo < -eps;
+            most = most.max(eps);
+            if front && behind {
+                continue 'planes;
+            }
+        }
+        if !(front || behind) {
+            return None;
+        }
+        if far.abs() > CLEAR * most && (far > 0.0) == front {
+            return Some(front == (side == FaceSide::Front));
+        }
+    }
+    None
+}
+
+/// About how large a face is, not less: its trims' box on a plane, the control net's own area, a
+/// whole turn of a cylinder or cone. `None` for a kind not read here.
+fn spread_area(rec: &FaceRecord) -> Option<f64> {
+    let net = |net: &scx_nurbs_surface::NurbsSurface<3>| {
+        let p = net.points();
+        let at = |i, j| p.get(i, j).map(|q| Vec3::new(q[0], q[1], q[2]));
+        let mut sum = 0.0;
+        for i in 1..p.nrows() {
+            for j in 1..p.ncols() {
+                let (a, b) = (at(i - 1, j - 1)?, at(i, j)?);
+                let (c, d) = (at(i - 1, j)?, at(i, j - 1)?);
+                sum += 0.5 * ((d - a).cross(c - a).length() + (d - b).cross(c - b).length());
+            }
+        }
+        Some(sum)
+    };
+    match &rec.surface {
+        Surface::Plane(_) => {
+            let e = rec.uv_extent()?;
+            Some((e.max().x - e.min().x) * (e.max().y - e.min().y))
+        }
+        Surface::Nurbs(n) => net(n),
+        Surface::Procedural(p) => net(p.net()),
+        surface => {
+            let (_, _, r, k) = wall(surface)?;
+            let e = rec.uv_extent()?;
+            let (a, b) = (e.min().y, e.max().y);
+            let radius = (r + k * a).abs().max((r + k * b).abs());
+            Some(std::f64::consts::TAU * radius * (b - a) * (1.0 + k * k).sqrt())
+        }
+    }
 }
 
 /// Whether the shell's volume is positive, decided by an extreme point: a control point
@@ -424,11 +568,11 @@ fn extreme(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         let mut top = f64::NEG_INFINITY;
         for &(g, _) in parts {
             // A net's own hull: its interpolated points reach it exactly.
-            let (_, hi) = t.faces.get(g).and_then(|r| match r.surface {
+            let range = t.faces.get(g).and_then(|r| match r.surface {
                 Surface::Nurbs(_) => face_bound(r, d),
-                _ => face_range(r, d),
+                _ => face_range(r, d).map(Range::padded),
             })?;
-            top = top.max(hi);
+            top = top.max(range.hi);
         }
         for &(f, side) in parts {
             let rec = t.faces.get(f)?;
@@ -537,10 +681,46 @@ fn normal_along(rec: &FaceRecord, uv: Point2, d: Vec3) -> Option<f64> {
     (Boundary::of(rec).side(rec, uv) == Some(UvSide::Inside)).then_some(sign)
 }
 
-/// A range holding `n . x` over the face: a plane's from its uv box, any other's from the
-/// face's cached [`SurfaceBox`] (the box the queries use, kept with the record, so a check
-/// pays for it once per face), else as [`face_bound`].
-fn face_range(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
+/// A range of `n . x` over a face, as computed.
+#[derive(Clone, Copy)]
+struct Range {
+    lo: f64,
+    hi: f64,
+    /// The sum of the absolute terms behind the ends, of the points as of `n . x`: their rounding
+    /// is relative to this.
+    size: f64,
+}
+
+impl Range {
+    fn finite(self) -> Option<Self> {
+        (self.lo.is_finite() && self.hi.is_finite() && self.size.is_finite()).then_some(self)
+    }
+
+    /// The range grown past any rounding of its ends.
+    fn padded(self) -> Self {
+        let slack = 1e-12 * self.size;
+        Self {
+            lo: self.lo - slack,
+            hi: self.hi + slack,
+            ..self
+        }
+    }
+}
+
+/// How far rounding alone can carry a value of the size `size` ([`Range::size`]).
+fn allowed(size: f64) -> f64 {
+    gamma(32) * size
+}
+
+/// The sum of the absolute terms of `p . n`.
+fn terms(p: Vec3, n: Vec3) -> f64 {
+    (p.x * n.x).abs() + (p.y * n.y).abs() + (p.z * n.z).abs()
+}
+
+/// The range of `n . x` over the face, its ends known to their rounding: a plane's from its uv
+/// box, any other's from the face's cached [`SurfaceBox`] (the box the queries use, kept with the
+/// record, so a check pays for it once per face), else as [`face_bound`].
+fn face_range(rec: &FaceRecord, n: Vec3) -> Option<Range> {
     if !matches!(rec.surface, Surface::Plane(_))
         && let Some(b) = SurfaceBox::of(rec).get()
     {
@@ -559,10 +739,14 @@ fn face_range(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
             pick(n.y, lo.y, hi.y),
             pick(n.z, lo.z, hi.z),
         );
-        let (rlo, rhi) = (x.0 + y.0 + z.0, x.1 + y.1 + z.1);
-        let slack = 1e-12 * (x.0.abs() + x.1.abs() + y.0.abs() + y.1.abs() + z.0.abs() + z.1.abs());
-        if (rlo - slack).is_finite() && (rhi + slack).is_finite() {
-            return Some((rlo - slack, rhi + slack));
+        let mag = |a: (f64, f64)| a.0.abs().max(a.1.abs());
+        let range = Range {
+            lo: x.0 + y.0 + z.0,
+            hi: x.1 + y.1 + z.1,
+            size: mag(x) + mag(y) + mag(z),
+        };
+        if let Some(range) = range.finite() {
+            return Some(range);
         }
     }
     face_bound(rec, n)
@@ -572,7 +756,7 @@ fn face_range(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
 /// in their hull while the weights are positive, and the whole net bounds every trim of
 /// it), a procedural surface's widened by its bound where that is one, a plane's affine range over the
 /// region's uv box, any other kind's by interval arithmetic over that box.
-fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
+fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<Range> {
     let hull = |net: &scx_nurbs_surface::NurbsSurface<3>, slack: f64| {
         if net
             .weights()
@@ -581,13 +765,16 @@ fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
             return None;
         }
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut size = 0.0_f64;
         for p in net.points().points() {
             let d = n.x * p[0] + n.y * p[1] + n.z * p[2];
             lo = lo.min(d);
             hi = hi.max(d);
+            size = size.max(terms(Vec3::new(p[0], p[1], p[2]), n));
         }
         let slack = slack * n.length();
-        (lo.is_finite() && hi.is_finite()).then_some((lo - slack, hi + slack))
+        let (lo, hi) = (lo - slack, hi + slack);
+        Range { lo, hi, size }.finite()
     };
     match &rec.surface {
         Surface::Nurbs(net) => hull(net, 0.0),
@@ -595,21 +782,41 @@ fn face_bound(rec: &FaceRecord, n: Vec3) -> Option<(f64, f64)> {
         Surface::Procedural(p) if !p.pad_is_estimate() => hull(p.net(), p.bound()),
         // A plane is affine in uv: its range over a box is at the box's corners.
         Surface::Plane(plane) => {
-            let e = enclosing(rec)?;
+            // Lines and circles reach their extent to its rounding; a searched extent may fall
+            // short of the region by more.
+            let closed = |u: &crate::record::EdgeUse| match &u.geom {
+                UseGeom::Point(_) => true,
+                UseGeom::Pcurve { curve, .. } => {
+                    matches!(
+                        curve,
+                        Curve2::Line(_) | Curve2::Circle(_) | Curve2::Ellipse(_)
+                    )
+                }
+            };
+            let e = if rec.loops.iter().flat_map(|l| &l.uses).all(closed) {
+                rec.uv_extent()?
+            } else {
+                enclosing(rec)?
+            };
             let (o, x, y) = plane_axes(plane);
             let (d0, du, dv) = (o.dot(n), x.dot(n), y.dot(n));
             let (ui, vi) = (e.x_interval(), e.y_interval());
             let (a, b) = (du * ui.min(), du * ui.max());
             let (c, d) = (dv * vi.min(), dv * vi.max());
-            let slack = 1e-12 * (d0.abs() + a.abs().max(b.abs()) + c.abs().max(d.abs()));
-            Some((
-                d0 + a.min(b) + c.min(d) - slack,
-                d0 + a.max(b) + c.max(d) + slack,
-            ))
+            // The axes are unit vectors rounded, so a coordinate counts whole however square to
+            // `n` its axis is.
+            let mag = |i: Extent1d| i.min().abs().max(i.max().abs());
+            Some(Range {
+                lo: d0 + a.min(b) + c.min(d),
+                hi: d0 + a.max(b) + c.max(d),
+                size: terms(o, n) + mag(ui) + mag(vi),
+            })
         }
         surface => {
             let r = surface.range_along(n, enclosing(rec)?)?;
-            Some((r.lo, r.hi))
+            let (lo, hi) = (r.lo, r.hi);
+            let size = lo.abs().max(hi.abs());
+            Some(Range { lo, hi, size })
         }
     }
 }
@@ -848,6 +1055,7 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
                 volume: f64::NAN,
                 error: f64::INFINITY,
                 verdict: Verdict::Unknown,
+                leans: None,
             });
         };
         // The shell on the front side has its region in front: away from it is against the
@@ -874,10 +1082,24 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
             }
         };
     }
+    let leans = matches!(verdict, Verdict::Flat)
+        .then(|| {
+            let far = [vertices.min(), vertices.max()]
+                .iter()
+                .fold(c.max_dimension(), |m, p| m.max(p.to_vec().max_dimension()));
+            let mut area = 0.0;
+            for &(face, _) in parts {
+                area += spread_area(t.faces.get(face)?)?;
+            }
+            let noise = SAFETY * error + FLOOR * scale + allowed(area * (far + reach));
+            (volume.abs() > noise).then_some(volume > 0.0)
+        })
+        .flatten();
     Some(Measured {
         volume,
         error,
         verdict,
+        leans,
     })
 }
 
@@ -1885,7 +2107,7 @@ mod tests {
             ("alone", face_bound(&rec, Vec3::Z)),
             ("by the box", face_range(&rec, Vec3::Z)),
         ] {
-            let (lo, hi) = range.unwrap();
+            let Range { lo, hi, .. } = range.unwrap();
             assert!(lo <= 1.0 && high <= hi, "{what}: {lo} {hi}");
             assert!(lo > -2.0 && hi < 4.0, "{what}: {lo} {hi}");
         }
