@@ -1704,6 +1704,7 @@ fn import_on(
         mut read,
         holding,
         taken: crate::unused::Taken { looks, .. },
+        past,
         ..
     } = read_with(ex, opts, None, used)?;
     let mut raised = Vec::new();
@@ -1717,17 +1718,23 @@ fn import_on(
     let mut said = Vec::new();
     let lists = [&read.bodies, &read.layers, &read.construction];
     let numbers = lists.into_iter().flatten().map(|b| b.number + 1);
-    let mut past = numbers.max().unwrap_or_default();
+    let end = numbers.max().unwrap_or_default();
+    // For the models 0.8.0 read, and for those of several types, which it skipped.
+    let mut past = [past.unwrap_or(end), end];
     let mut all = |bodies: &[ImportedBody]| {
-        // The number of the second shell of each model whose shells touch, past all others, for
-        // `Numbering::V0_8` (under the file's lists each shell has its own): no
-        // other body's number changes, and a shell's does not depend on what is made of it.
+        // The number of the second shell of each model whose shells touch, for `Numbering::V0_8`
+        // (under the file's lists each shell has its own): past the bodies 0.8.0 read, or for one
+        // it skipped past all others (`read::number_by_turn`). So no other body's number changes,
+        // and a shell's does not depend on what is made of it.
         let work: Vec<(&ImportedBody, Option<usize>)> = bodies
             .iter()
             .map(|b| {
                 let second = skeleton::touching(ex, b, cx.stop).then(|| {
-                    let second = past;
-                    past += b.shells.len() - 1;
+                    let several = ex.get(b.entity).is_some_and(skeleton::is_apart);
+                    let [read, skipped] = &mut past;
+                    let past = if several { skipped } else { read };
+                    let second = *past;
+                    *past += b.shells.len() - 1;
                     second
                 });
                 (b, second)
