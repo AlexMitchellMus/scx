@@ -712,50 +712,76 @@ fn once_met(
         budget.charge(work as u64)?;
         Ok(())
     };
-    let mut beside_a_meet = Vec::new();
-    for m in found {
-        if gap(m) > 0.0 && gap(m) <= met {
-            let others = (found.iter())
-                .filter(|&x| x != m && !beside_a_meet.contains(x) && gap(x) <= met)
-                .map(|x| surface.point(c[0].point(x.0)));
-            let others: Vec<Point3> = others.collect();
-            if runs_on(c, t, *m, &others, surface, coin, &mut pay)? {
-                beside_a_meet.push(*m);
-            }
-        }
+    if found.len() < 2 {
+        return Ok(found.to_vec());
     }
-    let gap = |m: &(f64, f64)| {
-        if beside_a_meet.contains(m) {
-            2.0 * met
-        } else {
-            gap(m)
-        }
-    };
+    pay(found.len())?;
+    // each place with how far apart the two are there
+    let mut found: Vec<((f64, f64), f64)> = found.iter().map(|m| (*m, gap(m))).collect();
+    beside_a_meet(c, t, surface, &mut found, coin, &mut pay)?;
     let mut out = Vec::with_capacity(found.len());
-    let mut left = found;
+    let mut left = found.as_slice();
     while let Some((first, rest)) = left.split_first() {
         // as many of the places as are one after another within the coincidence
         let (mut last, mut n) = (first, 1);
         for next in rest {
             // two where they meet stay whatever lies between them
-            let near = [last, next].into_iter().any(|m| gap(m) > met);
-            if !(near && beside(c, [*last, *next], surface, coin, &mut pay)?) {
+            let near = last.1 > met || next.1 > met;
+            if !(near && beside(c, [last.0, next.0], surface, coin, &mut pay)?) {
                 break;
             }
             (last, n) = (next, n + 1);
         }
         let (run, after) = left.split_at(n);
         left = after;
-        let whole = ends.iter().all(|e| run.iter().any(|m| m.0 == *e));
+        let whole = ends.iter().all(|e| run.iter().any(|m| m.0.0 == *e));
+        let places = run.iter().map(|m| m.0);
         if n == 1 || whole {
-            out.extend_from_slice(run);
-        } else if run.iter().any(|m| gap(m) <= met) {
-            out.extend(run.iter().filter(|m| gap(m) <= met));
+            out.extend(places);
+        } else if run.iter().any(|m| m.1 <= met) {
+            out.extend(run.iter().filter(|m| m.1 <= met).map(|m| m.0));
         } else {
-            out.extend(run.iter().min_by(|a, b| gap(a).total_cmp(&gap(b))));
+            let nearest = run.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+            out.extend(nearest.map(|m| m.0));
         }
     }
     Ok(out)
+}
+
+/// Marks those of `found` (each a place with how far apart the two curves are there) that stand
+/// within [`MET`] of `coin` of each other with no root of their own: Newton's steps from each run on
+/// to another such place ([`runs_on`]). They are written as far apart as one that is only near.
+///
+/// The farthest apart is asked first, and one marked is no place for the rest to run on to: of
+/// several beside one touch the nearest to it stays, whichever curve is first and whichever way each
+/// runs. Each step is paid with the places it is held against.
+fn beside_a_meet(
+    c: [&Curve2; 2],
+    t: [Extent1d; 2],
+    surface: &Surface,
+    found: &mut [((f64, f64), f64)],
+    coin: f64,
+    pay: Pay<'_>,
+) -> Result<(), BooleanError> {
+    let met = MET * coin;
+    let mut asked: Vec<&mut ((f64, f64), f64)> = found.iter_mut().filter(|m| m.1 <= met).collect();
+    asked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let places: Vec<Point3> = (asked.iter())
+        .map(|m| surface.point(c[0].point(m.0.0)))
+        .collect();
+    let (mut left, mut stay) = (places.as_slice(), Vec::new());
+    for m in asked {
+        let Some((place, rest)) = left.split_first() else {
+            break;
+        };
+        left = rest;
+        if m.1 > 0.0 && runs_on(c, t, m.0, [stay.as_slice(), rest], surface, coin, pay)? {
+            m.1 = 2.0 * met;
+        } else {
+            stay.push(*place);
+        }
+    }
+    Ok(())
 }
 
 /// How many roundings of their largest coordinate two curves stand apart across their way, at most,
@@ -764,19 +790,20 @@ const ROUNDED: f64 = 16.0;
 
 /// Whether Newton's steps from the place `at` of the two curves, held to their spans `t`, come
 /// within `coin` of one of `places` on the surface before the two meet to their rounding. Each step
-/// is charged.
+/// is paid with the places it is held against.
 fn runs_on(
     [a, b]: [&Curve2; 2],
     t: [Extent1d; 2],
     mut at: (f64, f64),
-    places: &[Point3],
+    places: [&[Point3]; 2],
     surface: &Surface,
     coin: f64,
     pay: Pay<'_>,
 ) -> Result<bool, BooleanError> {
+    let work = 1 + places.iter().map(|p| p.len()).sum::<usize>();
     let r = t.map(|t| [t.min(), t.max()]);
     for _ in 0..STEPS {
-        pay(1)?;
+        pay(work)?;
         let (ja, jb) = (
             a.jet::<1>(at.0, Approach::Above),
             b.jet::<1>(at.1, Approach::Above),
@@ -794,7 +821,7 @@ fn runs_on(
         };
         at = next;
         let p = surface.point(a.point(at.0));
-        if places.iter().any(|q| q.distance(p) <= coin) {
+        if places.into_iter().flatten().any(|q| q.distance(p) <= coin) {
             return Ok(true);
         }
     }
@@ -4131,7 +4158,8 @@ mod tests {
             assert!(matches!(cut, Err(BooleanError::Cancelled)), "{k}: {cut:?}");
             assert_eq!(paid, all[..k]);
         }
-        let need = all.iter().sum::<usize>() as u64;
+        // and the list of the two places
+        let need = all.iter().sum::<usize>() as u64 + 2;
         let found = [(0.125, 0.125), (0.875, 0.875)];
         let once = |grant: u64| {
             let (mut budget, stop) = (Budget::new(grant), Stop::new());
