@@ -327,10 +327,10 @@ fn a_straight_round_has_the_same_limit() {
             }) => {
                 assert_eq!(told(&body, made, "tapered").1, Some(3.0));
             }
-            // the trace stalls on the corner's round first: the size its foot stays on the flat at, under
-            // 1.5 over the slope, is told and builds
+            // the trace stalls on the corner's round first: the size whose foot, square to the
+            // edge from its end, stays on the flat is told and builds
             Err(InsertError::TooLarge { fits, .. }) => {
-                let flat = 1.5 * 50.0 / fmath::hypot(50.0, 15.5);
+                let flat = 1.5 * fmath::hypot(50.0, 15.5) / 50.0;
                 assert!(
                     flat - 0.02 < fits && fits < flat,
                     "{size}: {fits} of {flat}"
