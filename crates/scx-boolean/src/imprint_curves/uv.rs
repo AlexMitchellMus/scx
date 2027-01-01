@@ -287,6 +287,8 @@ fn landed(
         }
         let mut near: Option<(f64, EdgeId, f64)> = None;
         for r in rims {
+            stop.check()?;
+            budget.charge(1)?;
             let Some(EdgeShape::Curve { curve, .. }) = body.edge(r.edge).map(scx_brep::Edge::shape)
             else {
                 continue;
