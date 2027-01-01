@@ -21,8 +21,12 @@
 //!   boxes, every box is lifted as the scan does.
 //! - **Paid.** The caller's `go` is asked before each box is read, and again before each of its
 //!   moves past the first [`NEAR_MOVES`]: a box may span any number of periods. The moved
-//!   hulls past that many are asked for one by one too, each with the boxes its cells hold. One
-//!   query of the grid is not divided: it costs at most the cells laid, which were paid.
+//!   hulls past that many are asked for one by one too, and so is every box a moved hull's
+//!   query hands over, also one that an earlier move handed over: that one is passed by, so
+//!   each box is lifted once and no more ids are kept than there are boxes. What one query of
+//!   the grid does before it hands over its boxes is neither divided nor paid here.
+
+use std::collections::BTreeSet;
 
 use scx_num::extent2d::Extent2d;
 
@@ -130,32 +134,32 @@ impl Near {
             Moves::Every => return self.lifts_clear(h, every, &mut go, &skip, &clear),
             Moves::Back(ranges) => ranges,
         };
-        read.clear();
-        let (mut found, mut tried) = (Vec::new(), 0);
+        // The boxes lifted so far: a wide one is near many of the moves.
+        let (mut lifted, mut tried) = (BTreeSet::new(), 0);
         for i in ku {
             for j in kv.clone() {
                 if i == 0 && j == 0 {
                     continue;
                 }
                 tried += 1;
-                let far = tried > NEAR_MOVES;
-                if far && !go() {
+                if tried > NEAR_MOVES && !go() {
                     return false;
                 }
                 // Not formed only where a bound is not finite: every box is lifted then.
                 let Some(q) = self.back(h, [i, j]) else {
                     return self.lifts_clear(h, every, &mut go, &skip, &clear);
                 };
-                self.grid.near_extent(q, &mut found);
-                if far && !found.iter().all(|_| go()) {
-                    return false;
+                read.clear();
+                self.grid.near_extent(q, &mut read);
+                for &x in &read {
+                    if !go() || (lifted.insert(x) && !self.lift_clear(h, x, &mut go, &skip, &clear))
+                    {
+                        return false;
+                    }
                 }
-                read.append(&mut found);
             }
         }
-        read.sort_unstable();
-        read.dedup();
-        self.lifts_clear(h, read, &mut go, &skip, &clear)
+        true
     }
 
     /// The full scan: every box but the own pieces in `skip` clear, and on a closed surface
@@ -193,11 +197,22 @@ impl Near {
         skip: &impl Fn(usize, [i64; 2]) -> bool,
         clear: &impl Fn(&Extent2d) -> bool,
     ) -> bool {
-        read.into_iter().all(|i| {
-            go() && self.boxes.get(i).is_none_or(|x| {
-                let each = |y: &Extent2d, k| (i < self.own && skip(i, k)) || clear(y);
-                each_lift(*x, h, self.periods, go, each) == Lifts::All
-            })
+        read.into_iter()
+            .all(|i| go() && self.lift_clear(h, i, go, skip, clear))
+    }
+
+    /// Whether every lift of box `i` that meets `h` is clear; its own read is the caller's to ask for.
+    fn lift_clear(
+        &self,
+        h: Extent2d,
+        i: usize,
+        go: &mut impl FnMut() -> bool,
+        skip: &impl Fn(usize, [i64; 2]) -> bool,
+        clear: &impl Fn(&Extent2d) -> bool,
+    ) -> bool {
+        self.boxes.get(i).is_none_or(|x| {
+            let each = |y: &Extent2d, k| (i < self.own && skip(i, k)) || clear(y);
+            each_lift(*x, h, self.periods, go, each) == Lifts::All
         })
     }
 
@@ -480,6 +495,59 @@ mod tests {
                     assert!(!all && ended, "{way:?} {k} {at}");
                     assert!(seen <= at + BLOCK + 20, "{way:?} {k} {at}: {seen}");
                 }
+            }
+        }
+    }
+
+    /// `n` boxes, each near all of the hull's `n` moves, with `grant` units and a stop set at the
+    /// read number `stop_at`: whether all was clear, what the walk says of its end, the units used,
+    /// the reads asked for, and how many of those had been asked for at the last box looked at.
+    fn gathered(n: u32, grant: u64, stop_at: Option<u64>) -> (bool, bool, u64, u64, u64) {
+        let wide = b(0.0, 0.15, f64::from(n - 3), 0.15);
+        let near = laid(&[], &vec![wide; n as usize], [Some(1.0), None]);
+        let h = b(0.0, 0.0, 0.1, 0.3);
+        assert!(matches!(near.moves(h), Moves::Back([u, _]) if u.clone().count() == n as usize));
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let (asked, looked) = (AtomicU64::new(0), AtomicU64::new(0));
+        let mut walk = Walk::new(&mut budget, &stop);
+        let go = || {
+            if Some(asked.fetch_add(1, Ordering::Relaxed) + 1) == stop_at {
+                stop.set();
+            }
+            walk.read(1).is_some()
+        };
+        let clear = |_: &Extent2d| {
+            looked.store(asked.load(Ordering::Relaxed), Ordering::Relaxed);
+            true
+        };
+        let all = near.all_clear(h, go, |_, _| false, clear);
+        let ended = walk.ended();
+        let [asked, looked] = [asked, looked].map(AtomicU64::into_inner);
+        (all, ended, budget.used(), asked, looked)
+    }
+
+    /// Boxes that every move of the hull is near are lifted once each, and each time one comes up
+    /// again is a read: a grant one short ends the walk, and a stop is heard within a block, among
+    /// the lifts and among the boxes that come up again.
+    #[test]
+    fn boxes_near_every_move_are_lifted_once_and_paid_each_time() {
+        for n in [128, 512, 2_048] {
+            let (all, ended, used, asked, looked) = gathered(n, u64::MAX, None);
+            assert!(all && !ended, "{n}");
+            let (k, first) = (u64::from(n), NEAR_MOVES as u64);
+            // The boxes unmoved; the far moves; every box at every move; the far lifts of each box
+            // once, of its `n - 1` moves.
+            let reads = k + (k - 1 - first) + k * (k - 1) + k * (k - 1 - first);
+            assert_eq!((asked, used), (reads, reads / BLOCK), "{n}");
+            // After the last lift only boxes that come up again are left: all moves but the first.
+            assert!(asked - looked >= k * (k - 2), "{n}: {looked} of {asked}");
+            assert_eq!(gathered(n, used, None), (true, false, used, asked, looked));
+            let (all, ended, _, short, _) = gathered(n, used - 1, None);
+            assert!(!all && ended && short == used * BLOCK, "{n}: {short}");
+            for at in [1, looked / 2, looked + 1, u64::midpoint(looked, asked)] {
+                let (all, ended, _, seen, _) = gathered(n, u64::MAX, Some(at));
+                assert!(!all && ended, "{n} {at}");
+                assert!(seen < at + BLOCK, "{n} {at}: {seen}");
             }
         }
     }
