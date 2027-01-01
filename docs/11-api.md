@@ -306,7 +306,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-prismatic`](api/scx-prismatic.md) | 12 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 79 |
 | [`scx-step`](api/scx-step.md) | 12 | STEP import and export of solids and sheets, on `scx_p21`. | 941 |
 | [`scx-surfacing`](api/scx-surfacing.md) | 12 | Surfacing features: fair, fill and bridge (research 88 PT31, PT32 and PT37; research 89). | 85 |
-| [`scx-cadir`](api/scx-cadir.md) | 13 | The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study). | 32 |
+| [`scx-cadir`](api/scx-cadir.md) | 13 | The neutral CAD model, and (from CD2) its reader into bodies and (from CD3) its writer back (research 86 §6, CD0 study). | 35 |
 | [`scx-iges`](api/scx-iges.md) | 13 | IGES 5.3 import and export of solids and sheets (research 88 PT20 and PT24, ported from the pin's `iges_out.rs` and `iges_in.rs`). | 33 |
 | [`scx-offset`](api/scx-offset.md) | 13 | solidcorex layer 11: offset faces, shell and thicken (research 80, tasks OF1-OF7). | 83 |
 | [`scx-qif`](api/scx-qif.md) | 13 | QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured. | 126 |
