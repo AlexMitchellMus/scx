@@ -23,7 +23,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Surface;
-use crate::one_to_one::{Halted, injective, injective_over, paid};
+use crate::one_to_one::{Halted, injective, injective_across, paid};
 
 /// Cells and pairs of cells looked at for one face at most.
 const PIECES: usize = 1 << 14;
@@ -214,7 +214,7 @@ impl<'a> Itself<'a> {
                     }
                     // Touching both ways round a closed surface, no one box holds all they share.
                     if let [parts] = touching.as_slice()
-                        && injective_over(self.s, parts.clone(), TOGETHER, budget, stop)?
+                        && injective_across(self.s, parts, TOGETHER, budget, stop)?
                     {
                         continue;
                     }

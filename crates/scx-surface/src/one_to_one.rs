@@ -9,6 +9,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
@@ -54,14 +55,13 @@ pub fn injective(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halted> {
-    injective_over(s, vec![about], most, budget, stop)
+    injective_over(s, vec![about], about.mid(), most, budget, stop)
 }
 
 /// [`injective`] over `parts` that are one convex box of parameters once those past a closed
 /// surface's cut are put a turn on: the box runs across the cut, where the surface joins itself
 /// (its two end rows one row), so it is continuous there and the integral crosses it. The pair is
-/// read midway between the partials at the parts' middles ([`midway`]), so that a corner at the cut
-/// is read from both its sides.
+/// read at `at`.
 ///
 /// # Errors
 ///
@@ -69,22 +69,59 @@ pub fn injective(
 pub fn injective_over(
     s: &Surface,
     parts: Vec<Extent2d>,
+    at: Point2,
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halted> {
+    let Some(pair) = partials_at(s, at) else {
+        return Ok(false);
+    };
+    injective_by(s, parts, pair, most, budget, stop)
+}
+
+/// [`injective_over`] the one or two rectangles two cells touch in, the pair read midway between the
+/// partials at their middles ([`midway`]), so that a corner at the cut is read from both its sides.
+///
+/// # Errors
+///
+/// As [`injective`].
+pub(crate) fn injective_across(
+    s: &Surface,
+    parts: &[Extent2d],
     most: usize,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halted> {
     let mut read = Vec::with_capacity(parts.len());
-    for r in &parts {
-        let jet = s.jet::<1>(r.mid(), [Approach::Above; 2]);
-        let (Some(a), Some(b)) = (jet.get(1, 0), jet.get(0, 1)) else {
+    for r in parts {
+        let Some(pair) = partials_at(s, r.mid()) else {
             return Ok(false);
         };
-        read.push([a, b]);
+        read.push(pair);
     }
     let [Some(a), Some(b)] = [0, 1].map(|i| midway(read.iter().filter_map(|p| p.get(i).copied())))
     else {
         return Ok(false);
     };
+    injective_by(s, parts.to_vec(), [a, b], most, budget, stop)
+}
+
+/// The two partials of `s` at `at`.
+fn partials_at(s: &Surface, at: Point2) -> Option<[Vec3; 2]> {
+    let jet = s.jet::<1>(at, [Approach::Above; 2]);
+    Some([jet.get(1, 0)?, jet.get(0, 1)?])
+}
+
+/// [`injective_over`] with the pair `a`, `b` given.
+fn injective_by(
+    s: &Surface,
+    parts: Vec<Extent2d>,
+    [a, b]: [Vec3; 2],
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halted> {
     let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
     let det = aa * bb - ab * ab;
     if det.is_nan() || det <= 0.0 {
