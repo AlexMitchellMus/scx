@@ -18,7 +18,7 @@ use scx_num::vector3d::{UnitVec3, Vec3};
 use super::planned::{Planned, RunEnd};
 use super::{
     AXIS_READS, Cornered, Cuts, FarEnd, Hull, LeadCut, Located, Mitre, arc_of, clear_of, clipped,
-    cuts, joint_bound, kept_to, one_piece, piece_bounds, prism, prisms_apart, square_meets,
+    cuts, ends, joint_bound, kept_to, one_piece, piece_bounds, prism, prisms_apart, square_meets,
     with_lead, within_piece,
 };
 use crate::error::{Defect, MakeError, Refusal};
@@ -256,6 +256,16 @@ fn side_by_side(
     SideBySide::Crossing { takes_wedge }
 }
 
+/// Whether the convex outline `poly` holds `q`, or all but the zone of it.
+fn holds(poly: &[Point2], q: Point2, zone: f64) -> bool {
+    poly.len() >= 3
+        && poly.iter().enumerate().all(|(k, a)| {
+            let b = poly.get((k + 1) % poly.len()).copied().unwrap_or(*a);
+            let side = b - *a;
+            side.cross(q - *a) >= -zone * side.length()
+        })
+}
+
 /// Runs whose leads cross in the gap past defined mitres (PF4040) keep main's boxes
 /// unless some run's boxes would take a lead's wedge: those boxes take nothing of the
 /// body, and every run then keeps the boxes ([`all_boxed`]), main's answer and cost.
@@ -485,6 +495,7 @@ impl<'j, 'a> Router<'j, 'a> {
             .ends
             .iter()
             .any(|(m, _)| self.located.contains_key(&m.corner));
+        let strays = cut.leads_past.iter().any(|c| c.alone);
         let two = side_by_side(
             &mut cut.leads_past,
             &cut.mitre_cuts,
@@ -518,7 +529,7 @@ impl<'j, 'a> Router<'j, 'a> {
             }
         }
         // the boxes of leads that cross would take what a lead's cutter meets
-        if !alone.is_empty() {
+        if strays || !alone.is_empty() {
             takes_wedge = takes_wedge.map(|_| true);
         }
         let Cutters {
@@ -676,8 +687,9 @@ impl<'j, 'a> Router<'j, 'a> {
         let own = own_pieces(&p.given, end.own, zone);
         let own_end = if exit { own.0 } else { own.1 };
         let goes_on = joint_bound(&p.given, own_end, exit).is_some();
+        let cutter = c.clone();
         let asked = Asked {
-            c: &c,
+            c: &cutter,
             past: end.outward(m.frame()?.0),
             joint: if exit {
                 p.pieces.last().and_then(|&i| self.job.after(i))
@@ -709,6 +721,14 @@ impl<'j, 'a> Router<'j, 'a> {
         // ([`Router::lead_meets`]). Where the two make no one outline the leads' cutters cut
         // alone
         let mut led = whole.clone();
+        // kept to the joint at its own piece's far end the cut may leave a part of the lead that
+        // reaches past that plane, an arc of nearly a half turn there: the lead is then swept
+        // alone and cut by its own cutter, whole
+        let near = half.map_or_else(|| c.cut.clone(), |(a, b, l)| clipped(&c.cut, a, b, l));
+        if !on_locus && near.iter().any(|q| !holds(&whole, *q, zone)) {
+            c.alone = true;
+            c.crossing = true;
+        }
         if let (Some(half), false) = (half, undefined || on_locus) {
             match with_lead(&whole, &c.cut, half, zone) {
                 Some(both) => led = both,
@@ -806,12 +826,27 @@ impl<'j, 'a> Router<'j, 'a> {
             // the piece's ends: a joint inside the run, or the run's cut corner;
             // what is left thinner than the zone meets nothing
             let bounds = piece_bounds(&p.given, k, p.start.cut, p.end.cut);
-            let Some(part) = within_piece(whole, asked.c, (m, asked.exit), bounds, self.job.zone)?
-            else {
-                continue;
+            // what an arc of more than a half turn sweeps lies on its side of the one end's
+            // plane or of the other's, not of both
+            let sides = if beyond_half {
+                let (Some((a, b)), (from, to)) = (other.tangents(), ends(other)) else {
+                    return Ok(true);
+                };
+                let [before, after] = bounds;
+                [
+                    [before.or(Some((from, a.as_vec()))), None],
+                    [None, after.or(Some((to, -b.as_vec())))],
+                ]
+            } else {
+                [bounds, [None, None]]
             };
-            if self.reached(asked, p.piece(k), &part)? {
-                return Ok(true);
+            for side in sides.into_iter().take(if beyond_half { 2 } else { 1 }) {
+                let part = within_piece(whole, asked.c, (m, asked.exit), side, self.job.zone)?;
+                if let Some(part) = part
+                    && self.reached(asked, p.piece(k), &part)?
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
