@@ -3478,6 +3478,16 @@ impl Grid {
         Some(out)
     }
 
+    /// Whether the grid's turning bound is set.
+    pub(crate) const fn angle(&self) -> Option<f64> {
+        self.angle
+    }
+
+    /// Whether the face has internal C0 knot-line creases to constrain into the triangulation.
+    pub(crate) const fn has_creases(&self) -> bool {
+        !self.creases.is_empty()
+    }
+
     /// Whether a turn bound of the grid's is a flat tip's ([`tip::Tip::turn`]).
     pub(crate) fn has_flat_tip(&self) -> bool {
         self.poles.iter().any(|p| p.flat_tip.is_some())

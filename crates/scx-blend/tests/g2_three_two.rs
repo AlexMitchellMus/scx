@@ -232,6 +232,7 @@ fn run_blend(
         report.class
     );
     assert_eq!(report.class, Class::Solid, "{label}: {report:?}");
+    assert!(report.is_clean(), "{label}: {report:?}");
     blended
 }
 

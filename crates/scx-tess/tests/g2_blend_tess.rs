@@ -372,7 +372,7 @@ fn analyze(
             let ni = (ns[0] * wa + ns[1] * wb + ns[2] * wc).normalized();
             if let (Some(ni), Some(nt)) = (ni, project(p)) {
                 let dot = ni.as_vec().dot(nt).abs().clamp(0.0, 1.0);
-                errs.push(dot.acos().to_degrees());
+                errs.push(scx_num::fmath::acos(dot).to_degrees());
             }
         }
     }
@@ -856,8 +856,8 @@ fn trimmed_straight_g2_blends_stay_compact_watertight_and_smooth() {
         &[lerp_u(0.08), lerp_u(0.55), lerp_u(0.92)],
         v0,
         v1,
-        |v| lerp_u(0.08 * s(v) + 0.03 * (std::f64::consts::PI * s(v)).sin()),
-        |v| lerp_u(1.0 - 0.08 * s(v) - 0.02 * (std::f64::consts::PI * s(v)).sin()),
+        |v| lerp_u(0.08 * s(v) + 0.03 * scx_num::fmath::sin(std::f64::consts::PI * s(v))),
+        |v| lerp_u(1.0 - 0.08 * s(v) - 0.02 * scx_num::fmath::sin(std::f64::consts::PI * s(v))),
     );
 
     for (label, body) in [
@@ -866,12 +866,11 @@ fn trimmed_straight_g2_blends_stay_compact_watertight_and_smooth() {
         ("oblique_u", &oblique),
     ] {
         let spec = spec_display(body, Some(0.25));
-        let t0 = std::time::Instant::now();
-        let (m, st) = display_mesh(body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut budget = Budget::unlimited();
+        let (m, st) = display_mesh(body, &spec, &mut budget, &Stop::new()).unwrap();
         let met = analyze(&m, &ss, &sn, &st);
         eprintln!(
-            "  {label}: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} time={:.2}ms",
+            "  {label}: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} budget_used={}",
             met.tris,
             met.verts,
             met.interior_verts,
@@ -879,7 +878,7 @@ fn trimmed_straight_g2_blends_stay_compact_watertight_and_smooth() {
             met.p95_normal_err_deg,
             met.min_angle_deg,
             met.max_sag,
-            elapsed_ms
+            budget.used(),
         );
         assert!(st.unmeshed.is_empty(), "{label}: {:?}", st.unmeshed);
         assert_eq!(met.open_interior_edges, 0, "{label}: {met:?}");
@@ -915,12 +914,11 @@ fn trimmed_straight_g2_blends_stay_compact_watertight_and_smooth() {
     );
     let _ = t;
     let spec = spec_display(&split_v, Some(0.25));
-    let t0 = std::time::Instant::now();
-    let (m, st) = display_mesh(&split_v, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let mut budget = Budget::unlimited();
+    let (m, st) = display_mesh(&split_v, &spec, &mut budget, &Stop::new()).unwrap();
     let met = analyze(&m, &ss_v, &sn_v, &st);
     eprintln!(
-        "  split_rail_v: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} time={:.2}ms",
+        "  split_rail_v: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} budget_used={}",
         met.tris,
         met.verts,
         met.interior_verts,
@@ -928,7 +926,7 @@ fn trimmed_straight_g2_blends_stay_compact_watertight_and_smooth() {
         met.p95_normal_err_deg,
         met.min_angle_deg,
         met.max_sag,
-        elapsed_ms
+        budget.used(),
     );
     assert!(st.unmeshed.is_empty(), "split_rail_v: {:?}", st.unmeshed);
     assert_eq!(met.open_interior_edges, 0, "split_rail_v: {met:?}");
@@ -1104,12 +1102,11 @@ fn collapsed_side_nurbs_corner_patch_is_compact_fast_watertight_and_smooth() {
     ] {
         let (body, surface, net) = three_sided_nurbs_patch(2.0, side, jitter);
         let spec = spec_display(&body, Some(0.25));
-        let t0 = std::time::Instant::now();
-        let (m, st) = display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut budget = Budget::new(20_000);
+        let (m, st) = display_mesh(&body, &spec, &mut budget, &Stop::new()).unwrap();
         let met = analyze(&m, &surface, &net, &st);
         eprintln!(
-            "  {label}: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} time={:.2}ms",
+            "  {label}: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} budget_used={}",
             met.tris,
             met.verts,
             met.interior_verts,
@@ -1117,7 +1114,7 @@ fn collapsed_side_nurbs_corner_patch_is_compact_fast_watertight_and_smooth() {
             met.p95_normal_err_deg,
             met.min_angle_deg,
             met.max_sag,
-            elapsed_ms
+            budget.used(),
         );
         assert!(st.unmeshed.is_empty(), "{label}: {:?}", st.unmeshed);
         assert_eq!(met.open_interior_edges, 0, "{label}: {met:?}");
@@ -1125,7 +1122,11 @@ fn collapsed_side_nurbs_corner_patch_is_compact_fast_watertight_and_smooth() {
         assert_eq!(met.zero_area_tris, 0, "{label}: {met:?}");
         assert_eq!(met.flipped_tris, 0, "{label}: {met:?}");
         assert!(met.tris < 600, "{label}: too many tris {met:?}");
-        assert!(elapsed_ms < 250.0, "{label}: too slow ({elapsed_ms:.1} ms)");
+        assert!(
+            budget.used() <= 20_000,
+            "{label}: spent too much budget ({})",
+            budget.used()
+        );
         assert!(
             met.max_normal_err_deg < 10.0,
             "{label}: normal spike detected {met:?}"
@@ -1139,7 +1140,8 @@ fn collapsed_side_nurbs_corner_patch_is_compact_fast_watertight_and_smooth() {
             for (&vi, &n) in tri.iter().zip(ns) {
                 let p = m.positions()[vi as usize];
                 let radial = Vec3::new(p.x, p.y, p.z).normalized().unwrap().as_vec();
-                let dev_deg = n.dot(radial).abs().clamp(0.0, 1.0).acos().to_degrees();
+                let dev_deg =
+                    scx_num::fmath::acos(n.dot(radial).abs().clamp(0.0, 1.0)).to_degrees();
                 assert!(
                     dev_deg < 10.0,
                     "{label}: vertex normal flip at {p:?}: dev={dev_deg:.2}° n={n:?}"

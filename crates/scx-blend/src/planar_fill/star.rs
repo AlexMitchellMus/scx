@@ -1880,6 +1880,10 @@ fn star_fill_g2_one(
     // odd-convexity round via the exact ker(B)-projected dual QP:
     //   min 0.5 ||w - w0||^2  s.t.  B w = b_rhs,  C w >= c_rhs
     // <=> min 0.5 lam^T (C P_perp C^T) lam - (c_rhs - C w0)^T lam  s.t.  lam >= 0.
+    // Retain the ker(B)-projected rows so any subsequent face-clearance QP preserves them
+    // jointly and verifies them on the final net.
+    const NON_RECOIL_TOL: f64 = 1.0e-8;
+    let mut non_recoil_rows: Vec<(Vec<f64>, Vec<f64>, f64)> = Vec::new();
     if !check_convex {
         let conv = side_convexities(&local);
         let mut c_ineq: Vec<Vec<f64>> = Vec::new();
@@ -1961,25 +1965,23 @@ fn star_fill_g2_one(
         }
         let m_ineq = c_ineq.len();
         if m_ineq > 0 {
-            let violated = c_ineq.iter().zip(&c_rhs).any(|(row, &b)| {
-                row.iter().zip(&w_sol).map(|(a, x)| a * x).sum::<f64>() < b - 1.0e-10
-            });
-            if violated {
-                // Project each row of C into ker(B): p_i = c_i - Q_B^T (Q_B c_i).
-                let mut p_c: Vec<Vec<f64>> = Vec::with_capacity(m_ineq);
-                let mut d_vec: Vec<f64> = Vec::with_capacity(m_ineq);
-                for (row, &b) in c_ineq.iter().zip(&c_rhs) {
-                    let cw0: f64 = row.iter().zip(&w_sol).map(|(a, x)| a * x).sum();
-                    d_vec.push(b - cw0);
-                    let mut p = row.clone();
-                    for qb in &q_b {
-                        let dot: f64 = p.iter().zip(qb).map(|(a, q)| a * q).sum();
-                        for (pi, &qi) in p.iter_mut().zip(qb) {
-                            *pi -= dot * qi;
-                        }
+            // Project each row of C into ker(B): p_i = c_i - Q_B^T (Q_B c_i).
+            let mut p_c: Vec<Vec<f64>> = Vec::with_capacity(m_ineq);
+            let mut d_vec: Vec<f64> = Vec::with_capacity(m_ineq);
+            for (row, &b) in c_ineq.iter().zip(&c_rhs) {
+                let cw0: f64 = row.iter().zip(&w_sol).map(|(a, x)| a * x).sum();
+                d_vec.push(b - cw0);
+                let mut p = row.clone();
+                for qb in &q_b {
+                    let dot: f64 = p.iter().zip(qb).map(|(a, q)| a * q).sum();
+                    for (pi, &qi) in p.iter_mut().zip(qb) {
+                        *pi -= dot * qi;
                     }
-                    p_c.push(p);
                 }
+                p_c.push(p);
+            }
+            let violated = d_vec.iter().any(|&d| d > 1.0e-10);
+            if violated {
                 let mut g_mat = vec![0.0_f64; m_ineq * m_ineq];
                 let mut tr = 0.0_f64;
                 for i in 0..m_ineq {
@@ -2004,18 +2006,31 @@ fn star_fill_g2_one(
                 let eye_m = Matrix::from_row_major(m_ineq, m_ineq, eye)
                     .map_err(|_| defect("the radial star non-recoil dual eye"))?;
                 let zero_rhs = vec![0.0_f64; m_ineq];
-                if let Some(rows) = DenseRows::new(&eye_m, &zero_rhs)
-                    && let Ok(res) = dual_qp(&g_qp, &g_lin, &rows, 1.0e-11)
-                    && let QpOutcome::Solved(lam) = res.outcome
-                {
-                    for (li, p) in lam.iter().zip(&p_c) {
-                        if *li != 0.0 {
-                            for (wi, &pi) in w_sol.iter_mut().zip(p) {
-                                *wi += li * pi;
-                            }
+                let Some(rows) = DenseRows::new(&eye_m, &zero_rhs) else {
+                    return Err(refuse(PlanarFillRefusal::MayFold));
+                };
+                let Ok(res) = dual_qp(&g_qp, &g_lin, &rows, 1.0e-11) else {
+                    return Err(refuse(PlanarFillRefusal::MayFold));
+                };
+                let QpOutcome::Solved(lam) = res.outcome else {
+                    return Err(refuse(PlanarFillRefusal::MayFold));
+                };
+                for (li, p) in lam.iter().zip(&p_c) {
+                    if *li != 0.0 {
+                        for (wi, &pi) in w_sol.iter_mut().zip(p) {
+                            *wi += li * pi;
                         }
                     }
                 }
+                let still_violated = c_ineq.iter().zip(&c_rhs).any(|(row, &b)| {
+                    row.iter().zip(&w_sol).map(|(a, x)| a * x).sum::<f64>() < b - NON_RECOIL_TOL
+                });
+                if still_violated {
+                    return Err(refuse(PlanarFillRefusal::MayFold));
+                }
+            }
+            for ((row, p), b) in c_ineq.into_iter().zip(p_c).zip(c_rhs) {
+                non_recoil_rows.push((row, p, b));
             }
         }
     }
@@ -2302,6 +2317,8 @@ fn star_fill_g2_one(
                 let margin = (4.0 * tol_local).max(1.0e-5);
                 let mut p_c: Vec<Vec<f64>> = Vec::new();
                 let mut d_vec: Vec<f64> = Vec::new();
+                let mut nr_added = vec![false; non_recoil_rows.len()];
+                let mut cur_w = w_orig.clone();
                 let mut cur_nets = nets.clone();
                 for _round in 0..8 {
                     let mut round_cands: Vec<(f64, Vec<(usize, f64)>, Vec3, f64)> = Vec::new();
@@ -2367,18 +2384,43 @@ fn star_fill_g2_one(
                             }
                         }
                     }
-                    if round_cands.is_empty() {
+                    // Include any non-recoil rows violated by the current iterate so the
+                    // face-clearance QP preserves non-recoil jointly rather than overwriting it.
+                    let mut nr_new = 0usize;
+                    let mut nr_violated: Vec<(f64, usize)> = Vec::new();
+                    for (idx, (row, _p, b)) in non_recoil_rows.iter().enumerate() {
+                        if nr_added[idx] {
+                            continue;
+                        }
+                        let val: f64 = row.iter().zip(&cur_w).map(|(a, x)| a * x).sum();
+                        if val < *b - NON_RECOIL_TOL {
+                            nr_violated.push((val - *b, idx));
+                        }
+                    }
+                    nr_violated.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    for (_, idx) in nr_violated.into_iter().take(24) {
+                        let (row, p, b) = &non_recoil_rows[idx];
+                        let pnorm: f64 = p.iter().map(|v| v * v).sum::<f64>().sqrt();
+                        if pnorm > 1.0e-12 {
+                            let cw0: f64 = row.iter().zip(&w_orig).map(|(a, x)| a * x).sum();
+                            p_c.push(p.clone());
+                            d_vec.push(*b - cw0);
+                            nr_added[idx] = true;
+                            nr_new += 1;
+                        }
+                    }
+                    if round_cands.is_empty() && nr_new == 0 {
                         break;
                     }
                     round_cands.sort_by(|a, b| a.0.total_cmp(&b.0));
                     let before_len = p_c.len();
                     for (_dist, terms, d_in, rhs) in round_cands.into_iter().take(24) {
-                        if p_c.len() >= 160 {
+                        if p_c.len() >= 160 + nr_added.iter().filter(|&&f| f).count() {
                             break;
                         }
                         push_q_row(&terms, d_in, rhs, &mut p_c, &mut d_vec);
                     }
-                    if p_c.len() == before_len {
+                    if p_c.len() == before_len && nr_new == 0 {
                         break;
                     }
                     let Some(w_try) = solve_ker_b_qp(&p_c, &d_vec) else {
@@ -2388,8 +2430,17 @@ fn star_fill_g2_one(
                     if !saddle::star_faces_one_way(&local, &nets_try, work)? {
                         break;
                     }
+                    cur_w = w_try;
                     cur_nets = nets_try;
-                    // Only run the full subdivision certificate once all grid samples are non-negative.
+                    // Only accept when all grid samples, the full face-clearance certificate,
+                    // AND every non-recoil constraint are simultaneously satisfied.
+                    let nr_ok = non_recoil_rows.iter().all(|(row, _p, b)| {
+                        row.iter().zip(&cur_w).map(|(a, x)| a * x).sum::<f64>()
+                            >= *b - NON_RECOIL_TOL
+                    });
+                    if !nr_ok {
+                        continue;
+                    }
                     let grid_clear = same_faces.iter().all(|&(_f, d_in, f_off)| {
                         cur_nets.iter().all(|net| {
                             b_mix.iter().all(|bu| {
@@ -2422,6 +2473,7 @@ fn star_fill_g2_one(
                             work,
                         )?
                     {
+                        w_sol = cur_w;
                         nets = cur_nets;
                         cleared_local = true;
                         break;
@@ -2717,6 +2769,16 @@ fn star_fill_g2_one(
         if !shaped && let Some(bt) = best_try {
             nets = bt;
         }
+    }
+
+    // Final safety guard: every returned mixed-convexity radial star net must satisfy
+    // all of its non-recoil constraints.
+    if !check_convex
+        && non_recoil_rows.iter().any(|(row, _p, b)| {
+            row.iter().zip(&w_sol).map(|(a, x)| a * x).sum::<f64>() < *b - NON_RECOIL_TOL
+        })
+    {
+        return Err(refuse(PlanarFillRefusal::MayFold));
     }
 
     // 9. Scale & shift back to world coordinates and snap plane-contact CPs to machine precision.

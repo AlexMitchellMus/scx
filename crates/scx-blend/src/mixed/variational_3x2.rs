@@ -20,15 +20,18 @@
 
 use core::cmp::Ordering;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::ordered_solve::Band;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
 
 use super::algebra::{self, Crv, MixedStep};
 use super::tangent_sides::{On, tangent_to_sides_nurbs};
+use super::three_two::refuse;
 use crate::MixedPatch;
+use crate::corner::CornerError;
+use crate::mixed::three_two::ThreeTwoStep;
 
 /// Uniform power-of-two span count along `u` (across the corner from `nc` to `nl`; aligns
 /// with `line_image`'s power-of-two grid and keeps G1 cylinder end-span error well below 0.3°).
@@ -66,27 +69,60 @@ const GL_W: [f64; 4] = [
     0.347_854_845_137_453_8,
 ];
 
-/// Attempts the variational bicubic B-spline 3x2 fill for smooth/mixed corners (when at least
-/// one round is `Surface::Procedural`), returning `Ok(None)` if not applicable or if the solve
-/// declines (so the caller falls back cleanly to the Coons path).
+/// Checks `stop` and charges `units` to `budget`, returning the corner's budget/stop errors.
+fn charge(budget: &mut Budget, stop: &Stop, units: u64) -> Result<(), CornerError> {
+    stop.check().map_err(|_| CornerError::Stopped)?;
+    budget.charge(units).map_err(CornerError::Exhausted)
+}
+
+/// Maps a variational solve precondition/algebra failure into a 3x2 corner fill error.
+const fn fill_err(step: MixedStep) -> CornerError {
+    refuse(ThreeTwoStep::Fill { step })
+}
+
+/// Deterministic precondition check for whether [`fill_variational_three_two`] applies to `sides`
+/// and `on`: all three real boundary curves (`ne`, `nc`, `nl`) must have degree at most `DEG`
+/// (cubic), non-empty segments, convertible cubic NURBS forms with positive finite lengths
+/// (`l_ref > 1e-9`), and support surfaces on sides 0, 2, and 3.
+pub(crate) fn can_variational_three_two(sides: [&Crv; 4], on: &On) -> bool {
+    let [side_e, _, side_c, side_l] = sides;
+    if ![0_usize, 2, 3]
+        .into_iter()
+        .all(|i| on.get(i).and_then(Option::as_ref).is_some())
+    {
+        return false;
+    }
+    let lengths: [Option<f64>; 3] = [side_e, side_c, side_l].map(|s| {
+        if s.seg.is_empty() || s.deg().is_none_or(|d| d > DEG) {
+            return None;
+        }
+        let crv = to_cubic_curve(s)?;
+        curve_length(&crv)
+    });
+    let [Some(lu), Some(lc), Some(ll)] = lengths else {
+        return false;
+    };
+    let lv = 0.5 * (lc + ll);
+    let l_ref = (lu * lv).sqrt();
+    l_ref.is_finite() && l_ref > 1e-9
+}
+
+/// Solves the variational bicubic B-spline 3x2 corner patch and polishes it with
+/// [`tangent_to_sides_nurbs`].
+///
+/// Callers must select this path deterministically up front (when at least one round uses
+/// `Section::Smooth` and [`can_variational_three_two`] holds). Any failure in the solve or
+/// polishing is propagated directly with no silent fallback to Coons.
 pub(crate) fn fill_variational_three_two(
     sides: [&Crv; 4],
     on: &On,
     patch: MixedPatch,
-) -> Result<Option<NurbsSurface<3>>, MixedStep> {
-    let has_smooth = [0_usize, 2].iter().any(|&idx| {
-        on.get(idx)
-            .and_then(Option::as_ref)
-            .is_some_and(|(s, _)| matches!(&**s, Surface::Procedural(_)))
-    });
-    if !has_smooth {
-        return Ok(None);
-    }
-    let Some(srf) = solve_variational(sides, on) else {
-        return Ok(None);
-    };
-    let polished = tangent_to_sides_nurbs(srf, on, patch)?;
-    Ok(Some(polished))
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NurbsSurface<3>, CornerError> {
+    stop.check().map_err(|_| CornerError::Stopped)?;
+    let srf = solve_variational(sides, on, budget, stop)?;
+    tangent_to_sides_nurbs(srf, on, patch).map_err(fill_err)
 }
 
 /// Evaluates the unit normal of side `side`'s support surface at parameter `s in [0, 1]`.
@@ -528,40 +564,56 @@ fn hermite_basis_weights(pts: [[f64; 1]; 4], targets: &[(f64, usize)]) -> Option
 /// Solves the variational bicubic B-spline 3x2 patch and applies exact Hermite C0 boundary
 /// residual correction onto the exact input curves `[ne, np, nc, nl]`.
 #[allow(clippy::too_many_lines)]
-fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
+fn solve_variational(
+    sides: [&Crv; 4],
+    on: &On,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NurbsSurface<3>, CornerError> {
+    let undef = || fill_err(MixedStep::FieldUndefined);
+    let bad_tbl = || fill_err(MixedStep::Table);
+    let bad_solve = || fill_err(MixedStep::ConditionsUndecided);
     let [side_e, _, side_c, side_l] = sides;
-    let crv_e = to_cubic_curve(side_e)?;
-    let crv_c = to_cubic_curve(side_c)?;
-    let crv_l = to_cubic_curve(side_l)?;
+    let crv_e = to_cubic_curve(side_e).ok_or_else(bad_tbl)?;
+    let crv_c = to_cubic_curve(side_c).ok_or_else(bad_tbl)?;
+    let crv_l = to_cubic_curve(side_l).ok_or_else(bad_tbl)?;
 
-    let fv0 = eval_pt(&crv_c, 1.0)?;
-    let lu = curve_length(&crv_e)?;
-    let lv = 0.5 * (curve_length(&crv_c)? + curve_length(&crv_l)?);
+    let fv0 = eval_pt(&crv_c, 1.0).ok_or_else(undef)?;
+    let lu = curve_length(&crv_e).ok_or_else(undef)?;
+    let lv =
+        0.5 * (curve_length(&crv_c).ok_or_else(undef)? + curve_length(&crv_l).ok_or_else(undef)?);
     let l_ref = (lu * lv).sqrt();
     if !(l_ref.is_finite() && l_ref > 1e-9) {
-        return None;
+        return Err(undef());
     }
 
     let ku = uniform_cubic_knots(N_SPANS_U);
     let kv = apex_graded_cubic_knots(N_SPANS_V);
-    let nu = ku.len().checked_sub(DEG + 1)?;
-    let nv = kv.len().checked_sub(DEG + 1)?;
-    let gu = greville_abscissas(&ku)?;
-    let gv = greville_abscissas(&kv)?;
+    let nu = ku.len().checked_sub(DEG + 1).ok_or_else(bad_tbl)?;
+    let nv = kv.len().checked_sub(DEG + 1).ok_or_else(bad_tbl)?;
+    let gu = greville_abscissas(&ku).ok_or_else(bad_tbl)?;
+    let gv = greville_abscissas(&kv).ok_or_else(bad_tbl)?;
 
-    let p_ne = fit_curve_exact_ends(&crv_e, &ku)?;
-    let p_nc = fit_curve_exact_ends(&crv_c, &kv)?;
-    let p_nl = fit_curve_exact_ends(&crv_l, &kv)?;
+    // Charge proportional work for boundary curve fits and 1D Gauss-Legendre Gram assembly.
+    let quad_cost = ((ku.len().saturating_sub(1)) + 5 * (kv.len().saturating_sub(1)))
+        .saturating_mul(GL_X.len())
+        .max(1) as u64;
+    charge(budget, stop, quad_cost)?;
+
+    let p_ne = fit_curve_exact_ends(&crv_e, &ku).ok_or_else(bad_solve)?;
+    let p_nc = fit_curve_exact_ends(&crv_c, &kv).ok_or_else(bad_solve)?;
+    let p_nl = fit_curve_exact_ends(&crv_l, &kv).ok_or_else(bad_solve)?;
 
     // Fixed boundary grid (`None` for free interior `(1..nu-1, 1..nv-1)`).
     let mut p_fix: Vec<Option<Point3>> = vec![None; nu * nv];
     for i in 0..nu {
-        *p_fix.get_mut(i * nv)? = Some(*p_ne.get(i)?);
-        *p_fix.get_mut(i * nv + (nv - 1))? = Some(fv0);
+        *p_fix.get_mut(i * nv).ok_or_else(bad_tbl)? = Some(*p_ne.get(i).ok_or_else(bad_tbl)?);
+        *p_fix.get_mut(i * nv + (nv - 1)).ok_or_else(bad_tbl)? = Some(fv0);
     }
     for j in 0..nv {
-        *p_fix.get_mut(j)? = Some(*p_nc.get(j)?);
-        *p_fix.get_mut((nu - 1) * nv + j)? = Some(*p_nl.get(j)?);
+        *p_fix.get_mut(j).ok_or_else(bad_tbl)? = Some(*p_nc.get(j).ok_or_else(bad_tbl)?);
+        *p_fix.get_mut((nu - 1) * nv + j).ok_or_else(bad_tbl)? =
+            Some(*p_nl.get(j).ok_or_else(bad_tbl)?);
     }
 
     let in_u = nu - 2;
@@ -580,31 +632,36 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
     // numerator (`E_vv` and `E_mv`) use the exact vanishing triangle width `lu * (1 - v)` so
     // fourth-order `S_vv` stiffness vanishes cleanly at the collapsed apex `v = 1`.
     let scale_e = W_BEND * l_ref * l_ref;
-    let (gu0, gu1, gu2) = gram_1d(&ku, |_| 1.0)?;
+    let (gu0, gu1, gu2) = gram_1d(&ku, |_| 1.0).ok_or_else(bad_tbl)?;
     let (gv0_uu, _, _) = gram_1d(&kv, |v| {
         let luv = lu * (1.0 - v + EPS_V);
         scale_e * lv / (luv * luv * luv)
-    })?;
+    })
+    .ok_or_else(bad_tbl)?;
     let (_, gv1_uv, _) = gram_1d(&kv, |v| {
         let luv = lu * (1.0 - v + EPS_V);
         scale_e * 2.0 / (luv * lv)
-    })?;
+    })
+    .ok_or_else(bad_tbl)?;
     let (_, _, gv2_vv) = gram_1d(&kv, |v| {
         let luv = lu * (1.0 - v);
         scale_e * luv / (lv * lv * lv)
-    })?;
+    })
+    .ok_or_else(bad_tbl)?;
     let (gv0_mu, _, _) = gram_1d(&kv, |v| {
         let luv = lu * (1.0 - v + EPS_V);
         W_MEM * lv / luv
-    })?;
+    })
+    .ok_or_else(bad_tbl)?;
     let (_, gv1_mv, _) = gram_1d(&kv, |v| {
         let luv = lu * (1.0 - v);
         W_MEM * luv / lv
-    })?;
+    })
+    .ok_or_else(bad_tbl)?;
 
     // Row-major ordering `(i - 1) * in_v + (j - 1)` has strict half-bandwidth `DEG * in_v + DEG`.
     let bw = DEG * in_v + DEG;
-    let mut h_band = Band::new(nfree, bw).ok()?;
+    let mut h_band = Band::new(nfree, bw).map_err(|_| bad_solve())?;
     let mut rhs_s = [
         vec![0.0_f64; nfree],
         vec![0.0_f64; nfree],
@@ -614,19 +671,23 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
         let a_lo = i.saturating_sub(DEG);
         let a_hi = (i + DEG).min(nu - 1);
         for j in 1..=in_v {
-            let vi = var_of(i, j)?;
+            let vi = var_of(i, j).ok_or_else(bad_tbl)?;
             let b_lo = j.saturating_sub(DEG);
             let b_hi = (j + DEG).min(nv - 1);
             for a in a_lo..=a_hi {
                 let ua = i * nu + a;
-                let (e_u0, e_u1, e_u2) = (*gu0.get(ua)?, *gu1.get(ua)?, *gu2.get(ua)?);
+                let (e_u0, e_u1, e_u2) = (
+                    *gu0.get(ua).ok_or_else(bad_tbl)?,
+                    *gu1.get(ua).ok_or_else(bad_tbl)?,
+                    *gu2.get(ua).ok_or_else(bad_tbl)?,
+                );
                 for b in b_lo..=b_hi {
                     let vb = j * nv + b;
-                    let e = e_u2 * *gv0_uu.get(vb)?
-                        + e_u1 * *gv1_uv.get(vb)?
-                        + e_u0 * *gv2_vv.get(vb)?
-                        + e_u1 * *gv0_mu.get(vb)?
-                        + e_u0 * *gv1_mv.get(vb)?;
+                    let e = e_u2 * *gv0_uu.get(vb).ok_or_else(bad_tbl)?
+                        + e_u1 * *gv1_uv.get(vb).ok_or_else(bad_tbl)?
+                        + e_u0 * *gv2_vv.get(vb).ok_or_else(bad_tbl)?
+                        + e_u1 * *gv0_mu.get(vb).ok_or_else(bad_tbl)?
+                        + e_u0 * *gv1_mv.get(vb).ok_or_else(bad_tbl)?;
                     if e == 0.0 {
                         continue;
                     }
@@ -634,21 +695,33 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
                         if vi <= va {
                             h_band.add(vi, va, e);
                         }
-                    } else if let Some(pf) = *p_fix.get(a * nv + b)? {
-                        *rhs_s[0].get_mut(vi)? -= e * pf.x;
-                        *rhs_s[1].get_mut(vi)? -= e * pf.y;
-                        *rhs_s[2].get_mut(vi)? -= e * pf.z;
+                    } else if let Some(pf) = *p_fix.get(a * nv + b).ok_or_else(bad_tbl)? {
+                        *rhs_s[0].get_mut(vi).ok_or_else(bad_tbl)? -= e * pf.x;
+                        *rhs_s[1].get_mut(vi).ok_or_else(bad_tbl)? -= e * pf.y;
+                        *rhs_s[2].get_mut(vi).ok_or_else(bad_tbl)? -= e * pf.z;
                     }
                 }
             }
         }
     }
 
-    let h_fac = h_band.factor_rows().ok()?;
+    // Charge for banded Cholesky factorization (`nfree * bw * bw`).
+    let factor_cost = (nfree as u64)
+        .saturating_mul(bw as u64)
+        .saturating_mul(bw as u64);
+    charge(budget, stop, factor_cost)?;
+
+    let h_fac = h_band.factor_rows().map_err(|_| bad_solve())?;
     let x0 = [
-        h_fac.substitute(rhs_s[0].clone()).ok()?,
-        h_fac.substitute(rhs_s[1].clone()).ok()?,
-        h_fac.substitute(rhs_s[2].clone()).ok()?,
+        h_fac
+            .substitute(rhs_s[0].clone())
+            .map_err(|_| bad_solve())?,
+        h_fac
+            .substitute(rhs_s[1].clone())
+            .map_err(|_| bad_solve())?,
+        h_fac
+            .substitute(rhs_s[2].clone())
+            .map_err(|_| bad_solve())?,
     ];
 
     // Exact G1 linear equality constraints at the Greville abscissas of the three real sides.
@@ -656,9 +729,9 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
 
     // Side 2 (u = 0, cross round `rc`): `S_u(0, gv[j]) . n_rc(gv[j]) = 0`.
     for j in 1..=in_v {
-        let t = *gv.get(j)?;
-        let CubicBasisD2 { span, b0: nb, .. } = cubic_basis_d2(&kv, t)?;
-        let nrc = support_normal(on, 2, t)?;
+        let t = *gv.get(j).ok_or_else(bad_tbl)?;
+        let CubicBasisD2 { span, b0: nb, .. } = cubic_basis_d2(&kv, t).ok_or_else(bad_tbl)?;
+        let nrc = support_normal(on, 2, t).ok_or_else(undef)?;
         let nc_arr = [nrc.x, nrc.y, nrc.z];
         let mut terms = Vec::with_capacity(12);
         let mut dval = 0.0;
@@ -667,14 +740,14 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
                 continue;
             }
             let jj = span - DEG + loc;
-            let p0 = (*p_fix.get(jj)?)?;
+            let p0 = (*p_fix.get(jj).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
             dval += w * (p0.x * nrc.x + p0.y * nrc.y + p0.z * nrc.z);
             if let Some(vj) = var_of(1, jj) {
                 for (c, &nc_c) in nc_arr.iter().enumerate() {
                     terms.push((vj, c, w * nc_c));
                 }
             } else {
-                let p1 = (*p_fix.get(nv + jj)?)?;
+                let p1 = (*p_fix.get(nv + jj).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
                 dval -= w * (p1.x * nrc.x + p1.y * nrc.y + p1.z * nrc.z);
             }
         }
@@ -685,9 +758,9 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
 
     // Side 3 (u = 1, contact face `F_ext`): `S_u(1, gv[j]) . n_ext(gv[j]) = 0`.
     for j in 1..=in_v {
-        let t = *gv.get(j)?;
-        let CubicBasisD2 { span, b0: nb, .. } = cubic_basis_d2(&kv, t)?;
-        let next = support_normal(on, 3, t)?;
+        let t = *gv.get(j).ok_or_else(bad_tbl)?;
+        let CubicBasisD2 { span, b0: nb, .. } = cubic_basis_d2(&kv, t).ok_or_else(bad_tbl)?;
+        let next = support_normal(on, 3, t).ok_or_else(undef)?;
         let nx_arr = [next.x, next.y, next.z];
         let mut terms = Vec::with_capacity(12);
         let mut dval = 0.0;
@@ -696,14 +769,16 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
                 continue;
             }
             let jj = span - DEG + loc;
-            let p_edge = (*p_fix.get((nu - 1) * nv + jj)?)?;
+            let p_edge =
+                (*p_fix.get((nu - 1) * nv + jj).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
             dval += w * (p_edge.x * next.x + p_edge.y * next.y + p_edge.z * next.z);
             if let Some(vj) = var_of(nu - 2, jj) {
                 for (c, &nx_c) in nx_arr.iter().enumerate() {
                     terms.push((vj, c, w * nx_c));
                 }
             } else {
-                let p_in = (*p_fix.get((nu - 2) * nv + jj)?)?;
+                let p_in =
+                    (*p_fix.get((nu - 2) * nv + jj).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
                 dval -= w * (p_in.x * next.x + p_in.y * next.y + p_in.z * next.z);
             }
         }
@@ -714,9 +789,9 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
 
     // Side 0 (v = 0, extended round `re`): `S_v(gu[i], 0) . n_re(gu[i]) = 0`.
     for i in 1..=in_u {
-        let t = *gu.get(i)?;
-        let CubicBasisD2 { span, b0: nb, .. } = cubic_basis_d2(&ku, t)?;
-        let nre = support_normal(on, 0, t)?;
+        let t = *gu.get(i).ok_or_else(bad_tbl)?;
+        let CubicBasisD2 { span, b0: nb, .. } = cubic_basis_d2(&ku, t).ok_or_else(bad_tbl)?;
+        let nre = support_normal(on, 0, t).ok_or_else(undef)?;
         let nr_arr = [nre.x, nre.y, nre.z];
         let mut terms = Vec::with_capacity(12);
         let mut dval = 0.0;
@@ -725,14 +800,14 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
                 continue;
             }
             let ii = span - DEG + loc;
-            let p0 = (*p_fix.get(ii * nv)?)?;
+            let p0 = (*p_fix.get(ii * nv).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
             dval += w * (p0.x * nre.x + p0.y * nre.y + p0.z * nre.z);
             if let Some(vi) = var_of(ii, 1) {
                 for (c, &nr_c) in nr_arr.iter().enumerate() {
                     terms.push((vi, c, w * nr_c));
                 }
             } else {
-                let p1 = (*p_fix.get(ii * nv + 1)?)?;
+                let p1 = (*p_fix.get(ii * nv + 1).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
                 dval -= w * (p1.x * nre.x + p1.y * nre.y + p1.z * nre.z);
             }
         }
@@ -754,15 +829,15 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
     let mut ineq_scales: Vec<f64> = Vec::with_capacity((in_u - 1) * in_v);
     let mut contact_inw: Vec<Option<(usize, Vec3, f64)>> = vec![None; nv];
     for j in 1..=in_v {
-        let t = *gv.get(j)?;
-        let next = support_normal(on, 3, t)?;
-        let d_nl = eval_deriv(&crv_l, t)?;
+        let t = *gv.get(j).ok_or_else(bad_tbl)?;
+        let next = support_normal(on, 3, t).ok_or_else(undef)?;
+        let d_nl = eval_deriv(&crv_l, t).ok_or_else(undef)?;
         let raw_inw = next.cross(d_nl);
         let Some(mut inw) = raw_inw.normalized().map(UnitVec3::as_vec) else {
             continue;
         };
-        let pc_t = eval_pt(&crv_c, t)?;
-        let pl_t = eval_pt(&crv_l, t)?;
+        let pc_t = eval_pt(&crv_c, t).ok_or_else(undef)?;
+        let pl_t = eval_pt(&crv_l, t).ok_or_else(undef)?;
         let diff_t = pc_t - pl_t;
         if diff_t.dot(inw) < 0.0 {
             inw = -inw;
@@ -771,14 +846,14 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
         if w_true <= 1e-12 {
             continue;
         }
-        let p_c_ctrl = (*p_fix.get(j)?)?;
-        let p_edge = (*p_fix.get((nu - 1) * nv + j)?)?;
+        let p_c_ctrl = (*p_fix.get(j).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
+        let p_edge = (*p_fix.get((nu - 1) * nv + j).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
         let y_edge = p_edge.x * inw.x + p_edge.y * inw.y + p_edge.z * inw.z;
         let y_c = p_c_ctrl.x * inw.x + p_c_ctrl.y * inw.y + p_c_ctrl.z * inw.z;
         let w_ctrl = (y_c - y_edge).max(0.0);
         for i in 2..=in_u {
-            let vi = var_of(i, j)?;
-            let frac = 1.0 - *gu.get(i)?;
+            let vi = var_of(i, j).ok_or_else(bad_tbl)?;
+            let frac = 1.0 - *gu.get(i).ok_or_else(bad_tbl)?;
             let margin = 0.35 * frac * w_ctrl;
             ineqs.push(LinRow {
                 terms: vec![(vi, 0, inw.x), (vi, 1, inw.y), (vi, 2, inw.z)],
@@ -786,7 +861,7 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
             });
             ineq_scales.push(margin.max(1e-9));
         }
-        let v_m2 = var_of(nu - 2, j)?;
+        let v_m2 = var_of(nu - 2, j).ok_or_else(bad_tbl)?;
         if let Some(slot) = contact_inw.get_mut(j) {
             *slot = Some((v_m2, inw, y_edge));
         }
@@ -800,7 +875,7 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
     all_rows.extend(eqs);
     all_rows.extend(ineqs);
 
-    let compute_z = |row: &LinRow| -> Option<([Vec<f64>; 3], f64)> {
+    let compute_z = |row: &LinRow| -> Result<([Vec<f64>; 3], f64), CornerError> {
         let mut b = [
             vec![0.0_f64; nfree],
             vec![0.0_f64; nfree],
@@ -811,19 +886,20 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
             if let Some(slot) = b.get_mut(c).and_then(|v| v.get_mut(vi)) {
                 *slot += val;
             }
-            cx0 += val * *x0.get(c)?.get(vi)?;
+            cx0 += val * *x0.get(c).ok_or_else(bad_tbl)?.get(vi).ok_or_else(bad_tbl)?;
         }
         let z = [
-            h_fac.substitute(b[0].clone()).ok()?,
-            h_fac.substitute(b[1].clone()).ok()?,
-            h_fac.substitute(b[2].clone()).ok()?,
+            h_fac.substitute(b[0].clone()).map_err(|_| bad_solve())?,
+            h_fac.substitute(b[1].clone()).map_err(|_| bad_solve())?,
+            h_fac.substitute(b[2].clone()).map_err(|_| bad_solve())?,
         ];
-        Some((z, cx0 - row.rhs))
+        Ok((z, cx0 - row.rhs))
     };
 
     let mut z_cache: Vec<Option<([Vec<f64>; 3], f64)>> = Vec::with_capacity(all_rows.len());
     for (idx, row) in all_rows.iter().enumerate() {
         if idx < n_eq {
+            charge(budget, stop, 1)?;
             z_cache.push(Some(compute_z(row)?));
         } else {
             z_cache.push(None);
@@ -838,21 +914,38 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
         if m == 0 {
             break;
         }
+        // Poll stop and charge each Schur active-set iteration proportionally.
+        let iter_cost = (m as u64).saturating_mul(m as u64).max(1);
+        charge(budget, stop, iter_cost)?;
+
         let mut sel: Vec<usize> = Vec::with_capacity(m);
         sel.extend(0..n_eq);
         sel.extend(active.iter().map(|&idx| n_eq + idx));
 
-        let mut s_band = Band::new(m, m.saturating_sub(1)).ok()?;
+        let mut s_band = Band::new(m, m.saturating_sub(1)).map_err(|_| bad_solve())?;
         let mut s_rhs = Vec::with_capacity(m);
         for (a_pos, &ia) in sel.iter().enumerate() {
-            let row_a = all_rows.get(ia)?;
-            let (_, ra) = z_cache.get(ia)?.as_ref()?;
+            let row_a = all_rows.get(ia).ok_or_else(bad_tbl)?;
+            let (_, ra) = z_cache
+                .get(ia)
+                .ok_or_else(bad_tbl)?
+                .as_ref()
+                .ok_or_else(bad_tbl)?;
             s_rhs.push(*ra);
             for (b_pos, &ib) in sel.iter().enumerate().skip(a_pos) {
-                let (z_b, _) = z_cache.get(ib)?.as_ref()?;
+                let (z_b, _) = z_cache
+                    .get(ib)
+                    .ok_or_else(bad_tbl)?
+                    .as_ref()
+                    .ok_or_else(bad_tbl)?;
                 let mut dot = 0.0;
                 for &(vi, c, val) in &row_a.terms {
-                    dot += val * *z_b.get(c)?.get(vi)?;
+                    dot += val
+                        * *z_b
+                            .get(c)
+                            .ok_or_else(bad_tbl)?
+                            .get(vi)
+                            .ok_or_else(bad_tbl)?;
                 }
                 if a_pos == b_pos {
                     dot += 1e-14;
@@ -860,13 +953,17 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
                 s_band.add(a_pos, b_pos, dot);
             }
         }
-        let lam = s_band.solve(s_rhs).ok()?;
+        let lam = s_band.solve(s_rhs).map_err(|_| bad_solve())?;
         for (xc, x0c) in x.iter_mut().zip(&x0) {
             xc.clone_from(x0c);
         }
         for (a_pos, &ia) in sel.iter().enumerate() {
-            let lk = *lam.get(a_pos)?;
-            let (z_a, _) = z_cache.get(ia)?.as_ref()?;
+            let lk = *lam.get(a_pos).ok_or_else(bad_tbl)?;
+            let (z_a, _) = z_cache
+                .get(ia)
+                .ok_or_else(bad_tbl)?
+                .as_ref()
+                .ok_or_else(bad_tbl)?;
             for (xc, zc) in x.iter_mut().zip(z_a) {
                 for (xi, &zi) in xc.iter_mut().zip(zc) {
                     *xi -= lk * zi;
@@ -876,18 +973,18 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
 
         // Check for violated inactive inequalities (`C_i x < rhs_i`), normalized by local
         // column scale. Because every inequality constrains a distinct interior control point
-        // `(i, j)` (mutually orthogonal rows), we can safely activate up to 8 worst-violated
+        // `(i, j)` (mutually orthogonal rows), we can safely activate up to 16 worst-violated
         // rows per iteration so the active set converges in a handful of Schur solves.
         let mut violated: Vec<(f64, usize)> = Vec::new();
         for idx in 0..n_ineq {
             if active.contains(&idx) {
                 continue;
             }
-            let row = all_rows.get(n_eq + idx)?;
-            let scale = *ineq_scales.get(idx)?;
+            let row = all_rows.get(n_eq + idx).ok_or_else(bad_tbl)?;
+            let scale = *ineq_scales.get(idx).ok_or_else(bad_tbl)?;
             let mut val = -row.rhs;
             for &(vi, c, coeff) in &row.terms {
-                val += coeff * *x.get(c)?.get(vi)?;
+                val += coeff * *x.get(c).ok_or_else(bad_tbl)?.get(vi).ok_or_else(bad_tbl)?;
             }
             if val >= -1e-14 {
                 continue;
@@ -900,9 +997,10 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
         if !violated.is_empty() {
             violated.sort_by(|a, b| a.0.total_cmp(&b.0));
             for &(_, idx) in violated.iter().take(16) {
-                let slot = z_cache.get_mut(n_eq + idx)?;
+                let slot = z_cache.get_mut(n_eq + idx).ok_or_else(bad_tbl)?;
                 if slot.is_none() {
-                    *slot = Some(compute_z(all_rows.get(n_eq + idx)?)?);
+                    charge(budget, stop, 1)?;
+                    *slot = Some(compute_z(all_rows.get(n_eq + idx).ok_or_else(bad_tbl)?)?);
                 }
                 active.push(idx);
             }
@@ -912,7 +1010,7 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
         let mut drop_pos = None;
         let mut worst_lam = 1e-10;
         for (pos, _) in active.iter().enumerate() {
-            let lk = *lam.get(n_eq + pos)?;
+            let lk = *lam.get(n_eq + pos).ok_or_else(bad_tbl)?;
             if lk > worst_lam {
                 worst_lam = lk;
                 drop_pos = Some(pos);
@@ -930,12 +1028,14 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
     // never flips sign by `1e-14` near the collapsed `fv0` apex.
     for entry in contact_inw.into_iter().flatten() {
         let (v_m2, inw, y_edge) = entry;
-        let cur = *x[0].get(v_m2)? * inw.x + *x[1].get(v_m2)? * inw.y + *x[2].get(v_m2)? * inw.z;
+        let cur = *x[0].get(v_m2).ok_or_else(bad_tbl)? * inw.x
+            + *x[1].get(v_m2).ok_or_else(bad_tbl)? * inw.y
+            + *x[2].get(v_m2).ok_or_else(bad_tbl)? * inw.z;
         if cur < y_edge {
             let delta = y_edge - cur;
-            *x[0].get_mut(v_m2)? += delta * inw.x;
-            *x[1].get_mut(v_m2)? += delta * inw.y;
-            *x[2].get_mut(v_m2)? += delta * inw.z;
+            *x[0].get_mut(v_m2).ok_or_else(bad_tbl)? += delta * inw.x;
+            *x[1].get_mut(v_m2).ok_or_else(bad_tbl)? += delta * inw.y;
+            *x[2].get_mut(v_m2).ok_or_else(bad_tbl)? += delta * inw.z;
         }
     }
 
@@ -944,24 +1044,28 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
     for i in 0..nu {
         for j in 0..nv {
             let p = if let Some(vi) = var_of(i, j) {
-                [*x[0].get(vi)?, *x[1].get(vi)?, *x[2].get(vi)?]
+                [
+                    *x[0].get(vi).ok_or_else(bad_tbl)?,
+                    *x[1].get(vi).ok_or_else(bad_tbl)?,
+                    *x[2].get(vi).ok_or_else(bad_tbl)?,
+                ]
             } else {
-                let pf = (*p_fix.get(i * nv + j)?)?;
+                let pf = (*p_fix.get(i * nv + j).ok_or_else(bad_tbl)?).ok_or_else(bad_tbl)?;
                 [pf.x, pf.y, pf.z]
             };
             if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
-                return None;
+                return Err(bad_solve());
             }
             var_pts.push(p);
         }
     }
     let s_var = NurbsSurface::new(
-        KnotVector::new(DEG, ku.clone()).ok()?,
-        KnotVector::new(DEG, kv.clone()).ok()?,
-        Net::new(nu, nv, var_pts).ok()?,
+        KnotVector::new(DEG, ku.clone()).map_err(|_| bad_tbl())?,
+        KnotVector::new(DEG, kv.clone()).map_err(|_| bad_tbl())?,
+        Net::new(nu, nv, var_pts).map_err(|_| bad_tbl())?,
         None,
     )
-    .ok()?;
+    .map_err(|_| bad_tbl())?;
 
     // Exact C0 boundary residual correction in homogeneous coordinates:
     // `Q_exact = [S_var, 1] + H_0(v) de_h(u) + H_0(u) dc_h(v) + H_1(u) dl_h(v)`.
@@ -973,15 +1077,18 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
     let u_targets = merged_interior_knots(&[&ku, crv_e.knots()]);
     let v_targets = merged_interior_knots(&[&kv, crv_c.knots(), crv_l.knots()]);
 
-    let s_ref = refine_surface_to(s_var, ParamAxis::U, &u_targets)?;
-    let s_ref = refine_surface_to(s_ref, ParamAxis::V, &v_targets)?;
-    let ne_ref = refine_curve_to(crv_e, &u_targets)?;
-    let nc_ref = refine_curve_to(crv_c, &v_targets)?;
-    let nl_ref = refine_curve_to(crv_l, &v_targets)?;
+    let s_ref = refine_surface_to(s_var, ParamAxis::U, &u_targets).ok_or_else(bad_tbl)?;
+    let s_ref = refine_surface_to(s_ref, ParamAxis::V, &v_targets).ok_or_else(bad_tbl)?;
+    let ne_ref = refine_curve_to(crv_e, &u_targets).ok_or_else(bad_tbl)?;
+    let nc_ref = refine_curve_to(crv_c, &v_targets).ok_or_else(bad_tbl)?;
+    let nl_ref = refine_curve_to(crv_l, &v_targets).ok_or_else(bad_tbl)?;
 
-    let h0_u = hermite_basis_weights([[1.0], [1.0], [0.0], [0.0]], &u_targets)?;
-    let h1_u = hermite_basis_weights([[0.0], [0.0], [1.0], [1.0]], &u_targets)?;
-    let h0_v = hermite_basis_weights([[1.0], [1.0], [0.0], [0.0]], &v_targets)?;
+    let h0_u =
+        hermite_basis_weights([[1.0], [1.0], [0.0], [0.0]], &u_targets).ok_or_else(bad_tbl)?;
+    let h1_u =
+        hermite_basis_weights([[0.0], [0.0], [1.0], [1.0]], &u_targets).ok_or_else(bad_tbl)?;
+    let h0_v =
+        hermite_basis_weights([[1.0], [1.0], [0.0], [0.0]], &v_targets).ok_or_else(bad_tbl)?;
 
     let net = s_ref.points();
     let (rnu, rnv) = (net.nrows(), net.ncols());
@@ -992,21 +1099,21 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
         || h1_u.len() != rnu
         || h0_v.len() != rnv
     {
-        return None;
+        return Err(bad_tbl());
     }
 
-    let unit_weights = |crv: &NurbsCurve<3>, len: usize| -> Option<Vec<f64>> {
+    let unit_weights = |crv: &NurbsCurve<3>, len: usize| -> Result<Vec<f64>, CornerError> {
         let Some(ws) = crv.weights() else {
-            return Some(vec![1.0; len]);
+            return Ok(vec![1.0; len]);
         };
         if ws.len() != len {
-            return None;
+            return Err(bad_tbl());
         }
-        let w0 = *ws.first()?;
+        let w0 = *ws.first().ok_or_else(bad_tbl)?;
         if !w0.is_finite() || w0 <= 1e-12 {
-            return None;
+            return Err(bad_solve());
         }
-        Some(ws.iter().map(|&w| w / w0).collect())
+        Ok(ws.iter().map(|&w| w / w0).collect())
     };
     let we = unit_weights(&ne_ref, rnu)?;
     let wc = unit_weights(&nc_ref, rnv)?;
@@ -1019,26 +1126,26 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
 
     let mut de = Vec::with_capacity(rnu);
     for i in 0..rnu {
-        let a = *ne_ref.points().get(i)?;
-        let w = *we.get(i)?;
-        let b = *net.get(i, 0)?;
+        let a = *ne_ref.points().get(i).ok_or_else(bad_tbl)?;
+        let w = *we.get(i).ok_or_else(bad_tbl)?;
+        let b = *net.get(i, 0).ok_or_else(bad_tbl)?;
         de.push([w * a[0] - b[0], w * a[1] - b[1], w * a[2] - b[2], w - 1.0]);
     }
     let mut dc = Vec::with_capacity(rnv);
     let mut dl = Vec::with_capacity(rnv);
     for j in 0..rnv {
-        let ac = *nc_ref.points().get(j)?;
-        let wcj = *wc.get(j)?;
-        let bc = *net.get(0, j)?;
+        let ac = *nc_ref.points().get(j).ok_or_else(bad_tbl)?;
+        let wcj = *wc.get(j).ok_or_else(bad_tbl)?;
+        let bc = *net.get(0, j).ok_or_else(bad_tbl)?;
         dc.push([
             wcj * ac[0] - bc[0],
             wcj * ac[1] - bc[1],
             wcj * ac[2] - bc[2],
             wcj - 1.0,
         ]);
-        let al = *nl_ref.points().get(j)?;
-        let wlj = *wl.get(j)?;
-        let bl = *net.get(rnu - 1, j)?;
+        let al = *nl_ref.points().get(j).ok_or_else(bad_tbl)?;
+        let wlj = *wl.get(j).ok_or_else(bad_tbl)?;
+        let bl = *net.get(rnu - 1, j).ok_or_else(bad_tbl)?;
         dl.push([
             wlj * al[0] - bl[0],
             wlj * al[1] - bl[1],
@@ -1050,9 +1157,9 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
     let mut exact_pts = Vec::with_capacity(rnu * rnv);
     let mut exact_ws = is_rational.then(|| Vec::with_capacity(rnu * rnv));
     for i in 0..rnu {
-        let wu0 = *h0_u.get(i)?;
-        let wu1 = *h1_u.get(i)?;
-        let dei = *de.get(i)?;
+        let wu0 = *h0_u.get(i).ok_or_else(bad_tbl)?;
+        let wu1 = *h1_u.get(i).ok_or_else(bad_tbl)?;
+        let dei = *de.get(i).ok_or_else(bad_tbl)?;
         for j in 0..rnv {
             if j == rnv - 1 {
                 // Keep the collapsed pole row bit-identical to `fv0` with unit weight.
@@ -1062,13 +1169,13 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
                 }
                 continue;
             }
-            let wv0 = *h0_v.get(j)?;
-            let dcj = *dc.get(j)?;
-            let dlj = *dl.get(j)?;
-            let base = *net.get(i, j)?;
+            let wv0 = *h0_v.get(j).ok_or_else(bad_tbl)?;
+            let dcj = *dc.get(j).ok_or_else(bad_tbl)?;
+            let dlj = *dl.get(j).ok_or_else(bad_tbl)?;
+            let base = *net.get(i, j).ok_or_else(bad_tbl)?;
             let w = 1.0 + wv0 * dei[3] + wu0 * dcj[3] + wu1 * dlj[3];
             if !w.is_finite() || w <= 1e-6 {
-                return None;
+                return Err(bad_solve());
             }
             let qx = base[0] + wv0 * dei[0] + wu0 * dcj[0] + wu1 * dlj[0];
             let qy = base[1] + wv0 * dei[1] + wu0 * dcj[1] + wu1 * dlj[1];
@@ -1079,12 +1186,91 @@ fn solve_variational(sides: [&Crv; 4], on: &On) -> Option<NurbsSurface<3>> {
             }
         }
     }
-    let pts_net = Net::new(rnu, rnv, exact_pts).ok()?;
+    let pts_net = Net::new(rnu, rnv, exact_pts).map_err(|_| bad_tbl())?;
     let w_net = match exact_ws {
-        Some(ws) => Some(Net::new(rnu, rnv, ws).ok()?),
+        Some(ws) => Some(Net::new(rnu, rnv, ws).map_err(|_| bad_tbl())?),
         None => None,
     };
-    let ku_out = KnotVector::new(DEG, s_ref.knots(ParamAxis::U).to_vec()).ok()?;
-    let kv_out = KnotVector::new(DEG, s_ref.knots(ParamAxis::V).to_vec()).ok()?;
-    NurbsSurface::new(ku_out, kv_out, pts_net, w_net).ok()
+    let ku_out = KnotVector::new(DEG, s_ref.knots(ParamAxis::U).to_vec()).map_err(|_| bad_tbl())?;
+    let kv_out = KnotVector::new(DEG, s_ref.knots(ParamAxis::V).to_vec()).map_err(|_| bad_tbl())?;
+    NurbsSurface::new(ku_out, kv_out, pts_net, w_net).map_err(|_| bad_tbl())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::{Curve2, Line2};
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Vec2;
+    use scx_surface::{Plane, Surface};
+
+    use super::*;
+
+    fn unit_triangle_inputs() -> ([Crv; 4], On) {
+        let p00 = Point3::new(0.0, 0.0, 0.0);
+        let p10 = Point3::new(1.0, 0.0, 0.0);
+        let p01 = Point3::new(0.0, 1.0, 0.0);
+        let seg = |a: Point3, b: Point3| Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![algebra::point(a, 1.0), algebra::point(b, 1.0)]],
+        };
+        let sides = [seg(p00, p10), seg(p01, p01), seg(p00, p01), seg(p10, p01)];
+        let plane = Arc::new(Surface::Plane(Plane::new(Frame::WORLD)));
+        let uv = Curve2::Line(
+            Line2::new(
+                scx_num::vector2d::Point2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+            )
+            .unwrap(),
+        );
+        let on = [
+            Some((plane.clone(), uv.clone())),
+            None,
+            Some((plane.clone(), uv.clone())),
+            Some((plane, uv)),
+        ];
+        (sides, on)
+    }
+
+    #[test]
+    fn can_variational_checks_degree_and_supports() {
+        let (sides, on) = unit_triangle_inputs();
+        let refs = [&sides[0], &sides[1], &sides[2], &sides[3]];
+        assert!(can_variational_three_two(refs, &on));
+
+        let missing_on: On = [None, None, None, None];
+        assert!(!can_variational_three_two(refs, &missing_on));
+
+        let deg4 = Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![[0.0, 0.0, 0.0, 1.0]; 5]],
+        };
+        assert!(!can_variational_three_two(
+            [&deg4, &sides[1], &sides[2], &sides[3]],
+            &on
+        ));
+    }
+
+    #[test]
+    fn variational_respects_stop_and_budget() {
+        let (sides, on) = unit_triangle_inputs();
+        let refs = [&sides[0], &sides[1], &sides[2], &sides[3]];
+
+        let stop = Stop::new();
+        stop.set();
+        let err = fill_variational_three_two(
+            refs,
+            &on,
+            MixedPatch::Current,
+            &mut Budget::unlimited(),
+            &stop,
+        );
+        assert!(matches!(err, Err(CornerError::Stopped)), "{err:?}");
+
+        let mut tiny = Budget::new(10);
+        let err =
+            fill_variational_three_two(refs, &on, MixedPatch::Current, &mut tiny, &Stop::new());
+        assert!(matches!(err, Err(CornerError::Exhausted(_))), "{err:?}");
+    }
 }

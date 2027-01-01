@@ -907,6 +907,11 @@ fn smooth_section_curved(
     }
 
     // Exact rigid-motion cross-boundary velocity row (same degree as `h0`, zero elevation!).
+    // Pure rotation about a cylinder's axis `z` only preserves a plane when `n` is parallel to
+    // `z` (`n.cross(z).length() <= 1e-9`). Pure translation along `dir` only preserves a
+    // cylinder + plane when `n` is perpendicular to `z` (`n.dot(z).abs() <= 1e-9`, straight spine).
+    // A tilted plane + cylinder has a varying dihedral angle along its elliptical spine, so no
+    // rigid motion gives its exact `h1` row; refuse cleanly until non-rigid jets are supported.
     let cyl_and_plane = match forms {
         [
             Quadric::Round { o, z, k: 0.0, .. },
@@ -915,30 +920,38 @@ fn smooth_section_curved(
         | [
             Quadric::Plane { n, .. },
             Quadric::Round { o, z, k: 0.0, .. },
-        ] if n.dot(z).abs() >= 1.0e-9 => Some((o, z)),
+        ] => Some((o, z, n)),
         _ => None,
     };
-    let h1: Vec<[f64; 4]> = if let Some((o, z)) = cyl_and_plane {
-        let r_c = c - o;
-        let r_perp = r_c - z * r_c.dot(z);
-        let r_perp_sq = r_perp.dot(r_perp);
-        if !(r_perp_sq > 1.0e-12) {
-            return Err(defect("degenerate curved smooth cylinder radius"));
+    let h1: Vec<[f64; 4]> = if let Some((o, z, n)) = cyl_and_plane {
+        if n.cross(z).length() <= 1.0e-9 {
+            let r_c = c - o;
+            let r_perp = r_c - z * r_c.dot(z);
+            let r_perp_sq = r_perp.dot(r_perp);
+            if !(r_perp_sq > 1.0e-12) {
+                return Err(defect("degenerate curved smooth cylinder radius"));
+            }
+            let omega = z * (r_perp.cross(c1).dot(z) / r_perp_sq);
+            let v0 = omega.cross((section.ends[0] - Point3::ORIGIN) - o).length();
+            let v1 = omega.cross((section.ends[1] - Point3::ORIGIN) - o).length();
+            let speed = 0.5 * (v0 + v1);
+            if !(speed > 1.0e-12) {
+                return Err(defect("zero curved smooth rail speed"));
+            }
+            h0.iter()
+                .map(|&[hx, hy, hz, w]| {
+                    let rel = Vec3::new(hx - w * o.x, hy - w * o.y, hz - w * o.z);
+                    let v = omega.cross(rel) * (1.0 / speed);
+                    [v.x, v.y, v.z, 0.0]
+                })
+                .collect()
+        } else if n.dot(z).abs() <= 1.0e-9 {
+            h0.iter()
+                .map(|&[.., w]| [w * dir.x, w * dir.y, w * dir.z, 0.0])
+                .collect()
+        } else {
+            return Err(FillError::Planar(PlanarFillRefusal::NotCertified));
         }
-        let omega = z * (r_perp.cross(c1).dot(z) / r_perp_sq);
-        let v0 = omega.cross((section.ends[0] - Point3::ORIGIN) - o).length();
-        let v1 = omega.cross((section.ends[1] - Point3::ORIGIN) - o).length();
-        let speed = 0.5 * (v0 + v1);
-        if !(speed > 1.0e-12) {
-            return Err(defect("zero curved smooth rail speed"));
-        }
-        h0.iter()
-            .map(|&[hx, hy, hz, w]| {
-                let rel = Vec3::new(hx - w * o.x, hy - w * o.y, hz - w * o.z);
-                let v = omega.cross(rel) * (1.0 / speed);
-                [v.x, v.y, v.z, 0.0]
-            })
-            .collect()
     } else {
         h0.iter()
             .map(|&[.., w]| [w * dir.x, w * dir.y, w * dir.z, 0.0])

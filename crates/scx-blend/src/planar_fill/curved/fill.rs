@@ -470,7 +470,6 @@ pub(crate) fn curved_fill(
     }
 
     let not_certified = || Err(FillError::Planar(PlanarFillRefusal::NotCertified));
-    let is_ov = input.override_rows.is_some();
     work.unit()?;
     let Some((patches, unknowns, eq)) = patches(&ring, &frame, DEGREE)? else {
         return not_certified();
@@ -503,89 +502,6 @@ pub(crate) fn curved_fill(
     let solve = dual_qp(&gm, &g, &rows, QP_TOL).map_err(|_| defect("the fill's programme"))?;
     let t = match solve.outcome {
         QpOutcome::Solved(t) => t,
-        _ if is_ov => {
-            // For `Order2Fill::MinimumVariation` corners with exact degree-7 `Section::Smooth`
-            // rims beside curved faces, the rim's zero-curvature G2 shoulder can cause the
-            // unsubdivided Bernstein linearization in `SectorRows` to be infeasible even when
-            // the underlying surface is smooth and non-folding. Solve the thin-plate energy
-            // minimizer subject to exact linear plane-face containment inequalities, then
-            // verify orientation, monotonicity, and surface containment below.
-            let neg_g: Vec<f64> = g.iter().map(|&x| -x).collect();
-            let Some(mut t_sol) = least_squares(&gm, &neg_g, 1.0e-12) else {
-                return not_certified();
-            };
-            let sign_target = if convex > 0 { 1.0 } else { -1.0 };
-            let k_dir = directions.len();
-            let mut y_orig_nets: Vec<HomNet> = Vec::with_capacity(patches.len());
-            for patch in &patches {
-                y_orig_nets.push(patch.net(&origin, e)?);
-            }
-            // Active-set containment QP: add only control points violating plane faces
-            // (usually a handful of points instead of ~1000 redundant boundary rows).
-            let mut active_rows: Vec<(Vec<f64>, f64)> = Vec::new();
-            for _iter in 0..8 {
-                let mut added = 0usize;
-                for (patch, net0) in patches.iter().zip(&y_orig_nets) {
-                    for fc in &faces {
-                        let Quadric::Plane { o: po, n: pn } = fc.form else {
-                            continue;
-                        };
-                        let en = e.dot(pn) * -sign_target;
-                        if en.abs() <= 1.0e-14 {
-                            continue;
-                        }
-                        for (cp_i, &h0) in net0.pts.iter().enumerate() {
-                            let d0 = -sign_target
-                                * ((h0[0] - h0[3] * po.x) * pn.x
-                                    + (h0[1] - h0[3] * po.y) * pn.y
-                                    + (h0[2] - h0[3] * po.z) * pn.z);
-                            let mut a_t = vec![0.0_f64; k_dir];
-                            let mut norm_sq = 0.0_f64;
-                            let mut cur = d0;
-                            for (j, dir) in directions.iter().enumerate() {
-                                let mut s = 0.0_f64;
-                                for (unk, z) in &patch.shares {
-                                    s += z.coefficients()[cp_i] * dir[*unk];
-                                }
-                                let aj = en * s;
-                                a_t[j] = aj;
-                                norm_sq += aj * aj;
-                                cur += aj * t_sol[j];
-                            }
-                            if norm_sq <= 1.0e-24 || cur >= 0.0 {
-                                continue;
-                            }
-                            let inv_n = 1.0 / sqrt(norm_sq);
-                            for v in &mut a_t {
-                                *v *= inv_n;
-                            }
-                            active_rows.push((a_t, -d0 * inv_n));
-                            added += 1;
-                        }
-                    }
-                }
-                if added == 0 {
-                    break;
-                }
-                let mut c_flat = Vec::with_capacity(active_rows.len() * k_dir);
-                let mut c_rhs = Vec::with_capacity(active_rows.len());
-                for (r, b) in &active_rows {
-                    c_flat.extend_from_slice(r);
-                    c_rhs.push(*b);
-                }
-                let c_mat = Matrix::from_row_major(c_rhs.len(), k_dir, c_flat)
-                    .map_err(|_| defect("curved smooth containment matrix"))?;
-                if let Some(c_rows) = scx_num::qp::DenseRows::new(&c_mat, &c_rhs)
-                    && let Ok(res) = dual_qp(&gm, &g, &c_rows, QP_TOL)
-                    && let QpOutcome::Solved(t_c) = res.outcome
-                {
-                    t_sol = t_c;
-                } else {
-                    return not_certified();
-                }
-            }
-            t_sol
-        }
         _ => return not_certified(),
     };
     let mut y = origin.clone();
@@ -598,35 +514,7 @@ pub(crate) fn curved_fill(
         .iter()
         .map(|p| p.net(&y, e))
         .collect::<Result<Vec<_>, _>>()?;
-    if is_ov {
-        // Verify orientation (`o` strictly one-signed), no folding, and face containment.
-        let sign_target = if convex > 0 { 1.0 } else { -1.0 };
-        for net in &nets {
-            let f = fundamentals(net, e)?;
-            if certified_sign(&f[3], strict) != sign_target || !monotone(net, strict)? {
-                return not_certified();
-            }
-            // Verify actual surface containment on a dense grid (rational Bezier control
-            // polygons on convex cylinders and degree-7 G2 shoulders can bow slightly outside
-            // the face even while the exact surface stays strictly inside).
-            let s = net.surface()?;
-            for iu in 0..=10 {
-                let u = f64::from(iu) / 10.0;
-                for iv in 0..=10 {
-                    let v = f64::from(iv) / 10.0;
-                    let p_arr = s
-                        .point([u, v], [scx_nurbs::Approach::Above; 2])
-                        .map_err(|_| defect("curved smooth containment eval"))?;
-                    let p3 = Point3::from_array(p_arr);
-                    for fc in &faces {
-                        if fc.distance(p3) * sign_target > 1.0e-5 * size.max(1.0) {
-                            return not_certified();
-                        }
-                    }
-                }
-            }
-        }
-    } else if !certified(&nets, &faces, &ks, e, convex > 0, strict, work)? {
+    if !certified(&nets, &faces, &ks, e, convex > 0, strict, work)? {
         return not_certified();
     }
     finish(nets, o, DEGREE)

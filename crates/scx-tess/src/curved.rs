@@ -6734,31 +6734,37 @@ fn structured(
 ///   aligned on the matched `v` stations using the denser rail's interior `u` stations, and
 ///   stitches the first and last bands with a strictly counter-clockwise monotone zip.
 ///
-/// Returns `true` when the structured grid was placed into `s` (its interior vertices appended
-/// and its triangles stored in `s.quad_tris`), or `false` (leaving `s` unchanged) when the face
+/// Returns `Ok(true)` when the structured grid was placed into `s` (its interior vertices appended
+/// and its triangles stored in `s.quad_tris`), or `Ok(false)` (leaving `s` unchanged) when the face
 /// is not eligible or any triangle fails orientation or `bound`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn structured_quad(
     s: &mut Points,
     surface: &Surface,
     lo: Point2,
     hi: Point2,
     bound: &dyn Fn(&Corners) -> Option<Held>,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    if !s.point_loops.is_empty() || !s.creases.is_empty() {
+        return Ok(false);
+    }
     let Some(q) = quad(s, lo, hi) else {
-        return false;
+        return Ok(false);
     };
     let [bot, right, top, left] = &q.sides;
     let (m0, m1, n0, n1) = (bot.len(), top.len(), left.len(), right.len());
     if m0 < 2 || m1 < 2 || n0 < 2 || n1 < 2 {
-        return false;
+        return Ok(false);
     }
     // Corners must agree between adjacent sides.
-    if bot[0] != left[0]
-        || bot[m0 - 1] != right[0]
-        || top[0] != left[n0 - 1]
-        || top[m1 - 1] != right[n1 - 1]
+    if bot.first() != left.first()
+        || bot.last() != right.first()
+        || top.first() != left.last()
+        || top.last() != right.last()
     {
-        return false;
+        return Ok(false);
     }
     let uv = |k: usize| s.uv.get(k).copied();
     let coords = |chain: &[usize], use_x: bool| -> Option<Vec<f64>> {
@@ -6767,7 +6773,7 @@ pub(crate) fn structured_quad(
             let p = uv(k)?;
             out.push(if use_x { p.x } else { p.y });
         }
-        if out.windows(2).any(|w| w[0] >= w[1]) {
+        if out.windows(2).any(|w| matches!(w, [a, b] if a >= b)) {
             return None;
         }
         Some(out)
@@ -6778,7 +6784,7 @@ pub(crate) fn structured_quad(
         coords(left, false),
         coords(right, false),
     ) else {
-        return false;
+        return Ok(false);
     };
     let eps_u = (hi.x - lo.x) * 1e-9;
     let eps_v = (hi.y - lo.y) * 1e-9;
@@ -6793,7 +6799,7 @@ pub(crate) fn structured_quad(
             .zip(&v_right)
             .all(|(a, b)| (a - b).abs() <= eps_v);
     if !match_u && !match_v {
-        return false;
+        return Ok(false);
     }
     // Orient so the matched cross-section stations run along `v` (`row_idx`), and the possibly
     // varying rail stations run along `u`.
@@ -6805,16 +6811,19 @@ pub(crate) fn structured_quad(
     };
     let same_along = if swap { match_v } else { match_u };
     let inner_c: &[f64] = if same_along || low_c.len() >= high_c.len() {
-        &low_c[1..low_c.len() - 1]
+        low_c.get(1..low_c.len() - 1).unwrap_or(&[])
     } else {
-        &high_c[1..high_c.len() - 1]
+        high_c.get(1..high_c.len() - 1).unwrap_or(&[])
     };
     let n_rows = cross_c.len();
     let n_inner_cols = inner_c.len();
     let n_cols = n_inner_cols + 2;
     if n_cols.saturating_mul(n_rows) > crate::sampled::MAX_GRID {
-        return false;
+        return Ok(false);
     }
+    let (Some(&low_first), Some(&low_last)) = (low_c.first(), low_c.last()) else {
+        return Ok(false);
+    };
     // Build vertex index rows: row 0 is `low_ids`, row `n_rows - 1` is `high_ids`, and interior
     // rows `1..n_rows - 1` hold `[side_a_ids[j], interior..., side_b_ids[j]]`.
     let saved = s.uv.len();
@@ -6823,20 +6832,28 @@ pub(crate) fn structured_quad(
     rows.push(low_ids.iter().map(|&k| k as u32).collect());
     rows_c.push(low_c.clone());
     for j in 1..n_rows - 1 {
+        let (Some(&v), Some(&sa), Some(&sb)) =
+            (cross_c.get(j), side_a_ids.get(j), side_b_ids.get(j))
+        else {
+            rollback_to(s, saved);
+            return Ok(false);
+        };
         let mut r = Vec::with_capacity(n_cols);
         let mut rc = Vec::with_capacity(n_cols);
-        let v = cross_c[j];
-        r.push(side_a_ids[j] as u32);
-        rc.push(low_c[0]);
+        r.push(sa as u32);
+        rc.push(low_first);
         for &u in inner_c {
-            let id = match u32::try_from(s.uv.len()) {
-                Ok(v) => v,
-                Err(_) => {
-                    while s.uv.len() > saved {
-                        s.pop();
-                    }
-                    return false;
-                }
+            if let Err(e) = stop
+                .check()
+                .map_err(TessError::from)
+                .and_then(|()| budget.charge(1).map_err(TessError::from))
+            {
+                rollback_to(s, saved);
+                return Err(e);
+            }
+            let Ok(id) = u32::try_from(s.uv.len()) else {
+                rollback_to(s, saved);
+                return Ok(false);
             };
             let p = if swap {
                 Point2::new(v, u)
@@ -6847,8 +6864,8 @@ pub(crate) fn structured_quad(
             r.push(id);
             rc.push(u);
         }
-        r.push(side_b_ids[j] as u32);
-        rc.push(low_c[low_c.len() - 1]);
+        r.push(sb as u32);
+        rc.push(low_last);
         rows.push(r);
         rows_c.push(rc);
     }
@@ -6857,61 +6874,74 @@ pub(crate) fn structured_quad(
 
     let mut tris =
         Vec::with_capacity(2 * (n_rows - 1) * (n_cols.max(low_c.len()).max(high_c.len()) - 1));
-    let push_tri = |tris: &mut Vec<[u32; 3]>, a: u32, b: u32, c: u32| {
+    let mut push_tri = |a: u32, b: u32, c: u32| {
         if swap {
             tris.push([a, c, b]);
         } else {
             tris.push([a, b, c]);
         }
     };
+    let tol_along = if swap { eps_v } else { eps_u };
     for j in 0..n_rows - 1 {
-        let (r0, r1) = (&rows[j], &rows[j + 1]);
-        let (c0, c1) = (&rows_c[j], &rows_c[j + 1]);
-        if r0.len() == r1.len()
-            && c0
-                .iter()
-                .zip(c1)
-                .all(|(a, b)| (a - b).abs() <= if swap { eps_v } else { eps_u })
-        {
+        let (Some(r0), Some(r1), Some(c0), Some(c1)) = (
+            rows.get(j),
+            rows.get(j + 1),
+            rows_c.get(j),
+            rows_c.get(j + 1),
+        ) else {
+            rollback_to(s, saved);
+            return Ok(false);
+        };
+        if r0.len() == r1.len() && c0.iter().zip(c1).all(|(a, b)| (a - b).abs() <= tol_along) {
             for i in 0..r0.len() - 1 {
-                push_tri(&mut tris, r0[i], r0[i + 1], r1[i + 1]);
-                push_tri(&mut tris, r0[i], r1[i + 1], r1[i]);
+                if let (Some(&a), Some(&b), Some(&c), Some(&d)) =
+                    (r0.get(i), r0.get(i + 1), r1.get(i + 1), r1.get(i))
+                {
+                    push_tri(a, b, c);
+                    push_tri(a, c, d);
+                }
             }
         } else {
             let (mut a, mut b) = (0usize, 0usize);
             while a + 1 < r0.len() || b + 1 < r1.len() {
-                if b + 1 == r1.len() || (a + 1 < r0.len() && c0[a + 1] <= c1[b + 1]) {
-                    push_tri(&mut tris, r0[a], r0[a + 1], r1[b]);
+                let (Some(&ra), Some(&rb)) = (r0.get(a), r1.get(b)) else {
+                    rollback_to(s, saved);
+                    return Ok(false);
+                };
+                let advance_a =
+                    b + 1 == r1.len() || (a + 1 < r0.len() && c0.get(a + 1) <= c1.get(b + 1));
+                if advance_a {
+                    let Some(&ra1) = r0.get(a + 1) else {
+                        rollback_to(s, saved);
+                        return Ok(false);
+                    };
+                    push_tri(ra, ra1, rb);
                     a += 1;
                 } else {
-                    push_tri(&mut tris, r0[a], r1[b + 1], r1[b]);
+                    let Some(&rb1) = r1.get(b + 1) else {
+                        rollback_to(s, saved);
+                        return Ok(false);
+                    };
+                    push_tri(ra, rb1, rb);
                     b += 1;
                 }
             }
         }
     }
     // Verify orientation and chord/normal bound on every triangle; fall back cleanly on failure.
-    let ok = tris.iter().all(|&t| {
-        let Some(p0) = s.uv.get(t[0] as usize).copied() else {
-            return false;
-        };
-        let Some(p1) = s.uv.get(t[1] as usize).copied() else {
-            return false;
-        };
-        let Some(p2) = s.uv.get(t[2] as usize).copied() else {
-            return false;
-        };
-        scx_num::predicates::orient2d(p0, p1, p2).is_gt()
-            && corners(s, t).is_some_and(|c| bound(&c).is_some())
-    });
-    if !ok {
-        while s.uv.len() > saved {
-            s.pop();
+    let ok = match tris_hold(s, &tris, bound, budget, stop) {
+        Ok(ok) => ok,
+        Err(e) => {
+            rollback_to(s, saved);
+            return Err(e);
         }
-        return false;
+    };
+    if !ok {
+        rollback_to(s, saved);
+        return Ok(false);
     }
     s.quad_tris = Some(tris);
-    true
+    Ok(true)
 }
 
 /// Zips two strictly `x`-monotone chains (`bot` below `top`, both ascending in `x`) into CCW
@@ -6956,22 +6986,37 @@ fn zip_y(
     }
 }
 
-/// Validates that every triangle in `tris` is strictly CCW in `uv` and passes `bound`.
-fn tris_hold(s: &Points, tris: &[[u32; 3]], bound: &dyn Fn(&Corners) -> Option<Held>) -> bool {
-    !tris.is_empty()
-        && tris.iter().all(|&t| {
-            let Some(p0) = s.uv.get(t[0] as usize).copied() else {
-                return false;
-            };
-            let Some(p1) = s.uv.get(t[1] as usize).copied() else {
-                return false;
-            };
-            let Some(p2) = s.uv.get(t[2] as usize).copied() else {
-                return false;
-            };
-            scx_num::predicates::orient2d(p0, p1, p2).is_gt()
-                && corners(s, t).is_some_and(|c| bound(&c).is_some())
-        })
+/// Validates that every triangle in `tris` is strictly CCW in `uv` and passes `bound`,
+/// charging `budget` and polling `stop` for every triangle checked.
+fn tris_hold(
+    s: &Points,
+    tris: &[[u32; 3]],
+    bound: &dyn Fn(&Corners) -> Option<Held>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
+    if tris.is_empty() {
+        return Ok(false);
+    }
+    for &t in tris {
+        stop.check()?;
+        budget.charge(1)?;
+        let Some(p0) = s.uv.get(t[0] as usize).copied() else {
+            return Ok(false);
+        };
+        let Some(p1) = s.uv.get(t[1] as usize).copied() else {
+            return Ok(false);
+        };
+        let Some(p2) = s.uv.get(t[2] as usize).copied() else {
+            return Ok(false);
+        };
+        if !(scx_num::predicates::orient2d(p0, p1, p2).is_gt()
+            && corners(s, t).is_some_and(|c| bound(&c).is_some()))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Rolls back points appended to `s` after `saved`.
@@ -6990,7 +7035,8 @@ fn rollback_to(s: &mut Points, saved: usize) {
 /// ruling columns strictly inside the end trims' open `x`-window, emits pure structured quads
 /// across the core, and stitches all four sides with strictly CCW monotone zips/fans.
 ///
-/// Returns `true` when the mesh was placed in `s.quad_tris`, or `false` leaving `s` untouched.
+/// Returns `Ok(true)` when the mesh was placed in `s.quad_tris`, or `Ok(false)` leaving `s` untouched.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn structured_extrusion(
     s: &mut Points,
     surface: &Surface,
@@ -6998,21 +7044,23 @@ pub(crate) fn structured_extrusion(
     sampled: &[Vec<f64>; 2],
     use_ext_lines: bool,
     bound: &dyn Fn(&Corners) -> Option<Held>,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
     let [(from, to)] = s.rings.as_slice() else {
-        return false;
+        return Ok(false);
     };
-    if !s.point_loops.is_empty() {
-        return false;
+    if !s.point_loops.is_empty() || !s.creases.is_empty() {
+        return Ok(false);
     }
     let swap = axis == ParamAxis::V;
     let mut ring: Vec<usize> = match s.order.get(*from..*to) {
         Some(slice) => slice.iter().map(|&k| k as usize).collect(),
-        None => return false,
+        None => return Ok(false),
     };
     let n = ring.len();
     if n < 3 {
-        return false;
+        return Ok(false);
     }
     if swap {
         ring.reverse();
@@ -7024,7 +7072,7 @@ pub(crate) fn structured_extrusion(
     let mut pts = Vec::with_capacity(n);
     for &k in &ring {
         let Some(p) = canon(k) else {
-            return false;
+            return Ok(false);
         };
         pts.push(p);
     }
@@ -7036,7 +7084,7 @@ pub(crate) fn structured_extrusion(
         area2 += p.x * q.y - q.x * p.y;
     }
     if !(area2.is_finite() && area2 > 0.0) {
-        return false;
+        return Ok(false);
     }
     let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut y_min, mut y_max) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -7049,7 +7097,7 @@ pub(crate) fn structured_extrusion(
     let ext_x = x_max - x_min;
     let ext_y = y_max - y_min;
     if !(ext_x > 0.0 && ext_y > 0.0 && ext_x.is_finite() && ext_y.is_finite()) {
-        return false;
+        return Ok(false);
     }
     let eps_y = ext_y * 1e-5;
     let eps_x = ext_x * 1e-5;
@@ -7062,7 +7110,7 @@ pub(crate) fn structured_extrusion(
     let is_bot = |i: usize| pts[i].y <= y_min + eps_y;
     let is_top = |i: usize| pts[i].y >= y_max - eps_y;
     let Some(bot_seed) = (0..n).find(|&i| is_bot(i)) else {
-        return false;
+        return Ok(false);
     };
     let mut bot_start = bot_seed;
     let mut steps = 0;
@@ -7080,7 +7128,7 @@ pub(crate) fn structured_extrusion(
 
     // Find top run similarly (must be disjoint from bot).
     let Some(top_seed) = (0..n).find(|&i| is_top(i) && !is_bot(i)) else {
-        return false;
+        return Ok(false);
     };
     let mut top_start = top_seed;
     steps = 0;
@@ -7102,7 +7150,7 @@ pub(crate) fn structured_extrusion(
     cur = (bot_end + 1) % n;
     while cur != top_start {
         if right_idx.len() >= n {
-            return false;
+            return Ok(false);
         }
         right_idx.push(cur);
         cur = (cur + 1) % n;
@@ -7113,7 +7161,7 @@ pub(crate) fn structured_extrusion(
     cur = (top_end + 1) % n;
     while cur != bot_start {
         if left_ccw.len() >= n {
-            return false;
+            return Ok(false);
         }
         left_ccw.push(cur);
         cur = (cur + 1) % n;
@@ -7128,7 +7176,7 @@ pub(crate) fn structured_extrusion(
 
     // Ensure every vertex in the loop was visited exactly once across the 4 chains.
     if bot_idx.len() + top_idx.len() + left_idx.len() + right_idx.len() - 4 != n {
-        return false;
+        return Ok(false);
     }
     // Check strict monotonicity along all four chains.
     if bot_idx.windows(2).any(|w| pts[w[0]].x >= pts[w[1]].x)
@@ -7136,7 +7184,7 @@ pub(crate) fn structured_extrusion(
         || left_idx.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
         || right_idx.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
     {
-        return false;
+        return Ok(false);
     }
 
     let bot_ids: Vec<u32> = bot_idx.iter().map(|&i| ring[i] as u32).collect();
@@ -7262,7 +7310,7 @@ pub(crate) fn structured_extrusion(
 
     // Without interior columns, only handle the clean 2-vertex-rail case directly with zip_y.
     if x_cols.is_empty() && (bot_ids.len() > 2 || top_ids.len() > 2) {
-        return false;
+        return Ok(false);
     }
 
     let saved = s.uv.len();
@@ -7284,23 +7332,28 @@ pub(crate) fn structured_extrusion(
             // Left chain starts at bot[0], right starts at bot[1] -> seam is bot[0]..bot[1].
             zip_y(&left_ids, &left_y, &right_ids, &right_y, &mut emit);
         } else {
-            return false;
+            return Ok(false);
         }
     } else {
         if x_cols.len().saturating_mul(y_rows.len()) > crate::sampled::MAX_GRID {
-            return false;
+            return Ok(false);
         }
         // Create interior column grid `cols[c][r]`.
         let mut cols: Vec<Vec<u32>> = Vec::with_capacity(x_cols.len());
         for &x in &x_cols {
             let mut col = Vec::with_capacity(y_rows.len());
             for &y in &y_rows {
-                let id = match u32::try_from(s.uv.len()) {
-                    Ok(v) => v,
-                    Err(_) => {
-                        rollback_to(s, saved);
-                        return false;
-                    }
+                if let Err(e) = stop
+                    .check()
+                    .map_err(TessError::from)
+                    .and_then(|()| budget.charge(1).map_err(TessError::from))
+                {
+                    rollback_to(s, saved);
+                    return Err(e);
+                }
+                let Ok(id) = u32::try_from(s.uv.len()) else {
+                    rollback_to(s, saved);
+                    return Ok(false);
                 };
                 let p = if swap {
                     Point2::new(y, x)
@@ -7378,12 +7431,19 @@ pub(crate) fn structured_extrusion(
         zip_y(&cols[n_cols - 1], &y_rows, &right_ids, &right_y, &mut emit);
     }
 
-    if !tris_hold(s, &tris, bound) {
+    let ok = match tris_hold(s, &tris, bound, budget, stop) {
+        Ok(ok) => ok,
+        Err(e) => {
+            rollback_to(s, saved);
+            return Err(e);
+        }
+    };
+    if !ok {
         rollback_to(s, saved);
-        return false;
+        return Ok(false);
     }
     s.quad_tris = Some(tris);
-    true
+    Ok(true)
 }
 
 /// Builds a watertight, chord-certified structured polar-fan grid for a 3-sided NURBS face with
@@ -7394,7 +7454,8 @@ pub(crate) fn structured_extrusion(
 /// and marks every apex vertex as a pole so normal emission computes smooth analytical limit
 /// normals (or area-weighted fan means) with zero degenerate sliver explosion.
 ///
-/// Returns `true` when placed into `s.quad_tris`, or `false` leaving `s` completely untouched.
+/// Returns `Ok(true)` when placed into `s.quad_tris`, or `Ok(false)` leaving `s` completely untouched.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn structured_collapsed_nurbs(
     s: &mut Points,
     surface: &Surface,
@@ -7403,18 +7464,22 @@ pub(crate) fn structured_collapsed_nurbs(
     hi: Point2,
     sampled: Option<&[Vec<f64>; 2]>,
     bound: &dyn Fn(&Corners) -> Option<Held>,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TessError> {
     use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+    const MAX_PASSES: usize = 4;
+    const MAX_CELLS: usize = 2048;
     let [(from, to)] = s.rings.as_slice() else {
-        return false;
+        return Ok(false);
     };
-    if !s.point_loops.is_empty() {
-        return false;
+    if !s.point_loops.is_empty() || !s.creases.is_empty() {
+        return Ok(false);
     }
     let ext_u = hi.x - lo.x;
     let ext_v = hi.y - lo.y;
     if !(ext_u > 0.0 && ext_v > 0.0 && ext_u.is_finite() && ext_v.is_finite()) {
-        return false;
+        return Ok(false);
     }
     // Map UV onto canonical (a, t) in [0, 1]^2 with base at t = 0 and collapsed apex at t = 1.
     let flip = matches!(side, VMin | UMax);
@@ -7439,11 +7504,11 @@ pub(crate) fn structured_collapsed_nurbs(
     };
     let mut ring: Vec<usize> = match s.order.get(*from..*to) {
         Some(slice) => slice.iter().map(|&k| k as usize).collect(),
-        None => return false,
+        None => return Ok(false),
     };
     let n = ring.len();
     if n < 3 {
-        return false;
+        return Ok(false);
     }
     if flip {
         ring.reverse();
@@ -7451,7 +7516,7 @@ pub(crate) fn structured_collapsed_nurbs(
     let mut pts = Vec::with_capacity(n);
     for &k in &ring {
         let Some(p) = s.uv.get(k).copied() else {
-            return false;
+            return Ok(false);
         };
         pts.push(to_canon(p));
     }
@@ -7464,24 +7529,24 @@ pub(crate) fn structured_collapsed_nurbs(
     let on_left = |i: usize| pts[i].x <= eps;
     let on_right = |i: usize| pts[i].x >= 1.0 - eps;
     if (0..n).any(|i| !(on_bot(i) || on_top(i) || on_left(i) || on_right(i))) {
-        return false;
+        return Ok(false);
     }
 
     let Some(apex_seed) = (0..n).find(|&i| on_top(i)) else {
-        return false;
+        return Ok(false);
     };
     let Some(apex_mesh_id) = s.mesh.get(ring[apex_seed]).copied().flatten() else {
-        return false;
+        return Ok(false);
     };
     let Some(apex_pos) = s.at.get(ring[apex_seed]).copied() else {
-        return false;
+        return Ok(false);
     };
     // Verify all apex vertices map to the same mesh vertex ID.
     let mut apex_ring_indices = Vec::new();
     for (i, &k) in ring.iter().enumerate() {
         if on_top(i) {
             if s.mesh.get(k).copied().flatten() != Some(apex_mesh_id) {
-                return false;
+                return Ok(false);
             }
             apex_ring_indices.push(k);
         }
@@ -7492,7 +7557,7 @@ pub(crate) fn structured_collapsed_nurbs(
     let mut bot: Vec<usize> = (0..n).filter(|&i| on_bot(i)).collect();
     bot.sort_by(|&a, &b| pts[a].x.total_cmp(&pts[b].x));
     if bot.len() < 2 || bot.windows(2).any(|w| pts[w[0]].x >= pts[w[1]].x) {
-        return false;
+        return Ok(false);
     }
     let mut left_all: Vec<usize> = (0..n).filter(|&i| on_left(i)).collect();
     left_all.sort_by(|&a, &b| pts[a].y.total_cmp(&pts[b].y));
@@ -7500,10 +7565,10 @@ pub(crate) fn structured_collapsed_nurbs(
     right_all.sort_by(|&a, &b| pts[a].y.total_cmp(&pts[b].y));
 
     let Some(&left_apex_i) = left_all.last().filter(|&&i| on_top(i)) else {
-        return false;
+        return Ok(false);
     };
     let Some(&right_apex_i) = right_all.last().filter(|&&i| on_top(i)) else {
-        return false;
+        return Ok(false);
     };
     let left_low: Vec<usize> = left_all.into_iter().filter(|&i| !on_top(i)).collect();
     let right_low: Vec<usize> = right_all.into_iter().filter(|&i| !on_top(i)).collect();
@@ -7514,11 +7579,11 @@ pub(crate) fn structured_collapsed_nurbs(
         || left_low.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
         || right_low.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
     {
-        return false;
+        return Ok(false);
     }
     // Check corners lie near s=0 and s=1.
     if pts[bot[0]].x > eps || pts[bot[bot.len() - 1]].x < 1.0 - eps {
-        return false;
+        return Ok(false);
     }
 
     let bot_ids: Vec<u32> = bot.iter().map(|&i| ring[i] as u32).collect();
@@ -7544,10 +7609,10 @@ pub(crate) fn structured_collapsed_nurbs(
             .all(|(a, b)| (a - b).abs() <= 1e-4);
     if sides_match && left_t.len() > 1 {
         t_rows.extend_from_slice(&left_t[1..]);
-    } else if let Some(lines) = sampled {
+    } else if let Some([lines_u, lines_v]) = sampled {
         let (t_lines, t0, t1) = match side {
-            VMax | VMin => (&lines[1], lo.y, hi.y),
-            UMax | UMin => (&lines[0], lo.x, hi.x),
+            VMax | VMin => (lines_v, lo.y, hi.y),
+            UMax | UMin => (lines_u, lo.x, hi.x),
         };
         let span = t1 - t0;
         for &val in t_lines {
@@ -7590,7 +7655,7 @@ pub(crate) fn structured_collapsed_nurbs(
     };
     dedup_sorted(&mut t_rows);
     if t_rows.is_empty() {
-        return false;
+        return Ok(false);
     }
 
     // Save pole flags on apex vertices so we can restore them verbatim on rollback.
@@ -7604,9 +7669,14 @@ pub(crate) fn structured_collapsed_nurbs(
         }
     }
     let saved_len = s.uv.len();
-
-    const MAX_PASSES: usize = 4;
-    const MAX_CELLS: usize = 2048;
+    let restore = |s: &mut Points| {
+        rollback_to(s, saved_len);
+        for &(k, flag) in &saved_poles {
+            if let Some(slot) = s.pole.get_mut(k) {
+                *slot = flag;
+            }
+        }
+    };
 
     for pass in 0..MAX_PASSES {
         rollback_to(s, saved_len);
@@ -7619,6 +7689,14 @@ pub(crate) fn structured_collapsed_nurbs(
         for &sc in &s_cols {
             let mut col = Vec::with_capacity(t_rows.len());
             for &tr in &t_rows {
+                if let Err(e) = stop
+                    .check()
+                    .map_err(TessError::from)
+                    .and_then(|()| budget.charge(1).map_err(TessError::from))
+                {
+                    restore(s);
+                    return Err(e);
+                }
                 let Ok(id) = u32::try_from(s.uv.len()) else {
                     overflow = true;
                     break;
@@ -7726,6 +7804,14 @@ pub(crate) fn structured_collapsed_nurbs(
         let mut add_s: Vec<f64> = Vec::new();
         let mut ok = !tris.is_empty();
         for &t in &tris {
+            if let Err(e) = stop
+                .check()
+                .map_err(TessError::from)
+                .and_then(|()| budget.charge(1).map_err(TessError::from))
+            {
+                restore(s);
+                return Err(e);
+            }
             let (Some(p0), Some(p1), Some(p2)) = (
                 s.uv.get(t[0] as usize).copied(),
                 s.uv.get(t[1] as usize).copied(),
@@ -7761,7 +7847,7 @@ pub(crate) fn structured_collapsed_nurbs(
         }
         if ok {
             s.quad_tris = Some(tris);
-            return true;
+            return Ok(true);
         }
         if add_t.is_empty() && add_s.is_empty() {
             break;
@@ -7774,13 +7860,8 @@ pub(crate) fn structured_collapsed_nurbs(
         }
     }
 
-    rollback_to(s, saved_len);
-    for (k, flag) in saved_poles {
-        if let Some(slot) = s.pole.get_mut(k) {
-            *slot = flag;
-        }
-    }
-    false
+    restore(s);
+    Ok(false)
 }
 
 /// Takes out of `grid`, the crossings of the inner `lines` (each direction's, ascending, with

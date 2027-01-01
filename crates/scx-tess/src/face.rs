@@ -2665,7 +2665,7 @@ fn grid_face(
     // perf: a wall swept along a line is its two rims joined, with no point inside (the pin's
     // `grid::strip`), where the lattice is refined all over a narrow bump (PF7808).
     let chart = grid.chart(surface);
-    let bare = guides.is_none() && grid.creases.is_empty();
+    let bare = guides.is_none() && !grid.has_creases();
     let mut whole = false;
     if guides.is_none()
         && !grid.is_sampled()
@@ -2697,11 +2697,18 @@ fn grid_face(
             kind: SurfaceKind::of(surface),
         }));
     }
+    // When no turning bound is requested on a bare straight-extruded wall (e.g., a spline wall
+    // with a narrow bump), prefer the zero-interior-vertex strip over a Cartesian product grid.
+    let strip_ok = !whole
+        && bare
+        && grid.angle().is_none()
+        && is_strip(s, surface, &chart, &|c| bound(c).ok());
     let mut quad_done = false;
-    if !whole && bare {
+    if !whole && !strip_ok && bare && s.point_loops.is_empty() && !grid.has_creases() {
         let (lo, hi) = grid.bounds();
         let tol = (grid.chord() * 1e-4).max(grid.zone);
-        if let Some(side) = crate::grid::collapsed_side_of(surface, lo, hi, tol)
+        if s.shape.is_none()
+            && let Some(side) = crate::grid::collapsed_side_of(surface, lo, hi, tol)
             && crate::curved::structured_collapsed_nurbs(
                 s,
                 surface,
@@ -2710,23 +2717,32 @@ fn grid_face(
                 hi,
                 grid.sampled_lines(),
                 &|c| bound(c).ok(),
-            )
+                budget,
+                stop,
+            )?
         {
             quad_done = true;
-            // On a collapsed-side 3-sided NURBS patch (e.g. a 3x2 corner fill), the polar
-            // quad-to-fan grid keeps clean concentric rings to the apex; isotropic angle shaping
-            // would explode into tens of thousands of slivers approaching the pole.
-            s.shape = None;
         } else if !s.pole.contains(&true) {
             let extrusion = crate::grid::extrusion_axis_of(surface, tol);
-            if crate::curved::structured_quad(s, surface, lo, hi, &|c| bound(c).ok()) {
+            let is_procedural = matches!(surface, Surface::Procedural(_));
+            if (is_procedural || extrusion.is_some())
+                && crate::curved::structured_quad(
+                    s,
+                    surface,
+                    lo,
+                    hi,
+                    &|c| bound(c).ok(),
+                    budget,
+                    stop,
+                )?
+            {
                 quad_done = true;
                 // On an exact straight extrusion (e.g. a straight G2 blend of any degree), the
                 // boundary-aligned tensor-product grid is already optimal in both principal
                 // curvature directions; isotropic angle shaping would insert staggered Steiner
                 // points across the curved cross-section and worsen normal error and zebra
                 // smoothness.
-                if extrusion.is_some() {
+                if extrusion.is_some() && grid.is_sampled() {
                     s.shape = None;
                 }
             } else if let Some(axis) = extrusion {
@@ -2739,14 +2755,22 @@ fn grid_face(
                     sampled,
                     grid.has_edge_length() && grid.sampled_lines().is_some(),
                     &|c| bound(c).ok(),
-                ) {
+                    budget,
+                    stop,
+                )? {
                     quad_done = true;
-                    s.shape = None;
+                    if grid.is_sampled() {
+                        s.shape = None;
+                    }
                 }
             }
         }
     }
-    if !(whole || quad_done || bare && is_strip(s, surface, &chart, &|c| bound(c).ok())) {
+    if !(whole
+        || quad_done
+        || strip_ok
+        || bare && grid.angle().is_some() && is_strip(s, surface, &chart, &|c| bound(c).ok()))
+    {
         grid.lattice(surface, s, budget)
             .map_err(|needed| crate::grid::too_many(face_index(id), needed, budget))?;
     }

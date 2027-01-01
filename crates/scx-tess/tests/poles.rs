@@ -205,7 +205,9 @@ fn rounds_closed_to_a_point_have_a_sampled_display_mesh() {
 /// planes, measured for row PF2607) and 774 (the notched block of corpus 1080, its
 /// `blend_ordered` replayed in the pin for row PF2633), within 30% above and 40% below (55%
 /// below for `last row`, whose collapsed-side NURBS face now uses the structured polar fan and
-/// holds the chord and volume bounds in 156 triangles instead of 200 CDT triangles). Read at
+/// holds the chord and volume bounds — verified in
+/// `rounds_closed_to_a_point_have_a_sampled_display_mesh` — in 156 triangles instead of 200 CDT
+/// triangles). Read at
 /// the bends alone (the lattice no longer than its sag allows) the counts were 412 and 126, and
 /// the full round's proved lattice laid 4690. Sized by the second partials' parts off the
 /// surface (PF2902: a part along it only moves the point along the surface) the corner and last

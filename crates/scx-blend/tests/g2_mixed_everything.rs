@@ -860,11 +860,21 @@ fn curved_face_g2_and_mixed_diagnostic() {
         println!("{label}: g1_seams={count}, max_gap={worst_gap:.2e}, max_ang={worst_ang:.2e}");
     };
 
-    // MinimumVariation builds G2 and mixed G1+G2 corners beside a cylindrical face cleanly.
+    // Under the unconditional Bernstein certificate, degree-7 smooth rims beside a curved
+    // face must NEVER bypass certification and return an uncertified sheet with 0 owed:
+    // they either certify cleanly or refuse with `Planar(NotCertified)`.
     let res_mvs = run_blend(&body, &asks_g2, &mvs_opts());
-    let got_g2 = res_mvs.unwrap_or_else(|e| panic!("curved_face G2 MVS failed: {e:?}"));
-    check_solid(&got_g2.done.body, "curved_face_g2_mvs");
-    audit_g1_seams(&got_g2, "curved_face_g2_mvs");
+    match res_mvs {
+        Ok(got_g2) => {
+            check_solid(&got_g2.done.body, "curved_face_g2_mvs");
+            audit_g1_seams(&got_g2, "curved_face_g2_mvs");
+        }
+        Err(InsertError::Fill {
+            cause: FillError::Planar(scx_blend::PlanarFillRefusal::NotCertified),
+            ..
+        }) => {}
+        Err(other) => panic!("curved_face G2 MVS unexpected error: {other:?}"),
+    }
 
     let asks_mix = vec![
         BlendAsk {
@@ -884,9 +894,17 @@ fn curved_face_g2_and_mixed_diagnostic() {
         },
     ];
     let res_mix = run_blend(&body, &asks_mix, &mvs_opts());
-    let got_mix = res_mix.unwrap_or_else(|e| panic!("curved_face G1+G2 MVS failed: {e:?}"));
-    check_solid(&got_mix.done.body, "curved_face_mix_mvs");
-    audit_g1_seams(&got_mix, "curved_face_mix_mvs");
+    match res_mix {
+        Ok(got_mix) => {
+            check_solid(&got_mix.done.body, "curved_face_mix_mvs");
+            audit_g1_seams(&got_mix, "curved_face_mix_mvs");
+        }
+        Err(InsertError::Fill {
+            cause: FillError::Planar(scx_blend::PlanarFillRefusal::NotCertified),
+            ..
+        }) => {}
+        Err(other) => panic!("curved_face G1+G2 MVS unexpected error: {other:?}"),
+    }
 
     let _ = (
         FillError::NotPlane {

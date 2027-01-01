@@ -210,14 +210,12 @@ impl From<f64> for Ivl {
 
 impl Ivl {
     /// `sm_Ivl(double a, double b)`.
-    #[inline]
     #[must_use]
     pub const fn new(lo: f64, hi: f64) -> Self {
         Self { lo, hi }
     }
 
     /// `sm_Whole`: the whole line.
-    #[inline]
     #[must_use]
     pub const fn whole() -> Self {
         Self::new(f64::NEG_INFINITY, f64::INFINITY)
@@ -248,7 +246,6 @@ impl Ivl {
     }
 
     /// `sm_Positive(const sm_Ivl &)`: every number in it is positive.
-    #[inline]
     #[must_use]
     pub fn is_positive(self) -> bool {
         self.lo > 0.0
@@ -285,14 +282,12 @@ impl Ivl {
     }
 
     /// `sm_Mag`: the largest magnitude in it.
-    #[inline]
     #[must_use]
     pub fn mag(self) -> f64 {
         cmax(self.lo.abs(), self.hi.abs())
     }
 
     /// `sm_Mig`: the least magnitude in it, 0 where it holds 0.
-    #[inline]
     #[must_use]
     pub fn mig(self) -> f64 {
         if self.lo > 0.0 {
@@ -305,14 +300,12 @@ impl Ivl {
     }
 
     /// `sm_Mid`: its middle.
-    #[inline]
     #[must_use]
     pub fn mid(self) -> f64 {
         0.5 * (self.lo + self.hi)
     }
 
     /// `sm_Hull`: the smallest interval holding both.
-    #[inline]
     #[must_use]
     pub fn hull(self, b: Self) -> Self {
         Self::new(cmin(self.lo, b.lo), cmax(self.hi, b.hi))
@@ -360,7 +353,6 @@ impl Ivl {
     }
 
     /// Both ends are finite and in order.
-    #[inline]
     #[must_use]
     pub fn is_finite(self) -> bool {
         self.lo.is_finite() && self.hi.is_finite() && self.lo <= self.hi
@@ -534,48 +526,33 @@ impl Sub for Ivl {
     }
 }
 
-/// The bit range of ordinary normal doubles whose pairwise products and relative widening stay
-/// strictly normal with no NaN, infinity, zero, or subnormal assist.
-const ORD_LO: u64 = pow2(-480).to_bits();
-const ORD_SPAN: u64 = pow2(480).to_bits() - ORD_LO;
-
-#[allow(
-    clippy::inline_always,
-    reason = "3-instruction bit test in hot interval fast path"
-)]
-#[inline(always)]
-fn is_ordinary(x: f64) -> bool {
-    x.abs().to_bits().wrapping_sub(ORD_LO) < ORD_SPAN
-}
-
 impl Mul for Ivl {
     type Output = Self;
-    #[allow(
-        clippy::inline_always,
-        reason = "eliminated 2619/8800 sampled frames of out-of-line call overhead in enclose"
-    )]
-    #[inline(always)]
+    #[inline]
     fn mul(self, b: Self) -> Self {
-        // Fast path stays tiny so LLVM inlines it into every enclose/taylor/quotient loop
-        // with zero call overhead; rare zero/extreme/point cases split to `mul_slow`.
-        if is_ordinary(self.lo) & is_ordinary(self.hi) & is_ordinary(b.lo) & is_ordinary(b.hi) {
+        // In this range every endpoint product is normal and its
+        // relative widening is normal as well. Evaluate all four
+        // products without branching on signs, preserving ties as in
+        // four_products. There are no NaNs or infinities to handle.
+        // perf: outside the range (an end at 0, or about 1e-300 from it) the test costs some 16
+        // instructions a product: a quarter of them or fewer on nets, against some 40 saved in the rest.
+        // A constant: written in the closure, an incremental build can call pow2 for both
+        // cutoffs on each end.
+        const ORDINARY: core::ops::Range<u64> = pow2(-480).to_bits()..pow2(480).to_bits();
+        let ordinary = |x: f64| ORDINARY.contains(&x.abs().to_bits());
+        if ordinary(self.lo) & ordinary(self.hi) & ordinary(b.lo) & ordinary(b.hi) {
             let (p, q) = (self.lo * b.lo, self.lo * b.hi);
             let (r, s) = (self.hi * b.lo, self.hi * b.hi);
-            let lo = p.min(q).min(r.min(s));
-            let hi = p.max(q).max(r.max(s));
+            let lo = cmin(cmin(p, q), cmin(r, s));
+            let hi = cmax(cmax(p, q), cmax(r, s));
             return Self::new(
                 lo - (lo.abs() * WIDEN_REL + WIDEN_ABS),
                 hi + (hi.abs() * WIDEN_REL + WIDEN_ABS),
             );
         }
-        self.mul_slow(b)
-    }
-}
-
-impl Ivl {
-    /// Non-ordinary fallback for [`Mul::mul`].
-    #[inline(never)]
-    fn mul_slow(self, b: Self) -> Self {
+        // A point factor (an exact net coordinate, a weight): the four products are two,
+        // each twice. The min and max, the NaN test and the signed zeros come out as the four
+        // give them, bit for bit (`point_times` the order argument).
         if b.lo == b.hi {
             return point_times(self, b.lo);
         }
@@ -584,15 +561,13 @@ impl Ivl {
         }
         self.general_product(b)
     }
+}
 
+impl Ivl {
     /// `self * Ivl::from(c)`, bit for bit, for every `c`: a number takes the product's own
     /// point case, and a NaN `c` gives NaN end products and the whole line either way.
     #[must_use]
-    #[allow(
-        clippy::inline_always,
-        reason = "eliminated 520/8800 sampled frames of out-of-line call overhead in enclose"
-    )]
-    #[inline(always)]
+    #[inline]
     pub fn times_point(self, c: f64) -> Self {
         point_times(self, c)
     }
@@ -683,26 +658,8 @@ impl Ivl {
 /// commutes), so the running minimum and maximum over them is the one over `x.lo c, x.hi c`
 /// (`cmin` and `cmax` keep the first of equal values, and a repeated value changes neither),
 /// and any NaN among them is a NaN among these (a NaN `c` makes every one NaN).
-#[allow(
-    clippy::inline_always,
-    reason = "tiny fast path with cold slow fallback"
-)]
-#[inline(always)]
+#[inline]
 fn point_times(x: Ivl, c: f64) -> Ivl {
-    if is_ordinary(x.lo) & is_ordinary(x.hi) & is_ordinary(c) {
-        let (p0, p1) = (x.lo * c, x.hi * c);
-        let lo = p0.min(p1);
-        let hi = p0.max(p1);
-        return Ivl::new(
-            lo - (lo.abs() * WIDEN_REL + WIDEN_ABS),
-            hi + (hi.abs() * WIDEN_REL + WIDEN_ABS),
-        );
-    }
-    point_times_slow(x, c)
-}
-
-#[inline(never)]
-fn point_times_slow(x: Ivl, c: f64) -> Ivl {
     let (p0, p1) = (product(x.lo, c), product(x.hi, c));
     // A NaN `p0` with a number `p1` reaches `checked` as `cmin`'s first argument and makes
     // it the whole line there; one test for both says the same.
