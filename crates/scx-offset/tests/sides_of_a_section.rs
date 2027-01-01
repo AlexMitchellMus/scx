@@ -567,7 +567,14 @@ fn a_post_taken_in_is_not_gone_round() {
     let tread = level(5.);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let made = with_cx(proofs, |cx| {
-            offset_faces(&body, &[(tread, mm(6.))], Join::Extend, cx).unwrap()
+            offset_faces_with(
+                &body,
+                &[(tread, mm(6.))],
+                Join::Extend,
+                PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap()
         });
         let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
         let to = RelAccuracy::new(1e-9).unwrap();

@@ -2331,12 +2331,11 @@ impl EndsPassed {
                 }
                 Err(e) => {
                     self.failed(since, cx);
-                    // A defect is the answer where there is no other: the move as before has its own refusal.
-                    let other = match e.kind() {
-                        ErrorKind::Refused | ErrorKind::Unsupported => true,
-                        ErrorKind::Defect => missed.is_none(),
-                        _ => false,
-                    };
+                    // Where the spaces swept come to a defect the way chosen is not built: the end's refusal says so, or the move's own.
+                    let other = matches!(
+                        e.kind(),
+                        ErrorKind::Refused | ErrorKind::Unsupported | ErrorKind::Defect
+                    );
                     if !other {
                         return Err(e);
                     }

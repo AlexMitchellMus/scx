@@ -5118,7 +5118,14 @@ fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
     let depth = 0.5 + 3.5 * 5. / 13. + zone;
     let mut offset = |b: &Brep, face: FaceId, by: f64, want: f64| {
         let asks = [(face, mm(-by))];
-        let r = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx).unwrap();
+        let r = scx_offset::offset_faces_with(
+            b,
+            &asks,
+            scx_offset::Join::Extend,
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         assert!((valid(&r.body, cx) - want).abs() < 1e-7, "{by}");
         (r.body.clone(), r.changes.faces.kept(face)[0])
     };
@@ -5412,13 +5419,27 @@ fn a_floor_stops_on_either_side_of_where_the_sweep_cannot_be_read() {
         far + 1.05e-5,
         far + 1e-3,
     ] {
-        let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(-d)), cx).unwrap();
+        let made = direct::move_faces_with(
+            &b,
+            &[floor],
+            Motion::Offset(mm(-d)),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         let off = valid(&made.body, cx) - volume(d, 0.);
         assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
         let [on] = made.changes.faces.kept(floor)[..] else {
             panic!("{d}: the floor is one face")
         };
-        let made = direct::move_faces(&made.body, &[on], Motion::Offset(mm(-0.09)), cx).unwrap();
+        let made = direct::move_faces_with(
+            &made.body,
+            &[on],
+            Motion::Offset(mm(-0.09)),
+            scx_local::PastEnd::AsBefore,
+            cx,
+        )
+        .unwrap();
         let off = valid(&made.body, cx) - volume(d + 0.09, 0.);
         assert!(off.abs() < 1e-7 * 3600., "{d} and on: {off:e}");
     }
@@ -5427,7 +5448,14 @@ fn a_floor_stops_on_either_side_of_where_the_sweep_cannot_be_read() {
     for d in [moved - 1.25e-5, moved + 1.25e-5, moved + 1., far] {
         for picks in [[floor, right], [right, floor]] {
             let asks = picks.map(|f| (f, mm(-d)));
-            let made = scx_offset::offset_faces(&b, &asks, scx_offset::Join::Extend, cx).unwrap();
+            let made = scx_offset::offset_faces_with(
+                &b,
+                &asks,
+                scx_offset::Join::Extend,
+                scx_local::PastEnd::AsBefore,
+                cx,
+            )
+            .unwrap();
             let off = valid(&made.body, cx) - volume(d, d);
             assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
         }

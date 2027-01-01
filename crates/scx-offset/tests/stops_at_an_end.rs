@@ -1141,19 +1141,17 @@ fn a_spent_grant_charges_what_it_tells() {
 }
 
 /// Where the end isn't read, one warning at the moved face says that it was not decided, for both choices that are offered. A
-/// saved move says nothing of it. Here a post's end goes in as far as the round at its foot: the round takes over from the wall, though the wall
-/// run on would leave a ring of it standing.
+/// saved move says nothing of it. Here a plate's top gets three times the resolution past the ledge of a counterbore in it: what would stay is no thicker than that.
 #[test]
 fn an_end_that_is_not_read_is_said_once() {
-    let post = cylinder([20.0, 20.0, 5.0], [0.0, 0.0, 1.0], 5.0, 12.0);
-    let body = union(&slab([0.0; 3], [40.0, 40.0, 10.0]), &post);
-    let body = fillet(&body, &[[25.0, 20.0, 10.0]], 1.0);
-    let top = face_at(&body, [20.0, 20.0, 17.0]);
-    let by = Motion::Offset(mm(-6.5));
+    let (_, body, ..) = held().swap_remove(0);
+    let top = face_at(&body, [35.0, 35.0, 10.0]);
+    let far = -4.0 - 3e-5;
+    let by = Motion::Offset(mm(far));
     for past in [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore] {
         let of = |w: &&Warning| w.kind == WarningKind::EndNotDecided;
         let direct = with_cx(|cx| direct::move_faces_with(&body, &[top], by, past, cx)).unwrap();
-        let asks = [(top, mm(-6.5))];
+        let asks = [(top, mm(far))];
         let offset = with_cx(|cx| offset_faces_with(&body, &asks, Join::Extend, past, cx)).unwrap();
         for warnings in [direct.report.warnings, offset.report.warnings] {
             let said: Vec<Entity> = warnings.iter().filter(of).map(|w| w.entity).collect();
@@ -1773,11 +1771,19 @@ fn what_a_hole_holds_stays_past_it() {
                         (PastEnd::CutThrough, before),
                         (PastEnd::AsBefore, before),
                     ] {
+                        // The plain move takes no ledge, floor or top along: it refuses, and so it did before.
+                        let alone = call == "local" && past != PastEnd::Stop;
+                        // A slot makes the ledge one beside the outside, which stays as before too. So there is no cut through.
+                        let slot = name == "ring and slot";
+                        let want = if slot { stop } else { want };
                         let what = format!("{name}, {form}, {call}, {proofs:?}, {past:?}");
                         match moved(call, b, f, by, past, proofs) {
                             Ok((made, said)) => {
                                 let v = vol(&made);
                                 sound(&what, &made);
+                                if slot && past == PastEnd::CutThrough {
+                                    wrong.push(format!("{what}: {v}"));
+                                }
                                 let named =
                                     !standing(&said, f).is_empty() || !self::said(&said).is_empty();
                                 let undecided =
@@ -1790,9 +1796,11 @@ fn what_a_hole_holds_stays_past_it() {
                                 }
                                 built += usize::from(past == PastEnd::Stop);
                             }
-                            Err(e) if past != PastEnd::AsBefore && e.contains("PastFold") => {
-                                wrong.push(format!("{what}: refused by name"));
-                            }
+                            Err(_) if alone && past == PastEnd::AsBefore => {}
+                            Err(e)
+                                if (alone || slot)
+                                    && past == PastEnd::CutThrough
+                                    && e.contains("PastFold") => {}
                             Err(e) => wrong.push(format!("{what}: {e}")),
                         }
                     }
@@ -1806,4 +1814,43 @@ fn what_a_hole_holds_stays_past_it() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A post's end pulled back into the round at its foot stops at the post's own wall, run on: the round stays as it is, and what stands round the
+/// new end is named. Before there was a choice the round took over.
+#[test]
+fn an_end_past_a_foot_round_leaves_the_round() {
+    use core::f64::consts::PI;
+    let post = cylinder([20.0, 20.0, 5.0], [0.0, 0.0, 1.0], 5.0, 12.0);
+    let body = union(&slab([0.0; 3], [40.0, 40.0, 10.0]), &post);
+    let body = fillet(&body, &[[25.0, 20.0, 10.0]], 1.0);
+    let top = face_at(&body, [20.0, 20.0, 17.0]);
+    // Between the round and its corner, and how far from the corner the middle of that lies.
+    let area = 1.0 - PI / 4.0;
+    let deep = (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+    let foot = 2.0 * PI * (5.0 + deep) * area;
+    let mut wrong = Vec::new();
+    for (by, high) in [(-6.5, 0.5), (-7.5, -0.5)] {
+        let want = 16000.0 + foot + 25.0 * PI * high;
+        for call in CALLS {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                match moved(call, &body, top, by, PastEnd::Stop, proofs) {
+                    Ok((made, warnings)) => {
+                        sound(call, &made);
+                        let v = vol(&made);
+                        let named =
+                            !said(&warnings).is_empty() || !standing(&warnings, top).is_empty();
+                        if (v - want).abs() > 1e-4 || !named {
+                            wrong.push(format!(
+                                "{call}, {proofs:?}, by {by}: {v} for {want}, {warnings:?}"
+                            ));
+                        }
+                    }
+                    Err(e) if e.contains("PastFold") => {}
+                    Err(e) => wrong.push(format!("{call}, {proofs:?}, by {by}: {e}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }

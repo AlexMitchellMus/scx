@@ -75,6 +75,10 @@ that ends, the face past it, how far the moved face goes until then, and the fac
 have to go along for nothing to stay, each with its distance where one distance does it. If
 `MoveReach::undecided` names a face, it could not tell there, and an empty list is no promise.
 
+A hole in the moved face, or a boss on it, is no exception. Lower a plate past the ledge of a
+counterbore or past a pocket's floor, and the stock under it stays as a step; raise it past a
+boss's top, and a gap stays over that. `AsBefore` and `CutThrough` take the floor or top along.
+
 An end is looked for beside flat faces that move level with themselves. A round face, one that
 turns, or a curved neighbour is settled only where nothing can end on the way, or where a
 chamfered or rounded rim is passed whole. Elsewhere the move is made as before there was a choice,
