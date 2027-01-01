@@ -531,7 +531,9 @@ fn cut(
     // The rounding of the rows' points and of the cutter's offset: what a value tested
     // against zero carries. The rows turn their points by the angle itself, rounded to its
     // own size, so a point at the angle `t` stands off by up to `|t|` roundings of its
-    // reach: a ruling a hundred turns on is in the plane only to that (row PF3298).
+    // reach: a ruling a hundred turns on is in the plane only to that (row PF3298). Whether a
+    // whole ruling lies in the cutter is asked here only: `screw_cross` has no such question,
+    // and leaves this to the wall's own bound.
     let reach = [origin, origin + direction]
         .iter()
         .map(|p| p.to_vec().length())
