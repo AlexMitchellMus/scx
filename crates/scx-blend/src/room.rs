@@ -166,11 +166,32 @@ pub struct BreaksThrough {
 }
 
 impl BreaksThrough {
+    /// One of the round of `edge`, for a test of what it names.
+    #[cfg(test)]
+    pub(crate) const fn of_round(edge: EdgeId, ask: usize) -> Self {
+        Self {
+            by: Breaker::Round { edge, ask },
+            at: Point3::ORIGIN,
+            depth: Length::ZERO,
+            opens: None,
+            fit: None,
+        }
+    }
+
     /// This crossing with its round's ask read by `given` (an ask index of the asks given
     /// where the blend ran on fewer, [`crate::blend_with`]).
     pub(crate) fn ask_as(&mut self, given: impl FnOnce(usize) -> usize) {
         if let Breaker::Round { ask, .. } = &mut self.by {
             *ask = given(*ask);
+        }
+    }
+
+    /// This crossing with its round's edge read by `to` (the pick an edge of a cut body is a piece of); a
+    /// fill names a vertex, which no cut changes.
+    pub(crate) fn edge_as(&mut self, to: impl FnOnce(EdgeId) -> EdgeId) {
+        match &mut self.by {
+            Breaker::Round { edge, .. } => *edge = to(*edge),
+            Breaker::Fill { .. } => {}
         }
     }
 

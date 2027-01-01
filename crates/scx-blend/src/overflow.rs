@@ -627,6 +627,11 @@ impl RollWhy {
         {
             *edge = to(*edge);
         }
+        if let Self::StripBelowResolution { strip: other, .. }
+        | Self::LensUnresolved { other, .. } = &mut self
+        {
+            *other = to(*other);
+        }
         self
     }
 }

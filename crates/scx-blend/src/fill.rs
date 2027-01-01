@@ -330,6 +330,17 @@ pub enum TooShortWhy {
 }
 
 impl FillError {
+    /// This refusal with each round's edge it names read by `to`.
+    pub(crate) fn edges_as(&mut self, to: &dyn Fn(EdgeId) -> EdgeId) {
+        if let Self::Net { edge, .. } | Self::UnlikeSections { edge } | Self::TangentOnly { edge } =
+            self
+        {
+            *edge = to(*edge);
+        }
+    }
+}
+
+impl FillError {
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {

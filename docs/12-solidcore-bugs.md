@@ -11332,3 +11332,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, `boolean` run at the origin and 4 m out, every fix on): the cut 2 deep loses the strip over the whole hole (volume 2.0e-4 short, 8.0e-5 beside a hole 4 wide; 14, 12 or 16 faces for 15) and so does the cut through (4.0e-4 and 1.6e-4 short); plate met with block has as much too much as the cut lacks, block met with plate is right. The joins keep the volume, but for one order beside a hole as wide, with one or two edges or a face too many or an edge and two vertices too few. At 1.0001 of the resolution it is right in all of them.
 - scx: right in all of these, in either order, turned and on nets (PF13230, #3964).
 - Evidence: crates/scx-boolean/tests/strip_beside_a_hole.rs.
+
+### `both-rims-of-a-low-bar-rounded-beside-a-boss-keep-too-much`
+
+**Both rims of a low bar rounded in one call, a boss over the first, leave more than the same two rounds one after the other.**
+
+- Input: a bar of radius 12 and height 10.5 or 10, a boss of radius 7 and 3 high on its upper end, 2 off the axis; both rims rounded by 5 in one call.
+- Truth, integrated by hand: 4480.854819 and 4254.660148.
+- solidcore (pin ad0b97bd24, own probe, every fix on): 4483.540900 and 4257.346229 in one call, 2.686 too much; right one after the other, and right in one call on a bar of 24 or 60. Rounds of 5 above and 1 below it refuses in one call (`TooLarge`, 2.99) at every height tried, and builds one after the other.
+- scx (PR #4114): right in one call and in two.
+- Row: PF13372. Evidence: scx-blend `tests/bar_ends_under_boss.rs`.

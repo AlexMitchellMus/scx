@@ -28,6 +28,7 @@ mod band_strip;
 mod bands_cross;
 mod bands_past_end;
 mod bands_rolled_off;
+mod bar_ends_under_boss;
 mod basin_walls;
 mod bend_ends;
 mod between_chains;
