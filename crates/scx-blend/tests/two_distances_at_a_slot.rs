@@ -1,0 +1,386 @@
+// Written for solidcorex. Apache-2.0.
+//! Blends of unlike reach at the open corner of a slot (row `PF13990`, issue #4706). At the corner of the
+//! slot's floor the upright's blend reaches further along the slot's wall than the floor edge's does along
+//! the floor, and ends on the floor's plane. Its rail was first cut where it meets the floor edge's blend
+//! carried on, above the floor, and in a shallow slot the top edge's blend had cut it off below that
+//! already: the corner was refused.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made;
+
+const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+/// Where the block ends in x and y and its height, and how far the slot goes in from the front.
+const SIDE: f64 = 40.0;
+const TOP: f64 = 36.0;
+const IN: f64 = 20.0;
+/// The slot's wall at the corner; the slot lies at smaller x.
+const WALL: f64 = 23.0;
+
+fn with<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn vol(b: &Brep) -> f64 {
+    let (mut s, acc) = (Scratch::new(), RelAccuracy::new(1e-12).unwrap());
+    volume(b, acc, &mut s, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .value
+}
+
+fn clean(b: &Brep, proofs: Proofs) -> bool {
+    with(proofs, |cx| scx_check::check(b, cx, Scope::Full))
+        .is_ok_and(|f| f.class == Class::Solid && f.list.is_empty() && f.undecided.is_empty())
+}
+
+/// A block open at the front, y = 0, and on top, with a slot `deep` and `wide`; the front leans back by
+/// `lean` for each unit down.
+#[derive(Clone, Copy, Debug)]
+struct Slot {
+    deep: f64,
+    wide: f64,
+    lean: f64,
+    turned: bool,
+}
+
+/// The slot's mouth edges: along the top, upright and on the floor at the front, each on the slot's
+/// right-hand wall, its left-hand one or between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    Top,
+    Upright,
+    Floor,
+    TopLeft,
+    UprightLeft,
+    Back,
+}
+use Pick::{Back, Floor, Top, TopLeft, Upright, UprightLeft};
+const CORNER: [Pick; 3] = [Top, Upright, Floor];
+const LEFT: [Pick; 3] = [TopLeft, UprightLeft, Floor];
+const MOUTH: [Pick; 6] = [Top, Upright, Floor, TopLeft, UprightLeft, Back];
+
+impl Slot {
+    fn plain(deep: f64, wide: f64) -> Self {
+        Self {
+            deep,
+            wide,
+            lean: 0.0,
+            turned: false,
+        }
+    }
+
+    fn place(self) -> Frame {
+        if self.turned {
+            let z = Vec3::new(0.3, -0.5, 0.8);
+            Frame::new(Point3::new(7.0, -11.0, 3.0), z, Vec3::new(0.6, 0.7, 0.2)).unwrap()
+        } else {
+            Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap()
+        }
+    }
+
+    fn out(self, [x, y, z]: [f64; 3]) -> Point3 {
+        let f = self.place();
+        f.origin() + f.x().as_vec() * x + f.y().as_vec() * y + f.z().as_vec() * z
+    }
+
+    fn back(self, p: Point3) -> [f64; 3] {
+        let f = self.place();
+        let d = p - f.origin();
+        [f.x(), f.y(), f.z()].map(|a| a.as_vec().dot(d))
+    }
+
+    /// The box from `a` to `b`, leaned by `lean` about the line y = 0, z = `TOP`.
+    fn block(self, a: [f64; 3], b: [f64; 3], lean: f64) -> Brep {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let along = |v: [f64; 3]| self.out(v) - self.out([0.0; 3]);
+        let n = 1.0 / (1.0 + lean * lean).sqrt();
+        let (y, z) = (along([0.0, n, lean * n]), along([0.0, -lean * n, n]));
+        let x = along([1.0, 0.0, 0.0]);
+        let hinge = self.out([0.0, 0.0, TOP]) - o;
+        let corner = o + hinge + x * a[0] + y * a[1] + z * (a[2] - TOP);
+        let size = [b[0] - a[0], b[1] - a[1], b[2] - a[2]].map(Length::from_mm);
+        made::block(
+            &Frame::new(corner, z, x).unwrap(),
+            size,
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    }
+
+    fn body(self) -> Brep {
+        let less = |a: &Brep, b: &Brep| {
+            with(Proofs::Prove, |cx| boolean(a, b, BooleanOp::Subtract, cx))
+                .unwrap()
+                .body
+        };
+        let mut b = self.block([-20.0, -20.0, 0.0], [SIDE, SIDE, TOP], 0.0);
+        let front = self.block([-29.0, -60.0, -40.0], [60.0, 0.0, 70.0], self.lean);
+        b = less(&b, &front);
+        let slot = [WALL - self.wide, -30.0, TOP - self.deep];
+        less(&b, &self.block(slot, [WALL, IN, 50.0], 0.0))
+    }
+
+    /// The edge at `pick` and its face away from the slot's inside: the top, the front, or for the floor's
+    /// edge the floor.
+    fn edge(self, b: &Brep, pick: Pick) -> (EdgeId, FaceId) {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        let (left, floor) = (WALL - self.wide, TOP - self.deep);
+        let front = |p: [f64; 3]| near(p[1], self.lean * (TOP - p[2]));
+        let on = |p: [f64; 3]| match pick {
+            Top => near(p[0], WALL) && near(p[2], TOP),
+            TopLeft => near(p[0], left) && near(p[2], TOP),
+            Back => near(p[1], IN) && near(p[2], TOP),
+            Upright => near(p[0], WALL) && front(p),
+            UprightLeft => near(p[0], left) && front(p),
+            Floor => near(p[2], floor) && front(p),
+        };
+        let e = b
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+                on(self.back(p)) && on(self.back(q))
+            })
+            .unwrap();
+        let outer = |f: FaceId| {
+            b.face(f).unwrap().uses().all(|u| {
+                let p = self.back(u.edge().start().point());
+                match pick {
+                    Top | TopLeft | Back => near(p[2], TOP),
+                    Upright | UprightLeft => front(p),
+                    Floor => near(p[2], floor),
+                }
+            })
+        };
+        let f = b
+            .edge(e.id())
+            .unwrap()
+            .fins()
+            .map(|x| x.face)
+            .find(|f| outer(*f));
+        (e.id(), f.unwrap())
+    }
+}
+
+/// How an edge is blended: `[on the top, front or floor, on the other face]`, one distance, or a radius.
+#[derive(Clone, Copy, Debug)]
+enum Cut {
+    Two(f64, f64),
+    One(f64),
+    Round(f64),
+}
+
+fn blended(
+    b: &Brep,
+    slot: Slot,
+    asks: &[(Pick, Cut)],
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let mm = Length::from_mm;
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .map(|&(pick, cut)| {
+            let (edge, along) = slot.edge(b, pick);
+            let (size, section) = match cut {
+                Cut::Two(p, q) => (
+                    Size::Chamfer(Chamfer::Distances {
+                        first: mm(p),
+                        second: mm(q),
+                        along,
+                    }),
+                    Section::Chord,
+                ),
+                Cut::One(d) => (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
+                Cut::Round(r) => (Size::Radius(mm(r)), Section::Circle),
+            };
+            BlendAsk {
+                edges: vec![edge],
+                size,
+                section,
+            }
+        })
+        .collect();
+    with(proofs, |cx| blend(b, &asks, cx)).map(|d| d.done.body)
+}
+
+/// The integral of `a (1 - t / p) b (1 - t / r)` while both are positive: what two chamfers about one
+/// corner share.
+fn shared(a: f64, b: f64, p: f64, r: f64) -> f64 {
+    let m = p.min(r);
+    a * b * (m - m * m / 2.0 * (1.0 / p + 1.0 / r) + m * m * m / (3.0 * p * r))
+}
+
+/// What the chamfers take of an upright slot by hand, no wall shorter than the top's chamfer reaches: each
+/// edge's wedge over its length, less what two share at the top, with what both take past an inner corner.
+fn by_hand(slot: Slot, asks: &[(Pick, Cut)]) -> f64 {
+    let size = |pick: Pick| {
+        asks.iter().find(|a| a.0 == pick).map(|a| match a.1 {
+            Cut::Two(p, q) => (p, q),
+            Cut::One(d) => (d, d),
+            Cut::Round(_) => panic!("no round"),
+        })
+    };
+    let mut gone = 0.0;
+    for (top, up) in [(Top, Upright), (TopLeft, UprightLeft)] {
+        if let Some((p, q)) = size(top) {
+            gone += IN * p * q / 2.0;
+            if let Some((p1, q1)) = size(up) {
+                gone -= shared(q, q1, p, p1);
+            }
+            if let Some((p1, q1)) = size(Back) {
+                gone += shared(p, p1, q, q1);
+            }
+        }
+        if let Some((p, q)) = size(up) {
+            gone += slot.deep * p * q / 2.0;
+            if let Some((f, g)) = size(Floor) {
+                gone += shared(p, g, q, f);
+            }
+        }
+    }
+    for pick in [Floor, Back] {
+        gone += size(pick).map_or(0.0, |(p, q)| slot.wide * p * q / 2.0);
+    }
+    gone
+}
+
+/// What the blends of `asks` take of `slot`, with the count of faces left; a body that is not clean is an
+/// error.
+fn taken(slot: Slot, asks: &[(Pick, Cut)], proofs: Proofs) -> Result<(f64, usize), String> {
+    let part = slot.body();
+    let made = blended(&part, slot, asks, proofs).map_err(|e| e.to_string())?;
+    if !clean(&made, proofs) {
+        return Err("not clean".to_string());
+    }
+    Ok((vol(&part) - vol(&made), made.faces().count()))
+}
+
+/// The sizes of the top's edges, the uprights and the floor's, the distance on the slot's wall at the top
+/// (no slot here is shallower) and the depth below which the corner was refused. Where the floor's edge
+/// reaches further than the upright it was the slot's width that told, and the depth here is any.
+fn sizes() -> Vec<([Cut; 3], f64, f64)> {
+    let two = |p: f64, q: f64| ([Cut::Two(p, q); 3], q, q * q / p);
+    vec![
+        two(3.0, 5.0),
+        two(4.0, 5.0),
+        two(2.0, 5.0),
+        two(4.0, 6.0),
+        two(2.0, 3.0),
+        // the floor's edge reaches further than the upright does
+        ([Cut::Two(5.0, 3.0); 3], 3.0, 6.0),
+        // the sizes swapped at one edge
+        (
+            [Cut::Two(5.0, 3.0), Cut::Two(3.0, 5.0), Cut::Two(3.0, 5.0)],
+            3.0,
+            19.0 / 3.0,
+        ),
+        // one distance at each edge, not the same at all
+        ([Cut::One(5.0), Cut::One(5.0), Cut::One(2.0)], 5.0, 8.0),
+        ([Cut::One(4.0), Cut::One(2.0), Cut::One(5.0)], 4.0, 10.0),
+    ]
+}
+
+/// The corner builds at every depth, with the volume by hand on both sides of the old limit and the faces
+/// it has in a deep slot: at the slot's right, at its left, and round its whole mouth.
+#[test]
+fn the_corner_of_a_shallow_slot_builds_as_in_a_deep_one() {
+    let mut wrong = Vec::new();
+    for (k, (cuts, reach, limit)) in sizes().into_iter().enumerate() {
+        for (j, picks) in [&CORNER[..], &LEFT[..], &MOUTH[..]].into_iter().enumerate() {
+            let asks: Vec<(Pick, Cut)> = picks
+                .iter()
+                .map(|&p| match p {
+                    Top | TopLeft | Back => (p, cuts[0]),
+                    Upright | UprightLeft => (p, cuts[1]),
+                    Floor => (p, cuts[2]),
+                })
+                .collect();
+            let deep = Slot::plain(limit + 9.0, 6.0);
+            let (_, faces) = taken(deep, &asks, Proofs::Sample).unwrap();
+            let depths = [
+                reach + 0.01,
+                0.5 * (reach + limit),
+                limit - 0.05,
+                limit + 0.05,
+            ];
+            for (i, h) in depths.into_iter().filter(|h| *h > reach).enumerate() {
+                let mut slot = Slot::plain(h, [6.0, 20.0, 1.0][(i + j) % 3]);
+                slot.turned = (i + k) % 2 == 1;
+                let proofs = BOTH[(i + j + k) % 2];
+                let row = format!("{cuts:?}, {picks:?}, {slot:?}, {proofs:?}");
+                match taken(slot, &asks, proofs) {
+                    Ok((gone, n)) => {
+                        let off = gone - by_hand(slot, &asks);
+                        if off.abs() > 1e-6 || n != faces {
+                            wrong.push(format!("{row}: off by {off:.7}, {n} faces for {faces}"));
+                        }
+                    }
+                    Err(e) => wrong.push(format!("{row}: {e}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The reported slot, 6 by 6 with distances of 3 and 5: 233 at one corner and 496 round the mouth, by hand,
+/// so 56647 and 56384 of the block 40 by 40 by 36.
+#[test]
+fn the_reported_slot_builds() {
+    let slot = Slot::plain(6.0, 6.0);
+    for (picks, want) in [(&CORNER[..], 233.0), (&MOUTH[..], 496.0)] {
+        let asks: Vec<_> = picks.iter().map(|p| (*p, Cut::Two(3.0, 5.0))).collect();
+        assert!((by_hand(slot, &asks) - want).abs() < 1e-9);
+        for proofs in BOTH {
+            let (gone, _) = taken(slot, &asks, proofs).unwrap();
+            assert!((gone - want).abs() < 1e-6, "{picks:?}, {proofs:?}: {gone}");
+        }
+    }
+}
+
+/// One size at every edge, and the front leans: along the slot's floor and its wall the reach is not the
+/// same then either. Past the chamfers' own depth what is taken grows by the same amount with each unit of
+/// depth, so two deep slots tell it for a shallow one.
+#[test]
+fn one_size_under_a_leaning_front_builds_in_a_shallow_slot() {
+    let mut wrong = Vec::new();
+    for cut in [Cut::One(3.0), Cut::Round(3.0)] {
+        let asks = CORNER.map(|p| (p, cut));
+        for lean in [-0.5, -0.2, 0.2, 0.5] {
+            for proofs in BOTH {
+                let at = |deep: f64| {
+                    let mut slot = Slot::plain(deep, 6.0);
+                    slot.lean = lean;
+                    taken(slot, &asks, proofs)
+                };
+                let (a, b) = (at(12.0).unwrap(), at(16.0).unwrap());
+                for deep in [3.05, 3.3, 5.0] {
+                    let want = a.0 + (b.0 - a.0) * (deep - 12.0) / 4.0;
+                    let row = format!("{cut:?}, leaning {lean}, {deep} deep, {proofs:?}");
+                    match at(deep) {
+                        Ok((gone, n)) if (gone - want).abs() < 1e-5 && n == a.1 => {}
+                        got => wrong.push(format!("{row}: {got:?} for {want}, {} faces", a.1)),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
