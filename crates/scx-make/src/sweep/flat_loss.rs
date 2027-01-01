@@ -626,11 +626,19 @@ impl Taken {
         let (mut near, mut inside) = (f64::INFINITY, false);
         for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
             let (along, to) = (b - a, p - a);
-            near = near.min(scx_num::line::distance_to_segment_2d(
-                p.to_point(),
-                a.to_point(),
-                b.to_point(),
-            ));
+            // From `a`, not from the nearest point itself, which far from the origin is known no
+            // better than its coordinates; and where a product is past the largest double it isn't
+            // known at all.
+            let (_, share) =
+                scx_num::line::nearest_on_segment_2d(p.to_point(), a.to_point(), b.to_point());
+            let off = (to - along * share).length();
+            if ![along.dot(along), to.dot(along), off]
+                .iter()
+                .all(|x| x.is_finite())
+            {
+                return Lies::Unsure;
+            }
+            near = near.min(off);
             if (a.y > p.y) != (b.y > p.y) && p.x < a.x + along.x * (to.y / along.y) {
                 inside = !inside;
             }
