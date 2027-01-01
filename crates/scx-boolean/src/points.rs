@@ -736,6 +736,11 @@ pub(crate) fn face_touch_of_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexTouch>, BooleanError> {
+    if c.tangent
+        && let Some(touch) = touch_from_end(ops, touched, contacts, c, budget, stop)?
+    {
+        return Ok(Some(touch));
+    }
     // PF12791: where a ball and a wall cross in a circle, their seams do: no end's touch.
     if c.by_section || (c.tangent && !given.states_edges()) {
         return Ok(None);
@@ -837,6 +842,103 @@ pub(crate) fn face_touch_of_vertex(
                 removes,
                 corner,
             }));
+        }
+    }
+    Ok(None)
+}
+
+/// The end of an edge that the touch `c` of the edge with a flat face of the other side is, if any: the end's
+/// vertex has a contact with that face or its boundary, and the edge is proved within a rounding of the
+/// face's plane all the way from the vertex to the touch. Every place of that stretch touches the plane as
+/// well as the one found, so the touch says nothing the vertex's contact doesn't.
+///
+/// The rounding is that of the operands' numbers ([`rounding_of_copies`](scx_num::tol::rounding_of_copies))
+/// and of the edge's own evaluation ([`crate::round_start::level_within`]). No recorded accuracy counts, so
+/// nothing is removed. A touch the edge has to leave the plane to reach is a place of its own, as before.
+///
+/// Issue 4648: the edge between a curvature-continuous round and the round over its end leaves the flat top
+/// both start at by a high power of the way. Moved and turned, it is within a rounding of the plane of a
+/// pad's underside there for some 1e-4 mm, and the last digits of the plane say where in that stretch the
+/// nearest place is found. Kept as a place of its own, it cut the edge there, and the piece before it lay in
+/// the underside as a slit.
+// perf: for a touch on a face, whether that is flat; where it is, the heights of the edge between the touch
+// and each of its ends, and for an end proved, one pass over the contacts. All charged.
+pub(crate) fn touch_from_end(
+    ops: Operands<'_>,
+    touched: &Touched,
+    contacts: &[Contact],
+    c: &Contact,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexTouch>, BooleanError> {
+    let within = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let approx = ops.a.resolution().approx().mm();
+    for side in Side::BOTH {
+        let other = side.other();
+        let (On::Edge { edge: g, t: tg }, On::Face { face: f, .. }) =
+            (member(c, side).on, member(c, other).on)
+        else {
+            continue;
+        };
+        let (Some(ge), Some(face), Some(parts)) = (
+            ops.of(side).edge(g),
+            ops.of(other).face(f),
+            touched.parts(other, f),
+        ) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = ge.shape() else {
+            continue;
+        };
+        if own_end(ops, side, c).is_some() {
+            continue;
+        }
+        // what [`flat`] reads of a net: its points, and then each use of the face
+        let read = match face.surface() {
+            Surface::Nurbs(net) => {
+                net.points().points().len() + face.loops().map(|l| l.uses().len()).sum::<usize>()
+            }
+            _ => 0,
+        };
+        stop.check()?;
+        budget.charge(1 + (read / 64) as u64)?;
+        let Some(plane) = flat(ops, face) else {
+            continue;
+        };
+        let ends = [
+            (EdgeEnd::Start, interval.min()),
+            (EdgeEnd::End, interval.max()),
+        ];
+        for (v, (end, tv)) in ge.ends().into_iter().zip(ends) {
+            let near =
+                crate::round_start::level_within(curve, [tv, tg], &plane, within, budget, stop)?;
+            // as near as [`piece_touches_face`] asks of a vertex
+            if near.is_none_or(|d| d * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx) {
+                continue;
+            }
+            budget.charge(contacts.len().div_ceil(64) as u64)?;
+            stop.check()?;
+            let held = contacts.iter().any(|k| {
+                member(k, side).on == On::Vertex(v)
+                    && match member(k, other).on {
+                        On::Face { face, .. } => face == f,
+                        On::Edge { edge, .. } => parts.edges.contains(&edge),
+                        On::Vertex(u) => parts.vertices.contains(&u),
+                    }
+            });
+            if held {
+                return Ok(Some(VertexTouch {
+                    side,
+                    edge: g,
+                    vertex: v,
+                    end,
+                    t: tg,
+                    faces: vec![f],
+                    at: member(c, side).point,
+                    removes: false,
+                    corner: None,
+                }));
+            }
         }
     }
     Ok(None)
