@@ -59982,6 +59982,17 @@ mod parted_chains {
                 (got, want) => panic!("{want:?}: {:?}", got.map(|_| ())),
             }
         }
+        // an end whose place was not told is the blend's own answer, not the end face's refusal
+        let on = body.edge(edge).unwrap();
+        let cause = GeomError::EndUnread {
+            edge,
+            face: on.fins().next().unwrap().face,
+            end: on.start().id(),
+        };
+        let unread = InsertError::Geom { chain: 0, cause };
+        let on_one = |_: &mut Budget, _: &mut Cx<'_>| Err(unread);
+        let got = parted_made(&body, &plan, &asks, &[hair], on_one, &mut budget, &mut cx);
+        assert!(got.is_err_and(|e| e.end_unread()));
     }
 
     /// What the sheet's own operations (its splits, its imprint, its sewing) fail with: a defect, a spent
