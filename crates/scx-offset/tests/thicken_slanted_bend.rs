@@ -21,6 +21,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -142,6 +143,43 @@ fn a_bend_cut_at_20_degrees_thickens_whichever_way_the_plane_rises() {
 #[test]
 fn a_bend_cut_at_45_degrees_thickens_whichever_way_the_plane_rises() {
     planes(45.0);
+}
+
+/// The quarter tube below `planes`' planes of other slopes, rising in 8 directions, turned and moved
+/// off the world's axes: as a cylinder, as its spline copy, and as the copy with its round edges on
+/// splines too. Each is made to one side, to the other and to both at once.
+#[test]
+fn a_turned_bend_and_its_spline_copies_thicken_to_either_side_and_both() {
+    let doc = Document::default();
+    let turn =
+        Affine::rotation(Point3::new(3.0, 1.0, -2.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    for degrees in [1.0_f64, 33.0, 50.0] {
+        let rise = fmath::tan(degrees.to_radians());
+        for k in 0..8 {
+            let (sn, cs) = fmath::sin_cos(f64::from(k) * FRAC_PI_4);
+            let (a, b) = (rise * cs, rise * sn);
+            let up = Vec3::new(-a, -b, 1.0);
+            let sheet = below(&quarter(), Point3::new(0.0, 0.0, 20.0), up);
+            let mut turned = sheet.edit();
+            turned.transform(&turn, &doc).unwrap();
+            let sheet = turned.finish(&doc).unwrap().0;
+            let face = [sheet.faces().next().unwrap().id()];
+            let copy = with_cx(|cx| scx_local::convert_faces(&sheet, &face, cx)).unwrap();
+            let copy = copy.done.body;
+            let edges = scx_testkit::relations::arcs_as_nets(&copy).unwrap();
+            let area = (20.0 - LOW) * FRAC_PI_2 + R * (a + b);
+            for (kind, sheet) in [("cylinder", &sheet), ("spline", &copy), ("edges", &edges)] {
+                let what = format!("{kind}, {degrees} degrees, direction {k}");
+                held_both(&what, sheet, area);
+                let how = Thicken::Both {
+                    out: mm(1.0),
+                    inside: mm(0.5),
+                };
+                let want = area * ((R + 1.0) * (R + 1.0) - (R - 0.5) * (R - 0.5)) / 2.0;
+                held(&what, sheet, how, want);
+            }
+        }
+    }
 }
 
 /// A square window of 12 mm, its middle `middle` degrees round the quarter, turned by `degrees`
