@@ -22,7 +22,9 @@
 //!    df`. So `E <= a + df` is at most a stretch at each end of a part, `E` is nowhere less than at the nearer end,
 //!    and every place with `f <= a` is in one of the two stretches;
 //! 3. each end of the part over `[s0 - ds, s1 + ds]`, which holds all of the run over `F`, has `f > a + df`, or
-//!    it is the shared edge, which runs along all of `F` there, and has `f >= -a + df`;
+//!    it is the shared edge, which runs along all of `F` there, and has `f >= -a + df`. The ends are read
+//!    outside that part: the last place read before it and the first one after it, however far apart the places
+//!    of two neighbouring parameters are;
 //! 4. `f > a + df` somewhere in between.
 //!
 //! So a place of the two within `a` of each other lies between a shared edge and the place where the
@@ -32,6 +34,8 @@
 //! well. Faces that stay within `a` of each other to the end (a fin of no thickness) fail 4, and a wall that
 //! crosses the plane beside the edge and goes on past `a` fails 2 or 3: both are scored as before. A
 //! crossing the tracer gives as a curve is scored either way.
+//!
+//! Two spans of a run that don't meet at their knot or cut to the rounding are declined.
 //!
 //! The answer reads the whole net and the rims, not the boxes the tracer was asked over: those follow
 //! a closed net's cut.
@@ -76,6 +80,13 @@ struct Axes {
     s: Vec3,
     /// The rounding of a coordinate along any.
     fine: f64,
+}
+
+/// Which side of a line a place is read on, in the order of the run.
+#[derive(Clone, Copy)]
+enum Side {
+    Before,
+    After,
 }
 
 /// The wall as one spline, `(s, h)`, and whether its two ends are one place.
@@ -245,7 +256,7 @@ fn ends(r: &Bound<'_>) -> Option<[Point3; 2]> {
 }
 
 /// What the rims reach across the shared edge and along it: a straight one's ends, another's box, and no
-/// farther than the control points of a spline of positive weights.
+/// farther than the control points of a spline of positive weights that the rim runs inside the knots of.
 fn reach(
     rims: &[Bound<'_>],
     ax: &Axes,
@@ -281,7 +292,12 @@ fn reach(
                 grow(&mut read, Point3::new(of(x, 1), of(y, 2), of(z, 4)));
             }
         }
+        // past its knots a spline goes on out of its control points' hull
         if let Curve::Nurbs(n) = r.curve
+            && let (p, count) = (n.degree(), n.points().len())
+            && let (Some(a), Some(b)) = (n.knots().get(p), n.knots().get(count))
+            && *a <= r.over.min()
+            && r.over.max() <= *b
             && match n.weights() {
                 None => true,
                 Some(w) => blocks(w.len(), 1, budget, stop, |at| {
@@ -468,8 +484,11 @@ impl Swept {
         let (low, high) = if up > 0.0 { (s0, s1) } else { (-s1, -s0) };
         let kept = if up > 0.0 { kept } else { [kept[1], kept[0]] };
         let out = back + READS * fine;
-        let from = self.across(run, |s| up * s >= low - out, budget, stop)?;
-        let to = self.across(run, |s| up * s >= high + out, budget, stop)?;
+        let gap = READS * fine;
+        let enters = |s: f64| up * s >= low - out;
+        let leaves = |s: f64| up * s >= high + out;
+        let from = self.across(run, enters, (Side::Before, gap), budget, stop)?;
+        let to = self.across(run, leaves, (Side::After, gap), budget, stop)?;
         let on = |[s, _]: [f64; 2], side: f64| (up * s - side).abs() <= allowed;
         let (Some(from), Some(to)) = (from, to) else {
             return Ok(false);
@@ -523,12 +542,18 @@ impl Swept {
             .map_or([f64::NAN; 2], |[s, h, _]| [s, h])
     }
 
-    /// A place of the run where `past` begins to hold of `s`, before which it holds at no end of a span:
-    /// the run's last where it never does, its first where it does from the start.
+    /// The place of the run beside the one where `past` begins to hold of `s`, on the side `side` of it: the
+    /// last read where it doesn't hold, or the first read where it does. The run's last place where it never
+    /// holds, its first where it does from the start. The two sides may be far apart where a span
+    /// is a few parameters wide, and what lies between them belongs to neither, so the caller takes the
+    /// side that leaves it in the part it reads.
+    ///
+    /// `None` where two spans one after the other don't meet within `gap` at their knot or cut.
     fn across(
         &self,
         run: &[usize],
         past: impl Fn(f64) -> bool,
+        (side, gap): (Side, f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<[f64; 2]>, Halt> {
@@ -536,18 +561,30 @@ impl Swept {
         let below = |u: f64| {
             (self.line.point(u, Approach::Below).ok()).map_or([f64::NAN; 2], |q| [q[0], q[1]])
         };
-        let mut last = None;
+        let of = |before: [f64; 2], after: [f64; 2]| match side {
+            Side::Before => before,
+            Side::After => after,
+        };
+        let mut last: Option<[f64; 2]> = None;
         for &k in run {
             pay(2 * self.point_work(), budget, stop)?;
             let (Some(&(mut a)), Some(&(mut b))) = (knots.get(k), knots.get(k + 1)) else {
                 return Ok(None);
             };
-            if last.is_none() && past(self.at(a)[0]) {
-                return Ok(Some(self.at(a)));
+            let (mut before, mut after) = (self.at(a), below(b));
+            if !before.iter().chain(&after).all(|x| x.is_finite()) {
+                return Ok(None);
             }
-            let end = below(b);
-            last = Some(end);
-            if !past(end[0]) {
+            if let Some(end) = last
+                && !(end.iter().zip(&before)).all(|(x, y)| (x - y).abs() <= gap)
+            {
+                return Ok(None);
+            }
+            if past(before[0]) {
+                return Ok(Some(of(last.unwrap_or(before), before)));
+            }
+            last = Some(after);
+            if !past(after[0]) {
                 continue;
             }
             for _ in 0..HALVINGS {
@@ -556,13 +593,14 @@ impl Swept {
                     break;
                 }
                 pay(self.point_work(), budget, stop)?;
-                if past(self.at(mid)[0]) {
-                    b = mid;
+                let at = self.at(mid);
+                if past(at[0]) {
+                    (b, after) = (mid, at);
                 } else {
-                    a = mid;
+                    (a, before) = (mid, at);
                 }
             }
-            return Ok(Some(below(b)));
+            return Ok(Some(of(before, after)));
         }
         Ok(last)
     }
@@ -992,6 +1030,156 @@ mod tests {
                 assert!(parts_from_edge(&h, moved), "{step} {moved}");
                 assert!(parts_from_edge(&down, moved), "{step} {moved}, down");
             }
+        }
+    }
+
+    /// The section of a wall that goes through the face's plane on its last span, one straight line from `-1`
+    /// to `2` across the edge at 0: `end` is its height there.
+    fn through(end: f64) -> Vec<[f64; 2]> {
+        let middle = 0.5 * (end - 0.01);
+        let mut all = vec![[0.0, 0.0], [1.0, 0.1], [2.0, 0.2], [2.0, 1.0]];
+        all.extend([
+            [-1.0, 1.0],
+            [-1.0, 0.4],
+            [-1.0, -0.01],
+            [0.5, middle],
+            [2.0, end],
+        ]);
+        all
+    }
+
+    /// The wall of degree 2 on the section `points`, swept from 0 to 3, its spans between `knots` in Bezier pieces.
+    fn pieces(points: &[[f64; 2]], knots: &[f64], turned: bool) -> Surface {
+        let ends = [knots[0], knots[knots.len() - 1]];
+        let mut around: Vec<f64> = knots.iter().flat_map(|&k| [k; 2]).collect();
+        around.insert(0, ends[0]);
+        around.push(ends[1]);
+        let net = (points.iter())
+            .flat_map(|&[s, h]| [0.0, 3.0].map(|t| placed([s, h, t], turned)))
+            .collect();
+        NurbsSurface::new(
+            KnotVector::new(2, around).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(points.len(), 2, net).unwrap(),
+            None,
+        )
+        .unwrap()
+        .into()
+    }
+
+    /// The answer for that wall, above and below the face, from either side of the face and run both ways. The
+    /// knots are between 1 and 2, where neighbouring parameters are as far apart at either end.
+    fn told_of_pieces(points: &[[f64; 2]], knots: &[f64]) -> bool {
+        let mut all = Vec::new();
+        for k in 0..16 {
+            let [down, other, back, turned] = [1, 2, 4, 8].map(|bit| k & bit != 0);
+            let mut points: Vec<[f64; 2]> = (points.iter())
+                .map(|&[s, h]| [if other { 3.0 - s } else { s }, if down { -h } else { h }])
+                .collect();
+            let mut knots = knots.to_vec();
+            if back {
+                points.reverse();
+                knots = knots.iter().rev().map(|k| 3.0 - k).collect();
+            }
+            let asked = Asked {
+                kept: [!other, other],
+                ..from_edge([0.0, 3.0])
+            };
+            let w = pieces(&points, &knots, turned);
+            let got = asked.only_part(&w, turned, &mut Budget::unlimited(), &Stop::new());
+            all.push(got.ok().unwrap());
+        }
+        assert!(all.iter().all(|x| *x == all[0]), "{all:?}");
+        all[0]
+    }
+
+    /// A span a few parameters wide goes through the plane between two of them that lie next to each other, 2e-5 deep
+    /// at the edge: 1433B.
+    #[test]
+    fn a_crossing_between_two_parameters_is_read_from_before_it() {
+        let crossing = through(0.01994);
+        for k in [0.75, f64::from_bits(1_f64.to_bits() - 256)] {
+            let w = [false, true].map(|t| pieces(&crossing, &[0.0, 0.25, 0.5, k, 1.0], t));
+            for (w, turned) in w.iter().zip([false, true]) {
+                let asked = from_edge([0.0, 3.0]);
+                let got = asked.only_part(w, turned, &mut Budget::unlimited(), &Stop::new());
+                assert!(matches!(got, Ok(false)), "{k} {turned}");
+            }
+        }
+        for k in [1.75, f64::from_bits(2_f64.to_bits() - 256)] {
+            assert!(!told_of_pieces(&crossing, &[1.0, 1.25, 1.5, k, 2.0]), "{k}");
+        }
+        // the same wall through the edge itself only parts, where its places are near enough to tell
+        assert!(told_of_pieces(&through(0.02), &[1.0, 1.25, 1.5, 1.75, 2.0]));
+        let narrow = f64::from_bits(2_f64.to_bits() - 256);
+        assert!(!told_of_pieces(
+            &through(0.02),
+            &[1.0, 1.25, 1.5, narrow, 2.0]
+        ));
+    }
+
+    /// The same crossing on a closed wall cut 0.0005 before it, a few parameters wide on both sides of the cut.
+    #[test]
+    fn a_crossing_beside_the_cut_of_a_closed_wall_is_read_from_before_it() {
+        let h = |s: f64| -0.01 + 0.00998 * (s + 1.0);
+        let on = |s: f64| [s, h(s)];
+        let cut = 0.0015;
+        let points = [
+            on(cut),
+            on(1.0),
+            on(2.0),
+            [2.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.4],
+            on(-1.0),
+            on(-0.5),
+            on(cut),
+        ];
+        let ulp = f64::EPSILON;
+        for wide in [0.25, 128.0 * ulp] {
+            let knots = [1.0, 1.0 + wide, 1.5, 2.0 - wide, 2.0];
+            assert!(!told_of_pieces(&points, &knots), "{wide}");
+        }
+    }
+
+    /// A spline rim read past its last knot runs out of its control points' hull: its box counts there.
+    #[test]
+    fn a_rim_past_its_knots_is_not_held_to_its_control_points() {
+        let n = NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0; 3], [1.0, 2.0, 0.0]],
+            None,
+        )
+        .unwrap();
+        let curve: Curve = n.into();
+        let mut d = Draft::new();
+        let ends = [0.0, 1.0]
+            .map(|x| (d.add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))).unwrap());
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: line,
+            interval,
+        };
+        let edge = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+        let ax = Axes {
+            at: Point3::ORIGIN,
+            n: Vec3::Z,
+            t: Vec3::Y,
+            s: Vec3::X,
+            fine: 1e-14,
+        };
+        for (to, want) in [(1.0, [1.0, 2.0]), (2.0, [5.0, 5.0])] {
+            let rim = Bound {
+                edge,
+                curve: &curve,
+                over: Extent1d::new(0.0, to).unwrap(),
+                bx: [Ivl::new(0.0, 5.0); 3],
+                uv: None,
+            };
+            let got = reach(&[rim], &ax, &mut Budget::unlimited(), &Stop::new());
+            let [[_, s], [_, t]] = got.ok().unwrap().unwrap();
+            assert_eq!([s, t], want, "to {to}");
         }
     }
 }
