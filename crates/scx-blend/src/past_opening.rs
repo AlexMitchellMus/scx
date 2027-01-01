@@ -4473,6 +4473,26 @@ fn built(
         tools.push(c.tool);
         all_fills.push(c.fills);
     }
+    // the filled part is asked the same blend: where nothing was filled and no end is cut short, it
+    // is the part itself, and the blend would ask itself the same again without an end (scx issue
+    // 4736). So each blend asked within another has more of an opening filled, or an end cut short
+    let filled_any = all_fills.iter().flatten().any(|f| f.faces().len() > 0);
+    if notches.is_empty() && !filled_any {
+        return Ok(None);
+    }
+    // the pin's retry does not prove its fills clear of the part: one wholly within it fills nothing
+    if retry {
+        let mut open = true;
+        for p in plans {
+            if m.class(&filled, p.beyond, cx)?.is_none_or(|c| c != OUTSIDE) {
+                open = false;
+                break;
+            }
+        }
+        if open {
+            return Ok(None);
+        }
+    }
     // the fill's splits of the part's faces within the columns taken out (the round past an
     // opening cut through the part, row PF6211): the faces either side of each such edge lie
     // on one surface, as the part's were before the opening was cut, and the round on it is
