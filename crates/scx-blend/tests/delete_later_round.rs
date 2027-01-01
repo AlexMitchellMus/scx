@@ -9,7 +9,7 @@ use crate::sc::b4::base::{block, chain, chamfer, cut, faces, round_ask, union, v
 use crate::sc::b4::{blend_turn, pick};
 use scx_blend::{TurnChoice, delete_faces_past_later_round};
 use scx_brep::op::{PlainCx, WarningKind};
-use scx_brep::{Brep, Document, Entity, FaceId};
+use scx_brep::{Brep, Document, Entity, FaceId, Origin};
 use scx_check::Scope;
 use scx_local::{
     DeleteRefusal, DeleteUnsupported, LocalCause, LocalError, LocalRefusal, delete_faces,
@@ -546,6 +546,75 @@ fn uprights_come_off_beside_one_of_another_radius_in_any_order() {
             (faces(&part) + 4, sharp),
         );
     }
+}
+
+/// The same pocket in other sizes, its last upright so small that the floor's round circles the upright's axis nearer
+/// than its own radius (1.4 for 1.7, 1.6 for 2): that piece of it stays, and goes back where it was.
+#[test]
+fn uprights_come_off_beside_one_hardly_larger_than_the_later_round() {
+    for (r, small, later) in [(5.3, 3.1, 1.7), (6.0, 3.6, 2.0)] {
+        let outer = block([0.0; 3], [77.0, 59.0, 26.0]);
+        let part = cut(&outer, &block([10.0, 10.0, 9.0], [63.0, 47.0, 26.0]));
+        let corners = [
+            p(10.0, 10.0, 17.0),
+            p(63.0, 47.0, 17.0),
+            p(10.0, 47.0, 17.0),
+        ];
+        let most = fillet(&part, &corners, r);
+        let all = fillet(&most, &[p(63.0, 10.0, 17.0)], small);
+        let floor = [
+            p(36.0, 10.0, 9.0),
+            p(36.0, 47.0, 9.0),
+            p(10.0, 28.0, 9.0),
+            p(63.0, 28.0, 9.0),
+        ];
+        let input = with_chains(&all, &floor, later);
+        // as in the test above, over a height of 17
+        let corner = 1.0 - core::f64::consts::PI / 4.0;
+        let (once, twice) = (added(later, 1.0, 0.0), -added(later, 0.0, 1.0));
+        let stays = corner * (small * small * 17.0 - 2.0 * small * once + twice);
+        let want = 84_781.0 + added(later, 180.0, 4.0) + stays;
+        let what = format!("{small} beside {r}, later {later}");
+        uprights_off(&what, &input, (r, 3), (faces(&part) + 6, want));
+    }
+}
+
+/// The faces of the pocket after its four uprights went: the flats are the input's own, and each of the floor round's four
+/// straight pieces is named for the one it replaces, each once; the picks and the ring's pieces are no face's origin.
+#[test]
+fn a_later_round_put_back_keeps_its_faces_names() {
+    let outer = block([0.0; 3], [80.0, 60.0, 30.0]);
+    let part = cut(&outer, &block([10.0; 3], [70.0, 50.0, 30.0]));
+    let corners = [(10.0, 10.0), (70.0, 10.0), (70.0, 50.0), (10.0, 50.0)];
+    let one = fillet(&part, &corners.map(|(x, y)| p(x, y, 20.0)), 6.0);
+    let input = with_chains(&one, &[p(40.0, 10.0, 10.0)], 2.0);
+    let done =
+        with_cx(|cx| delete_faces_past_later_round(&input, &uprights(&input, 6.0), cx)).unwrap();
+    let mut named = Vec::new();
+    for f in done.body.faces() {
+        if matches!(f.surface(), Surface::Plane(_)) {
+            assert!(input.face(f.id()).is_some(), "{:?}", f.id());
+            continue;
+        }
+        let from: Vec<Origin> = (done.changes.faces.origins(f.id()).unwrap().iter())
+            .copied()
+            .collect();
+        let [Origin::Face(was)] = from[..] else {
+            panic!("{from:?}")
+        };
+        let (Surface::Cylinder(now), Surface::Cylinder(old)) =
+            (f.surface(), input.face(was).unwrap().surface())
+        else {
+            panic!("{was:?}")
+        };
+        assert!((now.radius().mm() - old.radius().mm()).abs() < 1e-9);
+        let off = (now.frame().origin() - old.frame().origin()).cross(*old.frame().z());
+        assert!(off.length() < 1e-9, "{was:?}");
+        named.push(was);
+    }
+    named.sort_unstable();
+    named.dedup();
+    assert_eq!(named, uprights(&input, 2.0));
 }
 
 fn is_later_corner(e: &LocalError) -> bool {

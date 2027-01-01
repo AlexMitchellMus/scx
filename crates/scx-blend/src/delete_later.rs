@@ -849,7 +849,8 @@ fn same_round(now: &Surface, was: &Surface, over: &Extent3d, res: Resolution) ->
 #[cfg(test)]
 mod tests {
     use scx_brep::Document;
-    use scx_brep::op::PlainCx;
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
+    use scx_num::budget::Stop;
     use scx_num::frame::Frame;
 
     use super::*;
@@ -894,6 +895,88 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
         let cx = &plain.cx(&doc);
         let stopped = answered::<()>(Err(BodyqError::Cancelled), cx);
+        assert_eq!(stopped, Err(LocalError::Stopped));
+    }
+
+    /// A block 40 x 20 x 30 with its four uprights rounded by 3, then its top by 1 all round, and the
+    /// uprights.
+    fn under_a_rim() -> (Brep, BTreeSet<FaceId>) {
+        let doc = Document::default();
+        let size = [40.0, 20.0, 30.0].map(Length::from_mm);
+        let mut body = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let cylinders = |b: &Brep| -> BTreeSet<FaceId> {
+            b.faces()
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        let mut uprights = BTreeSet::new();
+        for (r, rim) in [(3.0, false), (1.0, true)] {
+            let (lo, hi) = (body.edges().filter_map(|e| edge_middle(&body, e.id())))
+                .fold((f64::MAX, f64::MIN), |(lo, hi), m| {
+                    (lo.min(m.z), hi.max(m.z))
+                });
+            let middle = f64::midpoint(lo, hi);
+            let edges = (body.edges().map(scx_brep::Edge::id))
+                .filter(|&e| {
+                    edge_middle(&body, e).is_some_and(|m| {
+                        let at = if rim { hi } else { middle };
+                        (m.z - at).abs() < 1e-9
+                    })
+                })
+                .collect();
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let opts = BlendOptions::default();
+            body = crate::blend_with(&body, &[ask], &opts, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .done
+                .body;
+            if !rim {
+                uprights = cylinders(&body);
+            }
+        }
+        assert_eq!(uprights.len(), 4);
+        (body, uprights)
+    }
+
+    /// Four picks end in four pieces of one later round, which is found once. The walk is paid for before
+    /// it is done: one unit less than it needs is a spent budget, and a stop is a stop.
+    #[test]
+    fn a_later_round_is_walked_once_and_paid_for() {
+        let (body, picks) = under_a_rim();
+        let doc = Document::default();
+        let tol = doc.resolution().zone().mm();
+        let read =
+            |limit: u64| corner_patches(&body, &picks, tol, &PlainCx::with_budget(limit).cx(&doc));
+        let all = read(1 << 40).unwrap();
+        assert_eq!((all.patches.len(), all.rounds.len()), (4, 1));
+        assert!(all.patches.iter().all(|p| p.ring));
+        assert_eq!(all.rounds.first().map(|(f, _)| f.len()), Some(8));
+
+        let (mut short, mut enough) = (0, 1_u64 << 40);
+        while enough - short > 1 {
+            let mid = short.midpoint(enough);
+            if read(mid).is_ok() {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        for limit in [0, short / 2, short] {
+            let e = read(limit).map(|_| ()).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {enough}: {e:?}");
+        }
+
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        stop.set();
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let stopped = corner_patches(&body, &picks, tol, &cx).map(|_| ());
         assert_eq!(stopped, Err(LocalError::Stopped));
     }
 }
