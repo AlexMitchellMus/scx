@@ -182371,3 +182371,20 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Left.** With all the faces at the corner stored as splines, 2,127 of those 2,880 rows are refused, one distance and two alike, as on the base.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
 - Tests: `two_distances_at_a_slot.rs`.
+## PF13971 as built (01-01): half a ball cut through its poles is moved (#4692)
+
+- **Was:** a piece of a ball moved beside the rest steps along the cut (`replace/step.rs`, PF2018 and PF2019). At a pole the
+  pieces' collapsed edges have to part with them. A mitre of three pieces did that for the first such edge; a plain corner
+  (two pieces, one cut from pole to pole) for none, so the face that stays ended at the moved pole and its loop was refused.
+  A ball whose seam still parts one half is three pieces and was built; with the seam taken out, or the cut along it, it was not.
+- **Now:** `End` holds every collapsed edge at the vertex and the faces that keep theirs there; the others' go to the new vertex.
+  The same at a cone's apex, where the line up the end is the axis, and a ruling that starts at the apex is read at its other end.
+- **More pieces:** `Work::ball_fan`: four pieces and more round a vertex of a ball, on a pole or off it, part in two runs, each on
+  one new sphere; the run that moves keeps the vertex. Where one step of an operation ends so, all its ends on balls are
+  read so (`ball_fans`), since each edge keeps one face at both ends. Such a body was refused whole before.
+- **One pole:** a circle through a pole that is not about the centre: the faces beside the step get fitted pcurves where no exact ones exist.
+- Open: the step between two nets, so a spline copy of a cut ball and an ellipsoid are refused as before, off the poles too;
+  four pieces of a cone at its apex; pieces that touch only along the line between the poles (the walls between them would
+  be one edge with four faces).
+- sampled: none new. retries: none. slow-downs: one more read of each end of a changed edge between two pieces of a ball, charged; not measured.
+- Tests: `scx-offset/tests/half_ball_moves.rs`, volumes by hand, full check, both modes.

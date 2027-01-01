@@ -2197,6 +2197,16 @@ fn replace_once(
             stepped.extend(c.beside());
         }
     }
+    // A circle through a ball's pole that is not about its centre is no exact image there.
+    for s in &plan.steps {
+        let ball = |f: &FaceId| {
+            let on = body.face(*f).map(Face::surface);
+            matches!(on, Some(Surface::Sphere(_)))
+        };
+        if s.faces.iter().all(ball) {
+            stepped.extend(s.faces);
+        }
+    }
     for s in &plan.splits {
         split::build(&mut draft, s)?;
         if let Some(step) = &s.step {

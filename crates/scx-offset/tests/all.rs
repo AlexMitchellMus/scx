@@ -96,6 +96,7 @@ mod gone_by_its_own_walls;
 mod gone_whole;
 mod groove_through_top;
 mod hair_beside_a_round;
+mod half_ball_moves;
 mod half_ball_poles;
 mod half_shells;
 mod held_round;
