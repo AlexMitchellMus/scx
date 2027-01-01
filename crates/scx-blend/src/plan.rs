@@ -808,20 +808,44 @@ impl Planned {
     /// roll-on's piece to the run's own end there ([`Toward::End`], row `PF1002`), else the
     /// chain's run of `e`, with none.
     pub(crate) fn run_ending(&self, e: EdgeId, v: VertexId) -> Option<(&Run, Option<EdgeId>)> {
+        let Ok(run) = self.run_ending_paid(e, v, |_| Ok::<(), std::convert::Infallible>(()));
+        run
+    }
+
+    /// [`Self::run_ending`], `pay` asked for the edges of each seam's piece and of each run before
+    /// they are read.
+    ///
+    /// # Errors
+    ///
+    /// What `pay` answers.
+    pub(crate) fn run_ending_paid<X>(
+        &self,
+        e: EdgeId,
+        v: VertexId,
+        mut pay: impl FnMut(usize) -> Result<(), X>,
+    ) -> Result<Option<(&Run, Option<EdgeId>)>, X> {
         for s in &self.seams {
+            pay(1)?;
             if s.next.is_none()
                 && s.at.vertex == v
                 && self.is_last(s)
                 && let Some(r) = s.traced.and_then(|i| self.rolled.get(i))
-                && r.covers(e)
             {
-                // back on the run's own faces it ends as the run would have (row PF12016)
-                let onto = self.faces_of(s.piece) != self.faces_of(self.rolled_off(s));
-                return Some((r, onto.then_some(s.boundary)));
+                pay(r.pieces().count())?;
+                if r.covers(e) {
+                    // back on the run's own faces it ends as the run would have (row PF12016)
+                    let onto = self.faces_of(s.piece) != self.faces_of(self.rolled_off(s));
+                    return Ok(Some((r, onto.then_some(s.boundary))));
+                }
             }
         }
-        let run = self.trace()?.runs().iter().find(|r| r.covers(e))?;
-        Some((run, None))
+        for run in self.trace().map_or(&[][..], |t| t.runs()) {
+            pay(run.pieces().count())?;
+            if run.covers(e) {
+                return Ok(Some((run, None)));
+            }
+        }
+        Ok(None)
     }
 
     /// The piece of the run of `e` rolled on to its end at `v` ([`Self::run_ending`]), with its

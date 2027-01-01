@@ -74,6 +74,7 @@ use crate::corner::{At, CornerError, CornerFace, SidesFrom, arc, rib_on, short_a
 use crate::flat::Halt;
 use crate::plan::Plan;
 use crate::rib_march::Miss;
+use crate::trace::Run;
 use crate::turn::face_box;
 use crate::{BlendFace, FaceEnd, Rib};
 
@@ -288,7 +289,7 @@ pub(crate) fn solve(
             // a net's (row `PF1177`): marched, sampled as the pin's
             let seed = mid(&one) + (mid(&two) - mid(&one)) * 0.5;
             let x = net_crossing([fa, fb], feet, seed, reach, res, budget, stop)
-                .map_err(|e| unmarched(body, plan, v, res, e))?;
+                .map_err(|e| unmarched(body, plan, v, res, e, budget, stop))?;
             for f in [fa, fb] {
                 within_end(body, f, v, x.curve.point(x.over.mid()), res, budget, stop)?;
             }
@@ -357,6 +358,11 @@ struct Touch {
 /// run, the edge or the station at the vertex is not there.
 fn touch(body: &Brep, plan: &Plan, e: EdgeId, v: VertexId) -> Option<Touch> {
     let (run, _) = plan.chains().iter().find_map(|c| c.run_ending(e, v))?;
+    touch_of(body, run, e, v)
+}
+
+/// [`touch`] of the run found.
+fn touch_of(body: &Brep, run: &Run, e: EdgeId, v: VertexId) -> Option<Touch> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { interval, .. } = edge.shape() else {
         return None;
@@ -388,6 +394,11 @@ fn touch(body: &Brep, plan: &Plan, e: EdgeId, v: VertexId) -> Option<Touch> {
     })
 }
 
+/// [`classify`] on the two pieces' touch circles.
+fn kind_of(one: &Touch, two: &Touch, res: Resolution) -> Kind {
+    classify(two.mid - one.mid, one.toward, res.zone().mm())
+}
+
 /// How the law corner at the plain join `v` lies where its pieces are nets (row `PF1092`):
 /// the pin's [`classify`] on the two runs' touch circles there ([`touch`]), read before any
 /// face is made. `None` where `v` does not join two blended edges or a circle is not read.
@@ -396,7 +407,7 @@ pub(crate) fn net_kind(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -
         return None;
     };
     let (one, two) = (touch(body, plan, a, v)?, touch(body, plan, b, v)?);
-    Some(classify(two.mid - one.mid, one.toward, res.zone().mm()))
+    Some(kind_of(&one, &two, res))
 }
 
 fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
@@ -472,54 +483,105 @@ fn within_end(
 /// the pieces has nothing left at its middle, where its two ends show it (row `PF13656`): the
 /// crossing then lies past the piece's other end, where its net does not reach. It only names the
 /// refusal: each end's middle is read on the touch circles alone ([`middles`]), exact for a linear
-/// law between planes and near it elsewhere.
+/// law between planes and near it elsewhere. A budget that ends in the reading, or a stop set
+/// there, is the answer in place of `cause`.
 fn unmarched(
     body: &Brep,
     plan: &Plan,
     v: VertexId,
     res: Resolution,
     cause: CornerError,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> CornerError {
     if !matches!(cause, CornerError::Trace(_)) {
         return cause;
     }
-    let (Some(here), Some(corner)) = (middles(body, plan, v, res), plan.corner(v)) else {
-        return cause;
+    match used_up(body, plan, v, res, &mut |n| pay(n, budget, stop)) {
+        Ok(Some(named)) | Err(named) => named,
+        Ok(None) => cause,
+    }
+}
+
+/// The refusal of a piece at the law corner `v` whose two ends' middles ([`middles`]) show nothing
+/// left between them, if there is one.
+fn used_up(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    res: Resolution,
+    paid: &mut impl FnMut(usize) -> Result<(), CornerError>,
+) -> Result<Option<CornerError>, CornerError> {
+    let Some(here) = middles(body, plan, v, res, paid)? else {
+        return Ok(None);
     };
-    for (m, &e) in here.into_iter().zip(corner.blended()) {
+    for (e, m) in here {
         let Some((near, far)) = ends_from(body, e, v) else {
             continue;
         };
-        let (Some(there), Some(c)) = (middles(body, plan, far.0, res), plan.corner(far.0)) else {
+        let Some(there) = middles(body, plan, far.0, res, paid)? else {
             continue;
         };
         let along = far.1 - near;
-        let past = there
-            .into_iter()
-            .zip(c.blended())
-            .any(|(w, &o)| o == e && !((w - m).dot(along) > 0.0));
-        if past {
-            return CornerError::LawCornersCross {
+        if (there.into_iter()).any(|(o, w)| o == e && !((w - m).dot(along) > 0.0)) {
+            return Ok(Some(CornerError::LawCornersCross {
                 edge: e,
                 from: near,
                 to: far.1,
-            };
+            }));
         }
     }
-    cause
+    Ok(None)
 }
 
-/// Where the middle of each piece's end at the law corner `v` lies, in the order the corner's
-/// edges were asked: its touch circle's middle, or at a peak the place where the two pieces'
-/// tangents there meet. `None` where `v` is no law corner.
-fn middles(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -> Option<[Point3; 2]> {
-    let kind = net_kind(body, plan, v, res)?;
-    let &[a, b] = plan.corner(v)?.blended() else {
-        return None;
+/// The stop polled, then `n` units paid.
+fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), CornerError> {
+    if stop.is_set() {
+        return Err(CornerError::Stopped);
+    }
+    budget.charge(n as u64).map_err(CornerError::Exhausted)
+}
+
+/// Each piece's edge at the law corner `v`, in the order the corner's edges were asked, and where
+/// the middle of its end there lies: its touch circle's middle, or at a peak the place where the
+/// two pieces' tangents there meet. `None` where `v` is no law corner. Each corner, chain and run
+/// looked at on the way is `paid` for first ([`pay`]).
+fn middles(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    res: Resolution,
+    paid: &mut impl FnMut(usize) -> Result<(), CornerError>,
+) -> Result<Option<[(EdgeId, Point3); 2]>, CornerError> {
+    let mut corner = None;
+    for c in plan.corners() {
+        paid(1)?;
+        if c.vertex() == v {
+            corner = Some(c);
+            break;
+        }
+    }
+    let Some(&[a, b]) = corner.map(crate::Corner::blended) else {
+        return Ok(None);
     };
-    let (one, two) = (touch(body, plan, a, v)?, touch(body, plan, b, v)?);
-    if kind != Kind::Peak {
-        return Some([one.mid, two.mid]);
+    let mut touched = |e: EdgeId| -> Result<Option<Touch>, CornerError> {
+        for c in plan.chains() {
+            paid(1)?;
+            if let Some((run, _)) = c.run_ending_paid(e, v, &mut *paid)? {
+                paid(1)?;
+                return Ok(touch_of(body, run, e, v));
+            }
+        }
+        Ok(None)
+    };
+    let Some(one) = touched(a)? else {
+        return Ok(None);
+    };
+    let Some(two) = touched(b)? else {
+        return Ok(None);
+    };
+    if kind_of(&one, &two, res) != Kind::Peak {
+        return Ok(Some([(a, one.mid), (b, two.mid)]));
     }
     // the tangent lines at the two middles of the ball's circle through them
     let (centre, r) = one.ball;
@@ -528,7 +590,7 @@ fn middles(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -> Option<[Po
         (two.mid - centre) * (1.0 / r),
     );
     let x = centre + (p + q) * (r / (1.0 + p.dot(q)));
-    Some([x, x])
+    Ok(Some([(a, x), (b, x)]))
 }
 
 /// The edge `e` from its end `v`: that end's place, then the other end and its place.
@@ -549,7 +611,7 @@ fn ends_from(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Point3, (VertexId, 
 /// about the law's slope times the radius, one way at a dip and less at a peak, so between a peak
 /// and a dip the two lean over each other. Ribs that end together (rails that close
 /// to a point) do not pass each other by that. A kind of curve the search does not take leaves the
-/// face to the body's own checks, as before this test.
+/// face to the body's own checks, as before this test, and the answer owes the reading.
 ///
 /// # Errors
 ///
@@ -587,6 +649,8 @@ pub(crate) fn lapped(
             }
             _ => continue,
         };
+        // the ribs listed below
+        pay(other.rib_count(), budget, stop).map_err(|e| (v, e))?;
         let far = match other {
             FaceEnd::Join { rib, .. } => vec![rib],
             _ => other.last_ribs(),
@@ -612,9 +676,13 @@ const TOLD_APART: f64 = 1e-3;
 /// searched for ([`Curve::meetings`]). Between one such place and the next they are further apart,
 /// on one side all the way, so the side is read at the middle. Two crossings nearer each other than
 /// that are one place, given where the ribs meet, so at a place itself the ribs pass unless `b` lies
-/// past `a` by [`TOLD_APART`]. Along a stretch this is read at the stretch's middle alone: the
-/// answer then owes [`Owed::MeetingOverlapSampled`] in `rests`. Ribs that only come near each
-/// other leave the face whole.
+/// past `a` by [`TOLD_APART`]. A point at an end of `a` is the rail's, where the ribs are in order
+/// or end together, and is not read. Ribs that only come near each other leave the face whole.
+///
+/// What a `false` rests on without a proof it owes in `rests`: along a stretch, one that runs to a
+/// rail too, the side is read at the stretch's middle alone ([`Owed::MeetingOverlapSampled`]); and a
+/// search not proved to give every meeting ([`scx_curve::Meetings::proved`]), or one that does not
+/// take the curves, may leave out a place where they pass ([`Owed::SplitMeetingsUnproved`]).
 fn passes(
     a: &Rib,
     b: &Rib,
@@ -624,14 +692,24 @@ fn passes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, CornerError> {
+    // in order as far as it was read, without a proof
+    let unproved = |rests: &mut Vec<Owed>| {
+        owe(rests, Owed::SplitMeetingsUnproved);
+        Ok(false)
+    };
     let met = match (a.curve).meetings(a.over, &b.curve, b.over, res.approx().mm(), budget, stop) {
         Ok(met) => met,
         Err(CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
         Err(CurveError::Stopped) => return Err(CornerError::Stopped),
-        Err(_) => return Ok(false),
+        Err(_) => return unproved(rests),
     };
     let Some(into) = into.normalized().map(scx_num::math::UnitVec3::as_vec) else {
-        return Ok(false);
+        // no side to read at a meeting
+        return if met.proved && met.meets.is_empty() {
+            Ok(false)
+        } else {
+            unproved(rests)
+        };
     };
     let apart = res.zone().mm() * TOLD_APART;
     // the meetings' stretches on `a`, in its order
@@ -644,9 +722,10 @@ fn passes(
         };
         let between = last.map(|l| l + (from - l) * 0.5);
         last = Some(to);
-        // a stretch that runs to an end of `a` closes on the rail, where the ribs are in order
-        let own = (from > a.over.min() && to < a.over.max()).then_some(from + (to - from) * 0.5);
-        sampled |= own.is_some() && to > from;
+        // a point at an end of `a` lies on the rail, where the ribs are in order
+        let inside = from > a.over.min() && to < a.over.max();
+        let own = (inside || to > from).then_some(from + (to - from) * 0.5);
+        sampled |= to > from;
         for (t, least) in [(between, 0.0), (own, apart)] {
             let Some(t) = t else { continue };
             if stop.is_set() {
@@ -659,7 +738,7 @@ fn passes(
                 Err(CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
                 Err(CurveError::Stopped) => return Err(CornerError::Stopped),
                 // a curve the meetings' search does not take either
-                Err(_) => return Ok(false),
+                Err(_) => return unproved(rests),
             };
             if (b.curve.point(inv.foot().at) - p).dot(into) <= least {
                 return Ok(true);
@@ -667,9 +746,20 @@ fn passes(
         }
     }
     if sampled {
-        rests.push(Owed::MeetingOverlapSampled);
+        owe(rests, Owed::MeetingOverlapSampled);
     }
-    Ok(false)
+    if met.proved {
+        Ok(false)
+    } else {
+        unproved(rests)
+    }
+}
+
+/// Adds `owed` to `rests` once.
+fn owe(rests: &mut Vec<Owed>, owed: Owed) {
+    if !rests.contains(&owed) {
+        rests.push(owed);
+    }
 }
 
 /// The refusal of the face `f` whose ends pass each other, the law's corner at `v` one of them.
@@ -1100,3 +1190,6 @@ fn joined2(one: &Curve2, two: &Curve2, gap: f64) -> Option<Curve2> {
         .ok()
         .map(|c| Curve2::Nurbs(Arc::new(c)))
 }
+
+#[cfg(test)]
+mod tests;

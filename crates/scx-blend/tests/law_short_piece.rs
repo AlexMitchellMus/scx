@@ -26,6 +26,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -122,30 +123,33 @@ fn granted(
 /// Built every way: the full check finds nothing, and the volume is the balls'.
 fn builds(at: (f64, f64), r: [f64; 4], want: f64) {
     for way in ways_at(at.0) {
-        let out = rounded(at, r, way).unwrap_or_else(|e| panic!("{at:?} {r:?} {way:?}: {e:?}"));
-        let found = with_cx(way.0, u64::MAX, |cx| {
-            scx_check::check(&out, cx, Scope::Full).unwrap()
-        });
-        assert!(
-            found.class == Class::Solid && found.list.is_empty(),
-            "{at:?} {r:?} {way:?}: {:?} {:?}",
-            found.class,
-            found.list
-        );
-        let got = volume(
-            &out,
-            RelAccuracy::new(1e-10).unwrap(),
-            &mut Scratch::new(),
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        )
-        .unwrap()
-        .value;
-        assert!(
-            (got - want).abs() < 2e-5,
-            "{at:?} {r:?} {way:?}: {got}, by hand {want}"
-        );
+        let what = format!("{at:?} {r:?} {way:?}");
+        let out = rounded(at, r, way).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        right(&out, want, &what, way.0);
     }
+}
+
+/// The full check finds nothing on `out`, and its volume is `want`.
+fn right(out: &Brep, want: f64, what: &str, proofs: Proofs) {
+    let found = with_cx(proofs, u64::MAX, |cx| {
+        scx_check::check(out, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        found.class == Class::Solid && found.list.is_empty(),
+        "{what}: {:?} {:?}",
+        found.class,
+        found.list
+    );
+    let got = volume(
+        out,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((got - want).abs() < 2e-5, "{what}: {got}, by hand {want}");
 }
 
 /// Refused every way, naming the two places on the edge.
@@ -269,4 +273,68 @@ fn a_piece_with_any_middle_left_builds() {
     refused((15.0, 0.326_482_8), r);
     builds((15.0, 0.326_484_5), r, 29_940.150_762);
     builds((15.0, 0.326_486_5), r, 29_940.150_761);
+}
+
+/// Whether `body` owes that the meetings of a piece's two ends are all found.
+fn owes_meetings(body: &Brep) -> bool {
+    body.noted().iter().any(|b| {
+        matches!(
+            b,
+            Basis::Sampled { owed } | Basis::Decided { owed } if *owed == Owed::SplitMeetingsUnproved
+        )
+    })
+}
+
+/// A change of a millionth and of a hundred-millionth of a millimetre, with 1.6e-7 of the piece left
+/// at its middle. On planes its ends come within the resolution there at so small an angle that the
+/// search for their meetings is not proved to be complete: the round is right, and says so; with the
+/// middle used up by as much it is refused. On spline faces the two rounds at the peak are so near
+/// each other that they end on one touch circle there, within the resolution of both, which passes no
+/// other end: that body has the balls' volume too, on both sides of the limit.
+#[test]
+fn a_piece_whose_ends_are_not_proved_apart_is_built_and_owes_it() {
+    for (g, r, want) in [
+        (0.000_788_339_128_242_566, 3.000_001, 29_942.057_494_5),
+        (0.000_078_904_082_574_595_15, 3.000_000_01, 29_942.057_504_0),
+    ] {
+        let r = [3.0, 3.0, r, 3.0];
+        let past = g - 3.2e-7;
+        builds((15.0, g), r, want);
+        for way in ways() {
+            let out = rounded((15.0, g), r, way).unwrap();
+            assert_eq!(
+                owes_meetings(&out),
+                !way.1,
+                "{g} {way:?}: {:?}",
+                out.noted()
+            );
+        }
+        for way in ways() {
+            let got = rounded((15.0, past), r, way);
+            if way.1 {
+                right(&got.unwrap(), want, &format!("{past} {way:?}"), way.0);
+            } else {
+                let got = got.map(|b| b.faces().count());
+                assert!(
+                    matches!(
+                        got,
+                        Err(InsertError::CornerSolve {
+                            cause: CornerError::LawCornersCross { .. },
+                            ..
+                        })
+                    ),
+                    "{past} {way:?}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Ends that stand clear of each other are proved to, and owe nothing of the kind.
+#[test]
+fn a_piece_whose_ends_stand_apart_owes_no_meeting() {
+    for way in ways() {
+        let out = rounded((15.0, 0.5), [3.5, 3.5, 3.3, 1.0], way).unwrap();
+        assert!(!owes_meetings(&out), "{way:?}: {:?}", out.noted());
+    }
 }

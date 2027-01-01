@@ -181770,13 +181770,17 @@ rails are in order. Each corner was solved alone, so the piece's loop crossed it
 - `law_corner::lapped` compares, once all corners are solved, the two end curves of each face beside a law corner
   and refuses by name (`CornerError::LawCornersCross`, the edge and both places). The side is read where the curves come
   within half the resolution of each other and between such places; ribs that are only near each other, by more than
-  a thousandth of the resolution, refuse nothing.
+  a thousandth of the resolution, refuse nothing. A stretch that runs to a rail is read at its middle as any other.
 - On nets the crossing was refused before as a mitre that was not traced; `law_corner::unmarched` gives that refusal the same name
-  where the touch circles show it.
+  where the touch circles show it. Every corner, chain and run it looks at is paid for first.
 - `law_corner::within_end` reads a spline end face proved flat as its plane, so a crossing past the end is
   refused there as on a plane (it came out as a body whose loop crosses itself).
+- Planes and spline copies differ where the change of radius is so small that the two rounds at the peak part from one touch
+  circle by less than half the resolution: on nets both end on that circle (row `PF6400`) and build, to the balls' volume, also
+  just past the limit at which planes refuse (seen at changes of 1e-6 and 1e-8 mm).
 - Not built: the right body, where the two outer pieces meet over the middle and the piece between is left as two
   slivers at the rails. solidcore refuses these rounds too.
 - Tests: `law_short_piece`, `law_bend::two_changes_of_slope_on_a_bend_build_or_are_refused_by_name`; the volumes are
-  integrals of the highest ball. sampled: the side along a stretch within half the resolution (`Owed::MeetingOverlapSampled`).
+  integrals of the highest ball. sampled: the side along a stretch within half the resolution (`Owed::MeetingOverlapSampled`), and a side read from a
+  search that is not proved to give every meeting (`Owed::SplitMeetingsUnproved`), as where 1.6e-7 of the piece is left.
   retries: none. slow-downs: one comparison of two curves a face beside a law corner.
