@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Scope, check};
 use scx_make::{Span, extrude};
@@ -173,7 +173,7 @@ fn on_nets(body: &Brep) -> Brep {
 /// pocket of its shape, flat and with `nets` on nets too, both modes, in either order: by hand. The runs go
 /// on past the folds ([`PastEnd::AsBefore`]): to stop there is the default, and not built round two faces. In
 /// each row a run that moves goes past the end of a run beside it, where stopping leaves another volume: that is
-/// refused by name.
+/// refused by name, or made as before with the warning that the end is not decided, never without a word.
 fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool) {
     let (want, corners) = by_hand(lines(wall, i), lines(roof, j));
     let bar = bar(wall, roof);
@@ -195,13 +195,22 @@ fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool)
                     let said = format!("{on} {into} {p:?} {asks:?}");
                     let asks = asks.map(|(f, d)| (f, Length::from_mm(into * d)));
                     if on == "flat" {
-                        let stop = run(p, |cx| {
+                        let told = run(p, |cx| {
                             let on = PastEnd::Stop;
-                            let made = offset_faces_with(&body, &asks, Join::Extend, on, cx);
-                            made.map(|m| vol(&m.body)).map_err(|e| format!("{e:?}"))
+                            match offset_faces_with(&body, &asks, Join::Extend, on, cx) {
+                                Ok(made) => {
+                                    let undecided =
+                                        |w: &Warning| w.kind == WarningKind::EndNotDecided;
+                                    made.report.warnings.iter().any(undecided)
+                                        && (vol(&made.body) - want).abs() < 1e-3
+                                }
+                                Err(e) => format!("{e:?}").contains("PastFold"),
+                            }
                         });
-                        let named = matches!(&stop, Err(e) if e.contains("PastFold"));
-                        assert!(named, "{said}: {stop:?}");
+                        assert!(
+                            told,
+                            "{said}: neither refused by name nor made as before with a word"
+                        );
                     }
                     let made = run(p, |cx| {
                         let on = PastEnd::AsBefore;
