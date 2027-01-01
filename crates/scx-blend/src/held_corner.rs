@@ -13,6 +13,8 @@
 //! run on into each other there, they take all that goes on past the corner themselves, and only the edge's own
 //! blend could reach the plane.
 //!
+//! Each pick keeps the faces of both blends that the union leaves, in the order of the blend of all ([`on_both`]).
+//!
 //! A wall that ends every pick at the corner holds them all by [`crate::round_into_wall`]: not read here.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -667,8 +669,8 @@ mod tests {
     }
 
     /// The failures put in the steps of calls: the call's stop (by address, so the tests beside it run as they
-    /// are), the steps to let through first, and the failure.
-    static INJECT: std::sync::Mutex<Vec<(usize, usize, RunOutWhy)>> =
+    /// are), the steps to let through first, and the failure, or `None` to set the stop there.
+    static INJECT: std::sync::Mutex<Vec<(usize, usize, Option<RunOutWhy>)>> =
         std::sync::Mutex::new(Vec::new());
 
     /// `made`, or the failure asked for this step of the call `stop` is of ([`INJECT`]).
@@ -679,7 +681,11 @@ mod tests {
             return made;
         };
         if asked[i].1 == 0 {
-            return Err(asked.remove(i).2);
+            let Some(why) = asked.remove(i).2 else {
+                stop.set();
+                return made;
+            };
+            return Err(why);
         }
         asked[i].1 -= 1;
         made
@@ -716,7 +722,7 @@ mod tests {
                 for why in [&defect, &refused] {
                     let stop = Stop::new();
                     let key = std::ptr::from_ref(&stop) as usize;
-                    let put = (key, at, RunOutWhy::Boolean(why.clone()));
+                    let put = (key, at, Some(RunOutWhy::Boolean(why.clone())));
                     INJECT.lock().unwrap().push(put);
                     let (made, _) = whole((&body, &asks), u64::MAX, &stop);
                     let left = INJECT.lock().unwrap().iter().any(|(k, ..)| *k == key);
@@ -738,39 +744,19 @@ mod tests {
         }
     }
 
+    /// A stop set in any step after the two blends is the call's answer, whatever the step gave.
     #[test]
-    fn zz_look() {
-        let (body, [top, back]) = slanted(57.3);
-        for picks in [vec![top], vec![back], vec![top, back]] {
-            let asks = rounds(&picks, 2.0);
-            let (made, used) = whole((&body, &asks), u64::MAX, &Stop::new());
-            println!(
-                "ZZ {} picks, whole {used} report {}",
-                picks.len(),
-                made.unwrap().done.report.work
-            );
-            let mut over = (0, 0, 0);
-            for grant in (0..used).step_by(23) {
-                let (made, spent) = whole((&body, &asks), grant, &Stop::new());
-                if let Ok(m) = &made {
-                    println!("ZZ early {grant} {spent} ok {}", m.done.report.work);
-                }
-                let by = spent.saturating_sub(grant);
-                if by > 60 {
-                    println!("ZZ over {grant} {spent} by {by}");
-                }
-                if by > over.0 {
-                    over = (by, grant, spent);
-                }
-            }
-            println!("ZZ most over {over:?}");
-            for grant in used.saturating_sub(30)..=used {
-                let (made, spent) = whole((&body, &asks), grant, &Stop::new());
-                println!(
-                    "ZZ near {grant} {spent} {:?}",
-                    made.map(|m| m.done.report.work).map_err(|e| e.name())
-                );
-            }
+    fn a_stop_in_a_step_is_a_stop() {
+        let (body, picks) = slanted(57.3);
+        let asks = rounds(&picks, 2.0);
+        for at in 0..3 {
+            let stop = Stop::new();
+            let key = std::ptr::from_ref(&stop) as usize;
+            INJECT.lock().unwrap().push((key, at, None));
+            let (made, _) = whole((&body, &asks), u64::MAX, &stop);
+            assert!(stop.is_set(), "{at}: not reached");
+            let got = made.map(|_| ()).unwrap_err();
+            assert!(matches!(got, InsertError::Stopped), "{at}: {got:?}");
         }
     }
 

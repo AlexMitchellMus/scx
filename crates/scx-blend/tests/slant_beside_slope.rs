@@ -18,6 +18,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{self, Region, Span};
@@ -619,6 +620,47 @@ fn the_held_blend_names_the_faces_of_both_picks() {
                 assert!(!own.is_empty(), "{what}");
                 assert_eq!(end.made, own, "{what}");
             }
+        }
+    }
+}
+
+/// On a grant short of its work the held blend is out of budget, and has done little more than the grant: the last
+/// step is counted whole. Both orders, one ask and two.
+#[test]
+fn a_short_grant_of_the_held_blend_is_spent_as_such() {
+    let beside = Beside::new(1.0, false);
+    let part = beside.part();
+    let edges = [beside.top, beside.back].map(|p| edge_at(&part, p));
+    for (order, apart) in [
+        ([0, 1], false),
+        ([1, 0], false),
+        ([0, 1], true),
+        ([1, 0], true),
+    ] {
+        let picks = order.map(|i| edges[i]);
+        let asks: Vec<BlendAsk> = if apart {
+            picks.iter().map(|&e| round_ask(vec![e], 2.0)).collect()
+        } else {
+            vec![round_ask(picks.to_vec(), 2.0)]
+        };
+        let on = |grant: u64| {
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_budget(grant);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(&part, &asks, &BlendOptions::default(), &mut cx);
+            (made, scratch.charged())
+        };
+        let (made, all) = on(u64::MAX);
+        assert_eq!(made.unwrap().done.report.work, all, "{order:?} {apart}");
+        assert!(on(all).0.is_ok(), "{order:?} {apart}");
+        for i in 0..60 {
+            let grant = all * i / 60;
+            let (made, spent) = on(grant);
+            let got = made.map(|_| ()).unwrap_err();
+            assert_eq!(got.kind(), ErrorKind::Exhausted, "{grant} of {all}: {got}");
+            assert!(spent <= grant + 100, "{spent} on {grant} of {all}");
         }
     }
 }
