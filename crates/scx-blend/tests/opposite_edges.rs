@@ -663,9 +663,10 @@ fn the_edges_at_a_kink_beside_twisted_walls_are_rounded_in_one_request() {
     }
 }
 
-/// The outside chamfer's plane runs past the bar's end from 16.5407 on, where its edge there has no
-/// room on the end face: refused with the size that fits, alone and with the inside one, and never
-/// built by another route, which at 17 left 72 too much. So is an inside one longer than its side.
+/// The outside chamfer's plane runs past the bar's end from 15 / cos 25 = 16.5507 on, where its edge
+/// there has no room on the end face: refused on the picked edge with a size that fits, alone and with
+/// the inside one, and never built by another route, which at 17 left 72 too much. So is an inside one
+/// longer than its side.
 #[test]
 fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
     let b = KINK.part();
@@ -687,11 +688,14 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
             };
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let case = format!("{walls}, order {order}, {proofs:?}");
-                let made = in_one(b, &turned(pair(1.0, 16.54)), proofs)
-                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
-                is(&case, &made, 10, 23_428.432_193, 1e-5);
+                for (under, want) in [(16.54, 23_428.432_193), (16.55, 23_426.889_299)] {
+                    let case = format!("{case}, 1 and {under}");
+                    let made = in_one(b, &turned(pair(1.0, under)), proofs)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    is(&case, &made, 10, want, 1e-5);
+                }
                 for (up, under, limits, room) in [
-                    (1.0, 16.541, KINK.outside(), 16.540_668_784),
+                    (1.0, 16.56, KINK.outside(), 16.540_668_784),
                     (1.0, 17.0, KINK.outside(), 16.540_668_784),
                     (1.0, 34.0, KINK.outside(), 16.540_668_784),
                     (21.0, 1.0, KINK.inside(), 0.0),
@@ -705,7 +709,6 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
                         let got = in_mode(proofs, |cx| blend_with(b, &asks, &opts, cx));
                         let case = format!("{case}, {up} and {under}, {over:?}");
                         let e = got.map(|m| vol(&m.done.body)).expect_err(&case);
-                        eprintln!("{case}: {e:?}");
                         let InsertError::TooLarge {
                             edge: named, fits, ..
                         } = e
