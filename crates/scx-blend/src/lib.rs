@@ -220,6 +220,7 @@ mod past_seam_end;
 mod past_voids;
 mod past_wall;
 mod patched_corners;
+mod pick_pieces;
 mod picked_wedge;
 mod pieces;
 mod pinched_end;

@@ -745,6 +745,15 @@ fn blended_under(
             _ => return Ok(None),
         }
     }
+    // (a pick the split left in pieces that did not join is blended in all of them, issue 4101)
+    let picks: Vec<EdgeId> = each.iter().map(|p| p.edge).collect();
+    let all = noted(left, cx, |left, cx| {
+        let now = &low.body;
+        crate::pick_pieces::all_pieces(body, now, &low.changes, &picks, &mut found, left, cx)
+    })?;
+    if !all {
+        return Ok(None);
+    }
     let on = carried_by(
         (body, &low.body, &low.changes),
         (asks, opts),
