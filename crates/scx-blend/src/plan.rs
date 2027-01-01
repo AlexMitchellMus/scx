@@ -5262,6 +5262,7 @@ fn plan_body(
         .whole_round(matches!(past, TracePast::Whole(_)))
         .under(proofs)
         .stopping(earlier.stops)
+        .ending_at_feet(wall_foot.is_stop())
         .cutting(earlier.cut)
         .promoting(promotes);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row

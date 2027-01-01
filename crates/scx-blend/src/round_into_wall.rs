@@ -96,7 +96,8 @@ use scx_bodyq::{BodyqError, closest_to_point};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Mm, Report, Warning, WarningKind, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, KeptIndex, Operand, Origin, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, KeptIndex, Operand, Origin,
+    VertexId,
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -5064,18 +5065,22 @@ impl Cut {
 }
 
 /// A picked arc of a rim: an edge on a circle between a flat face and a cylinder along its
-/// normal, the angles of its ends on the circle and the most its cut reaches on either face.
+/// normal, or a net that is an extrusion along it ([`wall_of`]), the angles of its ends on the circle
+/// and the most its cut reaches on either face.
 struct Rim<'a> {
     circle: &'a scx_curve::Circle,
     span: [f64; 2],
     /// The flat face's outward normal.
     up: Vec3,
+    /// Whether the flat face lies inside the circle (a bar's end), not round it (a hole's mouth).
+    within: bool,
     reach: f64,
 }
 
 impl<'a> Rim<'a> {
-    /// The rim `e` blended as `ask`; `None` for any other edge and for a law.
-    fn of(body: &'a Brep, e: EdgeId, ask: &BlendAsk) -> Option<Self> {
+    /// The rim `e` blended as `ask`, its wall read from a net where geometry `promotes`; `None` for
+    /// any other edge and for a law.
+    fn of(body: &'a Brep, e: EdgeId, ask: &BlendAsk, promotes: bool) -> Option<Self> {
         let EdgeShape::Curve {
             curve: Curve::Circle(circle),
             interval,
@@ -5086,10 +5091,19 @@ impl<'a> Rim<'a> {
         let [f, g] = <[FaceId; 2]>::try_from(faces_of(body, e)).ok()?;
         let on = |flat: FaceId, wall: FaceId| {
             let up = scx_bodyq::outward_plane(body, flat).ok()?.outward;
-            let ruling = Ruling::of(body.face(wall)?.surface())?;
-            (matches!(ruling, Ruling::Axis { .. }) && ruling.holds(up)).then_some(up)
+            // (extruded along the normal from the circle, a net is the cylinder over that)
+            match wall_of(body, wall, up, promotes)? {
+                Wall::Cylinder { .. } | Wall::Extrusion => Some((flat, up)),
+                Wall::Plane => None,
+            }
         };
-        let up = on(f, g).or_else(|| on(g, f))?;
+        let (flat, up) = on(f, g).or_else(|| on(g, f))?;
+        // a face lies to the left of its loops about its normal out of the material: `up`, for a loop
+        // that runs along the edge's use where that is the surface's own normal, else against it
+        let used = body.face(flat)?.uses().find(|u| u.edge().id() == e)?;
+        let front = used.face().shell(FaceSide::Front).region().is_solid();
+        let along = (used.sense() == Sense::Forward) != front;
+        let within = (Vec3::from(circle.frame().z()).dot(up) > 0.0) == along;
         // the two faces are square to each other all along the rim
         let reach = match &ask.size {
             Size::Radius(r) => r.mm(),
@@ -5105,18 +5119,22 @@ impl<'a> Rim<'a> {
             circle,
             span: [interval.evaluate(0.0), interval.evaluate(1.0)],
             up,
+            within,
             reach,
         })
     }
 
     /// Convex parts holding the ring's cut along the arc: within the reach of the circle across
-    /// the axis, and from the flat face to the reach below it (the pick is convex).
+    /// the axis, and from the flat face to the reach below it, on the side of the circle that face is
+    /// on (the pick is convex).
     fn parts(&self, tol: f64) -> Vec<Hull> {
         let (o, radius) = (self.circle.frame().origin(), self.circle.radius().mm());
-        let (inner, outer) = (
-            (radius - self.reach - tol).max(0.0),
-            radius + self.reach + tol,
-        );
+        let [inward, outward] = if self.within {
+            [self.reach, 0.0]
+        } else {
+            [0.0, self.reach]
+        };
+        let (inner, outer) = ((radius - inward - tol).max(0.0), radius + outward + tol);
         // no part of a convex pick's cut stands over its flat face, so none is in a box below it
         let down = [Vec3::ZERO, self.up * -(self.reach + tol)];
         // out from the axis at the angle `t` of the circle, `r` far
@@ -5160,7 +5178,7 @@ impl<'a> Rim<'a> {
     }
 
     /// Whether `other` runs on along the same circle past an end the two share: the circle about
-    /// the same axis in the same plane, and the arcs' directions `leaving` that end (this one's,
+    /// the same axis in the same plane, the flat on the same side of it, and the arcs' directions `leaving` that end (this one's,
     /// then the other's) opposite. The circles' own axes are read beside the faces' normals (a
     /// short arc lies within the tolerance of a face its whole circle leaves), up to sign: a
     /// circle may be stored turning either way.
@@ -5171,6 +5189,7 @@ impl<'a> Rim<'a> {
         a.frame().origin().distance(b.frame().origin()) <= tol
             && (radius - b.radius().mm()).abs() <= tol
             && self.up.dot(other.up) > 0.0
+            && self.within == other.within
             && self.up.cross(other.up).length() * radius <= tol
             && axes[0].cross(axes[1]).length() * radius <= tol
             && leaving[0].dot(leaving[1]) < 0.0
@@ -5195,20 +5214,21 @@ fn rim_cut(
     each: &[Pick],
     grow: f64,
     tol: f64,
+    promotes: bool,
 ) -> Option<Cut> {
     let ask = asks.get(p.ask)?;
     let mut share = vec![p.edge];
     let [v0, v1] = ends(body, p.edge)?;
     if v0 != v1 {
         for v in [v0, v1] {
-            share.extend(run_to_pick(body, p, v, asks, each, tol)?);
+            share.extend(run_to_pick(body, p, v, asks, each, tol, promotes)?);
         }
     }
     let mut boxes = Vec::with_capacity(share.len());
     let mut parts = Vec::new();
     for e in share {
         boxes.push(body.edge(e)?.bounding_box()?.expanded(grow)?);
-        parts.extend(Rim::of(body, e, ask)?.parts(tol));
+        parts.extend(Rim::of(body, e, ask, promotes)?.parts(tol));
     }
     let all = Extent3d::hull(boxes.iter().flat_map(Extent3d::corners))?;
     Some(Cut {
@@ -5226,9 +5246,10 @@ fn run_to_pick(
     asks: &[BlendAsk],
     each: &[Pick],
     tol: f64,
+    promotes: bool,
 ) -> Option<Vec<EdgeId>> {
     let ask = asks.get(p.ask)?;
-    let rim = Rim::of(body, p.edge, ask)?;
+    let rim = Rim::of(body, p.edge, ask, promotes)?;
     let (mut from, mut passed) = (p.edge, Vec::new());
     // no walk is longer than the edges
     for _ in 0..body.edges().count() {
@@ -5239,7 +5260,7 @@ fn run_to_pick(
             .map(scx_brep::Edge::id)
             .filter(|&e| {
                 e != from
-                    && Rim::of(body, e, ask)
+                    && Rim::of(body, e, ask, promotes)
                         .zip(leaving(body, e, v))
                         .is_some_and(|(r, out)| rim.runs_on(&r, [back, out], tol))
             });
@@ -6232,12 +6253,12 @@ fn all_into_walls(
         };
         // perf: PF5983: on this route only: a walk of each picked rim's circle, and up to eight
         // separating-axis tests where a pick's band had one
-        cut_bands.push(
-            rim_cut(body, p, asks, &each, reach + tolerance, tolerance).unwrap_or_else(|| Cut {
-                band: cut,
-                parts: vec![Hull::from(&cut)],
-            }),
-        );
+        let promotes = cx.promotes();
+        let rim = rim_cut(body, p, asks, &each, reach + tolerance, tolerance, promotes);
+        cut_bands.push(rim.unwrap_or_else(|| Cut {
+            band: cut,
+            parts: vec![Hull::from(&cut)],
+        }));
         sections.push(section);
         bands.push(band);
     }
@@ -8080,9 +8101,15 @@ mod tests {
             circle,
             span: [0.0, 1.0],
             up,
+            within: true,
             reach: 1.0,
         };
         let first = rim(&flat, up);
+        let mouth = Rim {
+            within: false,
+            ..rim(&flat, up)
+        };
+        assert!(!first.runs_on(&mouth, [along, along * -1.0], 1e-5));
         assert!(first.runs_on(&rim(&flat, up), [along, along * -1.0], 1e-5));
         assert!(!first.runs_on(&rim(&flat, up), [along, along], 1e-5));
         let other = rim(&tilted, tilted_up);
@@ -8092,5 +8119,72 @@ mod tests {
         assert!(!first.runs_on(&rim(&tilted, up), [along, along * -1.0], 1e-5));
         let (over, _, _) = turned(core::f64::consts::PI);
         assert!(first.runs_on(&rim(&over, up), [along, along * -1.0], 1e-5));
+    }
+
+    /// Issue 3841: a tube's four rims, on planes and cylinders and on nets, each cut by a chamfer of 1:
+    /// the cut keeps to the side of its circle the flat face is on, inside at the outer wall and
+    /// outside at the bore. A net's wall is read only where geometry is promoted.
+    #[test]
+    fn a_rim_s_cut_keeps_to_the_side_of_its_circle_the_flat_is_on() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let tube = {
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let of = |r: f64, cx: &mut Cx<'_>| {
+                let made = scx_make::cylinder(&Frame::WORLD, mm(r), mm(10.0), cx);
+                made.unwrap().body
+            };
+            let (outer, bore) = (of(8.0, cx), of(5.0, cx));
+            let made = scx_boolean::boolean(&outer, &bore, scx_boolean::BooleanOp::Subtract, cx);
+            made.unwrap().body
+        };
+        let nets = scx_bodyq::nurbs_twin(&tube, &[]).unwrap().body;
+        // (the twin's flats are put on their planes before the route reads a rim)
+        let flats: Vec<_> = (nets.faces().map(scx_brep::Face::id))
+            .filter_map(|f| {
+                let mut free = Budget::unlimited();
+                let read = crate::flat::read_as(&nets, f, 1e-9, &mut free, &Stop::new());
+                Some((
+                    f,
+                    read.unwrap()
+                        .filter(|s| matches!(s, scx_surface::Surface::Plane(_)))?,
+                ))
+            })
+            .collect();
+        let mut plain = PlainCx::new();
+        let nets = crate::flat::flatten(&nets, &flats, 1e-5, &mut plain.cx(&doc)).unwrap();
+        let mut rims = 0;
+        for (b, promotes) in [(&tube, true), (&nets.0, true), (&nets.0, false)] {
+            for e in b.edges().filter(|e| faces_of(b, e.id()).len() == 2) {
+                let edge = e.id();
+                let ask = crate::BlendAsk {
+                    edges: vec![edge],
+                    size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+                    section: scx_surface::blend::Section::Chord,
+                };
+                let rim = Rim::of(b, edge, &ask, promotes);
+                let on_nets = faces_of(b, edge).iter().any(|&f| {
+                    matches!(b.face(f).unwrap().surface(), scx_surface::Surface::Nurbs(_))
+                });
+                assert_eq!(rim.is_some(), promotes || !on_nets, "{edge:?}");
+                let Some(rim) = rim else { continue };
+                rims += 1;
+                let at = e.start().point();
+                let outer = (scx_num::fmath::hypot(at.x, at.y) - 8.0).abs() < 1e-9;
+                assert_eq!(rim.within, outer, "{edge:?}");
+                let [near, far] = if outer { [7.0, 8.0] } else { [5.0, 6.0] };
+                let points = rim.parts(1e-5).into_iter().flat_map(|h| h.points);
+                for p in points {
+                    let r = scx_num::fmath::hypot(p.x, p.y);
+                    // (an outer arc is held within its end tangents, an eighth of a turn at most)
+                    let tip = (far + 1e-4) / scx_num::fmath::cos(core::f64::consts::FRAC_PI_8);
+                    assert!(near - 1e-4 <= r && r <= tip, "{edge:?}: {r}");
+                    let depth = if at.z > 5.0 { 10.0 - p.z } else { p.z };
+                    assert!((-1e-9..=1.0 + 1e-4).contains(&depth), "{edge:?}: {depth}");
+                }
+            }
+        }
+        assert_eq!(rims, 8);
     }
 }

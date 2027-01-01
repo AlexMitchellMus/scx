@@ -13,10 +13,12 @@ use scx_blend::{
     blend_with,
 };
 use scx_boolean::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 use crate::sc::{block, cut, cylinder, edge_at, mm, union, vol};
@@ -93,8 +95,9 @@ fn blended(
     blend_with(b, &[ask], &options, cx).map(|d| d.done.body)
 }
 
-/// No gap under the boss, at any place round the axis, on planes and on nets. On planes it is filled at
-/// every angle (row `PF9334`); on nets it is, or the blend is refused, once by the trim's name.
+/// No gap under the boss, at any place round the axis, on planes and on nets: it is filled at every
+/// angle (row `PF9334`, on nets issue 3841). On nets a blend may be refused, once by the trim's name, but
+/// not for the gap.
 #[test]
 fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
     let mut wrong = Vec::new();
@@ -134,10 +137,7 @@ fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
                             cause: KeepError::GapUnder { .. },
                             ..
                         }) => {
-                            println!("refused {what}");
-                            if kind == "planes" {
-                                wrong.push(format!("{what}: refused"));
-                            }
+                            wrong.push(format!("{what}: refused"));
                         }
                         // a net whose foot the round only just reaches is refused naming a size
                         Err(InsertError::TooLarge { .. }) if kind == "nets" => {
@@ -186,6 +186,185 @@ fn a_chamfer_asked_to_cut_under_the_boss_still_does() {
         "{got}, not {}",
         want - gap
     );
+}
+
+/// How rims are asked: the first alone, each in an ask of its own, all in one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    First,
+    Apart,
+    Together,
+}
+
+/// The bar with its boss of 7 at -2, the bar's own vertex `seam` degrees round from +x, and a second bar of
+/// radius 12 and height `high` at x = 40: every face a net, with the two bars' upper rims.
+fn two_bars_of_nets(seam: f64, high: f64) -> (Brep, [EdgeId; 2]) {
+    let bar = |x: f64, h: f64, seam: f64| {
+        let (s, c) = fmath::sin_cos(seam.to_radians());
+        let x_dir = Vec3::new(c, s, 0.0);
+        let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, x_dir).unwrap();
+        let doc = Document::default();
+        let made = scx_make::cylinder(&frame, mm(12.0), mm(h), &mut PlainCx::new().cx(&doc));
+        made.unwrap().body
+    };
+    let boss = cylinder([-2.0, 0.0, 21.0], [0.0, 0.0, 1.0], 7.0, 6.0);
+    let made = union(&union(&bar(0.0, 24.0, seam), &boss), &bar(40.0, high, 0.0));
+    let net = scx_bodyq::nurbs_twin(&made, &[]).unwrap().body;
+    let rims = [[-12.0, 0.0, 24.0], [28.0, 0.0, high]].map(|p| edge_at(&net, p));
+    (net, rims)
+}
+
+/// The blend by `(r, bevel)` of `rims` as `asked`, to end on the boss or cut under it.
+fn both_blended(
+    (body, rims): (&Brep, [EdgeId; 2]),
+    asked: Asked,
+    (r, bevel): (f64, bool),
+    wall_foot: WallFoot,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let ask = |edges: &[EdgeId]| BlendAsk {
+        edges: edges.to_vec(),
+        size: if bevel {
+            Size::Chamfer(Chamfer::Equal(mm(r)))
+        } else {
+            Size::Radius(mm(r))
+        },
+        section: if bevel {
+            Section::Chord
+        } else {
+            Section::Circle
+        },
+    };
+    let [first, second] = rims;
+    let asks = match asked {
+        Asked::First => vec![ask(&[first])],
+        Asked::Apart => vec![ask(&[first]), ask(&[second])],
+        Asked::Together => vec![ask(&rims)],
+    };
+    let options = BlendOptions {
+        wall_foot,
+        ..BlendOptions::default()
+    };
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend_with(body, &asks, &options, cx)?.done.body;
+    let report = scx_check::check(&done, cx, scx_check::Scope::Full).unwrap();
+    assert!(report.list.is_empty(), "{report:?}");
+    Ok(done)
+}
+
+/// The volume of [`two_bars_of_nets`] as [`both_blended`] should give it.
+fn two_bars_blended(high: f64, asked: Asked, (r, bevel): (f64, bool), foot: WallFoot) -> f64 {
+    let (filled, gap) = truth(2.0, 7.0, r, bevel);
+    let taken = if asked == Asked::First {
+        0.0
+    } else {
+        // what the first bar's rim loses with nothing standing over it
+        PI * (144.0 * 24.0 + 147.0) - (filled - gap)
+    };
+    let first = if foot == WallFoot::Stop {
+        filled
+    } else {
+        filled - gap
+    };
+    first + PI * 144.0 * high - taken
+}
+
+/// Asks for every one of `sizes` at every one of `seams`, and that each is built to its volume.
+fn built_at_every_seam(
+    high: f64,
+    seams: &[f64],
+    asked: &[(Asked, Proofs)],
+    sizes: &[(f64, bool)],
+    foot: WallFoot,
+) {
+    let mut wrong = Vec::new();
+    for &seam in seams {
+        let (body, rims) = two_bars_of_nets(seam, high);
+        for &size in sizes {
+            for &(asked, proofs) in asked {
+                let want = two_bars_blended(high, asked, size, foot);
+                let what = format!("{size:?} at {seam}, {asked:?}, {proofs:?}");
+                match both_blended((&body, rims), asked, size, foot, proofs) {
+                    Ok(o) if (vol(&o) - want).abs() < 1e-6 => {}
+                    Ok(o) => wrong.push(format!("{what}: {}, not {want}", vol(&o))),
+                    Err(e) => wrong.push(format!("{what}: {e:.200}")),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Issue 3841: on nets the bar's rim is chamfered under the boss wherever the bar's seam lies, half
+/// round from it under the boss (0) or beside it, alone and with a second bar's rim in the same call.
+#[test]
+fn a_rim_on_nets_is_chamfered_under_a_boss_wherever_its_seam_lies() {
+    // (the two figures of the issue, by the integral)
+    for (asked, want) in [(Asked::First, 21387.697035), (Asked::Apart, 20576.118933)] {
+        let got = two_bars_blended(24.0, asked, (5.0, true), WallFoot::Stop);
+        assert!((got - want).abs() < 1e-6, "{got}, not {want}");
+    }
+    let asked = [
+        (Asked::First, Proofs::Prove),
+        (Asked::Apart, Proofs::Prove),
+        (Asked::Together, Proofs::Sample),
+    ];
+    let seams = [0.0, 90.0, 180.0, 215.0];
+    built_at_every_seam(24.0, &seams, &asked, &[(5.0, true)], WallFoot::Stop);
+    let asked = [
+        (Asked::First, Proofs::Sample),
+        (Asked::Apart, Proofs::Sample),
+    ];
+    let sizes = [(4.0, true), (2.0, true)];
+    built_at_every_seam(24.0, &[0.0, 90.0], &asked, &sizes, WallFoot::Stop);
+}
+
+/// Issue 3841: and rounded, which reads the second rim's cut from its circle and its wall's net.
+#[test]
+fn a_rim_on_nets_is_rounded_under_a_boss_wherever_its_seam_lies() {
+    let asked = [
+        (Asked::First, Proofs::Sample),
+        (Asked::Apart, Proofs::Prove),
+        (Asked::Together, Proofs::Sample),
+    ];
+    let seams = [0.0, 90.0, 180.0];
+    built_at_every_seam(24.0, &seams, &asked, &[(5.0, false)], WallFoot::Stop);
+    // cut under the boss, as a round asked to is
+    let asked = [
+        (Asked::First, Proofs::Prove),
+        (Asked::Apart, Proofs::Sample),
+    ];
+    built_at_every_seam(24.0, &seams, &asked, &[(5.0, false)], WallFoot::CutUnder);
+}
+
+/// Issue 3841: the second bar 6 higher, so that it stands beside the boss: its rim's cut keeps to the
+/// bar's own side of the circle, and leaves the room over the first bar's end alone.
+#[test]
+fn a_higher_bar_s_rim_is_blended_beside_a_boss_over_the_first_s() {
+    let asked = [
+        (Asked::Apart, Proofs::Prove),
+        (Asked::Together, Proofs::Sample),
+    ];
+    let sizes = [(5.0, true), (5.0, false)];
+    built_at_every_seam(30.0, &[0.0, 90.0], &asked, &sizes, WallFoot::Stop);
+}
+
+/// A chamfer asked to cut under the boss on nets does, beside a second bar's, where it did before
+/// issue 3841: its trace still starts under the boss.
+#[test]
+fn a_chamfer_on_nets_asked_to_cut_under_the_boss_still_does() {
+    let foot = WallFoot::CutUnder;
+    for seam in [0.0, 90.0] {
+        let first = [(Asked::First, Proofs::Prove)];
+        built_at_every_seam(24.0, &[seam], &first, &[(5.0, true)], foot);
+    }
+    let apart = [
+        (Asked::Apart, Proofs::Prove),
+        (Asked::Apart, Proofs::Sample),
+    ];
+    built_at_every_seam(24.0, &[0.0], &apart, &[(5.0, true)], foot);
 }
 
 /// Whether `r` is the refusal of a gap the blend would leave.
