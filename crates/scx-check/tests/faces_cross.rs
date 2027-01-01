@@ -631,7 +631,7 @@ fn an_edit_that_makes_faces_cross_is_caught_since_its_base() {
     let doc = Document::with_resolution(b.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let since = scx_check::check_since(&b, &base, &[], &mut cx, Scope::Feature).unwrap();
+    let since = scx_check::check_since(&b, &base, None, &[], &mut cx, Scope::Feature).unwrap();
     assert_eq!(crosses(&since), full_cross);
     for &(n, _) in &near {
         assert!(
@@ -655,7 +655,7 @@ fn an_edit_that_makes_faces_cross_is_caught_since_its_base() {
     assert!(asked.len() < scx_check::pairs_since(&b, &nothing()).len());
 
     assert!(scx_check::pairs_since(&b, &b).is_empty());
-    let same = scx_check::check_since(&b, &b, &[], &mut cx, Scope::Feature).unwrap();
+    let same = scx_check::check_since(&b, &b, None, &[], &mut cx, Scope::Feature).unwrap();
     assert!(crosses(&same).is_empty());
     assert_eq!(same.list, found(&b, Scope::Feature).list);
 }
@@ -670,7 +670,7 @@ fn since(b: &Brep, base: &Brep, cross: &[CrossProof]) -> Findings {
     let doc = Document::with_resolution(b.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::check_since(b, base, cross, &mut cx, Scope::Feature).unwrap()
+    scx_check::check_since(b, base, None, cross, &mut cx, Scope::Feature).unwrap()
 }
 
 /// PF2597 (research 101): a proof whose body is not the one checked proves nothing. A proof

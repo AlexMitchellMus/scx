@@ -95,7 +95,7 @@ fn feature(b: &Brep) -> Findings {
 
 fn since(b: &Brep, base: &Brep) -> Findings {
     cx_run(b, |cx| {
-        scx_check::check_since(b, base, &[], cx, Scope::Feature).unwrap()
+        scx_check::check_since(b, base, None, &[], cx, Scope::Feature).unwrap()
     })
 }
 
@@ -104,7 +104,9 @@ fn edit(b: &Brep, base: &Brep) -> Findings {
 }
 
 fn edit_at(b: &Brep, base: &Brep, scope: Scope) -> Findings {
-    cx_run(b, |cx| scx_check::check_edit(b, base, cx, scope).unwrap())
+    cx_run(b, |cx| {
+        scx_check::check_edit(b, base, None, cx, scope).unwrap()
+    })
 }
 
 /// The gap findings (an edge against its ends, its uses and its faces).

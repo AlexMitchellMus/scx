@@ -107,6 +107,7 @@ mod clearance;
 mod crease_turn;
 mod cross;
 mod curves;
+mod edited;
 mod error;
 pub mod faulty;
 mod findings;

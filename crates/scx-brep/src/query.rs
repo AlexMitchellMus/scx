@@ -130,6 +130,16 @@ impl FaceRecord {
         Boundary::of(self).winding_hull()
     }
 
+    /// A box holding every pcurve of loop `lp` as it is drawn, where a read of the boundary or an edit
+    /// has left one: nothing is evaluated for it. A point has zero winding about the loop where no lift
+    /// of it, moved by whole periods, lies in the box, as for [`Self::winding_box_of_lifts`] of the loop
+    /// alone.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn kept_loop_box(&self, lp: usize) -> Option<Extent2d> {
+        self.cells.loop_box(lp)
+    }
+
     /// The extent the face's region actually reaches in uv, where its loops bound it from
     /// outside: the box of its loops' points and pcurves, each side a coordinate of a point
     /// on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at
