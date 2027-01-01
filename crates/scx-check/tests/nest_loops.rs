@@ -526,15 +526,16 @@ fn ellipse(x: f64, long: f64, wide: f64) -> Curve {
 }
 
 /// The rim of a round wall that leans 7e-6 rad, or 5e-4, beside a true circle: an ellipse a hair off round, clear of
-/// the circle it stands off, and open where it does not.
+/// the circle it stands off, and open where it does not. It is 3.8e-7 narrower one way at most, so the gap is that
+/// much more in places.
 #[test]
 fn a_leaning_rim_beside_a_circle_is_read_as_round() {
     for lean in [7e-6_f64, 5e-4] {
         for (off, gap, clear) in [
             (0., 1.001e-5, true),
-            (0., 0.99e-5, false),
+            (0., 0.9e-5, false),
             (7e-5, 2e-5, true),
-            (7e-5, 0.99e-5, false),
+            (7e-5, 0.9e-5, false),
             (0., 1e-3, true),
         ] {
             let c = Circle::new(Frame::WORLD, Length::from_mm(3.), Sense::Forward).unwrap();
@@ -611,9 +612,12 @@ fn two_tips_exactly_the_resolution_apart_are_two() {
 /// A budget that ends while two rims are compared is told as such, and never as two loops that may touch.
 #[test]
 fn a_short_budget_is_no_doubt_of_two_rims() {
-    for splines in [false, true] {
-        let b = annulus(5., 1e-5, false);
-        let b = if splines { annulus(5., 1e-4, true) } else { b };
+    let long = [ellipse(0., 40., 20.), ellipse(0., 40. - 1e-4, 20. - 1e-4)];
+    for b in [
+        annulus(5., 1e-5, false),
+        annulus(5., 1e-4, true),
+        ring_of(long, false, false),
+    ] {
         let whole = full(&b).spent.work;
         for limit in (1..40).map(|i| whole * i / 20) {
             let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
