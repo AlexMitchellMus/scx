@@ -103,6 +103,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
@@ -3343,17 +3344,13 @@ const BENT_ROUNDS: u32 = 32;
 impl Bend {
     fn of(curve: &Curve, surface: &Surface, over: Extent1d) -> Option<Self> {
         surface.pole_lines().iter().flatten().next()?;
-        let (mut least, mut most) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for i in 0..=SEEN_OFF {
+        let seen = (0..=SEEN_OFF).map(|i| {
             let s = f64::from(i) / f64::from(SEEN_OFF);
-            let p = curve.point(over.min() * (1.0 - s) + over.max() * s);
-            for ((lo, hi), x) in least.iter_mut().zip(&mut most).zip([p.x, p.y, p.z]) {
-                *lo = lo.min(x);
-                *hi = hi.max(x);
-            }
-        }
-        let ([x0, y0, z0], [x1, y1, z1]) = (least, most);
-        let size = fmath::hypot(fmath::hypot(x1 - x0, y1 - y0), z1 - z0);
+            curve.point(over.min() * (1.0 - s) + over.max() * s)
+        });
+        let size = Extent3d::hull(seen).map_or(f64::INFINITY, |b| {
+            fmath::hypot(fmath::hypot(b.x_length(), b.y_length()), b.z_length())
+        });
         Some(Self {
             radius: BEND_ROOM * bounded_radius_tol(size, over.max() - over.min()),
             rounds: BENT_ROUNDS,

@@ -51,6 +51,7 @@ use scx_make::{Span, Turn};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1147,8 +1148,8 @@ fn plan_at(
         let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
         let corners: Vec<Point3> = (0..8)
             .map(|i| {
-                let px = if i & 1 == 0 { bx[0][0] } else { bx[1][0] };
-                let py = if i & 2 == 0 { bx[0][1] } else { bx[1][1] };
+                let px = if i & 1 == 0 { bx.x_min() } else { bx.x_max() };
+                let py = if i & 2 == 0 { bx.y_min() } else { bx.y_max() };
                 let h = if i & 4 == 0 { levels[0] } else { levels[1] };
                 o + x * px + y * py + d * h
             })
@@ -1439,26 +1440,21 @@ fn step_inside(profile: &Region, along: Point2, step: f64, near: f64) -> Option<
 }
 
 /// The profile's box in its plane: each segment's ends, and an arc's whole circle.
-fn profile_box(profile: &Region) -> Option<[[f64; 2]; 2]> {
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    let mut take = |p: Point2| {
-        lo = [lo[0].min(p.x), lo[1].min(p.y)];
-        hi = [hi[0].max(p.x), hi[1].max(p.y)];
-    };
+fn profile_box(profile: &Region) -> Option<Extent2d> {
     let loops = std::iter::once(profile.outer()).chain(profile.holes());
-    for s in loops.flat_map(scx_planar::Loop::segments) {
-        take(s.start());
-        take(s.end());
-        if let Segment::Arc { centre, start, .. } = *s {
-            let r = centre.distance(start);
-            take(Point2::new(centre.x - r, centre.y - r));
-            take(Point2::new(centre.x + r, centre.y + r));
-        }
-    }
-    lo.iter()
-        .chain(&hi)
-        .all(|x| x.is_finite())
-        .then_some([lo, hi])
+    Extent2d::hull(loops.flat_map(scx_planar::Loop::segments).flat_map(|s| {
+        let whole = match *s {
+            Segment::Arc { centre, start, .. } => {
+                let r = centre.distance(start);
+                let r = Vec2::new(r, r);
+                Some([centre - r, centre + r])
+            }
+            _ => None,
+        };
+        [s.start(), s.end()]
+            .into_iter()
+            .chain(whole.into_iter().flatten())
+    }))
 }
 
 /// Where a concave round of `radius` along the chain `edges` ends on an opening's wall and

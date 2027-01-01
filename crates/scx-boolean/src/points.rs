@@ -47,6 +47,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Stage, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::cert::EdgeEnd;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -1358,7 +1359,7 @@ pub(crate) fn own_accuracies(
         v.and_then(|v| ops.of(side).vertex(v))
             .and_then(scx_brep::Vertex::accuracy),
     )));
-    let near = scx_num::extent3d::Extent3d::from_corners(at, at)
+    let near = Extent3d::from_corners(at, at)
         .and_then(|b| b.expanded(length))
         .map_or_else(|| face.accuracy(), |b| crate::geom::accuracy_near(face, &b));
     edge + mm(near) + scx_num::tol::rounding_of_copies(ops.size()).mm()
@@ -2637,15 +2638,8 @@ fn spread(ops: Operands<'_>, group: &[usize], contacts: &[Contact]) -> Result<()
             })
         })
         .collect();
-    let (mut lo, mut hi) = (
-        Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
-        Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for &(p, _) in &places {
-        lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-        hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-    }
-    if places.len() < 2 || lo.distance(hi) <= cap {
+    let wide = Extent3d::hull(places.iter().map(|&(p, _)| p)).map(|b| b.size().length());
+    if places.len() < 2 || wide.is_some_and(|d| d <= cap) {
         return Ok(());
     }
     let mut far: Option<(f64, usize, usize)> = None;

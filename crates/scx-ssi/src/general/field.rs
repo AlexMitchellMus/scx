@@ -212,7 +212,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::eft::two_sum;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::invert::{Foot, Inversion};
@@ -2243,12 +2243,7 @@ impl FieldRules<'_> {
         if out.is_empty() && self.field_slack > 0.0 {
             let r = self.field_slack;
             let fe = self.fe;
-            if let Some(grown) = Extent2d::from_bounds(
-                fe.x_min() - r,
-                fe.y_min() - r,
-                fe.x_max() + r,
-                fe.y_max() + r,
-            ) {
+            if let Some(grown) = fe.expanded(r) {
                 for &du in &su {
                     for &dv in &sv {
                         let clipped = clip_rect(&moved(du, dv), &grown);
@@ -5595,7 +5590,7 @@ const RUN_BLOCK: usize = 1024;
 /// The least radius the curve check allows the run through `vs`, as near as its vertices tell: its
 /// box over its length. A unit of work, and the stop polled, for each [`RUN_BLOCK`] of them begun.
 fn least_radius(vs: &[Placed], budget: &mut Budget, stop: &Stop) -> Result<f64, SsiError> {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let mut hull = Hull3d::EMPTY;
     let mut len = 0.0;
     let mut last: Option<Point3> = None;
     for block in vs.chunks(RUN_BLOCK) {
@@ -5604,12 +5599,10 @@ fn least_radius(vs: &[Placed], budget: &mut Budget, stop: &Stop) -> Result<f64, 
         for v in block {
             len += last.map_or(0.0, |p| (v.p - p).length());
             last = Some(v.p);
-            for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(v.p.to_array()) {
-                (*l, *h) = (l.min(x), h.max(x));
-            }
+            hull.add(v.p);
         }
     }
-    let size = (Point3::from_array(hi) - Point3::from_array(lo)).length();
+    let size = (hull.finish()).map_or(f64::INFINITY, |b| b.size().length());
     Ok(scx_curve::bounded_radius_tol(size, len))
 }
 

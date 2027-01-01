@@ -790,22 +790,14 @@ impl FaceGeom<'_> {
         let turn = core::f64::consts::TAU;
         let half = core::f64::consts::PI;
         let near_t0 = |t: f64| t0 + (t - t0 + half).rem_euclid(turn) - half;
-        let (mut u0, mut u1, mut z0, mut z1) = (
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for &(a, b, h) in &corners {
-            let u = r * near_t0(atan2(b, a));
-            u0 = u0.min(u);
-            u1 = u1.max(u);
-            z0 = z0.min(h);
-            z1 = z1.max(h);
-        }
+        let unrolled = corners
+            .iter()
+            .map(|&(a, b, h)| Point2::new(r * near_t0(atan2(b, a)), h));
+        let seen = Extent2d::hull(unrolled)?;
         // Grown past the rounding of the angles, and so that a flat box has an inside.
-        let grow = 1e-12 * (r * turn + (z1 - z0).abs() + z0.abs().max(z1.abs()));
-        let (u0, u1, z0, z1) = (u0 - grow, u1 + grow, z0 - grow, z1 + grow);
+        let grow = 1e-12 * (r * turn + seen.y_length() + seen.y_interval().max_dimension());
+        let seen = seen.expanded(grow)?;
+        let (u0, u1, z0, z1) = (seen.x_min(), seen.x_max(), seen.y_min(), seen.y_max());
         let shadow = [
             Point2::new(u0, z0),
             Point2::new(u1, z0),

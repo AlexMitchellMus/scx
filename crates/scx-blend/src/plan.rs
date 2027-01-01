@@ -10257,7 +10257,7 @@ fn cut_in_turn(
             Err(_) => return Ok(false),
         }
     }
-    let Some(region) = crate::geom::bounds(&uv).and_then(|r| crate::geom::padded(&r)) else {
+    let Some(region) = Extent2d::hull(uv).and_then(|r| crate::geom::padded(&r)) else {
         return Ok(false);
     };
     // the whole turn: a foot's angle says nothing of the arc's side of the seam

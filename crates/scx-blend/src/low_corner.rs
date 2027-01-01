@@ -55,6 +55,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexI
 use scx_curve::Curve;
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -522,7 +523,7 @@ impl LowTop {
             })
             .flat_map(|p| [p, p - n * self.height])
             .collect::<Vec<_>>();
-        let column = bounds(&around);
+        let column = Extent3d::hull(around);
         picked
             .iter()
             .filter(|(e, _)| !mine.contains(e))
@@ -545,13 +546,16 @@ impl LowTop {
                 let Some(size) = asks.get(*i).map(|a| a.size.scale().mm()) else {
                     return false;
                 };
-                let other = bounds(&points);
+                // no points, nothing in the way
+                let (Some(column), Some(other)) = (column, Extent3d::hull(points)) else {
+                    return true;
+                };
                 // twice each: a blend reaches further than its size where its faces meet at a slant
                 let clear = 2.0 * (most + size);
-                let ([a, b], [c, d]) = (column, other);
-                let apart =
-                    |hi: [f64; 3], lo: [f64; 3]| hi.into_iter().zip(lo).any(|(h, l)| h + clear < l);
-                apart(b, c) || apart(d, a)
+                let apart = |hi: Point3, lo: Point3| {
+                    (hi.to_array().into_iter().zip(lo.to_array())).any(|(h, l)| h + clear < l)
+                };
+                apart(column.max(), other.min()) || apart(other.max(), column.min())
             })
     }
 
@@ -757,20 +761,6 @@ fn middle_of(start: Point2, end: Point2, arc: Option<(Point2, bool)>) -> Option<
     };
     let l = m.length();
     (l > 0.0).then(|| c + m * (r / l))
-}
-
-/// The corners of the box about `points`, by the axes.
-fn bounds(points: &[Point3]) -> [[f64; 3]; 2] {
-    points.iter().fold(
-        [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]],
-        |[lo, hi], p| {
-            let q = [p.x, p.y, p.z];
-            [
-                [lo[0].min(q[0]), lo[1].min(q[1]), lo[2].min(q[2])],
-                [hi[0].max(q[0]), hi[1].max(q[1]), hi[2].max(q[2])],
-            ]
-        },
-    )
 }
 
 /// An edge of a loop with its ends in the loop's order.

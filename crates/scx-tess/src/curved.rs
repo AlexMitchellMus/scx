@@ -3339,12 +3339,8 @@ pub(crate) fn curved_face(
     close_sphere_chart(mesh, face, rules, s, budget, stop)?;
 
     // The box, and the scale that makes `uv` about isometric at its centre.
-    let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-    let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for p in &s.uv {
-        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
+    let over = Extent2d::hull(s.uv.iter().copied()).ok_or_else(lost)?;
+    let (lo, hi) = (over.min(), over.max());
     let first = s.uv.len();
     s.interior.division = None;
     let chart = if rules.ring_grid
@@ -7306,14 +7302,10 @@ pub(crate) fn flat_rows(
     stop: &Stop,
 ) -> Result<(), TessError> {
     let mut cost = Cost { face, budget, stop };
-    let (mut lo, mut hi) = (
-        Point2::new(f64::INFINITY, f64::INFINITY),
-        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for q in &s.uv {
-        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
-        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
-    }
+    let Some(over) = Extent2d::hull(s.uv.iter().copied()) else {
+        return Ok(());
+    };
+    let (lo, hi) = (over.min(), over.max());
     let dx = SIDE * e;
     let dy = ROW * dx;
     let sites = ((hi.x - lo.x) / dx).ceil();

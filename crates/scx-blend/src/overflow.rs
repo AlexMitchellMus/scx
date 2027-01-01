@@ -66,6 +66,7 @@ use scx_brep::{Brep, Draft, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -76,7 +77,7 @@ use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::flat::Halt;
-use crate::geom::{bounds, padded};
+use crate::geom::padded;
 use crate::{
     BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
     Leave, Overflow, Plan, PlanError, Rib, Run,
@@ -3578,7 +3579,7 @@ impl At<'_> {
             pts.push(Point2::new(x.min(), y.min()));
             pts.push(Point2::new(x.max(), y.max()));
         }
-        let fe = bounds(&pts)
+        let fe = Extent2d::hull(pts)
             .and_then(|b| padded(&b))
             .ok_or_else(|| general.clone())?;
         let mut on = Vec::with_capacity(6);
@@ -3588,7 +3589,7 @@ impl At<'_> {
                 on.push(r.on_blend().point(t));
             }
         }
-        let re = bounds(&on)
+        let re = Extent2d::hull(on)
             .and_then(|b| padded(&b))
             .ok_or_else(|| general.clone())?;
         let reach = 4.0 * self.tol;

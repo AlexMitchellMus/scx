@@ -648,12 +648,7 @@ fn row(r: &FaceRail) -> Option<f64> {
 /// are then no corner of both boxes at once, which no survey resolves. The two nets take
 /// different `k`, so their boxes' rims do not cross the mitre at one point either.
 pub(crate) fn beyond(d: &Extent2d, k: f64) -> Option<Extent2d> {
-    let (u, v) = (d.x_interval(), d.y_interval());
-    let (du, dv) = (0.125 * k * u.length(), k * v.length());
-    Some(Extent2d::from_intervals(
-        Extent1d::new(u.min() - du, u.max() + du)?,
-        Extent1d::new(v.min() - dv, v.max() + dv)?,
-    ))
+    d.expanded_vec(Vec2::new(0.125 * k * d.x_length(), k * d.y_length()))
 }
 
 /// Box `d` on `surface` held, in each periodic direction where it spans more than a period,
@@ -2219,12 +2214,7 @@ pub(crate) fn net_side_turn(
         };
         (wide, to, Some(grown))
     } else {
-        let (u, w) = (side_box.x_interval(), side_box.y_interval());
-        let (du, dw) = (0.5 * u.length(), 0.5 * w.length());
-        let past = Extent2d::from_intervals(
-            Extent1d::new(u.min() - du, u.max() + du).ok_or(CornerError::Shape)?,
-            Extent1d::new(w.min() - dw, w.max() + dw).ok_or(CornerError::Shape)?,
-        );
+        let past = (side_box.expanded_relative(0.5)).ok_or(CornerError::Shape)?;
         (side_f.surface().clone(), past, None)
     };
     // the large round's cut ends at its side rail's end where that is on the sharp edge, the
@@ -5823,13 +5813,7 @@ pub(crate) fn face_box(f: &BlendFace) -> Option<Extent2d> {
         .rails
         .iter()
         .flat_map(|r| [r.over.min(), r.over.max()].map(|t| r.on_blend.point(t)));
-    let b = Extent2d::hull(ends)?;
-    let (u, v) = (b.x_interval(), b.y_interval());
-    let (du, dv) = (0.5 * u.length(), 0.5 * v.length());
-    Some(Extent2d::from_intervals(
-        Extent1d::new(u.min() - du, u.max() + du)?,
-        Extent1d::new(v.min() - dv, v.max() + dv)?,
-    ))
+    Extent2d::hull(ends)?.expanded_relative(0.5)
 }
 
 /// The pin's march (`srf_srf_intersection`, [`crate::rib_march`]) of two faces `f`, each on
