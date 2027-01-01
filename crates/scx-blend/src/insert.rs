@@ -4543,6 +4543,8 @@ fn step_read(
     };
     let (may, up): (Vec<Rise>, Vec<Rise>) =
         (up.into_iter()).partition(|r| bent.contains(&(r.edge, r.v)));
+    own.built_on = up.iter().map(|r| (r.edge, r.v)).collect();
+    own.built_on.sort_unstable();
     let runs = |(_, s): &&(crate::BlendEnd, crate::EndStyle)| *s == crate::EndStyle::RunOn;
     // beside a run-on straight on, one under an overhang that rises is no piece of its own: cut by both faces
     // there, as where a blend has no choice, the blend ends on the underside
@@ -10354,6 +10356,11 @@ fn stops_at(opts: &BlendOptions, at: (EdgeId, VertexId)) -> bool {
     opts.ends.stops() && own.is_none_or(|x| x == crate::EndStyle::Square)
 }
 
+/// Whether the blend of `opts` is built on up from the end `at` once it is made.
+fn built_on(opts: &BlendOptions, at: (EdgeId, VertexId)) -> bool {
+    opts.built_on.binary_search(&at).is_ok()
+}
+
 /// [`blend_uncut`] past the routes chosen before the blend whose turns are blends of their own.
 /// `charged` is the count in the scratch from which a route chosen after a refusal is charged.
 fn blend_beside_openings(
@@ -10382,7 +10389,13 @@ fn blend_beside_openings(
     // fill's Booleans, the blend on the filled part and the cut
     let (slots, high) = crate::past_opening::slot::slots(
         body,
-        (asks, &|e, v| stops_at(opts, (e, v))),
+        (
+            asks,
+            crate::past_opening::slot::Styles {
+                stops_at: &|e, v| stops_at(opts, (e, v)),
+                built_on: &|e, v| built_on(opts, (e, v)),
+            },
+        ),
         &mut forms,
         spent,
         cx,

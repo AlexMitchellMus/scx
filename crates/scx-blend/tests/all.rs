@@ -795,6 +795,7 @@ mod slot_full;
 mod slot_in_revolved_body;
 mod slot_mouth_chamfer;
 mod slot_rim_chamfer;
+mod slot_steps;
 mod slot_with_post;
 mod slotted_hole;
 mod small_round_on_lid;

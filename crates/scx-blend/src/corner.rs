@@ -733,6 +733,11 @@ pub struct BlendOptions {
     /// picked edge and its vertex. The blend sets it itself; what a caller gives is not read.
     #[doc(hidden)]
     pub old_ends: Vec<(EdgeId, VertexId)>,
+    /// The ends from which the blend, once it is made, is built on up to the top that rises beside them
+    /// ([`crate::EndStyle::RunOn`]), each a picked edge and its vertex, in order. The blend sets it itself; what a
+    /// caller gives is not read.
+    #[doc(hidden)]
+    pub built_on: Vec<(EdgeId, VertexId)>,
     /// How near the net of a blend's face is fitted to the blend. The blend sets it; not for
     /// callers.
     #[doc(hidden)]
