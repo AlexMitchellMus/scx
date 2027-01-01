@@ -8,17 +8,20 @@
 //!
 //! It is told by the faces of `R` the piece lies against. Where a column leaves what the support's own blends take,
 //! it does so on their faces, on the part's outside, or on a face of the part that the blend laid open, such as the
-//! side of a taller block the picked edge runs into, or on a flat the blend closes its own cut with. In what another blend takes it comes to that blend's face, or
-//! it too ends on a face of the part laid open, as a pillar on the wider foot of a block does. So:
+//! side of a taller block the picked edge runs into, or on a flat the blend closes its own cut with. In what
+//! another blend takes it comes to that blend's face, or it too ends on a face of the part laid open, as a pillar on the wider foot of a block does. So:
 //!
 //! * against the face of another blend, that blend is in the way;
 //! * against any other face of `R` below the support, the faces do not tell whose stock it is: the part is blended
-//!   once more by the support's own blends alone, and the piece may have nothing in common with that body;
+//!   once more by the support's own blends alone, and the piece may have nothing in common with that body.
+//!   What they have in common says that some other blend takes it, not which: every other picked edge is named
+//!   ([`KeepError::OneOfRounds`]). Where there is no such body, or the two are not compared, nothing is known of
+//!   any of them, and the refusal carries what failed ([`KeepError::RoundsNotTold`]);
 //! * against neither, it is the boss's.
 
 use super::{
-    BTreeSet, BlendAsk, Brep, Changes, Entity, FaceId, InsertError, MadeFace, Origin, Point3,
-    Surface, Vec3, Walk, paid_box, solids,
+    BTreeSet, BlendAsk, Brep, Changes, Entity, FaceId, InsertError, KeepError, MadeFace, Origin,
+    Point3, Surface, Vec3, Walk, paid_box, solids,
 };
 use scx_brep::{EdgeId, RegionId};
 
@@ -33,6 +36,8 @@ pub(super) struct Near {
     own: BTreeSet<FaceId>,
     /// The faces of all other blends and corners.
     pub(super) others: BTreeSet<FaceId>,
+    /// The edges of all other blends.
+    rest: BTreeSet<EdgeId>,
 }
 
 /// What a boss's piece lies against ([`Near::met`]).
@@ -58,6 +63,7 @@ impl Near {
     ) -> Result<Self, InsertError> {
         let (mut own, mut others) = (BTreeSet::new(), BTreeSet::new());
         let (mut edges, mut ends) = (BTreeSet::new(), BTreeSet::new());
+        let mut rest = BTreeSet::new();
         for m in made {
             let edge = body.edge(m.edge);
             walk.steps(1 + edge.map_or(0, |e| e.fins().count()))?;
@@ -67,6 +73,7 @@ impl Near {
                 ends.extend(edge.into_iter().flat_map(scx_brep::Edge::ends));
             } else {
                 others.insert(m.face);
+                rest.insert(m.edge);
             }
         }
         for c in corners {
@@ -78,10 +85,16 @@ impl Near {
             };
             of.extend(c.faces.iter().copied());
         }
-        // a face that both name is the support's own, whichever is listed first
-        walk.steps(others.len())?;
+        // a face or an edge that both name is the support's own, whichever is listed first
+        walk.steps(others.len() + rest.len())?;
         others.retain(|f| !own.contains(f));
-        Ok(Self { edges, own, others })
+        rest.retain(|e| !edges.contains(e));
+        Ok(Self {
+            edges,
+            own,
+            others,
+            rest,
+        })
     }
 
     /// What the solids of `past` that are `kept` lie against. `past` is what a Boolean made of the column and, its
@@ -160,6 +173,19 @@ impl Near {
         Ok(met)
     }
 
+    /// The refusals of a boss on `support` whose piece is not told by the faces it lies against.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    pub(super) fn among(&self, support: FaceId, walk: &mut Walk<'_>) -> Result<Among, InsertError> {
+        walk.steps(self.rest.len())?;
+        Ok(Among {
+            support,
+            edges: self.rest.iter().copied().collect(),
+        })
+    }
+
     /// `asks` with the edges of the support's own blends alone.
     ///
     /// # Errors
@@ -184,5 +210,40 @@ impl Near {
             }
         }
         Ok(own)
+    }
+}
+
+/// The other blends of a call, any of which may be in a boss's way ([`Near::among`]).
+pub(super) struct Among {
+    /// The face the boss stands on.
+    support: FaceId,
+    /// Their picked edges, least first.
+    edges: Vec<EdgeId>,
+}
+
+impl Among {
+    /// The piece has stock in common with the part blended by the support's own blends alone.
+    pub(super) fn taken(self) -> InsertError {
+        let Self { support, edges } = self;
+        InsertError::Kept {
+            face: support,
+            cause: KeepError::OneOfRounds { support, edges },
+        }
+    }
+
+    /// The piece was not compared with that body: `why`. A spent budget and a stop stay what they are.
+    pub(super) fn not_told(self, why: InsertError) -> InsertError {
+        if crate::carry_on::stops(why.kind()) {
+            return why;
+        }
+        let Self { support, edges } = self;
+        InsertError::Kept {
+            face: support,
+            cause: KeepError::RoundsNotTold {
+                support,
+                edges,
+                why: Box::new(why),
+            },
+        }
     }
 }

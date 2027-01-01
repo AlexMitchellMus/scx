@@ -477,6 +477,26 @@ pub enum KeepError {
         /// That round's face, in the blend of the body without the features.
         face: FaceId,
     },
+    /// What a boss's column puts back under it holds stock that the rounds which roll on the boss's face, asked
+    /// alone, would leave (scx issues 4102, 4326). So another round of the call takes it, by itself or at a
+    /// corner with them, but the boss's stock comes to no face of one, and which it is is not told.
+    OneOfRounds {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The picked edges of all rounds that do not roll on it: candidates, of which one is enough. Where it
+        /// is one edge, that is the one.
+        edges: Vec<scx_brep::EdgeId>,
+    },
+    /// Whether what a boss's column puts back holds stock that a round which does not roll on the boss's face
+    /// takes is not told: the comparison with the part rounded without those failed.
+    RoundsNotTold {
+        /// The face the boss stands on.
+        support: FaceId,
+        /// The picked edges of all rounds that do not roll on it. None of them is known to be in the way.
+        edges: Vec<scx_brep::EdgeId>,
+        /// What failed: the rounds on the boss's face asked alone, or the Boolean with the part they leave.
+        why: Box<InsertError>,
+    },
     /// A cut on a curved face, or one whose rim is not made of segments, lies whole in the band of
     /// a concave asked edge (ruled 12-05): the round's fill would seal its mouth, leaving a
     /// closed cavity. Or the fill reaches the mouth of a cut with a boss across it, and the two are not kept:
@@ -598,7 +618,9 @@ impl KeepError {
             Self::SidesDoNotClose { why: Some(e), .. } => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::RoundsNotTold { why, .. } => why.kind(),
             Self::OtherRound { .. }
+            | Self::OneOfRounds { .. }
             | Self::BoreNotCarried { .. }
             | Self::SidesNotTold { .. }
             | Self::MouthNotTold { .. }
@@ -627,6 +649,17 @@ impl core::fmt::Display for KeepError {
                 f,
                 "a boss's column or a through cut's prism reaches a round that does not roll on \
                  its face"
+            ),
+            Self::OneOfRounds { edges, .. } => write!(
+                f,
+                "what goes back under a boss is taken by another round of the same call, one that does \
+                 not roll on the boss's face: {} picked edges may be the one",
+                edges.len()
+            ),
+            Self::RoundsNotTold { why, .. } => write!(
+                f,
+                "whether another round of the same call takes what goes back under a boss is not \
+                 told: {why}"
             ),
             Self::SealedCut { cut, .. } => write!(
                 f,
@@ -8736,30 +8769,29 @@ fn kept_in_steps(
             } else {
                 Some(less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?)
             };
-            if let (true, Some(&face)) = (met.part, near.others.first()) {
-                let other = || refuse(f.support)(KeepError::OtherRound { face });
-                let own = reading(since, cx, |budget, cx| {
-                    near.own_asks(asks, &mut Walk::new(budget, cx.stop))
+            if met.part {
+                let (own, among) = reading(since, cx, |budget, cx| {
+                    let mut walk = Walk::new(budget, cx.stop);
+                    let own = near.own_asks(asks, &mut walk)?;
+                    Ok((own, near.among(f.support, &mut walk)?))
                 })?;
-                let alone = noted(
+                let alone = match noted(
                     since,
                     cx,
                     |cx| step_within(&deleted.body, &own, opts, cx),
                     |b| b.done.report.work,
-                )
-                .map_err(|e| {
-                    if crate::carry_on::stops(e.kind()) {
-                        e
-                    } else {
-                        other()
-                    }
-                })?;
+                ) {
+                    Ok(alone) => alone,
+                    Err(why) => return Err(among.not_told(why)),
+                };
                 let held = piece.as_ref().unwrap_or(&past.body);
-                let filled = op(since, held, &alone.done.body, BooleanOp::Intersect, cx)
-                    .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-                let held = reading(since, cx, |budget, cx| {
+                let shared = match op(since, held, &alone.done.body, BooleanOp::Intersect, cx) {
+                    Ok(shared) => shared,
+                    Err(e) => return Err(among.not_told(refuse(f.support)(KeepError::Boolean(e)))),
+                };
+                let filled = reading(since, cx, |budget, cx| {
                     let mut walk = Walk::new(budget, cx.stop);
-                    for r in filled.body.regions() {
+                    for r in shared.body.regions() {
                         walk.step()?;
                         if r.is_solid() {
                             return Ok(true);
@@ -8767,8 +8799,8 @@ fn kept_in_steps(
                     }
                     Ok(false)
                 })?;
-                if held {
-                    return Err(other());
+                if filled {
+                    return Err(among.taken());
                 }
             }
             if let Some(piece) = piece {
@@ -10608,6 +10640,9 @@ impl scx_brep::Located for KeepError {
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
             Self::OtherRound { face } | Self::Beside { face } => face.loci(),
+            Self::OneOfRounds { support, edges } | Self::RoundsNotTold { support, edges, .. } => {
+                [support.loci(), edges.loci()].concat()
+            }
             Self::StandsInCut { support, face } => [support.loci(), face.loci()].concat(),
             Self::Others(_) | Self::Loose => Vec::new(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
@@ -12770,6 +12805,68 @@ mod tests {
             assert!(one >= 600 / u64::from(READ_PER_UNIT), "{one}");
             assert!(four > 2 * one && four <= 4 * one + 4, "{one} {four}");
         }
+    }
+
+    /// Where a boss's piece is not compared with the part blended by the support's own rounds alone, the refusal
+    /// carries what failed and has its kind, and names the edges of the other rounds, least first, as not told; a
+    /// stop stays a stop. An edge that one of the support's own rounds is on too is none of them.
+    #[test]
+    fn a_boss_s_piece_not_compared_says_what_failed() {
+        let doc = scx_brep::Document::default();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = scx_testkit::bodies::made::block(&at, [4.0; 3].map(Length::from_mm), &doc);
+        let body = body.unwrap().body;
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let edges: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let ask = BlendAsk {
+            edges: vec![edges[0]],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let one = crate::blend(&body, &[ask], &mut plain.cx(&doc)).unwrap();
+        let one = one.made.first().unwrap();
+        let made: Vec<_> = [(0, 0), (1, 7), (2, 3), (3, 7), (4, 0)]
+            .map(|(f, e)| MadeFace {
+                face: faces[f],
+                edge: edges[e],
+                ..one.clone()
+            })
+            .into();
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let mut walk = Walk::new(&mut budget, &stop);
+        let rolls = |m: &MadeFace| m.face == faces[0];
+        let near = Near::of(&body, (&made, &[]), rolls, &mut walk).unwrap();
+        let mut others = vec![edges[3], edges[7]];
+        others.sort();
+
+        let failed = InsertError::Kept {
+            face: faces[5],
+            cause: KeepError::SidesDoNotClose {
+                support: faces[5],
+                sides: Vec::new(),
+                why: None,
+            },
+        };
+        let told = near.among(faces[5], &mut walk).unwrap();
+        let told = told.not_told(failed.clone());
+        assert_eq!(told.kind(), failed.kind());
+        let want = KeepError::RoundsNotTold {
+            support: faces[5],
+            edges: others.clone(),
+            why: Box::new(failed),
+        };
+        let face = faces[5];
+        assert_eq!(told, InsertError::Kept { face, cause: want });
+        let told = near.among(face, &mut walk).unwrap();
+        assert_eq!(told.not_told(InsertError::Stopped), InsertError::Stopped);
+        let cause = KeepError::OneOfRounds {
+            support: face,
+            edges: others,
+        };
+        let told = near.among(face, &mut walk).unwrap().taken();
+        assert_eq!(told, InsertError::Kept { face, cause });
     }
 
     /// The rims of a boss's other holes: a slab with a block of 200 sides on it has none, the rim there being

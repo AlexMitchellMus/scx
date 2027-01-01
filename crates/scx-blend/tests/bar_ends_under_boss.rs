@@ -478,8 +478,9 @@ fn turned(sizes: &[([f64; 3], f64)], map: &Affine) -> Vec<([f64; 3], f64)> {
 /// A small boss near the upright edge of a block that stands on a wider foot. All of its column is in what the
 /// upright edge's round of 5 takes and never comes to that round's face: no blend's face would end a pillar
 /// 0.7 x 0.7 x 20 down to the foot. The round is in the way, whichever edge is first and however the part is
-/// turned: at 45 degrees the boxes of the round's face and of the column are clear of each other. So it is
-/// where another boss, clear of the round, is put back too. Without the foot, and on nets, some step
+/// turned: at 45 degrees the boxes of the round's face and of the column are clear of each other. The stock
+/// comes to no face of it, so the refusal names the boss's face and the one other edge that was picked. So it
+/// is where another boss, clear of the round, is put back too. Without the foot, and on nets, some step
 /// refuses it.
 #[test]
 fn a_boss_all_inside_what_an_upright_round_takes_is_no_pillar() {
@@ -501,17 +502,8 @@ fn a_boss_all_inside_what_an_upright_round_takes_is_no_pillar() {
             ] {
                 for sizes in [[first, second], [second, first]] {
                     let made = asked(&b, &sizes, (bevel, false), proofs);
-                    let other = |e: &InsertError| {
-                        let InsertError::Kept { cause, .. } = e else {
-                            return false;
-                        };
-                        matches!(cause, KeepError::OtherRound { .. })
-                    };
-                    assert!(
-                        made.as_ref().is_err_and(other),
-                        "turn {k}, {on}, bevel {bevel}, {proofs:?}: {:?}",
-                        made.map(|b| vol(&b))
-                    );
+                    let what = format!("turn {k}, {on}, bevel {bevel}, {proofs:?}");
+                    among(&what, &b, made, map, &[second.0]);
                 }
             }
         }
@@ -529,6 +521,98 @@ fn a_boss_all_inside_what_an_upright_round_takes_is_no_pillar() {
                     "turn {k}, {on}, bevel {bevel}, {proofs:?}: {:?}",
                     made.map(|b| vol(&b))
                 );
+            }
+        }
+    }
+}
+
+/// `made` is refused for a round that is not told: it names the top of [`small`], moved by `map`, as the boss's
+/// face, and the edges of `b` through `picks` as those that may be in the way, no more and no fewer.
+fn among(what: &str, b: &Brep, made: Result<Brep, InsertError>, map: &Affine, picks: &[[f64; 3]]) {
+    let (face, support, edges) = match made {
+        Err(InsertError::Kept {
+            face,
+            cause: KeepError::OneOfRounds { support, edges },
+        }) => (face, support, edges),
+        made => panic!("{what}: {:?}", made.map(|b| vol(&b))),
+    };
+    assert_eq!(face, support, "{what}");
+    let top = b.face(support).unwrap();
+    for u in top.uses() {
+        let z = map.inverse().unwrap().apply(u.start().point()).z;
+        assert!((z - 20.0).abs() < 1e-9, "{what}: {z}");
+    }
+    let mut want = edges_at(b, picks);
+    want.sort();
+    assert_eq!(edges, want, "{what}");
+}
+
+/// Both front uprights are rounded beside the top edge, and the boss stands in what one of them takes: at the
+/// left end or at the right. The comparison with the top edge's round alone says that one of the two is in the
+/// way and not which, so both are named, whichever end the boss is at and whichever edge is first, and none is
+/// blamed. Without the boss all three are built.
+#[test]
+fn where_either_upright_may_be_in_the_way_both_are_named() {
+    let [top, left] = TOP_AND_UPRIGHT;
+    let right = ([40.0, 0.0, 10.0], 5.0);
+    for (k, map) in turns().iter().enumerate() {
+        let sizes = turned(&[top, left, right], map);
+        let back: Vec<_> = sizes.iter().rev().copied().collect();
+        for bevel in [true, false] {
+            let bare = moved(&small(true, &[]), map);
+            sound(
+                "bare",
+                &asked(&bare, &sizes, (bevel, false), Proofs::Sample).unwrap(),
+            );
+            for xs in [&[39.1][..], &[0.2], &[0.2, 39.1], &[39.1, 0.2]] {
+                let b = moved(&small(true, xs), map);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for picked in [&sizes, &back] {
+                        let what = format!("turn {k}, boss at {xs:?}, bevel {bevel}, {proofs:?}");
+                        let made = asked(&b, picked, (bevel, false), proofs);
+                        among(&what, &b, made, map, &[sizes[1].0, sizes[2].0]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A boss of 5 x 5 whose stock ends on the face of the round of one upright, at the left end of the block or at
+/// the right, with both uprights rounded. That round is seen in the way, so its face is the one named, never the
+/// other's, whichever edge is first.
+#[test]
+fn the_upright_whose_face_the_stock_ends_on_is_named() {
+    let [top, left] = TOP_AND_UPRIGHT;
+    let right = ([40.0, 0.0, 10.0], 5.0);
+    for footed in [false, true] {
+        for (x, near) in [(0.8, [0.0, 5.0]), (34.2, [35.0, 40.0])] {
+            let b = union(&small(footed, &[]), &block([x, 0.8, 19.0], [5.0, 5.0, 4.0]));
+            // the boss's faces: those with a corner above the block
+            let boss: Vec<_> = (b.faces())
+                .filter(|f| f.uses().any(|u| u.start().point().z > 20.5))
+                .map(scx_brep::Face::id)
+                .collect();
+            let bare = with_cx(|cx| scx_local::delete_picks_alone(&b, &boss, cx)).unwrap();
+            for sizes in [[top, left, right], [right, left, top]] {
+                for (bevel, proofs) in [(true, Proofs::Prove), (false, Proofs::Sample)] {
+                    let what = format!("foot {footed}, boss at {x}, bevel {bevel}, {proofs:?}");
+                    let face = match asked(&b, &sizes, (bevel, false), proofs) {
+                        Err(InsertError::Kept {
+                            cause: KeepError::OtherRound { face },
+                            ..
+                        }) => face,
+                        made => panic!("{what}: {:?}", made.map(|b| vol(&b))),
+                    };
+                    // the face is one of the blend of the part without the boss
+                    let round = asked(&bare.body, &sizes, (bevel, false), proofs).unwrap();
+                    let on = round.face(face).unwrap().bounding_box().unwrap();
+                    assert!(
+                        on.min().x > near[0] - 0.01 && on.max().x < near[1] + 0.01,
+                        "{what}: {on:?}"
+                    );
+                    assert!(on.min().z < 0.01 && on.max().z > 15.0, "{what}: {on:?}");
+                }
             }
         }
     }
@@ -716,4 +800,62 @@ fn a_bar_s_two_ends_on_a_short_budget_or_stopped_say_so() {
         "{:?}",
         made.map(|d| d.made)
     );
+}
+
+/// The same for a boss whose stock has to be compared with the top edge's blend alone: on the least
+/// budget that is enough it is refused for one of the other rounds, and on less, one unit short too, or stopped,
+/// it says that and blames none.
+#[test]
+fn the_comparison_on_a_short_budget_or_stopped_says_so() {
+    let [top, left] = TOP_AND_UPRIGHT;
+    let b = small(true, &[39.1]);
+    let sizes = [top, left, ([40.0, 0.0, 10.0], 5.0)];
+    for bevel in [true, false] {
+        let run = |limit: Option<u64>, stop: &Stop| {
+            let settings = Settings::new().with_proofs(Proofs::Sample);
+            let settings = match limit {
+                Some(limit) => settings.with_budget(limit),
+                None => settings,
+            };
+            whole(&b, &sizes, bevel, &settings, stop)
+        };
+        let among = |made: &Result<scx_blend::Blended, InsertError>| {
+            matches!(
+                made,
+                Err(InsertError::Kept {
+                    cause: KeepError::OneOfRounds { .. },
+                    ..
+                })
+            )
+        };
+        let (made, work) = run(None, &Stop::new());
+        assert!(among(&made));
+        // what a refused call says it charged is not all it asked of its budget, so the least is searched
+        let (mut short, mut least) = (0, 8 * work);
+        assert!(among(&run(Some(least), &Stop::new()).0));
+        while least - short > 1 {
+            let mid = short.midpoint(least);
+            if among(&run(Some(mid), &Stop::new()).0) {
+                least = mid;
+            } else {
+                short = mid;
+            }
+        }
+        println!("bevel {bevel}: {least} is enough, {work} said");
+        for limit in (0..64).map(|k| least * k / 64).chain([short]) {
+            let e = run(Some(limit), &Stop::new())
+                .0
+                .map(|d| d.made)
+                .unwrap_err();
+            assert_eq!(
+                e.kind(),
+                scx_num::error::ErrorKind::Exhausted,
+                "{limit} of {least}: {e:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (made, _) = run(None, &stop);
+        assert!(matches!(made, Err(InsertError::Stopped)));
+    }
 }
