@@ -746,13 +746,13 @@ fn a_round_that_grows_to_an_even_radius_is_shelled() {
             vec![15.0],
             vec![3.0, 3.5, 3.5],
             6_470.773_139_8,
-            21_552.238_222,
+            21_552.238_221_7,
         ),
         (
             vec![15.0],
             vec![3.5, 3.5, 3.0],
             6_470.773_139_8,
-            21_552.238_222,
+            21_552.238_221_7,
         ),
         (
             vec![10.0, 20.0],
@@ -841,4 +841,56 @@ fn two_rounds_are_cut_at_an_end_each() {
     is("shelled", &shelled(&part, &[OPEN], 1.5).unwrap(), want);
     let hollow = vol(&part) - want - 47.0 * 27.0 * 1.5;
     is("moved in", &inset(&part).unwrap(), hollow);
+}
+
+/// The same parts with every piece of the round as a spline copy, turned and far off, and mirrored, with
+/// proofs and at samples.
+#[test]
+fn an_even_radius_is_shelled_on_copies_turned_and_mirrored() {
+    let doc = Document::default();
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.83).unwrap();
+    let away = Affine::translation(Vec3::new(700.0, -300.0, 900.0));
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(0.0, 1.0, 1.0)).unwrap();
+    for (at, radii, want) in [
+        (vec![15.0], vec![3.0, 3.5, 3.5], 6_470.773_139_8),
+        (vec![1.45, 28.55], vec![3.0, 3.5, 3.5, 3.0], 6_469.110_615_2),
+        (vec![0.9, 28.55], vec![3.0, 3.5, 3.5, 3.0], 6_469.000_360_7),
+    ] {
+        let b = rounded_by(&plain(), [0.0, 20.0], &at, &radii);
+        let open = face_at(&b, OPEN);
+        let mut draft = b.clone().into_draft();
+        let mut copied = 0;
+        for f in b.faces() {
+            if matches!(f.surface(), Surface::Cone(_) | Surface::Cylinder(_)) {
+                let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+                draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+                copied += 1;
+            }
+        }
+        assert_eq!(copied, at.len() + 1);
+        let copy = draft.finish(&doc).unwrap().0;
+        let by = |maps: &[Affine]| {
+            let mut draft = b.edit();
+            for map in maps {
+                draft.transform(map, &doc).unwrap();
+            }
+            draft.finish(&doc).unwrap().0
+        };
+        let (moved, mirrored) = (by(&[turn, away]), by(&[mirror]));
+        for (b, of) in [
+            (&copy, "copied"),
+            (&moved, "turned"),
+            (&mirrored, "mirrored"),
+        ] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("{radii:?} at {at:?} {of} {proofs:?}");
+                let (set, stop) = (Settings::new().with_proofs(proofs), Stop::new());
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+                let made = shell(b, &[open], mm(-1.5), Join::Extend, &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                is(&case, &made.body, want);
+            }
+        }
+    }
 }
