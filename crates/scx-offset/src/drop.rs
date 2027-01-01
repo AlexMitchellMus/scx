@@ -1903,7 +1903,8 @@ mod tests {
             (dropped, source)
         });
         assert_eq!((dropped.faces.len(), dropped.ends.len()), (1, 1));
-        let took = source.report.work;
+        let report = &source.report;
+        let took = report.work;
         assert!(took > 0);
         let doc = Document::default();
         // what is told or the error's kind, how many phases were come to, and what no report carries
@@ -1918,7 +1919,10 @@ mod tests {
             let (mut scratch, stop, phases) = (Scratch::new(), Stop::new(), Phases::default());
             let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &phases);
             let made = super::offset_source(source, &BTreeSet::new(), &dropped.ends, by, &mut cx);
-            let made = made.map(|(_, d)| d.report.work).map_err(|e| e.kind());
+            // counted only: the whole report is the offset's to compose
+            let made = made
+                .map(|(_, Done { report, .. })| report.work)
+                .map_err(|e| e.kind());
             let names = phases.0.into_inner().unwrap();
             (made, names, scratch.unreported())
         };
