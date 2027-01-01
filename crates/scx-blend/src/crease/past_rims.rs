@@ -481,6 +481,101 @@ impl<'a> Floors<'a> {
     }
 }
 
+/// The largest share of the size of the line round or chamfer `r`, between `cuts`, at which one of its
+/// two contacts still passes behind all of `walls` somewhere, by a depth the part resolves well: at that
+/// size they leave some of it. They may at a larger one, where the middle of a round bends in farther than its
+/// contacts, but only a sliver. `None` where no share does, or what they leave is not read: a wall with the
+/// material outside, an outline, an end that is no plane alone.
+///
+/// A contact moves straight out with the size, and what lies behind these walls is convex, so the shares
+/// that leave some of it run from 0 up to one, which is halved for. Read at points, as every fit is
+/// ([`crate::FIT_BASIS`]); [`crate::blend_with`] names it only where it builds.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each wall at each point read.
+// perf: PF13512: on a refusal only
+pub(super) fn share_behind(
+    r: &Round,
+    cuts: &[Option<Cut>; 2],
+    walls: &[FillWall],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    /// How deep the contact is to pass behind the walls, in tolerances (the margin of
+    /// [`super::strip_fit`]): less would leave a round too short to hold.
+    const DEPTH: f64 = 1000.0;
+    /// The halvings of the share, to a millionth of the size.
+    const HALVINGS: usize = 20;
+    /// The steps to the deepest point along the contact, each leaving two thirds of it.
+    const STEPS: usize = 30;
+    pay(walls.len(), budget, stop)?;
+    let read = |w: &FillWall| {
+        let bore = matches!(w.wall, Continued::Cone { inside: false, .. });
+        w.within.is_none() && !bore
+    };
+    let ([Some(a), Some(b)], true) = (
+        cuts.map(|c| c.and_then(|c| c.plain())),
+        walls.iter().all(read),
+    ) else {
+        return Ok(None);
+    };
+    let height = |q: Point3| {
+        let out = |w: &FillWall| match w.wall {
+            Continued::Plane { at, normal } => (q - at).dot(normal),
+            Continued::Cone {
+                origin,
+                axis,
+                radius,
+                tan,
+                ..
+            } => {
+                let w = q - origin;
+                let along = w.dot(axis);
+                (w - axis * along).length() - (radius + tan * along)
+            }
+        };
+        walls.iter().map(out).fold(f64::NEG_INFINITY, f64::max)
+    };
+    let passes = |foot: Vec3, budget: &mut Budget| -> Result<bool, InsertError> {
+        // where the contact meets the two ends' planes
+        let [mut from, mut to] =
+            [a, b].map(|(at, n)| (at - (r.start + foot)).dot(n) / r.dir.dot(n));
+        // (an end along the edge reads as no number)
+        if from.partial_cmp(&to) != Some(core::cmp::Ordering::Less) {
+            return Ok(false);
+        }
+        let deep = |t: f64| height(r.start + foot + r.dir * t);
+        for _ in 0..STEPS {
+            pay(2 * walls.len(), budget, stop)?;
+            let third = (to - from) / 3.0;
+            let (p, q) = (from + third, to - third);
+            if deep(p) <= deep(q) {
+                to = q;
+            } else {
+                from = p;
+            }
+        }
+        pay(walls.len(), budget, stop)?;
+        Ok(deep(f64::midpoint(from, to)) <= -DEPTH * tol)
+    };
+    let mut best = 0.0_f64;
+    for foot in r.feet {
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..HALVINGS {
+            let mid = f64::midpoint(low, high);
+            if passes(foot * mid, budget)? {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        best = best.max(low);
+    }
+    Ok((best > 0.0).then_some(best))
+}
+
 /// Whether the flat face `floor` is a plate to all that the plan blends on it: every corner of it a mitre, a
 /// smooth join or an end on a face (`routes`), every edge blended along it and concave, and the whole
 /// of it behind the wall across every other edge of it ([`Side`]). Chains on other faces are those faces'

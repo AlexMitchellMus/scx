@@ -4140,12 +4140,30 @@ fn prepare(
             Ok(Ok(made))
                 if fill && r.turned.is_none() && r.taper.is_none() && !walls.is_empty() =>
             {
-                line_behind(made, r, walls, body, budget, cx).map(|made| {
-                    made.map(|(made, cut)| {
+                match line_behind(made, r, walls, body, budget, cx) {
+                    Ok(Ok((w, Some(round), cut))) => {
                         walled = cut;
-                        made
-                    })
-                })
+                        Ok(Ok((w, round)))
+                    }
+                    // the whole round lies past them: a size too large, named by the one that does not
+                    Ok(Ok((_, None, _))) => {
+                        let share = past_rims::share_behind(r, &cuts, walls, tol, budget, cx.stop)?;
+                        let asked = asks.get(r.ask).map(|a| a.size.scale().mm());
+                        let fits = asked.zip(share).map_or(0.0, |(size, share)| size * share);
+                        // (of several walls it is not told which leaves nothing)
+                        let site = match walls.as_slice() {
+                            [w] => Some(crate::FitSite {
+                                face: w.face,
+                                at: None,
+                                from: None,
+                            }),
+                            _ => None,
+                        };
+                        return Err(InsertError::too_large_at(r.edge, fits, site));
+                    }
+                    Ok(Err(why)) => Ok(Err(why)),
+                    Err(cause) => Err(cause),
+                }
             }
             made => made,
         };
@@ -13822,11 +13840,11 @@ fn region_behind(
     Ok(Ok((w, walled)))
 }
 
-/// A region kept behind walls with its face on the round, and its faces that they cut.
-type Behind = ((Brep, FaceId), sides::Walled);
+/// A region kept behind walls with its face on the round, if they leave any, and its faces that they cut.
+type Behind = (Brep, Option<FaceId>, sides::Walled);
 
 /// `made`, the region of the line round `r` and its face on the round, kept behind `walls`
-/// ([`region_behind`]), and its faces that they cut.
+/// ([`region_behind`]), and its faces that they cut; no face on the round where they leave none of it.
 fn line_behind(
     (w, _): (Brep, FaceId),
     r: &Round,
@@ -13846,9 +13864,8 @@ fn line_behind(
     let round = w
         .faces()
         .find(|f| on_round(r, f.surface(), tol))
-        .map(scx_brep::Face::id)
-        .ok_or(CreaseError::NoRound)?;
-    Ok(Ok(((w, round), walled)))
+        .map(scx_brep::Face::id);
+    Ok(Ok((w, round, walled)))
 }
 
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.

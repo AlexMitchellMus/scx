@@ -253,6 +253,108 @@ fn other_numbers_of_sides_and_sizes() {
     }
 }
 
+/// The size whose contact on the wall, below a disc whose side gains `lean` for each unit up, comes `deep`
+/// within that side carried on, in the middle of the edge, where the wall stands nearest the axis.
+fn reaching(n: usize, (disc, lean): (f64, f64), chamfer: bool, deep: f64) -> f64 {
+    let slope = wall(n, 0.0) / 36.0;
+    let open = PI / 2.0 - atan(slope);
+    let leg = (disc - deep - wall(n, 10.0)) / ((slope + lean) * sin(open));
+    if chamfer { leg } else { leg * tan(open / 2.0) }
+}
+
+/// The least size that lies wholly past that side. A round's middle bends in farther than its contact on
+/// the wall, so it is larger than the one whose contact reaches the side; a chamfer's is that one.
+fn past(n: usize, (disc, lean): (f64, f64), chamfer: bool) -> f64 {
+    if chamfer {
+        return reaching(n, (disc, lean), chamfer, 0.0);
+    }
+    let open = PI / 2.0 - atan(wall(n, 0.0) / 36.0);
+    (disc - wall(n, 10.0)) / (1.0 / tan(open / 2.0) + lean - (1.0 + lean * lean).sqrt())
+}
+
+/// How deep the contact comes within the side at the size a refusal names.
+const DEEP: f64 = 0.005;
+
+/// A round or chamfer that lies wholly past the disc is refused as too large. The size it names is the one
+/// whose contact still comes [`DEEP`] within the disc's side, and builds, right and clean; one edge by itself
+/// names the same.
+#[test]
+fn a_size_wholly_past_the_disc_names_one_that_builds() {
+    for (n, lean) in [(7, 0.0), (8, 0.0), (8, 0.25), (8, -0.25)] {
+        let disc = CORNER + 0.06;
+        let side = Disc {
+            centre: 0.0,
+            radius: disc,
+            tan: lean,
+        };
+        let b = if lean == 0.0 {
+            pyramid(n, disc)
+        } else {
+            side.on(n)
+        };
+        for chamfer in [false, true] {
+            let asked = 1.05 * past(n, (disc, lean), chamfer);
+            let fit = reaching(n, (disc, lean), chamfer, DEEP);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let name =
+                    format!("{n} sides, leaning {lean}, {asked}, chamfer {chamfer}, {proofs:?}");
+                let named = |edges: Vec<EdgeId>| match made(&b, edges, asked, chamfer, proofs) {
+                    Err(scx_blend::InsertError::TooLarge { fits, .. }) => fits,
+                    d => panic!("{name}: {:?}", d.map(|_| "built")),
+                };
+                let ring = ring(&b, n, false);
+                let fits = named(ring.clone());
+                assert!((fits - fit).abs() < 1e-5, "{name}: {fits} for {fit}");
+                let one = named(ring[..1].to_vec());
+                assert!((one - fit).abs() < 1e-5, "{name}: one {one} for {fit}");
+                let by = if lean == 0.0 {
+                    fills(n, disc, fits, 10.0, false, chamfer)
+                } else {
+                    side.fills(n, fits, 10.0, false, chamfer)
+                };
+                right(&name, &b, made(&b, ring, fits, chamfer, proofs), by, proofs);
+            }
+        }
+    }
+}
+
+/// A short grant ends as spent, or with the whole answer, never with another: no refusal without its size.
+#[test]
+fn a_short_grant_names_no_other_size() {
+    let b = pyramid(8, CORNER + 0.06);
+    let edges = ring(&b, 8, false);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let run = |grant: u64, stop: &Stop| {
+            let settings = Settings::new().with_proofs(proofs).with_budget(grant);
+            let (doc, mut scratch) = (Document::default(), Scratch::new());
+            let ask = BlendAsk {
+                edges: edges.clone(),
+                size: Size::Radius(mm(2.0)),
+                section: Section::Circle,
+            };
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let refused = blend(&b, &[ask], &mut cx).map(|_| ()).unwrap_err();
+            (refused, scratch.charged())
+        };
+        let go = Stop::new();
+        let (full, whole) = run(u64::MAX, &go);
+        assert_eq!(full.kind(), ErrorKind::Refused, "{proofs:?}: {full}");
+        let mut short = 0;
+        for grant in (0..48).map(|k| whole / 48 * k).chain(whole - 16..whole) {
+            let (e, _) = run(grant, &go);
+            if e.kind() == ErrorKind::Exhausted {
+                short += 1;
+            } else {
+                assert_eq!(e, full, "{proofs:?}: {grant} of {whole}");
+            }
+        }
+        assert!(short >= 24, "{proofs:?}: {short}");
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(run(u64::MAX, &stop).0.kind(), ErrorKind::Cancelled);
+    }
+}
+
 /// The joints on both sides of the disc in one call and one ring after the other, and the disc's seam at a
 /// corner, beside it and between two.
 #[test]
