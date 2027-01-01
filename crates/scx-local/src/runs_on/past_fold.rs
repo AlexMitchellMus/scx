@@ -520,7 +520,15 @@ fn read(
                     _ => None,
                 };
                 for place in places {
-                    if end.taken_by_others(&place, &pieces, &flats, &targets, meter)? {
+                    if end.taken_by_others(&place, &pieces, &flats, &targets, meter)?
+                        || end.taken_by_a_piece(
+                            &place,
+                            u.edge(),
+                            (*id, &pieces),
+                            (&flats, &targets),
+                            meter,
+                        )?
+                    {
                         continue;
                     }
                     let opens = match far {
@@ -1738,6 +1746,49 @@ impl<'a> End<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether another piece of the moved plane takes what would stay at `place`, past the end of the neighbour along `edge`. It is one
+    /// that isn't joined to the moved face `id`, lies in its plane, goes onto the same plane, and has the face past the end beside it as this
+    /// one has its neighbour: at an edge that bends the same way. Then it lies on the side of that face on which something would stay. Where
+    /// it stops itself is read of its own neighbours. So a roof in two pieces that touch at an inside corner goes down whole.
+    fn taken_by_a_piece(
+        &mut self,
+        place: &Place,
+        edge: Edge<'a>,
+        (id, pieces): (FaceId, &Pieces<'_>),
+        (flats, targets): (&BTreeMap<FaceId, Flat>, &BTreeMap<FaceId, Flat>),
+        meter: &mut Meter<'_>,
+    ) -> Result<bool, LocalError> {
+        let (Some(&from), Some(&to)) = (flats.get(&id), targets.get(&id)) else {
+            return Ok(false);
+        };
+        if targets.len() < 2 || !place.near || place.plane.is_none() {
+            return Ok(false);
+        }
+        let (body, zone) = (self.body, self.zone);
+        let one = |a: Option<&Flat>, b| a.is_some_and(|&a| one_plane(a, b, zone));
+        let mut bends = None;
+        for &past in &place.past {
+            for u in (body.face(past).into_iter()).flat_map(scx_brep::Face::uses) {
+                meter.spend(1)?;
+                let Some(q) = Self::across(u.edge(), past).filter(|q| !pieces.faces.contains(q))
+                else {
+                    continue;
+                };
+                if !one(flats.get(&q), from) || !one(targets.get(&q), to) {
+                    continue;
+                }
+                let own = match bends {
+                    Some(own) => own,
+                    None => *bends.insert(self.bends_away(edge, meter)?),
+                };
+                if own.is_some() && self.bends_away(u.edge(), meter)? == own {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `g` lies beside a moved face other than this one, between its old plane and its new one.

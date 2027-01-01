@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_local::PastEnd;
 use scx_num::Proofs;
@@ -194,6 +194,11 @@ fn wrong(told: &str, it: &Shape, cases: &[Case], bar: f64) -> Vec<String> {
         let more = then.volume() - it.volume();
         let told = format!("{told}, {what} by {by}");
         wrong.extend(tried(&told, &both, &asks, more, *due, bar));
+        // Over a ridge nothing is left past an end, so to stop there is the same: the two pieces of the flat roof take the whole strip.
+        if it.s > 0.0 {
+            let due = (more, *due, bar);
+            wrong.extend(tried_as(PastEnd::Stop, &told, &both, &asks, due));
+        }
     }
     wrong
 }
@@ -701,7 +706,8 @@ fn a_face_beside_a_fold_through_an_outside_corner_moves() {
 
 /// The choice for a new move, to stop at the plane of the face beside the moved one, where the same move as before runs on to the next
 /// roof. By hand: a wall moved in by `d` leaves what rises over its roof's plane, by `s` times `d^3 / 6`. The flat roof raised by `h` at a
-/// valley stands out past the next wall of each outside corner on the fold, as a lip of `h^3 / (6 s^2)`.
+/// valley stands out past the next wall of each outside corner on the fold, as a lip of `h^3 / (6 s^2)`. The warnings name the face that
+/// each of these stands at, and no other: nothing stays at the inside corner.
 #[test]
 fn a_stop_at_the_fold_keeps_what_stands_past_it() {
     let s = 0.5;
@@ -733,11 +739,44 @@ fn a_stop_at_the_fold_keeps_what_stands_past_it() {
             } else {
                 vec![([5.0, 5.0, 60.0], d), ([30.0, -15.0, 60.0], d)]
             };
-            for (what, asks, more) in [
-                ("front", vec![([10.0, 0.0, 30.0], -d)], front),
-                ("side", vec![(at, -d)], side),
-                ("flat roof", flat, up),
+            let (slope, past_front, past_up) = if lips < 2.0 {
+                let slope = [35.0, 5.0, 75.0];
+                (slope, [5.0, 25.0, 60.0], vec![[20.0, 0.0, 20.0]])
+            } else {
+                let slope = [35.0, 5.0, 70.0];
+                (slope, slope, vec![[10.0, 20.0, 30.0], [40.0, 0.0, 30.0]])
+            };
+            for (what, asks, more, past) in [
+                (
+                    "front",
+                    vec![([10.0, 0.0, 30.0], -d)],
+                    front,
+                    vec![past_front],
+                ),
+                ("side", vec![(at, -d)], side, vec![slope]),
+                ("flat roof", flat, up, past_up),
             ] {
+                for (b, sign) in [(&bodies[0], 1.0), (&bodies[1], -1.0)] {
+                    let asks: Vec<_> = (asks.iter())
+                        .map(|&(p, by)| (face_at(b, p), mm(sign * by)))
+                        .collect();
+                    let made = with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx)).unwrap();
+                    let mut said: Vec<_> = (made.report.warnings.iter())
+                        .filter_map(|w| match w.kind {
+                            WarningKind::StoppedAtEnd { past, .. } => Some(past),
+                            WarningKind::LeftStanding { passed, .. } => Some(passed),
+                            _ => None,
+                        })
+                        .collect();
+                    let mut due: Vec<_> = past.iter().map(|&p| face_at(b, p)).collect();
+                    said.sort_unstable();
+                    due.sort_unstable();
+                    if said != due {
+                        bad.push(format!(
+                            "{told}, {what} by {d}, {sign}: {said:?}, due {due:?}"
+                        ));
+                    }
+                }
                 let told = format!("{told}, {what} by {d}");
                 let due = (more, Due::Right, 1e-9);
                 bad.extend(tried_as(PastEnd::Stop, &told, &bodies, &asks, due));
@@ -745,6 +784,30 @@ fn a_stop_at_the_fold_keeps_what_stands_past_it() {
         }
     }
     none(&bad);
+}
+
+/// The sloping roof raised at a valley comes over the flat one and past the walls beside that: to stop there leaves lips round two faces,
+/// which is refused by name, and the text names the other choices. Of these the cut through, and the move as before, build it.
+#[test]
+fn a_sloping_roof_over_a_valley_says_what_is_built() {
+    let it = ell(-0.5, 0.0);
+    let (b, tilt) = (it.body(), 1.5_f64.sqrt());
+    for d in [0.2, 1.5, 3.0] {
+        let asks = [(face_at(&b, [35.0, 5.0, 70.0]), mm(d))];
+        let go = |past| with_cx(|cx| offset_faces_with(&b, &asks, Join::Extend, past, cx));
+        let want = it.roof_up(d * tilt, false).volume();
+        for past in [PastEnd::AsBefore, PastEnd::CutThrough] {
+            let made = go(past).unwrap_or_else(|e| panic!("{d} {past:?}: {e:?}"));
+            sound("sloping roof", &made.body);
+            assert!(rel(vol(&made.body), want) < 1e-9, "{d} {past:?}");
+        }
+        let e = go(PastEnd::Stop).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("the other choices are to cut through to the next face"),
+            "{d}: {e}"
+        );
+    }
 }
 
 /// `b` turned and moved as a whole, so that no face lies square to an axis.
