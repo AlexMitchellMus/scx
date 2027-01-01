@@ -1202,9 +1202,12 @@ fn the_halves_of_a_mixed_blend_add_up() {
     assert!(summed >= 60, "{summed}");
 }
 
+/// A stretch of a side, from and to an `x`, and how far it stands ahead of the front.
+type Stretch = ([f64; 2], f64);
+
 /// A side of the opening whose stretches `at` of `x` stand that far ahead of its front (behind it below 0), and what a
 /// blend of 2.5 leaves over those ahead where they hold it, for its two sections, chamfer and round.
-fn stretched(at: &[([f64; 2], f64)]) -> (SideLine, [f64; 2]) {
+fn stretched(at: &[Stretch]) -> (SideLine, [f64; 2]) {
     let mut line: SideLine = vec![[-1.0, 15.0]];
     let mut x = -1.0;
     for &([a, b], by) in at {
@@ -1229,7 +1232,7 @@ fn stretched(at: &[([f64; 2], f64)]) -> (SideLine, [f64; 2]) {
 
 /// The sides [`each_end_goes_by_its_own_shape_beside_a_rib`] puts at either end, each with whether it holds a blend of 2.5.
 fn far_sides() -> Vec<(&'static str, bool, SideLine, [f64; 2])> {
-    let all: [(&str, bool, &[([f64; 2], f64)]); 8] = [
+    let all: [(&str, bool, &[Stretch]); 8] = [
         ("plain", false, &[]),
         ("rib", true, &[([1.0, 1.6], 1.0)]),
         ("rib to past the contact", true, &[([1.0, 2.8], 1.0)]),
@@ -1279,7 +1282,7 @@ fn each_end_goes_by_its_own_shape_beside_a_rib() {
             };
             let split = foot_split(&whole, -1.0, parts(near.0));
             let split = foot_split(&split, 1.0, parts(far.0));
-            let faces: Vec<_> = whole.faces().map(|f| f.id()).collect();
+            let faces: Vec<_> = whole.faces().map(scx_brep::Face::id).collect();
             let nets = scx_bodyq::nurbs_twin_of(&whole, &faces).unwrap().body;
             for (kind, b) in [("whole", &whole), ("split", &split), ("nets", &nets)] {
                 for round in [false, true] {
