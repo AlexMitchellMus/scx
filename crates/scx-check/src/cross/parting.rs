@@ -25,10 +25,13 @@
 //!    it is the shared edge, which runs along all of `F` there, and has `f >= -a + df`. The ends are read
 //!    outside that part: the last place read before it and the first one after it, however far apart the places
 //!    of two neighbouring parameters are;
-//! 4. `f > a + df` somewhere in between.
+//! 4. `f > r + df` somewhere in between, `r` the body's resolution.
 //!
-//! So a place of the two within `a` of each other lies between a shared edge and the place where the
-//! faces have parted by `a + df` for good, and `W` is nowhere more than `a` on the far side of the plane.
+//! The allowance `a` is `r` and what the rims' records add to it, so `a >= r`. From one shared edge 3 asks
+//! for a place past `a` at the other end: a place of the two within `a` of each other lies between the edge and
+//! the place where the faces have parted by `a + df` for good. Between two shared edges the faces are the two sides
+//! of a lens, thicker than the resolution by 4, if within `a` of each other all over it where the edges' records are
+//! wide. Either way `W` is nowhere more than `a` on the far side of the plane.
 //! `ds` and `df` are of the whole run, not of a step: many steps back, each under the rounding, are a
 //! return. Both are held under the rounding of one place, and that rounding is taken off 3 and 4 as
 //! well. Faces that stay within `a` of each other to the end (a fin of no thickness) fail 4, and a wall that
@@ -95,13 +98,14 @@ struct Swept {
     closed: bool,
 }
 
-/// Whether the wall on `wall` and the face on `plane` with the rims `rims` are within `allowed` of
-/// each other only beside the edges `shared` that they part from (module doc).
+/// Whether the wall on `wall` and the face on `plane` with the rims `rims` are within `allowed[0]` of
+/// each other only beside the edges `shared` that they part from, by more than the resolution `allowed[1]`
+/// (module doc).
 fn only_part(
     wall: &NurbsSurface<3>,
     (plane, rims): (&Plane, &[Bound<'_>]),
     shared: &[EdgeId],
-    allowed: f64,
+    allowed: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halt> {
@@ -130,7 +134,7 @@ fn parts_along(
     wall: &NurbsSurface<3>,
     (plane, rims): (&Plane, &[Bound<'_>]),
     edges: &[[Point3; 2]],
-    allowed: f64,
+    [allowed, thin]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halt> {
@@ -183,7 +187,14 @@ fn parts_along(
         return Ok(false);
     };
     for run in &runs {
-        if !swept.parts(run, [s0, s1], kept, (allowed, ax.fine), budget, stop)? {
+        if !swept.parts(
+            run,
+            [s0, s1],
+            kept,
+            ([allowed, thin], ax.fine),
+            budget,
+            stop,
+        )? {
             return Ok(false);
         }
     }
@@ -442,7 +453,7 @@ impl Swept {
         run: &[usize],
         [s0, s1]: [f64; 2],
         kept: [bool; 2],
-        (allowed, fine): (f64, f64),
+        ([allowed, thin], fine): ([f64; 2], f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Halt> {
@@ -521,7 +532,7 @@ impl Swept {
             if back <= fine
                 && end(from, kept[0])
                 && end(to, kept[1])
-                && inner.iter().any(|x| side * x[1] > allowed + off)
+                && inner.iter().any(|x| side * x[1] > thin + off)
             {
                 return Ok(true);
             }
@@ -594,6 +605,9 @@ impl Swept {
                 }
                 pay(self.point_work(), budget, stop)?;
                 let at = self.at(mid);
+                if !at.iter().all(|x| x.is_finite()) {
+                    return Ok(None);
+                }
                 if past(at[0]) {
                     (b, after) = (mid, at);
                 } else {
@@ -635,12 +649,13 @@ fn plane_of(s: &Surface, budget: &mut Budget, stop: &Stop) -> Result<Option<Plan
     Ok(flat.then(|| Plane::new(frame)))
 }
 
-/// [`only_part`] of the two faces on `s` with the rims `rims`, whichever of them is the wall.
+/// [`only_part`] of the two faces on `s` with the rims `rims`, whichever of them is the wall; `allowed` the
+/// pair's allowance and the resolution.
 pub(super) fn faces_only_part(
     s: [&Surface; 2],
     rims: [&[Bound<'_>]; 2],
     shared: &[EdgeId],
-    allowed: f64,
+    allowed: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halt> {
@@ -731,6 +746,8 @@ mod tests {
         net: bool,
         /// How far along `t` the shared sides go.
         long: f64,
+        /// The pair's allowance; the resolution is [`ALLOWED`].
+        allowed: f64,
     }
 
     impl Asked {
@@ -791,10 +808,11 @@ mod tests {
                 let frame = Frame::new(o, (x - o).cross(y - o), x - o).unwrap();
                 Surface::Plane(Plane::new(frame))
             };
+            let allowed = [self.allowed, ALLOWED];
             let forth =
-                faces_only_part([wall, &flat], [&[], &rims], &shared, ALLOWED, budget, stop)?;
+                faces_only_part([wall, &flat], [&[], &rims], &shared, allowed, budget, stop)?;
             let back =
-                faces_only_part([&flat, wall], [&rims, &[]], &shared, ALLOWED, budget, stop)?;
+                faces_only_part([&flat, wall], [&rims, &[]], &shared, allowed, budget, stop)?;
             assert_eq!(forth, back, "the order of the faces");
             Ok(forth)
         }
@@ -843,6 +861,7 @@ mod tests {
             kept: [true, false],
             net: false,
             long: 3.0,
+            allowed: ALLOWED,
         }
     }
 
@@ -861,6 +880,20 @@ mod tests {
             ..from_edge([2.0, 4.009_380_7])
         };
         assert!(told(&section(1.1e-5, -1.0), &lens));
+    }
+
+    /// The records of its edges may widen the allowance past a lens's height: the resolution tells a lens
+    /// from two faces laid on each other.
+    #[test]
+    fn a_lens_thicker_than_the_resolution_parts_within_a_wider_allowance() {
+        let asked = |kept| Asked {
+            kept,
+            allowed: 1.2e-5,
+            ..from_edge([2.0, 4.009_380_7])
+        };
+        assert!(told(&section(1.1e-5, -1.0), &asked([true, true])));
+        assert!(!told(&section(9.9e-6, -1.0), &asked([true, true])));
+        assert!(!told(&section(1.1e-5, -1.0), &asked([true, false])));
     }
 
     #[test]
@@ -982,7 +1015,7 @@ mod tests {
                 [&wall, &flat],
                 [&[], &rims],
                 &shared,
-                ALLOWED,
+                [ALLOWED; 2],
                 &mut budget,
                 &stop,
             )

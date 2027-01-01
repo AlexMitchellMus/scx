@@ -983,6 +983,11 @@ pub(crate) use self::band::speeds;
 /// these charted curves against a plane only. Changing the domain
 /// against another curved surface can move a branch endpoint at a
 /// contact or a pole. Preserve those domains and ordinary line trims.
+///
+/// So for a net whose rims are splines in its parameters, against a plane. The control points of a smooth
+/// spline over a part of its knots lie past the part, by up to a span, and the box with them. Past the
+/// trim the wall may run on within the tolerance of the plane, where the tracer finds neither a curve nor a
+/// shared piece (row PF13385).
 /// perf: the pcurve extents are cached per face.
 fn asked_box(
     f: Face<'_>,
@@ -998,6 +1003,7 @@ fn asked_box(
     let loose = match f.surface() {
         Surface::Cone(_) => true,
         Surface::Cylinder(_) if against_plane => charted(f),
+        Surface::Nurbs(_) if against_plane => splined(f),
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
@@ -1046,6 +1052,19 @@ fn pair_box(
         budget,
         stop,
     )
+}
+
+/// Whether a use of `f` has a pcurve whose box may pass its range: a spline of degree 2 or more.
+fn splined(f: Face<'_>) -> bool {
+    f.uses().any(|u| {
+        matches!(
+            u.geom(),
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } if n.degree() > 1
+        )
+    })
 }
 
 /// Whether a use of `f` has its pcurve read through the chart.
@@ -5060,11 +5079,28 @@ fn pair<'n, 'b: 'n>(
                     return Ok(());
                 }
                 Err(cause) => {
-                    out.undecided.push(Undecided::SsiRefused {
-                        a: ia,
-                        b: ib,
-                        cause,
-                    });
+                    // Two faces proved to part from an edge they share cross nowhere, whatever the
+                    // tracer could not follow beside it (module `parting`, row PF13385).
+                    // perf: asked only for a pair that is undecided else.
+                    let part = !shared.is_empty()
+                        && match parting::faces_only_part(
+                            [a.surface(), b.surface()],
+                            [&ba.list, &bb.list],
+                            &shared,
+                            [allowed, res.zone().mm()],
+                            budget,
+                            stop,
+                        ) {
+                            Ok(part) => part,
+                            Err(h) => return halt(h, open, out),
+                        };
+                    if !part {
+                        out.undecided.push(Undecided::SsiRefused {
+                            a: ia,
+                            b: ib,
+                            cause,
+                        });
+                    }
                     return Ok(());
                 }
             }
@@ -5500,7 +5536,7 @@ fn pair<'n, 'b: 'n>(
             [a.surface(), b.surface()],
             [&pair.bounds[0].list, &pair.bounds[1].list],
             &shared,
-            allowed,
+            [allowed, res.zone().mm()],
             budget,
             stop,
         );
