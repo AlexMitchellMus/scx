@@ -71,7 +71,8 @@ fn neighbour(
             }
             _ => return Ok(None),
         }
-        // The opposite edge must lead to the same face on every side.
+        // Follow each wall to the same loop. Two holes can exit through
+        // the same face, in either order on its underside.
         let Some(side) = wall.uses().find(|v| v.edge().id() == e.id()) else {
             return Ok(None);
         };
@@ -79,25 +80,31 @@ fn neighbour(
         if far.fins().len() != 2 || !across.insert(far.id()) {
             return Ok(None);
         }
-        let Some(id) = wall_of(body, far.id(), wall.id()) else {
+        let Some(other) = far.uses().find(|v| v.face().id() != wall.id()) else {
             return Ok(None);
         };
-        if end.replace(id).is_some_and(|first| first != id) {
+        let lp = other.lp();
+        if end
+            .replace(lp)
+            .is_some_and(|first| first.face().id() != lp.face().id() || first.index() != lp.index())
+        {
             return Ok(None);
         }
     }
-    let Some(face) = end.and_then(|id| body.face(id)) else {
+    let Some(lp) = end else {
         return Ok(None);
     };
+    let face = lp.face();
     let (Surface::Plane(p), Some(sign)) = (face.surface(), out_side(body, face.id())?) else {
         return Ok(None);
     };
     let up = p.frame().z().as_vec() * sign;
     let hole = up.dot(axis) < 0.;
     let way = if hole { -axis } else { axis };
-    let Some(lp) = face.loops().nth(usize::from(hole)) else {
+    // A lid must end at its outer wire, a through hole at an inner one.
+    if hole != (lp.index() != 0) {
         return Ok(None);
-    };
+    }
     if up.cross(axis).length() > 1e-12 || (!hole && cylinder.is_some()) || lp.len() != rim.len() {
         return Ok(None);
     }
@@ -182,26 +189,29 @@ fn apart(
 fn plate(
     body: &Brep,
     deck: FaceId,
-    beside: Option<&Neighbour>,
+    beside: &[Neighbour],
     tick: &mut impl FnMut() -> Result<(), LocalError>,
 ) -> Result<bool, LocalError> {
-    let (exit, cylinder) = match beside {
-        Some(Neighbour::Hole { exit, cylinder }) => (Some(*exit), *cylinder),
-        _ => (None, None),
-    };
     for face in body.faces() {
         tick()?;
-        let wall = Some(face.id()) == cylinder;
-        let loops = if face.id() == deck {
-            2 + usize::from(beside.is_some())
+        let mut wall = false;
+        let mut loops = if face.id() == deck {
+            2 + beside.len()
         } else {
-            1 + usize::from(Some(face.id()) == exit)
+            1
         };
+        for other in beside {
+            if let Neighbour::Hole { exit, cylinder } = other {
+                wall |= Some(face.id()) == *cylinder;
+                loops += usize::from(face.id() == *exit);
+            }
+        }
         if face.loops().len() != loops || (!wall && !matches!(face.surface(), Surface::Plane(_))) {
             return Ok(false);
         }
         for lp in face.loops() {
-            let ring = cylinder.is_some() && lp.index() != 0 && lp.len() == 1;
+            // All inner loops are accounted for: only a bore has a one-edge rim.
+            let ring = lp.index() != 0 && lp.len() == 1;
             if !ring && lp.len() != 4 {
                 return Ok(false);
             }
@@ -240,7 +250,7 @@ pub(super) fn plan(
     tick: &mut impl FnMut() -> Result<(), LocalError>,
 ) -> Result<Option<Plan>, LocalError> {
     let base = foot.face();
-    if foot.index() == 0 || foot.len() != 4 || !(2..=3).contains(&base.loops().len()) {
+    if foot.index() == 0 || foot.len() != 4 || !(2..=4).contains(&base.loops().len()) {
         return Ok(None);
     }
     let (Surface::Plane(p), Surface::Plane(q)) = (top.surface(), base.surface()) else {
@@ -260,25 +270,28 @@ pub(super) fn plan(
         return Ok(None);
     }
     let origin = q.frame().origin();
-    let rim = base.loops().skip(1).find(|lp| lp.index() != foot.index());
-    let beside = if let Some(rim) = rim {
+    let mut beside = Vec::new();
+    let mut lid = None;
+    for rim in base.loops().skip(1).filter(|lp| lp.index() != foot.index()) {
         let Some(other) = neighbour(body, rim, (origin, axis), zone, tick)? else {
             return Ok(None);
         };
-        Some(other)
-    } else {
-        None
-    };
-    if !plate(body, base.id(), beside.as_ref(), tick)? {
-        return Ok(None);
+        // At most one other block may rise above the deck. Check only
+        // its own lid against this rim, regardless of which rim came first.
+        let cover = match other {
+            Neighbour::Block { lid: id } if lid.is_none() => {
+                lid = body.face(id);
+                lid
+            }
+            Neighbour::Block { .. } => return Ok(None),
+            Neighbour::Hole { .. } => None,
+        };
+        if !apart(foot, rim, cover, axis, zone, tick)? {
+            return Ok(None);
+        }
+        beside.push(other);
     }
-    let lid = match beside {
-        Some(Neighbour::Block { lid }) => body.face(lid),
-        _ => None,
-    };
-    if let Some(rim) = rim
-        && !apart(foot, rim, lid, axis, zone, tick)?
-    {
+    if !plate(body, base.id(), &beside, tick)? {
         return Ok(None);
     }
     let mut rims = BTreeSet::new();
