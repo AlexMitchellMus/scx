@@ -797,3 +797,45 @@ fn a_chamfer_as_wide_as_the_bar_takes_the_features_of_its_end() {
     let wrong = faults(&features, &[(12.0, true)], false);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A cylinder about +z from `base`, its seam `seam` degrees round from +x.
+fn upright(base: [f64; 3], r: f64, h: f64, seam: f64) -> Brep {
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let o = Point3::new(base[0], base[1], base[2]);
+    let frame = Frame::new(o, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+    let doc = Document::default();
+    let made = scx_make::cylinder(&frame, mm(r), mm(h), &mut PlainCx::new().cx(&doc));
+    made.unwrap().body
+}
+
+/// Issues 3841 and 4101: a bore's rim on nets blended into a boss beside it takes the whole ring off up
+/// to the boss, the middle of the rim under the boss (the bore's seam at 0) or beside it. A disc of 45,
+/// 10 high, its bore of 10 on the axis, and a boss of 6 at x = -18, so 2 from the rim; the volumes are
+/// those of an integral over the ring, less what stands in the boss.
+#[test]
+fn a_bore_s_rim_on_nets_is_blended_into_a_boss_wherever_its_seam_lies() {
+    let mut wrong = Vec::new();
+    for seam in [0.0, 180.0] {
+        let disc = cylinder([0.0; 3], [0.0, 0.0, 1.0], 45.0, 10.0);
+        let bored = cut(&disc, &upright([0.0, 0.0, -1.0], 10.0, 12.0, seam));
+        let made = union(&bored, &upright([-18.0, 0.0, 5.0], 6.0, 12.0, 35.0));
+        // (the integral has the second hole of the table it is from, of 5 through the disc)
+        let made = cut(&made, &upright([24.0, 0.0, -1.0], 5.0, 12.0, seam));
+        let net = scx_bodyq::nurbs_twin(&made, &[]).unwrap().body;
+        let rim = edge_at(&net, [6.0, 8.0, 10.0]);
+        for (size, proofs, want) in [
+            ((3.5, true), Proofs::Prove, 60_056.352_647),
+            ((2.1, false), Proofs::Sample, 60_419.688_857),
+        ] {
+            let rims = (&net, [rim, rim]);
+            let what = format!("{size:?} at {seam}, {proofs:?}");
+            match both_blended(rims, Asked::First, size, WallFoot::Stop, proofs) {
+                // (a foot on a net is fitted to the resolution: 1e-5 over the cut's area)
+                Ok(o) if (vol(&o) - want).abs() < 2e-3 => {}
+                Ok(o) => wrong.push(format!("{what}: {}, not {want}", vol(&o))),
+                Err(e) => wrong.push(format!("{what}: {e:.200}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
