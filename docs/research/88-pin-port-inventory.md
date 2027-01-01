@@ -182630,3 +182630,14 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   be one edge with four faces).
 - sampled: none new. retries: none. slow-downs: one more read of each end of a changed edge between two pieces of a ball, charged; not measured.
 - Tests: `scx-offset/tests/half_ball_moves.rs`, volumes by hand, full check, both modes.
+
+## PF13966 as built (01-01), issue #4670: one flat of a step moved past the other
+
+- **What was wrong.** The riser of a step stays on its plane as one flat passes the other, and leans the other way afterwards. Two checks that came with 0.11.0 refused that on some bars. The look for a foot blend left hanging (PF13159) read a side wall that slants across the step as a chamfer standing on the riser, and the turned riser as its underside. The look for the back of a face, where several faces move (PF13497), knew a riser only where edges of both its flats had given way.
+- **What is done, foot** (scx-local `hanging_foot.rs`, `stands_on`). A foot stands up from its flat, so a face that meets the flat in an outer edge is no foot on it. The side wall meets the riser in one. This is read at the edge itself: a bevel that runs on down behind its plate elsewhere, in one face, is still refused.
+- **What is done, backs** (scx-offset `planar.rs`, `passed_over`). A riser is also read from the body as given: a flat in a hollow edge and one that looks the same way in an outer edge, which change places in the move. Its back has to lie between the two where they come to lie, each measured by its own plane at the place in question. Without that last condition four moves of the table came out wrong, by 0.7 to 17 mm³; they are refused as before.
+- **Which choice past an end.** With `PastEnd::AsBefore` the seventeen moves of the issue have their volumes by hand on planes. With `Stop` and with `CutThrough` the seven that take the low flat up past the riser's end are refused by name. That refusal comes from the choice past an end (PF12145) and is not changed here.
+- **Left.** Of the five moves of two faces, the three in which the moved faces come to meet past a riser are refused on spline copies, as "past the end of a wall beside it": only plane faces are read by winding.
+- sampled: normals at the middles of edges, as in PF13159. retries: none. splits: none.
+- **Left, a step in the floor of a pocket.** Beside a steep riser the low floor itself reads as a bevel on the riser, in a hollow edge, and lowering the high floor past it is refused as a foot left hanging.
+- Tests: scx-offset `step_passes_its_flat.rs`; `planar.rs`, `a_riser_is_passed_over_by_the_level_below_it` and `levels_far_out_are_measured_by_their_own_planes`; `foot_come_under.rs`, `a_bevel_that_runs_on_down_behind_its_plate_is_named`.
