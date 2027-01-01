@@ -5886,9 +5886,9 @@ fn same_curve_overhang(
 /// `b_range`, read off the control points where both are NURBS curves of one net shape: one
 /// degree, and one knot vector and one set of weights (both polynomial, or both rational
 /// with the same positive weights), either as they stand or with `b` run backwards (its knots
-/// reflected about its domain, its weights and points reversed). At each parameter both
-/// points are then the same convex combination (the basis functions, weighted alike, are not
-/// negative and sum to one) of corresponding control points, so the farthest such pair
+/// reflected exactly about one place, [`reflected`], its weights and points reversed). At each
+/// parameter both points are then the same convex combination (the basis functions, weighted
+/// alike, are not negative and sum to one) of corresponding control points, so the farthest such pair
 /// bounds `|a(t) - b(t')|` with `t'` the corresponding parameter. Forwards `t' = t`, so
 /// `[lo, hi]` must lie within `b_range`; backwards `t'` is `t` reflected, so `b_range` must
 /// hold `b`'s whole domain. `[lo, hi]` must lie within the domain: past it the end piece goes on
@@ -5913,12 +5913,7 @@ fn shared_net_bound(
     let forwards =
         a.knots() == b.knots() && a.weights() == b.weights() && b_range.0 <= lo && hi <= b_range.1;
     let d = b.domain();
-    let ends = d.min() + d.max();
-    let backwards = a
-        .knots()
-        .iter()
-        .zip(b.knots().iter().rev())
-        .all(|(x, y)| *x == ends - *y)
+    let backwards = reflected(a.knots(), b.knots())
         && match (a.weights(), b.weights()) {
             (None, None) => true,
             (Some(x), Some(y)) => x.iter().eq(y.iter().rev()),
@@ -5929,9 +5924,15 @@ fn shared_net_bound(
     let n = b.points().len();
     let farthest = |reversed: bool| {
         let mut upper = 0.0_f64;
-        for (i, p) in a.points().iter().enumerate() {
-            let q = b.points().get(if reversed { n - 1 - i } else { i })?;
-            let d = |k: usize| Some(Ivl::from(*p.get(k)?) - Ivl::from(*q.get(k)?));
+        // a rational curve is evaluated from its stored `w P`, which its rounded `P` is not
+        let net = |c: &NurbsCurve<3>, i: usize| match c.weighted_points() {
+            Some(h) => h.get(i).copied(),
+            None => c.points().get(i).copied(),
+        };
+        for i in 0..n {
+            let (p, q) = (net(a, i)?, net(b, if reversed { n - 1 - i } else { i })?);
+            let w = Ivl::from(a.weights().map_or(Some(1.0), |w| w.get(i).copied())?);
+            let d = |k: usize| Some((Ivl::from(*p.get(k)?) - Ivl::from(*q.get(k)?)) / w);
             let (x, y, z) = (d(0)?, d(1)?, d(2)?);
             let r = (x * x + y * y + z * z).sqrt();
             if !r.is_finite() {
@@ -5948,6 +5949,21 @@ fn shared_net_bound(
         (Some(x), Some(y)) => Some(x.min(y)),
         (x, y) => x.or(y),
     }
+}
+
+/// Whether the knots `b` read backwards are `a` reflected about one place, exactly: each knot and
+/// its counterpart have one sum, its rounding error with it. A reflection rounded to the nearest
+/// number is not enough: it takes spans of 1.1e-16 and of 0.8e-16 at the end of `[0, 1]` for one
+/// another, and the curves on them for copies.
+fn reflected(a: &[f64], b: &[f64]) -> bool {
+    let mut sums = a
+        .iter()
+        .zip(b.iter().rev())
+        .map(|(&x, &y)| scx_num::eft::two_sum(x, y));
+    let Some(first) = sums.next() else {
+        return false;
+    };
+    a.len() == b.len() && first.0.is_finite() && sums.all(|s| s == first)
 }
 
 /// [`shared_net_bound`] for two polynomial NURBS curves of one degree, each over a piece

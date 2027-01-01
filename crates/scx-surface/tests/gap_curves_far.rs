@@ -248,6 +248,80 @@ fn near_poles_do_not_hold_two_splines_past_their_knots() {
     }
 }
 
+/// A curve of degree 2 over `knots` with its control points in the plane at `x`.
+fn flat(knots: &[f64], points: &[[f64; 2]], x: f64) -> Curve {
+    let points = points.iter().map(|p| [x + p[0], p[1], 0.0]).collect();
+    let knots = KnotVector::new(2, knots.to_vec()).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// Two curves of like control points, the one run backwards, with two knots `u` and `v` beside an
+/// end of the window [0, 1]. Where `1 - u` and `1 - v` are exact they are copies. Where they are
+/// rounded the first spans are not in one proportion and the curves stand over 0.04 apart, though
+/// each knot is the other's reflection to the last digit. Whole, the second has two poles more,
+/// which the move leaves out: only what is moved looks alike. Cut to the window by hand it looks so
+/// at once, and at the origin.
+#[test]
+fn a_reflection_of_rounded_knots_is_no_copy() {
+    let poles = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|x| [x, f64::from(u8::from(x == 1.0))]);
+    let back = [4, 3, 2, 1, 0].map(|i: usize| poles[i]);
+    let ulp = f64::EPSILON;
+    for (u, v, copies) in [(0.8e-16, 2.5e-16, false), (0.5 * ulp, ulp, true)] {
+        let whole = [0.0, 0.0, 0.0, u, v, 1.0, 1.0, 2.0, 2.0, 2.0];
+        let knots = [-1.0, 0.0, 0.0, 1.0 - v, 1.0 - u, 1.0, 1.0, 1.0];
+        for (x, cut) in [(1e5, false), (0.0, false), (0.0, true), (1e5, true)] {
+            let a = flat(&knots, &back, x);
+            let b = if cut {
+                flat(&whole[..8], &poles[..5], x)
+            } else {
+                flat(&whole, &poles, x)
+            };
+            for (a, b) in [(&a, &b), (&b, &a)] {
+                let mut m = Budget::new(20_000);
+                let got = gap(a, b, Aim::Against(1e-5), &mut m, &Stop::new());
+                let what = format!("{u:e} at {x}, cut {cut}: {got:?}");
+                let (Ok(g) | Err(GapError::Undecided { reached: g, .. })) = got else {
+                    panic!("{what}");
+                };
+                if copies {
+                    assert!(g.lower() <= 1e-15, "{what}");
+                    // whole at the origin nothing is moved, and a search need not decide it
+                    assert!(g.upper() <= 1e-5 || (x == 0.0 && !cut), "{what}");
+                } else {
+                    assert!(g.upper() > 0.04, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Two rational curves whose control points round to the same numbers and whose stored `w P` do
+/// not: they are evaluated from those, so they are not at no distance.
+#[test]
+fn rational_curves_are_bounded_by_their_stored_numerators() {
+    let w = 1.98;
+    let (h, next) = (0..100)
+        .map(|i| 130_000.0 + f64::from(i))
+        .map(|h: f64| (h, h.next_up()))
+        .find(|(h, next)| h / w == next / w)
+        .unwrap();
+    let curve = |h: f64| {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[h, 0.0, 0.0], [130_200.0, 0.0, 0.0]];
+        let n = NurbsCurve::from_homogeneous(knots, points, vec![w; 2]).unwrap();
+        Curve::Nurbs(Arc::new(n))
+    };
+    let (a, b) = (curve(h), curve(next));
+    let mut m = Budget::new(1_000);
+    let got = gap(&a, &b, Aim::Against(1e-5), &mut m, &Stop::new()).unwrap();
+    let apart = (next - h) / w;
+    assert!(
+        got.upper() >= apart * (1.0 - 1e-12),
+        "{got:?} and {apart:e}"
+    );
+    assert!(got.upper() <= 1e-5, "{got:?}");
+}
+
 /// Two curves too large to be read to the width asked: the search ends by itself, says that
 /// rounding held it, and its bracket still holds the distance.
 #[test]
