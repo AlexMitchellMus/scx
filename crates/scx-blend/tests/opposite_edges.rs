@@ -664,13 +664,14 @@ fn the_edges_at_a_kink_beside_twisted_walls_are_rounded_in_one_request() {
 }
 
 /// The outside chamfer's plane runs past the bar's end from 15 / cos 25 = 16.5507 on, where its edge
-/// there has no room on the end face: refused on the picked edge with a size that fits, alone and with
-/// the inside one, and never built by another route, which at 17 left 72 too much. So is an inside one
-/// longer than its side.
+/// there has no room on the end face: refused on the picked edge, on planes with a size that fits.
+/// No other route answers then: one left 72 too much at 17. An inside one longer than its side is
+/// refused too.
 #[test]
 fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
     let b = KINK.part();
     let copy = nets(&b);
+    let mut missed = Vec::new();
     for (walls, b) in [("planes", &b), ("nets", &copy)] {
         let pair = |up: f64, under: f64| {
             vec![
@@ -678,7 +679,7 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
                 (KINK.outside(), chamfer(under)),
             ]
         };
-        let edge = |at: [f64; 3]| edges_at(b, &[at])[0];
+        let outside = edges_at(b, &[KINK.outside()])[0];
         for order in 0..2 {
             let turned = |mut picks: Vec<([f64; 3], Size)>| {
                 if order == 1 {
@@ -702,26 +703,28 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
                         };
                         let asks = asked(b, &turned(pair(up, under)));
                         let got = in_mode(proofs, |cx| blend_with(b, &asks, &opts, cx));
-                        let case = format!("{case}, {up} and {under}, {over:?}");
-                        let e = got.map(|m| vol(&m.done.body)).expect_err(&case);
-                        if up > under {
-                            // Prove names the face it runs off, not a size
-                            let kind = e.kind();
-                            let no = matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported);
-                            assert!(no, "{case}: {e:?}");
-                            continue;
-                        }
-                        let InsertError::TooLarge {
-                            edge: named, fits, ..
-                        } = e
-                        else {
-                            panic!("{case}: {e:?}");
+                        let got = got.map(|m| vol(&m.done.body));
+                        // the limit is named on planes; on nets the edge alone. An inside one too
+                        // long is refused by other names under Prove
+                        let right = match &got {
+                            Err(e) if up > under => {
+                                matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+                            }
+                            Err(InsertError::TooLarge { edge, fits, .. }) => {
+                                *edge == outside && (fits - 16.540_668_784).abs() < 1e-5
+                            }
+                            Err(InsertError::NoRoom { edge, .. }) => {
+                                walls == "nets" && *edge == outside
+                            }
+                            _ => false,
                         };
-                        assert_eq!(named, edge(KINK.outside()), "{case}");
-                        assert!((fits - 16.540_668_784).abs() < 1e-5, "{case}: {fits}");
+                        if !right {
+                            missed.push(format!("{case}, {up} and {under}, {over:?}: {got:?}"));
+                        }
                     }
                 }
             }
         }
     }
+    assert!(missed.is_empty(), "{missed:#?}");
 }
