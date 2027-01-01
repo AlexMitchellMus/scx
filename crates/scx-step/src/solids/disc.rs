@@ -173,37 +173,37 @@ impl Disc {
             && let Some(path) = s.cubic()
             && let Curve::Nurbs(n) = &s.piece.curve
         {
-            // As for a parabola: its caps lean for what its points are rounded by. It is one span.
-            let lean = sway(n, s.piece.range.min(), path.slowest(), s.rounded) * radius;
-            let ends = ends + lean + s.rounded.by.length();
-            if ends.is_nan() || ends > near {
-                return Err(fault(s.entity, DirectrixFault::Unsure));
-            }
-            let made = cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
-            // That is for one that turns by less than half a turn.
-            let other = matches!(
-                &made,
-                Err(BuildError::Directrix {
-                    cause: DirectrixFault::Wall,
-                    ..
-                })
-            );
-            if !other {
-                return made;
+            // By how far it turns: one that does by half a turn or more is for [`free`].
+            let little =
+                cubic::turns_little(&path, radius, zone, s.entity, |n| charge(n, cx.stop, work))?;
+            if little {
+                // As for a parabola: its caps lean for what its points are rounded by. It is one span.
+                let lean = sway(n, s.piece.range.min(), path.slowest(), s.rounded) * radius;
+                let ends = ends + lean + s.rounded.by.length();
+                if ends.is_nan() || ends > near {
+                    return Err(fault(s.entity, DirectrixFault::Unsure));
+                }
+                return cubic::tube(&path, radius, [ends, near], cx, work, node, s.entity);
             }
         }
         // Two points of a polyline that are one, or what a rounded parameter leaves of a curve: as
         // many as take the disc no farther than the zone, one after another.
-        let mut passed = 0.0;
+        let (mut passed, mut before) = (0.0, None);
         stretches.retain(|s| {
-            passed += length(&s.piece, radius).unwrap_or(f64::INFINITY);
-            let stays = passed > zone;
+            let long = length(&s.piece, radius).unwrap_or(f64::INFINITY);
+            let stays = passed + long > zone;
             if stays {
+                before.get_or_insert(passed);
                 passed = 0.0;
+            } else {
+                passed += long;
             }
             stays
         });
         if stretches.iter().any(|s| s.is_free(zone)) {
+            // A cap is where the path goes on without those before it or after it. Those between two that
+            // stay leave a gap, which is told where it is closed.
+            let ends = ends + before.unwrap_or(0.0).max(passed);
             return self.along(&stretches, [ends, near], cx, work, node);
         }
         let of = |at: usize| {
@@ -306,12 +306,14 @@ impl Disc {
         let mut spend = |n| charge(n, cx.stop, work);
         let mut parts = Vec::with_capacity(stretches.len());
         let mut off = 0.0_f64;
-        for s in stretches {
+        for (at, s) in stretches.iter().enumerate() {
             for piece in way::smooth_parts(&s.piece) {
                 let arc = match &piece.curve {
                     // One that is an arc is that, where next to nothing is lost.
                     Curve::Nurbs(n) if n.degree() != 1 => {
-                        piece.curve.as_arc(piece.range, 0.01 * zone)
+                        let mut pay = |n| spend(usize::try_from(n).unwrap_or(usize::MAX));
+                        let arc = piece.curve.as_arc_by(piece.range, 0.01 * zone, &mut pay)?;
+                        arc.map(|(circle, range, _)| (circle, range))
                     }
                     _ => None,
                 };
@@ -320,24 +322,30 @@ impl Disc {
                     None => None,
                 };
                 let Some(((circle, range), lean)) = arc.zip(lean) else {
-                    parts.push((piece, s.entity));
+                    parts.push((piece, s.entity, at));
                     continue;
                 };
                 let tilt = tilt(&piece, s.rounded, &mut spend)?;
                 off = off.max(0.01 * zone + (lean + tilt) * radius + s.rounded.by.length());
                 let curve = Curve::Circle(circle);
-                parts.push((CurvePiece { curve, range }, s.entity));
+                parts.push((CurvePiece { curve, range }, s.entity, at));
             }
         }
-        let made = Way::along(parts.iter().map(|(p, id)| (p, *id)), radius);
+        let made = Way::along(parts.iter().map(|(p, id, at)| (p, *id, *at)), radius);
         let (way, lost) = made.map_err(|entity| fault(entity, DirectrixFault::Kind))?;
         let mut ends = ends + lost;
         for s in stretches {
+            // A spline leans on each of its own pieces, below.
             let tilt = match &s.piece.curve {
-                Curve::Nurbs(n) if n.degree() != 1 => leans(s, n, &way, &mut spend)?,
+                Curve::Nurbs(n) if n.degree() != 1 => 0.0,
                 _ => tilt(&s.piece, s.rounded, &mut spend)?,
             };
             off = off.max(s.rounded.by.length() + tilt * radius);
+        }
+        for run in &way.runs {
+            if let Some(s) = stretches.get(run.part) {
+                off = off.max(s.rounded.by.length() + leans(s, run, &mut spend)? * radius);
+            }
         }
         ends += off;
         if ends.is_nan() || ends > near {
@@ -582,27 +590,23 @@ fn across(off: Vec3, from: Point3, to: Point3) -> f64 {
     .sum()
 }
 
-/// The greatest angle that the way of the spline `n`, a part `s` of the path `way`, is off by for what
-/// its points are rounded by.
+/// The greatest angle that the way of `run`, a part of `s`, is off by for what the points of that are
+/// rounded by, where it is a spline: 0 where it is none.
 ///
 /// # Errors
 ///
-/// That of `spend`, which pays for each part of the path before it is gone by.
-fn leans(
-    s: &Stretch,
-    n: &NurbsCurve<3>,
-    way: &Way,
-    spend: &mut Spend<'_>,
-) -> Result<f64, BuildError> {
+/// That of `spend`, which pays for each part of the run before it is gone by.
+fn leans(s: &Stretch, run: &way::Run, spend: &mut Spend<'_>) -> Result<f64, BuildError> {
     let mut most = 0.0_f64;
-    if s.rounded.by == Vec3::ZERO {
+    let Curve::Nurbs(n) = &s.piece.curve else {
+        return Ok(most);
+    };
+    if n.degree() == 1 || s.rounded.by == Vec3::ZERO {
         return Ok(most);
     }
-    for run in way.runs.iter().filter(|run| run.entity == s.entity) {
-        for piece in run.pieces.iter().filter(|piece| piece.is_polynomial()) {
-            spend(way::Piece::PARTS.into())?;
-            most = most.max(sway(n, piece.span[0], piece.slowest(), s.rounded));
-        }
+    for piece in run.pieces.iter().filter(|piece| piece.is_polynomial()) {
+        spend(way::Piece::PARTS.into())?;
+        most = most.max(sway(n, piece.span[0], piece.slowest(), s.rounded));
     }
     Ok(most)
 }

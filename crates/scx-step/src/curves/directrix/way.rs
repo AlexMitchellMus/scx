@@ -116,6 +116,8 @@ pub(crate) struct Piece {
 pub(crate) struct Run {
     /// The curve (entity id).
     pub(crate) entity: u64,
+    /// Which of the parts that the path was made of it is a run of.
+    pub(crate) part: usize,
     /// One at least.
     pub(crate) pieces: Vec<Piece>,
 }
@@ -131,20 +133,21 @@ pub(crate) struct Way {
 const TINY: f64 = 1e-8;
 
 impl Way {
-    /// The path along `parts`, each a piece of a curve and that curve's entity id, one after another:
+    /// The path along `parts`, each a piece of a curve, that curve's entity id and a number that its runs
+    /// keep ([`Run::part`]), one after another:
     /// of a line, a circle, an ellipse, a parabola, or a spline of degree 1, 2 or 3; one of degree 1 is
     /// the line between its ends. Else the first that is of another kind.
     ///
     /// What takes the disc of `radius` no farther than [`TINY`] is left out, and those beside it go on
     /// over it. How far (mm) the disc is off for that at most is the second result.
     pub(crate) fn along<'a>(
-        parts: impl IntoIterator<Item = (&'a CurvePiece, u64)>,
+        parts: impl IntoIterator<Item = (&'a CurvePiece, u64, usize)>,
         radius: f64,
     ) -> Result<(Self, f64), u64> {
         let (mut runs, mut lost) = (Vec::new(), 0.0);
         let mut closed = false;
-        for (part, entity) in parts {
-            let made = Run::of(part, entity).ok_or(entity)?;
+        for (part, entity, at) in parts {
+            let made = Run::of(part, entity, at).ok_or(entity)?;
             closed = whole(part);
             for mut run in made {
                 lost += run.without_tiny(radius);
@@ -202,6 +205,7 @@ impl Way {
 }
 
 /// What a run is that has an exact wall.
+#[derive(Clone, Copy)]
 pub(crate) enum Exact {
     Line,
     /// About `axis` by `turn`, in radians: its own parameter runs as that does.
@@ -305,10 +309,19 @@ fn spans(n: &NurbsCurve<3>, [lo, hi]: [f64; 2]) -> Option<Vec<Piece>> {
     }
     let knots = n.knots();
     let mut out = Vec::new();
-    for at in n.knot_vector().span_indices() {
+    // From the span that `lo` is on up to the one that ends at `hi`: a long spline is asked for part by
+    // part.
+    let first = knots.partition_point(|k| *k <= lo).saturating_sub(1);
+    for at in first.max(n.degree())..n.points().len() {
         let (Some(&from), Some(&to)) = (knots.get(at), knots.get(at + 1)) else {
             continue;
         };
+        if from >= hi {
+            break;
+        }
+        if from >= to {
+            continue;
+        }
         let span = [from.max(lo), to.min(hi)];
         if span[0] < span[1] {
             let of = Of::Powers(Powers::of_span(n, at)?);
@@ -321,7 +334,7 @@ fn spans(n: &NurbsCurve<3>, [lo, hi]: [f64; 2]) -> Option<Vec<Piece>> {
 impl Run {
     /// The runs that `part`, a piece of the curve `#entity`, is: one but for a spline, where one ends at
     /// each knot that it is not smooth to its second derivative at.
-    fn of(part: &CurvePiece, entity: u64) -> Option<Vec<Self>> {
+    fn of(part: &CurvePiece, entity: u64, at: usize) -> Option<Vec<Self>> {
         let CurvePiece { curve, range } = part;
         let span = [range.min(), range.max()];
         let of = match curve {
@@ -338,6 +351,7 @@ impl Run {
                         Some(run) => run.pieces.push(piece),
                         None => runs.push(Self {
                             entity,
+                            part: at,
                             pieces: vec![piece],
                         }),
                     }
@@ -347,32 +361,50 @@ impl Run {
             _ => return None,
         };
         let pieces = vec![Piece { of, span }];
-        Some(vec![Self { entity, pieces }])
+        Some(vec![Self {
+            entity,
+            part: at,
+            pieces,
+        }])
     }
 
     /// Leaves out each piece that takes the disc of `radius` no farther than [`TINY`], and has the one
-    /// before go on over it, or the next one start there. How far (mm) the disc is off for that at most.
+    /// before go on over it, or the next one start there, where that goes no farther than [`TINY`] there
+    /// either: two polynomials that meet smoothly can part at once, and a long way in the parameter may be
+    /// a short one in space. How far (mm) the disc is off for that at most.
     fn without_tiny(&mut self, radius: f64) -> f64 {
         let all = std::mem::take(&mut self.pieces);
-        let (mut lost, mut from) = (0.0, None);
+        let mut lost = 0.0;
+        // Those before the first that stays, and how far they go.
+        let (mut first, mut passed) = (Vec::new(), 0.0);
         for mut piece in all {
-            let [lo, hi] = piece.span.map(Ivl::from);
-            let long = piece
-                .rate(lo.hull(hi), radius)
-                .map(|rate| rate * (hi - lo).hi);
-            if let Some(long) = long.filter(|long| *long <= TINY) {
-                // As much of the one that goes on over it.
-                lost += 2.0 * long;
-                match self.pieces.last_mut() {
-                    Some(before) => before.span[1] = piece.span[1],
-                    None => from = from.or(Some(piece.span[0])),
+            let [lo, hi] = piece.span;
+            if let Some(long) = piece.short(piece.span, radius) {
+                let Some(before) = self.pieces.last_mut() else {
+                    passed += long;
+                    first.push(piece);
+                    continue;
+                };
+                if let Some(over) = before.short([lo, hi], radius) {
+                    lost += long + over;
+                    before.span[1] = hi;
+                    continue;
                 }
-                continue;
             }
-            if let Some(from) = from.take() {
-                piece.span[0] = from;
+            if self.pieces.is_empty()
+                && let Some([from, _]) = first.first().map(|p: &Piece| p.span)
+            {
+                if let Some(over) = piece.short([from, lo], radius) {
+                    lost += passed + over;
+                    piece.span[0] = from;
+                } else {
+                    self.pieces.append(&mut first);
+                }
             }
             self.pieces.push(piece);
+        }
+        if self.pieces.is_empty() {
+            lost += passed;
         }
         lost
     }
@@ -433,6 +465,7 @@ impl Run {
         };
         Self {
             entity: self.entity,
+            part: self.part,
             pieces: self.pieces.iter().map(of).collect(),
         }
     }
@@ -525,6 +558,14 @@ impl Piece {
         (speed.lo > 0.0 && rate.is_finite()).then_some(rate.hi)
     }
 
+    /// How far (mm) the disc of `radius` along its curve goes at most over the parameters `over`, on it or
+    /// past it, where that is no farther than [`TINY`].
+    fn short(&self, [lo, hi]: [f64; 2], radius: f64) -> Option<f64> {
+        let rate = self.rate(Ivl::new(lo, hi), radius)?;
+        let long = (Ivl::from(rate) * (Ivl::from(hi) - Ivl::from(lo))).hi;
+        (long <= TINY).then_some(long)
+    }
+
     /// In how many parts [`Self::slowest`] looks at it.
     pub(crate) const PARTS: u8 = 64;
 
@@ -545,14 +586,17 @@ impl Piece {
         (0..Self::PARTS).map(speed).fold(f64::INFINITY, f64::min)
     }
 
+    /// In how many parts [`Self::farthest`] looks at it.
+    pub(crate) const LOOKS: u8 = 16;
+
     /// How far (mm) it goes from the point `from` at most.
     fn farthest(&self, from: Vec3) -> f64 {
-        const PARTS: u8 = 16;
         let [lo, hi] = self.span.map(Ivl::from);
-        let at = |k: u8| lo + (hi - lo) * (Ivl::from(f64::from(k)) / Ivl::from(f64::from(PARTS)));
+        let at =
+            |k: u8| lo + (hi - lo) * (Ivl::from(f64::from(k)) / Ivl::from(f64::from(Self::LOOKS)));
         let from = from.map(Ivl::from);
         let far = |k: u8| (self.jet(at(k).hull(at(k + 1)))[0] - from).norm().hi;
-        (0..PARTS).map(far).fold(0.0, f64::max)
+        (0..Self::LOOKS).map(far).fold(0.0, f64::max)
     }
 
     /// How far (mm) the disc of `radius` along it is at most from that along the line from the point `from`
@@ -867,6 +911,47 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A piece that is next to nothing in space and long in its parameter is not left out where the one
+    /// beside it, run on over that, goes far: here `50 t^3 + v t` up to 0 and `v t` after it, which meet
+    /// smoothly to the second derivative. Where both are short it is, and both are told.
+    #[test]
+    fn a_short_piece_is_left_out_where_its_neighbour_stays_near() {
+        let v = 3.0 / f64::from(u32::MAX);
+        let run = |knots: [f64; 3], points: [f64; 5], [from, to]: [f64; 2]| {
+            let [a, b, c] = knots;
+            let knots = KnotVector::new(3, vec![a, a, a, a, b, c, c, c, c]).unwrap();
+            let points = points.map(|x| [x, 0.0, 0.0]).to_vec();
+            let n = NurbsCurve::new(knots, points, None).unwrap();
+            let curve = Curve::Nurbs(std::sync::Arc::new(n));
+            let range = Extent1d::new(from, to).unwrap();
+            let mut runs = Run::of(&CurvePiece { curve, range }, 1, 0).unwrap();
+            assert_eq!(runs.len(), 1);
+            runs.remove(0)
+        };
+        let up = [-50.0 - v, -2.0 * v / 3.0, 0.0, 2.0 * v / 3.0, v];
+        let down = up.map(|x| -x);
+        let down = [down[4], down[3], down[2], down[1], down[0]];
+        for (points, far) in [(up, [-50.0 - v, v]), (down, [-v, 50.0 + v])] {
+            let mut run = run([-1.0, 0.0, 1.0], points, [-1.0, 1.0]);
+            assert_eq!(run.without_tiny(1e-3).to_bits(), 0.0_f64.to_bits());
+            assert_eq!(run.pieces.len(), 2);
+            for (t, x) in [-1.0, 1.0].into_iter().zip(far) {
+                assert!((run.jet(t).unwrap()[0].x - x).abs() < 1e-13, "{t}");
+            }
+        }
+        // The same line all along, cut just past the knot in its middle or just before it.
+        let h = 1e-10;
+        let line = [0.0, 1.0 / 3.0, 1.0, 5.0 / 3.0, 2.0];
+        for span in [[0.0, 1.0 + h], [1.0 - h, 2.0]] {
+            let mut run = run([0.0, 1.0, 2.0], line, span);
+            assert_eq!(run.pieces.len(), 2);
+            let lost = run.without_tiny(1.0);
+            assert!((1.9 * h..2.1 * h).contains(&lost), "{lost}");
+            assert_eq!(run.pieces.len(), 1);
+            assert_eq!(run.span(), span);
         }
     }
 

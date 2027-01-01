@@ -93,8 +93,10 @@ pub(super) struct Wall {
 
 /// The walls of the tube of `radius` along `way`, one for each run, which are proved to be off by no
 /// more than `aim`, or where that takes too many stations by no more than `most`. Else which run failed
-/// and why. `spend` is asked for each control before it is made and once more before it is held
-/// against the tube.
+/// and why. `spend` is asked for each control before it is made, once more before it is held against
+/// the tube and again before the proof that the wall has no fold; and for each part of a run that is
+/// looked at for a line or for its tightest bend. That proof is given up once `stop` is set, which
+/// `spend` then tells.
 ///
 /// # Errors
 ///
@@ -104,24 +106,33 @@ pub(super) fn fit<E>(
     cells: &[Cell<'_>],
     radius: f64,
     [aim, most]: [f64; 2],
+    stop: &Stop,
     spend: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<Vec<Wall>, (usize, DirectrixFault)>, E> {
     let aim = aim.min(most);
-    let is_free: Vec<bool> = way
-        .runs
-        .iter()
-        .map(|run| run.exact(radius).is_none())
-        .collect();
-    let begin = |((run, cells), is_free): ((&Run, &[Cell<'_>]), &bool)| {
+    let mut exact = Vec::with_capacity(way.runs.len());
+    for run in &way.runs {
+        spend(run.pieces.len() * usize::from(Piece::PARTS))?;
+        exact.push(run.exact(radius));
+    }
+    let is_free: Vec<bool> = exact.iter().map(Option::is_none).collect();
+    let mut stations: Vec<Vec<f64>> = Vec::with_capacity(way.runs.len());
+    let of_runs = way.runs.iter().zip(cells.chunk_by(|a, b| a.run == b.run));
+    for ((run, cells), is_free) in of_runs.zip(&is_free) {
         if !is_free {
-            return run.span().to_vec();
+            stations.push(run.span().to_vec());
+            continue;
         }
         let cells: Vec<_> = cells.iter().map(|c| (c.span, c.turn)).collect();
-        with_tightest(first(run, &cells), run, &cells, radius)
-    };
-    let of_runs = way.runs.iter().zip(cells.chunk_by(|a, b| a.run == b.run));
-    let of_runs = of_runs.zip(&is_free);
-    let mut stations: Vec<Vec<f64>> = of_runs.map(begin).collect();
+        spend(2 * cells.len())?;
+        stations.push(with_tightest(
+            first(run, &cells),
+            run,
+            &cells,
+            radius,
+            spend,
+        )?);
+    }
     let begins = stations.iter().map(Vec::len).sum::<usize>();
     let most_stations = MOST[0].max(MOST[1] * begins);
     let mut kept = Err((0, DirectrixFault::Wall));
@@ -131,15 +142,14 @@ pub(super) fn fit<E>(
         let Some(sections) = sections(way, &stations, &is_free) else {
             break;
         };
-        spend(4 * count)?;
         let mut walls = Vec::with_capacity(way.runs.len());
         let mut sound = Ok(());
         let mut more = Vec::new();
-        for (at, ((run, stations), sections)) in
-            way.runs.iter().zip(&stations).zip(&sections).enumerate()
+        for (at, (((run, stations), sections), exact)) in
+            (way.runs.iter().zip(&stations).zip(&sections).zip(&exact)).enumerate()
         {
-            if let Some((exact, by)) = run.exact(radius) {
-                let Some(wall) = exactly(run, exact, by, sections, radius) else {
+            if let Some((exact, by)) = exact {
+                let Some(wall) = exactly(run, *exact, *by, sections, radius) else {
                     return Ok(kept.map_err(|_| (at, DirectrixFault::Wall)));
                 };
                 if wall.by.is_nan() || wall.by > most {
@@ -151,16 +161,22 @@ pub(super) fn fit<E>(
             let Some((surface, seam)) = through(stations, sections, radius) else {
                 return Ok(kept.map_err(|_| (at, DirectrixFault::Wall)));
             };
-            let Some(offs) = off(&surface, run, stations, radius) else {
+            let Some(offs) = off(&surface, run, stations, radius, spend)? else {
                 return Ok(kept.map_err(|_| (at, DirectrixFault::Wall)));
             };
             let by = offs.iter().map(|off| off.by).fold(0.0, f64::max);
             let forward = offs.iter().all(|off| off.forward);
             let around = way.closed && way.runs.len() == 1;
-            if !(by <= most && forward) {
+            if by <= most && forward {
+                spend(ROUND.len() * stations.len())?;
+                let flat = unfolded(&surface, run, stations, radius, around, stop);
+                // Not proved for a stop is no finding.
+                spend(0)?;
+                if let Err(why) = flat {
+                    sound = sound.and(Err((at, why)));
+                }
+            } else {
                 sound = sound.and(Err((at, DirectrixFault::Wall)));
-            } else if let Err(why) = unfolded(&surface, run, stations, radius, around) {
-                sound = sound.and(Err((at, why)));
             }
             if !(by <= aim && forward) {
                 more.push((at, refined(stations, &offs, aim)));
@@ -214,6 +230,7 @@ fn unfolded(
     stations: &[f64],
     radius: f64,
     around: bool,
+    stop: &Stop,
 ) -> Result<(), DirectrixFault> {
     let (parameter, curvature) = stations.iter().fold((0.0, 0.0), |best, &t| {
         let bend = run.bend(t);
@@ -224,7 +241,7 @@ fn unfolded(
         let closes = [ParamAxis::U, ParamAxis::V];
         let closes = closes.get(..1 + usize::from(around)).unwrap_or_default();
         surface
-            .certify_unfolded(closes, 0.5 * ZONE_DEFAULT, &Stop::new())
+            .certify_unfolded(closes, 0.5 * ZONE_DEFAULT, stop)
             .is_ok_and(|known| known == Regularity::Regular)
     };
     match nurbs_health(surface).flaws.as_slice() {
@@ -291,17 +308,26 @@ fn first(run: &Run, cells: &[([f64; 2], f64)]) -> Vec<f64> {
 /// does that all but stops there. The net of that turns back wherever the place is between two
 /// stations: a square is nowhere below nothing, but its control for a span about nothing is. So a bend
 /// counts from where the disc reaches halfway to its centre.
-fn with_tightest(
-    mut stations: Vec<f64>,
+///
+/// # Errors
+///
+/// That of `spend`, which is asked before each bend is looked for.
+fn with_tightest<E>(
+    stations: Vec<f64>,
     run: &Run,
     cells: &[([f64; 2], f64)],
     radius: f64,
-) -> Vec<f64> {
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<f64>, E> {
+    const ROUNDS: usize = 60;
     let bend = |t: f64| run.bend(t);
     let of = |([lo, hi], _): &([f64; 2], f64)| [*lo, f64::midpoint(*lo, *hi)];
     let mut places: Vec<(f64, f64)> = cells.iter().flat_map(of).map(|t| (t, bend(t))).collect();
     let end = run.span()[1];
     places.push((end, bend(end)));
+    // Such bends come one after another, as the stations do: each is gone by once.
+    let mut out: Vec<f64> = Vec::with_capacity(stations.len());
+    let mut left = stations.into_iter().peekable();
     for three in places.windows(3) {
         let &[(mut lo, before), (_, most), (mut hi, after)] = three else {
             continue;
@@ -309,7 +335,8 @@ fn with_tightest(
         if most * radius < 0.5 || most <= before || most < after {
             continue;
         }
-        for _ in 0..60 {
+        spend(2 * ROUNDS)?;
+        for _ in 0..ROUNDS {
             let third = (hi - lo) / 3.0;
             if bend(lo + third) < bend(hi - third) {
                 lo += third;
@@ -318,21 +345,25 @@ fn with_tightest(
             }
         }
         let t = f64::midpoint(lo, hi);
-        let next = stations.partition_point(|s| *s < t);
-        let last = stations.len() - 1;
-        let Some(&[a, b]) = next.checked_sub(1).and_then(|k| stations.get(k..=next)) else {
+        while let Some(s) = left.next_if(|s| *s < t) {
+            out.push(s);
+        }
+        let (Some(&a), Some(&b)) = (out.last(), left.peek()) else {
             continue;
         };
         let part = (t - a) / (b - a);
-        if part < 0.25 && next > 1 && !run.meets(a) {
-            stations.splice(next - 1..next, [t]);
-        } else if part > 0.75 && next < last && !run.meets(b) {
-            stations.splice(next..=next, [t]);
+        if part < 0.25 && out.len() > 1 && !run.meets(a) {
+            out.pop();
+            out.push(t);
+        } else if part > 0.75 && b < end && !run.meets(b) {
+            left.next();
+            out.push(t);
         } else if a < t && t < b {
-            stations.insert(next, t);
+            out.push(t);
         }
     }
-    stations
+    out.extend(left);
+    Ok(out)
 }
 
 /// What is known of a piece of a wall between two stations.
@@ -570,12 +601,22 @@ fn through(
 
 /// How far (mm) `wall` is from the tube of `radius` along `run` at most on each piece between two of
 /// the `stations`; any distance on one where that is not known.
-fn off(wall: &NurbsSurface<3>, run: &Run, stations: &[f64], radius: f64) -> Option<Vec<Off>> {
+///
+/// # Errors
+///
+/// That of `spend`, which is asked before each piece.
+fn off<E>(
+    wall: &NurbsSurface<3>,
+    run: &Run,
+    stations: &[f64],
+    radius: f64,
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Vec<Off>>, E> {
     let all = patches(wall);
     let count = stations.len() - 1;
     let whole = |p: &Patch| p.degrees == (2, 3) && p.net.len() == 12;
     if all.len() != 4 * count || !all.iter().all(whole) {
-        return None;
+        return Ok(None);
     }
     let of = |at: usize| {
         let &[lo, hi] = stations.get(at..at + 2)? else {
@@ -590,7 +631,12 @@ fn off(wall: &NurbsSurface<3>, run: &Run, stations: &[f64], radius: f64) -> Opti
         by: f64::INFINITY,
         forward: false,
     };
-    Some((0..count).map(|at| of(at).unwrap_or(unknown)).collect())
+    let mut out = Vec::with_capacity(count);
+    for at in 0..count {
+        spend(4 * ROUND.len())?;
+        out.push(of(at).unwrap_or(unknown));
+    }
+    Ok(Some(out))
 }
 
 /// [`off`] on the piece `span`, whose four quarters round are `round`.
@@ -712,4 +758,56 @@ fn goes_forward(
 /// The point of `section` where its seam starts, on the circle of `radius`.
 pub(super) fn seam_of(section: &Section, radius: f64) -> Point3 {
     (section.centre + section.seam * radius).to_point()
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_curve::{Curve, Ellipse};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    use super::super::clear;
+    use super::*;
+    use crate::geom::bounded::CurvePiece;
+
+    /// A stop that is set while any part of the work goes on ends it as a stop, also in the proof that the
+    /// wall has no fold, and never as a wall that is refused.
+    #[test]
+    fn a_stop_in_any_part_of_the_work_is_one() {
+        let axes = [10.0, 6.0].map(Length::from_mm);
+        let ellipse = Ellipse::new(Frame::WORLD, axes[0], axes[1], Sense::Forward).unwrap();
+        let part = CurvePiece {
+            curve: Curve::Ellipse(ellipse),
+            range: Extent1d::new(-0.5, 1.0).unwrap(),
+        };
+        // The tightest bend is 3.6: the proof is asked for.
+        let radius = 3.4;
+        let (way, _) = Way::along([(&part, 1, 0)], radius).unwrap();
+        let free = &mut |_| Ok::<_, ()>(());
+        let cells = clear::regular(&way, radius, 1e-5, free).unwrap().unwrap();
+        // Set once `at` parts are paid for, so it is heard at the next.
+        let run = |at: usize| {
+            let (stop, mut asked) = (Stop::new(), 0);
+            let mut spend = |_| {
+                if stop.check().is_err() {
+                    return Err(());
+                }
+                asked += 1;
+                if asked == at {
+                    stop.set();
+                }
+                Ok(())
+            };
+            let made = fit(&way, &cells, radius, [1e-6, 2.5e-6], &stop, &mut spend);
+            let is = made.map(|made| made.is_ok());
+            (is, asked)
+        };
+        let (made, all) = run(usize::MAX);
+        assert_eq!(made, Ok(true));
+        assert!(all > 5, "{all}");
+        for at in 1..all {
+            assert_eq!(run(at).0, Err(()), "{at} of {all}");
+        }
+    }
 }

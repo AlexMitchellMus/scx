@@ -22,7 +22,7 @@ use scx_brep::op::Cx;
 use scx_make::{FrameError, MakeError, Refusal, is_smooth_joint};
 use scx_num::budget::Budget;
 
-use crate::curves::directrix::way::{Joint, Way};
+use crate::curves::directrix::way::{Joint, Piece, Way};
 use crate::import::{BuildError, DirectrixFault, Note};
 
 /// The ring of `radii` (a disc where that has no hole) swept along `way`, for the solid `#node`; all
@@ -50,6 +50,9 @@ pub(super) fn tube(
     let zone = res.zone().mm();
     let stop = cx.stop;
     let (radius, inner) = radii;
+    // Each run is looked at all along before it is moved.
+    let pieces = way.runs.iter().map(|run| run.pieces.len()).sum::<usize>();
+    super::charge(pieces.saturating_mul(Piece::LOOKS.into()), stop, work)?;
     way.closed |= way.ends().is_some_and(|joint| joint.gap <= allowed);
     let (way, ends) = match way.aligned(radius, allowed - ends) {
         Some((aligned, by)) => (aligned, ends + by),
@@ -91,7 +94,7 @@ pub(super) fn tube(
     let mut tubes = Vec::new();
     for radius in std::iter::once(radius).chain(inner) {
         let mut spend = |n| super::charge(n, stop, work);
-        let made = wall::fit(&way, &cells, radius, [0.1 * zone, most], &mut spend)?;
+        let made = wall::fit(&way, &cells, radius, [0.1 * zone, most], stop, &mut spend)?;
         tubes.push(made.map_err(|(at, cause)| fault(at, cause))?);
     }
     let by = tubes.iter().flatten().map(|w| w.by).fold(0.0, f64::max);
