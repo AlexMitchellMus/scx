@@ -13214,7 +13214,7 @@ pub(crate) fn rails_cross(
 /// [`rails_cross`] with the feet held to `room` beside their rounding: two rails that cross at a
 /// ten-thousandth of a radian, each solved to its station's residual, never meet to the rounding of
 /// a point (row PF12088). The crossing is then off by up to `room` over the angle between them, so
-/// it decides on which side of it something lies, and makes no net's station.
+/// it only tests on which side of it something lies, proving nothing, and makes no net's station.
 ///
 /// # Errors
 ///

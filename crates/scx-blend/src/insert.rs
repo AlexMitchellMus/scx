@@ -17229,10 +17229,11 @@ fn swept_short(
 }
 
 /// Row `PF12088`: `plan` without the crossings not found ([`Overflow::Unsettled`]) on a run's reach
-/// past its mitre turns: where the two rounds' rails on the support they share cross
-/// ([`crate::trace::rails_cross`]) before the march finds the rail off its face, the mitre ends the
-/// rail inside the face, and what it would cross further on is no crossing of the turn's
-/// ([`past_mitre`], where the crossing is read). A round along the bend of a chamfer round a tapered
+/// past its mitre turns: where the two rounds' rails on the support they share are found to meet
+/// ([`crate::trace::rails_cross_within`]) at a place the march or one more foot has on the face
+/// ([`ends_before`], which says what that leaves open), the mitre is taken to end the rail there, and
+/// what it would cross further on is no crossing of the turn's ([`past_mitre`], where the crossing is
+/// read). A round along the bend of a chamfer round a tapered
 /// block's upright runs on past the bend's end over the line where the upright's round meets the
 /// flat side, a smooth line across which no crossing is certified. Dropped only where that is so at
 /// every end of the run left open.
@@ -17280,7 +17281,13 @@ fn settled_past_turns(
 }
 
 /// Whether the mitre turn at `v`, the end `end` of run `r`, ends each rail that the march found off
-/// its face there with no crossing among the leaves `read` ([`settled_past_turns`]).
+/// its face there with no crossing among the leaves `read` ([`settled_past_turns`]): the two exact
+/// rails come within `room` of each other at a place `t`, and the rail's last foot the march has on the
+/// face stands past `t`, or `t` lies in the rail's last bracket and the foot there is on the face.
+///
+/// This is a test and no proof: `room` between two nearly parallel rails does not bound where along
+/// them they meet, one foot is read in the bracket, and a rail that left the face and came back before
+/// `t` is not noticed.
 #[allow(clippy::too_many_arguments)]
 fn ends_before(
     body: &Brep,
