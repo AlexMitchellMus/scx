@@ -180818,6 +180818,18 @@ between the two places, the section's and the seam's, and a face between them th
 - sampled: none. retries: none. splits: none.
 - Tests: `scx-make/tests/sharp_tipped_blade.rs` (volumes by integrals), `imprint/creased.rs`.
 
+## PF13225 as built (01-01), issue #3728: a loft that narrows to its open end takes thick walls
+
+- **The case.** A loft through circles of radius 10, 20, 10, 20 and 10 at heights -10 to 30, open at the top. An inward wall of 1.4 built, one of 1.5 and every thicker one was refused `ContinuationUndefined`, though the opening closes only at `10 / sqrt(17)` = 2.42536.
+- **Why.** The side goes on straight past its open end and narrows to a point 10.31 further up. The walls need `4 d` of that, the margin asked for more and its growth for more again (`meets.rs`), and the offset was read at the point, where the side has no normal.
+- **The rule** (`run_on_tip.rs`). A net's Ruled run-on refused for a lost normal is cut short of where its lines come together (`scx_surface::ruled_short_of_crossing`), the offset's box short of where the offset's own lines do and a hundredth of the way short of the net's, and it is asked once more. Where the shorter one isn't defined, or the join isn't built with it, the refusal is the one the whole run-on had. A join that main builds never comes here.
+- **The places** are read at the net's own knots, one point for each control point, so they don't depend on its parameters. They prove nothing: the offset is asked again over what is left, and the join is gated as any other.
+- **Table,** 520 walls of ten lofts (round and square sections, off the axis, turned, a million off, caps as nets, open at either end; 0.5 to 5 inward, 1 to 4 outward): 261 built before, 408 now. None was lost and no volume of a wall built before changed. The 147 new ones are `Solid` with nothing listed or undecided in the Full check. The wall's thickness, read at about 400 places of each of 165 walls, is right within 6e-5 but for one (the off-axis loft, 2.42 outward), 2.2e-4 too thick at one place; a fit that runs away is held to 1e-4 of the distance (`fit_floor`), and its face says so.
+- **Still refused,** each as before: walls of 2.4232 to 2.42536, whose opening is under 0.02 wide; from there to 2.44643, where the walls meet below the open top; from 2.44643 on, the fold. The first two kinds take 1.2 to 1.5 s, where they took 0.07 s.
+- `perf:` nothing but on a run-on refused for a lost normal: a unit for each control point of the grown net and each offset point, paid before it is read, and the second asking.
+- sampled: none new; most of these walls build under `Sample`, 1.5 and 2.42 of the round loft under `Prove` too. retries: one, the second asking with the shorter run-on, which a refusal of the first alone leads to. splits: none.
+- Tests: scx-offset `shell_loft_run_on_tip.rs` (volumes by an integral of the outline, the rim's radius, the thickness against the outline), `run_on_tip.rs`.
+
 ## PF12623 as built (12-31): faces of a closed sheet that records its inside are drafted and moved
 
 - **What was wrong.** A solid's faces with the material taken out, as a STEP surface model can come in, parts an empty space from the outside. A draft, and a move that asks for the outward side, refused it with `NoMaterialSide`: "a face has solid on both sides or neither" (#3308).
