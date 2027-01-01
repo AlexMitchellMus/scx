@@ -15508,8 +15508,9 @@ fn a_ball_with_a_flat_on_each_edge_of_its_seam_is_not_left_out() {
     }
 }
 
-/// Read as surfaces by the numbers of 0.8.0, that ball and its flats keep them: 0.8.0 left the ball out as a
-/// wall of no width, so the flats had the numbers 0 and 1, and the ball's comes after them.
+/// Read as surfaces by the numbers of 0.8.0, the two flats beside that ball keep theirs, 0 and 1: 0.8.0 left
+/// the ball out as a wall of no width, so it has no number of 0.8.0. Whether the sheet has the ball is
+/// not asked here.
 #[test]
 fn the_flats_of_a_ball_left_out_in_0_8_keep_their_numbers() {
     let opts = ReadOptions::default().keeping_refused_as_surfaces();
@@ -15536,9 +15537,8 @@ fn the_flats_of_a_ball_left_out_in_0_8_keep_their_numbers() {
                     scx_surface::Surface::Plane(_)
                 )
             };
-            let (flats, ball): (Vec<(u64, scx_brep::FaceId)>, Vec<_>) =
-                old.faces.iter().copied().partition(is_flat);
-            assert_eq!((flats.len(), ball.len()), (2, 1), "{what}");
+            let flats: Vec<_> = old.faces.iter().filter(|f| is_flat(f)).collect();
+            assert_eq!(flats.len(), 2, "{what}");
             for (n, flat) in flats.iter().enumerate() {
                 assert_eq!(old.face_of_0_8(n), Some(OldFace::Face(flat.1)), "{what}");
             }
