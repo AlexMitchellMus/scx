@@ -512,7 +512,8 @@ impl Offset {
     /// part (`region`) of `regular`, as read at samples and by a search from the least of them:
     /// the room a fold's refusal names ([`ProceduralError::SelfIntersecting`]), for a caller whose
     /// fold check ended undecided. Infinite where no sample bends that way. It proves nothing: a
-    /// bend between the samples may be tighter.
+    /// bend between the samples may be tighter, and where the surface bends alike every way rounding
+    /// makes it tighter by a few 1e-8 of itself.
     ///
     /// Only points on the face count: with no fold proved there is no point to search from but the
     /// least sample on it.

@@ -2375,9 +2375,10 @@ fn the_least_bend_read_is_on_the_face() {
     let holed = |sets| Holed { stop: &stop, sets };
     let mut paid = Budget::unlimited();
     let got = read(&WholeBox, 0.6, &mut paid, &stop).unwrap();
-    assert!((got - 0.5).abs() < 1e-12, "{got}");
+    // alike every way there: the root of rounding
+    assert!((got - 0.5).abs() < 1e-7, "{got}");
     let got = read(&holed([false; 2]), 0.6, &mut Budget::unlimited(), &stop).unwrap();
-    assert!((got - 0.5_f64.sqrt()).abs() < 1e-12, "{got}");
+    assert!((got - 0.5_f64.sqrt()).abs() < 1e-9, "{got}");
     // it bends away from the other side
     let away = read(&holed([false; 2]), -0.6, &mut Budget::unlimited(), &stop).unwrap();
     assert_eq!(away, f64::INFINITY);
