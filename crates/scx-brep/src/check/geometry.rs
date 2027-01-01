@@ -200,7 +200,9 @@ pub(crate) struct Corner {
 /// together. The way's length is bounded over the whole of the joint's image
 /// ([`Surface::displacement`]), and one that reached the pole would be at least as long as the two
 /// distances: so the joint goes by the pole on one side, less than half round, and needs no
-/// collapsed edge. The turn is asked on its own: on a narrow cone a whole turn is shorter than the
+/// collapsed edge. Near equality those lengths are read to their rounding only, so that the two
+/// ends stand on one side of every pole's line (a horn torus runs on past its pole) is asked of
+/// their parameters, which is exact. The turn is asked on its own: on a narrow cone a whole turn is shorter than the
 /// two distances. A vertex that reaches the pole is at it, and the turn there is the collapsed
 /// edge's; so is any joint whose vertex is not known.
 ///
@@ -233,9 +235,21 @@ pub(crate) fn joint_beside_pole(
         && from > corner.zone
         && to > corner.zone
         && (start.x - end.x).abs() < 0.5 * period
+        && (poles(surface).into_iter().flatten()).all(|q| one_side(surface, q, end, start))
         && surface
             .displacement(end, start)
             .is_some_and(|d| d <= budget && d < from + to)
+}
+
+/// Whether `a` and `b` stand on one side of the line of the pole `q`, neither on it: the straight
+/// way between them in uv doesn't meet it, nor its copies where `v` is periodic.
+fn one_side(surface: &Surface, q: Pole, a: Point2, b: Point2) -> bool {
+    let round = surface.domain().v.period();
+    let side = |y: f64| match round {
+        Some(period) => ((y - q.v) / period).floor(),
+        None => f64::from(u8::from(y > q.v)),
+    };
+    a.y != q.v && b.y != q.v && side(a.y) == side(b.y)
 }
 
 /// Whether `p` stands within `budget` of one of the surface's [`poles`].
@@ -2925,6 +2939,82 @@ mod tests {
             }
             for turn in [0.5, -0.5, 0.95, 1.0] {
                 assert!(!holds(turn), "{turn}");
+            }
+        }
+    }
+
+    /// Half a turn exactly may go either way and is refused; the number before it is less. Ends on
+    /// the two sides of a horn torus's pole are refused at every turn, however small.
+    #[test]
+    fn a_joint_beside_a_pole_is_read_to_the_last_bit() {
+        let torus = Surface::Torus(
+            scx_surface::Torus::horn(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let off = 2e-5 / core::f64::consts::TAU;
+        let holds = |from: f64, to: f64, turn: f64| {
+            let (end, start) = (Point2::new(0.0, from), Point2::new(turn, to));
+            joint_beside_pole(&torus, end, start, 6e-5, corner(&torus, end, Some(1e-5)))
+        };
+        for side in [0.5 + off, 0.5 - off] {
+            for half in [0.5_f64, -0.5] {
+                assert!(!holds(side, side, half));
+                assert!(holds(side, side, half.signum() * 0.5_f64.next_down()));
+            }
+        }
+        for turn in [1e-15, 1e-9, 1e-4, 0.05, 0.3, 0.49] {
+            for turn in [turn, -turn] {
+                assert!(!holds(0.5 + off, 0.5 - off, turn), "{turn}");
+                assert!(!holds(0.5 - off, 0.5 + off, turn), "{turn}");
+            }
+        }
+    }
+
+    /// Joints that each turn by less than half round do not add up to a turn round the pole: a loop
+    /// is closed in uv, so what three or four of them turn together is asked of the joint that
+    /// closes it, and that one is past half a turn. So it is where the uses turn by what the
+    /// joints leave of a whole turn. Two joints that turn there and back close.
+    #[test]
+    fn joints_beside_a_pole_do_not_add_up_to_a_turn_round_it() {
+        let half = 10_f64.to_radians();
+        let (sin, cos) = scx_num::fmath::sin_cos(half);
+        let s = Surface::Cone(
+            scx_surface::Cone::new(Frame::WORLD, Length::from_mm(1.0), half, Sense::Forward)
+                .unwrap(),
+        );
+        let v = 2e-5 * cos - cos / sin;
+        // `n` uses, each turning by `own`, each joint but the closing one by `turn`
+        let closes = |n: u32, own: f64, turn: f64| {
+            let joints: Vec<Joint> = (0..n)
+                .map(|k| {
+                    let start = Point2::new(f64::from(k) * (own + turn), v);
+                    Joint {
+                        start,
+                        end: Point2::new(start.x + own, v),
+                        start_budget: 3e-5,
+                        end_budget: 3e-5,
+                        start_vertex: corner(&s, start, Some(1e-5)),
+                    }
+                })
+                .collect();
+            closure(&s, FaceId::from_raw(0), 0, &joints)
+        };
+        for turn in [0.3, 0.4, 0.49] {
+            for way in [1.0, -1.0] {
+                let turn = way * turn;
+                assert_eq!(closes(2, 0.0, turn), Ok(()), "{turn}");
+                for n in [3, 4] {
+                    let own = (way - f64::from(n) * turn) / f64::from(n);
+                    for own in [0.0, own] {
+                        let last = n as usize - 1;
+                        assert!(
+                            matches!(
+                                closes(n, own, turn),
+                                Err(GeometryCause::LoopOpenInUv { at, .. }) if at == last
+                            ),
+                            "{n} of {turn}, {own}"
+                        );
+                    }
+                }
             }
         }
     }
