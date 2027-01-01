@@ -625,29 +625,50 @@ pub(crate) fn meets(
             }
         }
     }
-    // A meet on the line between two pairs of ranges is found from both.
+    let out = one_a_place(c, t, surface, found, coin);
+    once_met(c, t, surface, &out, coin, budget, stop).map(Some)
+}
+
+/// The places of `found` in their order along the first curve, one of those within `coin` of each
+/// other there: a meet on the line between two pairs of ranges is found from both.
+///
+/// Where the two meet stays before where they only come near, and a root before a place that passes
+/// the test of a residual alone ([`MET`]), but for an end of either: between two roots a little over
+/// `coin` apart such a place is within it of both, and is no root of its own ([`beside_a_meet`]).
+/// Kept in the place of one of them it would take that crossing with it (#2399).
+fn one_a_place(
+    [a, b]: [&Curve2; 2],
+    t: [Extent1d; 2],
+    surface: &Surface,
+    mut found: Vec<(f64, f64)>,
+    coin: f64,
+) -> Vec<(f64, f64)> {
+    let [ends, others] = t.map(|t| [t.min(), t.max()]);
+    let gap = |(s, u): (f64, f64)| {
+        surface
+            .point(a.point(s))
+            .distance(surface.point(b.point(u)))
+    };
+    let met = |m| gap(m) <= MET * coin;
+    let root = |m: (f64, f64)| {
+        let (p, q) = (a.point(m.0), b.point(m.1));
+        ends.contains(&m.0) || others.contains(&m.1) || (p - q).length() <= rounding([p, q])
+    };
     found.sort_by(|p, q| p.0.total_cmp(&q.0));
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(found.len());
-    for (s, u) in found {
-        let p = surface.point(a.point(s));
+    for m in found {
+        let p = surface.point(a.point(m.0));
         if let Some(same) =
             (out.iter_mut()).find(|(s0, _)| surface.point(a.point(*s0)).distance(p) <= coin)
         {
-            // where they meet, before where they only come near
-            let met = |(s, u): (f64, f64)| {
-                surface
-                    .point(a.point(s))
-                    .distance(surface.point(b.point(u)))
-                    <= MET * coin
-            };
-            if met((s, u)) && !met(*same) {
-                *same = (s, u);
+            if met(m) && (!met(*same) || root(m) && !root(*same)) {
+                *same = m;
             }
             continue;
         }
-        out.push((s, u));
+        out.push(m);
     }
-    once_met(c, t, surface, &out, coin, budget, stop).map(Some)
+    out
 }
 
 /// How near the places of a meet of two curves stand, as a share of the coincidence, where the two
@@ -788,6 +809,13 @@ fn beside_a_meet(
 /// where they meet: each point's own evaluation, and their difference.
 const ROUNDED: f64 = 16.0;
 
+/// How far apart `p` and `q` may stand by their rounding alone ([`ROUNDED`]). Near the origin a
+/// curve's own numbers are larger than its point's: no less than what 1 rounds by.
+fn rounding([p, q]: [Point2; 2]) -> f64 {
+    let far = [p.x, p.y, q.x, q.y].map(f64::abs);
+    ROUNDED * f64::EPSILON * far.into_iter().fold(1.0, f64::max)
+}
+
 /// Whether Newton's steps from the place `at` of the two curves, held to their spans `t`, come
 /// within `coin` of one of `places` on the surface before the two meet to their rounding. Each step
 /// is paid with the places it is held against.
@@ -809,8 +837,7 @@ fn runs_on(
             b.jet::<1>(at.1, Approach::Above),
         );
         let (p, q, gap) = (ja.point, jb.point, ja.point - jb.point);
-        let far = [p.x, p.y, q.x, q.y].map(f64::abs);
-        let rounded = ROUNDED * f64::EPSILON * far.into_iter().fold(0.0, f64::max);
+        let rounded = rounding([p, q]);
         let way = ja.d[0];
         if (way.x * gap.y - way.y * gap.x).abs() <= rounded * way.length() {
             return Ok(false);
@@ -2900,6 +2927,44 @@ mod tests {
                 let (c, t) = (c.map(|c| &c.0), c.map(|c| c.1));
                 let told = once_met(c, t, &plane, &found, 1e-5, &mut budget, &stop).unwrap();
                 assert_eq!(told, [(way * 8e-6, way * 8e-6)], "{way}");
+            }
+        }
+    }
+
+    /// Two crossings 1.79e-5 apart with the lens between them 8e-12 deep, found beside places that
+    /// pass the test of a residual and are no roots, before the one and between the two: both
+    /// crossings stay (#2399), in either order of the curves.
+    #[test]
+    fn a_place_between_two_crossings_takes_neither_with_it() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let (x1, coin) = (1.79e-5, 1e-5);
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // y = 0.1 x (x - x1) over -0.5 to 0.5
+        let points = vec![
+            [-0.5, 0.05 * (0.5 + x1)],
+            [0.0, -0.025],
+            [0.5, 0.05 * (0.5 - x1)],
+        ];
+        let bow = NurbsCurve::new(knots, points, None).unwrap();
+        let bow = (Curve2::Nurbs(Arc::new(bow)), span(0.0, 1.0));
+        let line = parabola(0.0, 0.0, 0.5, false);
+        for found in [
+            vec![-3.6e-6, 0.0, 8.2e-6, x1],
+            vec![0.0, 8.2e-6, x1],
+            vec![-3.6e-6, 0.0, 8.2e-6, x1, x1 + 3.6e-6],
+        ] {
+            for turned in [false, true] {
+                let pair = |x: &f64| if turned { (*x, x + 0.5) } else { (x + 0.5, *x) };
+                let list: Vec<_> = found.iter().map(pair).collect();
+                let (c, t) = if turned {
+                    ([&line.0, &bow.0], [line.1, bow.1])
+                } else {
+                    ([&bow.0, &line.0], [bow.1, line.1])
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let one = one_a_place(c, t, &plane, list, coin);
+                let told = once_met(c, t, &plane, &one, coin, &mut budget, &stop).unwrap();
+                assert_eq!(told, [pair(&0.0), pair(&x1)], "{found:?} {turned}");
             }
         }
     }
