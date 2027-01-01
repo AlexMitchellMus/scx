@@ -9722,6 +9722,27 @@ fn blend_ends_read(
             crate::past_opening::Over::NotPlanned => {}
         }
     }
+    // beside a post that widens upwards the blend's own corner keeps a fin (row PF13233); the blend that follows
+    // the reading is on what that left of the allowance
+    let mut left = cx.budget();
+    let end = crate::round_into_wall::widening(body, asks, opts, &mut left, cx)?;
+    let read = left.used();
+    on_the_rest(left, read, cx, |cx| match end {
+        Some(end) => crate::round_into_wall::past_widening(body, asks, opts, end, cx),
+        None => blend_or_retried(body, asks, opts, earlier, high, charged + read, cx),
+    })
+}
+
+/// The last step of [`blend_ends_read`]: the blend itself, and the routes tried after its refusal.
+fn blend_or_retried(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    high: &[crate::past_opening::slot::High],
+    charged: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
     let before = cx.scratch.charged();
     match blend_seams(body, asks, opts, earlier, cx) {

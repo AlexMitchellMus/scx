@@ -180619,6 +180619,28 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
 - Tests: scx-blend `round_beside_tall_post`. sampled: none new. retries: none new. slow-downs: on this route only, the edges at
   each pick's ends are read, and two faces' surfaces where a wall is divided there.
 
+## PF13233 as built (12-31, issue #3967): a round beside a post that widens upwards
+
+- Case: as `PF13029`, but the post over the plate is a cone that widens upwards, so the crease with the flat front leaves the plane of the
+  plate's side. The front's plane, carried on into the plate, kept a fin with a clean check, at every size.
+- Rule: the blend ends on the cone alone, carried on down. A corner of the post that the plate hides is not in the joined part and counts for
+  nothing. Only where the cone lies inside the front's plane and the crease leans out does the front cut it, and the post is what lies behind both.
+- Route: `round_into_wall::past_widening`, chosen before the blend from the edges at each pick's ends (`run_into::beside_widening`), for the blend's
+  own corner builds the fin and no refusal follows. Where the route gives nothing the answer is `IntoMaterial`, never the blend's own corner.
+- A front that stands on the plate itself, up to a wall set back behind it, is not this case: it is the end of D193, where the caller's
+  choice (Stop, Run on) decides.
+- Tables against `e12f3222c0`, volumes against the plate blended alone and then joined, or an integral made without the kernel. 126 rows with such a
+  cone (growth 0.02 to 0.25 for each mm, seams all round, both proof modes): 65 were wrong with a clean check and 61 refused; now 64 are right, 62
+  refused by name, none wrong. The same 126 stored as nets: 35 were wrong and 91 refused; now all are refused by name.
+  Of 12 rows whose corner stands 4e-7 off the cone 8 were wrong, and all are refused now. The 502 other rows are as they were.
+- Solidcore (ad0b97bd24) built none of the 111 of these ends that could be compared right: `bug:chamfer-beside-a-post-that-widens-upwards`.
+- Limits, all refused by name: most of these ends with exact proofs (`past_part` reads a cone's column by samples, `Owed::PartEnd`); a cone stored as a
+  net; every row with a growth of 0.25; a post whose corner stands 4e-7 off the cone, its coordinates written with six decimals. Flat walls that lean,
+  and two rows with a cone that narrows upwards and is cut by the front, are not this case and keep the fin they had.
+- Tests: scx-blend `round_beside_tall_post`. sampled: `PartEnd` on these blends, as at every column whose places may be incomplete; no new site.
+  retries: none; the route is not tried after a refusal. slow-downs: at each end of a straight pick the edges are read, and a net there is asked whether it is a cone.
+  A cone's own far edges are not read for it; a net's boundary is, each use paid for before it is read.
+
 ## PF13029 as built (12-31, issue #3759): a round beside a post whose front meets its round side at an angle
 
 - Case: a plate joined with a higher post. Over the plate the post is round; in front of the plate it has another wall, flat
