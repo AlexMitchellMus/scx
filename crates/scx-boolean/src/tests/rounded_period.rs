@@ -3,8 +3,11 @@
 //! rounded, end a whole quarter of the turn before the last knot, or whose last less the period comes a
 //! quarter after the first. A face over that quarter is cut there as on knots from 0 to 1.
 
+use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
+use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::asin;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
@@ -15,6 +18,7 @@ use scx_testkit::bodies::{ROUNDED_LATE, ROUNDED_SHORT, quarter_arcs, round_net, 
 use super::{pt, run};
 use crate::faceface::face_face;
 use crate::geom::Operands;
+use crate::{BooleanOp, boolean};
 
 /// `[x, y]` turned by `quarter` quarters about the origin.
 fn turned([x, y]: [f64; 2], quarter: usize) -> [f64; 2] {
@@ -72,6 +76,55 @@ fn a_wall_is_cut_past_its_rounded_period() {
                             got.iter().all(|l| (l - 6.0).abs() < 1e-4),
                             "{what}: {got:?}"
                         );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A cylinder's wall of radius 5 and height 10 less a block that goes through the middle of its last quarter:
+/// 2 of it by 4, 8.0543 in area, are gone, however the net runs. On knots so far out the cut may still be
+/// refused, but the wall may not come back whole.
+#[test]
+fn a_block_through_the_last_quarter_does_not_leave_the_wall_whole() {
+    let doc = Document::default();
+    let rows = [0.0, 10.0].map(|z| quarter_arcs(5.0, 0).map(|[x, y]| [x, y, z]));
+    let out = Vec3::new(0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.0);
+    let corner = out * 4.0 - Vec3::Z.cross(out) + Vec3::Z * 3.0;
+    let frame = Frame::new(pt(corner.to_array()), Vec3::Z, out).unwrap();
+    let tool = block(&frame, [2.0, 2.0, 4.0].map(Length::from_mm), &doc)
+        .unwrap()
+        .body;
+    let area = |b: &Brep| {
+        let (accuracy, stop) = (RelAccuracy::new(1e-9).unwrap(), Stop::new());
+        let (mut scratch, mut budget) = (Scratch::new(), Budget::new(50_000_000));
+        scx_mass::area(b, accuracy, &mut scratch, &mut budget, &stop)
+            .unwrap()
+            .value
+    };
+    let gone = 4.0 * 10.0 * asin(0.2);
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        for corners in [[0.0, 0.25, 0.5, 0.75, 1.0], ROUNDED_SHORT] {
+            let net = round_net(axis, corners, &rows).unwrap();
+            for part in [[2, 4], [3, 4]] {
+                let over = part.map(|k: usize| corners[k]);
+                let (wall, _) = round_sheet(&net, axis, over, &doc).unwrap();
+                let what = format!("{axis:?} {corners:?}, over {over:?}");
+                let whole = area(&wall);
+                for (op, want) in [
+                    (BooleanOp::Subtract, whole - gone),
+                    (BooleanOp::Intersect, gone),
+                ] {
+                    match boolean(&wall, &tool, op, &mut PlainCx::new().cx(&doc)) {
+                        Ok(made) => {
+                            let got = area(&made.body);
+                            assert!(
+                                (got - want).abs() < 1e-4,
+                                "{what} {op:?}: {got}, not {want}"
+                            );
+                        }
+                        Err(e) => assert!(corners == ROUNDED_SHORT, "{what} {op:?}: {e:?}"),
                     }
                 }
             }
