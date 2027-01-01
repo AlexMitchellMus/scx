@@ -16,6 +16,7 @@ use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
@@ -57,13 +58,13 @@ fn beside(b: &Brep, e: EdgeId) -> [FaceId; 2] {
     let faces: Vec<FaceId> = b.edge(e).unwrap().fins().map(|f| f.face).collect();
     // the front goes down to the slab's foot
     let low = |f: FaceId| {
-        let uses = b.face(f).unwrap().loops().flat_map(|l| l.uses());
+        let uses = b.face(f).unwrap().loops().flat_map(scx_brep::Loop::uses);
         uses.flat_map(|u| u.edge().ends())
             .any(|v| b.vertex(v).unwrap().point().z < 1.0)
     };
     match faces[..] {
         [f, g] if low(g) && !low(f) => [f, g],
-        [g, f] if low(g) && !low(f) => [f, g],
+        [f, g] if low(f) && !low(g) => [g, f],
         _ => panic!("{faces:?}"),
     }
 }
@@ -207,14 +208,14 @@ fn one_chamfer_is_told_however_it_is_named() {
     takes("offsets", &b, |b| each(b, off), truth);
     let angled = |along| Chamfer::DistanceAngle {
         distance: mm(2.5),
-        angle: 0.6_f64.atan(),
+        angle: fmath::atan2(0.6, 1.0),
         along,
     };
     takes("an angle", &b, |b| each(b, angled), truth);
     // its other foot farther off than the length it is given by
     let steep = |along| Chamfer::DistanceAngle {
         distance: mm(1.0),
-        angle: 2.4_f64.atan(),
+        angle: fmath::atan2(2.4, 1.0),
         along,
     };
     let under = 72.0 - 2.0 * (1.0 - 1.0 / 4.8);
