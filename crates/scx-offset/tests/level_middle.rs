@@ -15,10 +15,13 @@ use scx_local::{Motion, PastEnd};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::math::Affine;
+use scx_num::vector3d::Vec3;
 use scx_offset::{Join, direct, offset_faces_with};
 
 use crate::sc_b12::{
-    block, cut, extrude_in, face_at, fillet, frame, mm, p3, polygon, sound, union, vol, with_cx,
+    block, cut, extrude_in, extrude_xy, face_at, fillet, frame, mm, p3, polygon, sound, union, vol,
+    with_cx,
 };
 
 const CALLS: [&str; 3] = ["offset", "direct", "local"];
@@ -93,6 +96,9 @@ fn parts() -> Vec<Part> {
             &[MID],
         )
     };
+    // The cut takes a roof 1 thick off but for what lies over stock. All of the left half of the middle is such a roof,
+    // and hangs on the right half, which has stock under it past x = 52.
+    let hollow = || cut(&plate(), &slab([38.0, 38.0, -1.0], [52.0, 62.0, 9.0]));
     let tunnel = slab([45.0, -5.0, 4.0], [55.0, 105.0, 7.0]);
     vec![
         part("outer up", one(), &[(OUT, 2.0)], 19200.0, &[ON]),
@@ -249,6 +255,23 @@ fn parts() -> Vec<Part> {
             &[(OUT, -6.0)],
             -9600.0 * 6.0 - 200.0 * 2.0,
             &[[45.0, 50.0, 10.0]],
+        ),
+        part(
+            "over a void, down",
+            drawn(&hollow(), &[MID]),
+            &[(OUT, -2.0)],
+            -19104.0,
+            &[ON],
+        ),
+        part(
+            "in two over a void, down",
+            drawn(
+                &hollow(),
+                &[[40.0, 40.0, 50.0, 60.0], [50.0, 40.0, 60.0, 60.0]],
+            ),
+            &[(OUT, -2.0)],
+            -19104.0,
+            &[[45.0, 50.0, 10.0], [55.0, 50.0, 10.0]],
         ),
         part("beside a wall, up", shelf(), &[(OUT, 2.0)], 15200.0, &[ON]),
         part(
@@ -488,6 +511,85 @@ fn a_middle_a_hair_off_the_plane_counts_by_its_height() {
                 let more = vol(&got) - vol(&body);
                 if !check.is_clean() || wants.iter().all(|want| (more - want).abs() > 1e-5) {
                     wrong.push(format!("{case}: adds {more} for {wants:?}, {check:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The plate 50 x 50 x 5 with a middle a step of `high` over or under its top, drawn `times` as large and scaled down,
+/// then moved by `to`: a Boolean would close a step of the resolution.
+fn stepped(high: f64, times: f64, to: Vec3) -> Brep {
+    let plate = extrude_xy(
+        polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]),
+        -10.0,
+        0.0,
+    );
+    let middle = polygon(&[[40.0, 40.0], [60.0, 40.0], [60.0, 60.0], [40.0, 60.0]]);
+    let high = high * times;
+    let big = if high > 0.0 {
+        union(&plate, &extrude_xy(middle, -5.0, high))
+    } else {
+        cut(&plate, &extrude_xy(middle, high, 10.0))
+    };
+    let small = Affine::uniform_scaling(p3([0.0; 3]), 1.0 / times).unwrap();
+    with_cx(|cx| {
+        let mut d = big.edit();
+        d.transform(&small, cx.doc).unwrap();
+        if to != Vec3::ZERO {
+            d.transform(&Affine::translation(to), cx.doc).unwrap();
+        }
+        d.finish(cx.doc).unwrap().0
+    })
+}
+
+/// A step of exactly the resolution is a step (D190): its top is passed going up and its floor going down, as one a little
+/// higher is, and Stop leaves it. So it is far from the origin, where the heights are rounded.
+#[test]
+fn a_step_of_exactly_the_resolution_is_no_level_middle() {
+    let mut wrong = Vec::new();
+    for to in [
+        [0.0; 3],
+        [300.0, -700.0, 1100.0],
+        [-9000.0, 5000.0, 7000.3],
+        [0.1, 0.2, -4000.7],
+    ] {
+        for high in [1e-5, -1e-5, 1.01e-5, -1.01e-5_f64] {
+            let b = stepped(high, 2.0, Vec3::new(to[0], to[1], to[2]));
+            sound(&format!("{high} at {to:?}"), &b);
+            let f = face_at(&b, [to[0] + 47.5, to[1] + 47.5, to[2]]);
+            let by = 2.0_f64.copysign(high);
+            for (call, past) in ["offset", "direct"]
+                .into_iter()
+                .flat_map(|c| STYLES.map(|s| (c, s)))
+            {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("{high} at {to:?}, {call}, {past:?}, {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let got =
+                        match made(call, (&b, &[(f, by)], &[]), past, (&settings, &Stop::new())) {
+                            Ok(got) => got.0,
+                            Err((_, e)) => {
+                                wrong.push(format!("{case}: {e}"));
+                                continue;
+                            }
+                        };
+                    sound(&case, &got);
+                    let middle = if past == PastEnd::Stop {
+                        0.0
+                    } else {
+                        100.0 * (by - high)
+                    };
+                    let (more, want) = (vol(&got) - vol(&b), 2400.0 * by + middle);
+                    if (more - want).abs() > 1e-4 {
+                        wrong.push(format!("{case}: adds {more} for {want}"));
+                    }
                 }
             }
         }
