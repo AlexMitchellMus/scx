@@ -18,7 +18,7 @@ To keep this crate small and predictable, anything placed here must meet four ru
 - `error`: the five error kinds (`ErrorKind`) and the source-chain formatter (`chain`).
 - `hash`: the one fixed hash (`mix`, `finalize`, `FixedHasher`, `FixedState`) and the seeded
   deterministic random generator (`Rng`).
-- `union_find`: disjoint sets of indices (`root`, `join`) in a slice.
+- `union_find`: disjoint sets of indices (`root`, `join`, `groups`) in a slice.
 
 ## How it fits
 
