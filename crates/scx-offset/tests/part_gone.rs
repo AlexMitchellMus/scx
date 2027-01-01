@@ -565,6 +565,214 @@ fn a_crest_on_either_side_of_the_end_is_told_on_its_own_wall() {
     }
 }
 
+/// How a face is written anew, the same surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Written {
+    /// A line, or the wall's profile, moved straight.
+    Extrusion,
+    /// The plane 1 behind it, offset by 1.
+    Offset,
+    /// A line turned about a point 200 beside the part, its trims fitted anew.
+    Turned,
+    /// A flat net, its trims fitted anew.
+    Net,
+}
+
+/// `body` with `faces` written as `how`.
+fn written(body: &Brep, faces: &[FaceId], how: Written) -> Brep {
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    if how == Written::Net {
+        return scx_bodyq::nurbs_twin_of(body, faces).unwrap().body;
+    }
+    let long = Extent1d::new(-100.0, 100.0).unwrap();
+    let mut draft = body.clone().into_draft();
+    for &id in faces {
+        let face = body.face(id).unwrap();
+        let old = face.surface();
+        let at = |u: f64, v: f64| old.point(Point2::new(u, v));
+        let made = match (old, how) {
+            (Surface::Plane(_), Written::Extrusion) => {
+                let (o, x, y) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0));
+                let line = scx_curve::Curve::Line(scx_curve::Line::new(o, x - o).unwrap());
+                let sweep = scx_surface::Extrusion::new(&line, long, y - o, long).unwrap();
+                scx_surface::Procedural::new(sweep).unwrap()
+            }
+            (Surface::Plane(p), Written::Turned) => {
+                let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+                let x = at(1.0, 0.0) - o;
+                // no edge of the part runs through it
+                let middle = o + x * 200.0 + z.cross(x) * 37.0;
+                let line = scx_curve::Curve::Line(scx_curve::Line::new(middle, x).unwrap());
+                let run = Extent1d::new(100.0, 300.0).unwrap();
+                let about = |axis: Vec3| {
+                    let turn = scx_surface::Revolution::new(&line, run, middle, axis).unwrap();
+                    scx_surface::Procedural::new(turn).unwrap()
+                };
+                // the one that looks the way the plane does
+                let [one, other] = [about(z), about(-z)];
+                let uv = Point2::new(1.0, 200.0);
+                let above = [scx_nurbs::Approach::Above; 2];
+                let looks = Surface::from(one.clone()).normal(uv, above).unwrap();
+                if looks.as_vec().dot(z) > 0.0 {
+                    one
+                } else {
+                    other
+                }
+            }
+            (Surface::Plane(p), _) => {
+                let (o, x, z) = (
+                    p.frame().origin(),
+                    at(1.0, 0.0) - p.frame().origin(),
+                    p.frame().z().as_vec(),
+                );
+                let behind = scx_surface::Plane::new(Frame::new(o - z, z, x).unwrap());
+                let over = Extent2d::from_intervals(long, long);
+                let offset = scx_surface::Offset::regular_on(
+                    behind.into(),
+                    Length::from_mm(1.0),
+                    over,
+                    (over, &scx_surface::WholeBox),
+                    (1e-6, Proofs::Sample),
+                    &mut Budget::new(200_000_000),
+                    &Stop::new(),
+                );
+                scx_surface::Procedural::new(offset.unwrap()).unwrap()
+            }
+            _ => {
+                // the profile is the wall's edge in the plane of v = 0
+                let spans = face.uv_box().unwrap();
+                let profile = face.uses().find_map(|u| match u.edge().shape() {
+                    scx_brep::EdgeShape::Curve { curve, interval } => {
+                        let on = |t: f64| (curve.point(t) - at(t, 0.0)).length() < 1e-9;
+                        let whole = [interval.min(), interval.mid(), interval.max()];
+                        whole.into_iter().all(on).then_some((curve, *interval))
+                    }
+                    scx_brep::EdgeShape::Collapsed => None,
+                });
+                let (profile, run) = profile.unwrap();
+                let up = at(run.min(), 1.0) - at(run.min(), 0.0);
+                let sweep = scx_surface::Extrusion::new(profile, run, up, spans.y_interval());
+                scx_surface::Procedural::new(sweep.unwrap()).unwrap()
+            }
+        };
+        let made = Surface::Procedural(std::sync::Arc::new(made));
+        let uv = face.uv_box().unwrap();
+        let same = |p| (made.point(p) - old.point(p)).length() < 1e-9;
+        let all = [uv.min(), uv.min().lerp(uv.max(), 0.5), uv.max()];
+        assert!(
+            how == Written::Turned || all.into_iter().all(same),
+            "{how:?}"
+        );
+        let record = draft.face_mut(id).unwrap();
+        (record.surface, record.made_over) = (made, None);
+        if how == Written::Turned {
+            let (doc, mut budget) = (Document::default(), Budget::unlimited());
+            let fitted =
+                draft.write_pcurves_fitting(id, &doc, Proofs::Prove, &mut budget, &Stop::new());
+            fitted.unwrap();
+        }
+    }
+    let whole = draft.finish(&Document::default());
+    whole.map_err(|u| u.cause).unwrap().0
+}
+
+/// The flat ends of a drawn part, and its curved walls.
+fn caps_and_walls(part: &Part) -> [Vec<FaceId>; 2] {
+    let along = part.up.cross(part.aside);
+    let faces = |keep: &dyn Fn(&Surface) -> bool| {
+        let on = part.body.faces().filter(|f| keep(f.surface()));
+        on.map(scx_brep::Face::id).collect::<Vec<_>>()
+    };
+    [
+        faces(&|s| matches!(s, Surface::Plane(p) if p.frame().z().as_vec().dot(along).abs() > 0.5)),
+        faces(&|s| !matches!(s, Surface::Plane(_))),
+    ]
+}
+
+/// What is told does not hang on how the faces are written: a flat cap joins nothing as an extrusion of a
+/// line, as a turned line, as an offset or as a net, and a wall still joins its own two edges as an extrusion.
+#[test]
+fn the_same_is_told_however_the_caps_and_walls_are_written() {
+    use Written::{Extrusion, Net, Offset, Turned};
+    let mut wrong = Vec::new();
+    let parts = [
+        ("two 0.2 1", two_sided(0.2, 1.0), 2),
+        ("two 1 0.2", two_sided(1.0, 0.2), 2),
+        ("two 0.2 0.2", two_sided(0.2, 0.2), 2),
+        ("one", Part::new(Made::Drawn, ISSUE, false, upright(0.0)), 1),
+    ];
+    for (name, part, count) in &parts {
+        let [caps, walls] = caps_and_walls(part);
+        assert_eq!((caps.len(), walls.len()), (2, *count), "{name}");
+        let all = [&caps[..], &walls].concat();
+        let forms = [
+            (&caps[..1], Extrusion),
+            (&caps[1..], Extrusion),
+            (&caps, Extrusion),
+            (&walls, Extrusion),
+            (&all, Extrusion),
+            (&caps[..1], Turned),
+            (&caps, Turned),
+            (&caps[..1], Net),
+            (&caps, Net),
+        ];
+        let flat = part.flat();
+        let plain = CALLS.map(|call| told(&call.run(part, -0.5, Proofs::Sample).unwrap().1));
+        let alike = |told: &[Told], plain: &[Told]| {
+            let mut named: Vec<FaceId> = told.iter().map(|t| t.0).collect();
+            named.sort_unstable();
+            let same = told.iter().all(|t| {
+                plain.iter().any(|p| {
+                    let after = t.2.unwrap() - p.2.unwrap();
+                    let high = (t.1 - p.1).dot(part.up);
+                    (t.0, t.3) == (p.0, p.3)
+                        && after.abs() < 4e-7
+                        && high.abs() < 4e-7
+                        && (t.1 - p.1).length() < 4e-3
+                })
+            });
+            named == walls && same
+        };
+        // every one of the calls refuses a body with an offset surface, so the reading is asked itself
+        for faces in [&caps[..1], &caps] {
+            let copy = written(&part.body, faces, Offset);
+            let read = cx_run(Proofs::Sample, |cx| {
+                let motion = Motion::Offset(Length::from_mm(-0.5));
+                let mut made = scx_local::move_faces(&part.body, &[flat], motion, cx).unwrap();
+                made.report.warnings.clear();
+                say_part_gone(made, &copy, &[(flat, Goes::Out(-0.5))], cx)
+            });
+            let told = told(&read.unwrap().report.warnings);
+            if !alike(&told, &plain[0]) {
+                wrong.push(format!("{name} {faces:?} Offset: {told:?}"));
+            }
+        }
+        for (faces, how) in forms {
+            let copy = Part {
+                body: written(&part.body, faces, how),
+                ..*part
+            };
+            for (call, plain) in CALLS.into_iter().zip(&plain) {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("{name} {faces:?} {how:?} {call:?} {proofs:?}");
+                    let told = match call.run(&copy, -0.5, proofs) {
+                        Ok((_, warnings)) => told(&warnings),
+                        Err(e) => {
+                            wrong.push(format!("{what}: {e}"));
+                            continue;
+                        }
+                    };
+                    if !alike(&told, plain) {
+                        wrong.push(format!("{what}: {told:?}, plain {plain:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The wall goes out as the end goes in past the groove: the crest goes, and how far the end had gone then
 /// is not stated.
 #[test]

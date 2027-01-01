@@ -22,11 +22,17 @@
 //! same way.
 //!
 //! **Once for each part.** A drawn wall has an edge at each side, and each shows the same crest. Two
-//! edges show one part where they bound one bent face, the heights between the crest and the place
-//! overlap on both, and each is the other's nearest by how far the face had gone. A flat face joins
+//! edges show one part where both show that they bend with one face, the heights between the crest and the
+//! place overlap on both, and each is the other's nearest by how far the face had gone. A flat face joins
 //! nothing: the end caps of a drawn part touch every wall of it, and two walls that lose a crest each are
 //! two parts. The warning names the bent face that most of the part's edges bound, and its place and
 //! distance are those of one edge of that face, the first to go.
+//!
+//! **Flat or bent.** A plane, a cylinder and its like, and a net that reads as one of them, are known. Of
+//! any other surface (an extrusion, an offset) nothing is taken for granted: it bends at an edge where the
+//! edge leaves the surface's own tangent plane at the crest by half the resolution or more ([`bends`]). An
+//! edge never leaves a flat face, however that is written. Where a face isn't shown to bend it joins
+//! nothing, and it is named only where the edge has no face that is.
 //!
 //! **How exact.** The distance and the crest's height are read to a 64th of the resolution ([`FINE`]). The
 //! place is about there: across the way the curve is level at its crest, so it may be off by far more. A
@@ -53,6 +59,7 @@ use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::LocalError;
@@ -100,6 +107,8 @@ struct Gone {
     low: f64,
     /// That point.
     at: Point3,
+    /// The curve's parameters at the place where the face came to the edge, and at that point.
+    on: [f64; 2],
 }
 
 fn along(v: Vec3<Ivl>, n: Vec3) -> Ivl {
@@ -122,7 +131,7 @@ fn parts(
 ) -> Result<Vec<Gone>, LocalError> {
     let start = c.point(from);
     let mut gone = Vec::new();
-    let mut most = 0.0;
+    let (mut most, mut top) = (0.0, from);
     let mut low: Option<Gone> = None;
     let mut here = from;
     // the ends of the pieces still to read, the next one last
@@ -153,13 +162,14 @@ fn parts(
                     .filter(|l| most - l.after >= (1.0 - 2.0 * FINE) * zone)
                     .map(|l| Gone { after: most, ..l }),
             );
-            most = h;
+            (most, top) = (h, end);
         } else if low.is_none_or(|l| h < l.after) {
             // until it is known to go, `after` holds its own height
             low = Some(Gone {
                 after: h,
                 low: h,
                 at,
+                on: [top, end],
             });
         }
     }
@@ -308,50 +318,116 @@ fn now<K>(
 struct Shown {
     /// Which of the edges.
     edge: usize,
-    /// The bent faces of the edge; its flat ones where it has no other.
+    /// The faces of the edge that bend there; where none is shown to, those not known to be flat, or all.
     walls: BTreeSet<FaceId>,
+    /// Whether `walls` bend.
+    bent: bool,
     gone: Gone,
     still: bool,
 }
 
-/// Whether `id` is a face that is not flat, a net read as what it is. Each is read once.
-fn bent(
+/// What a face's surface says of itself.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Flat,
+    Bent,
+    /// Neither is known.
+    Open,
+}
+
+/// The shape of the face `id`, a net read as what it is. Each is read once.
+fn shape(
     body: &Brep,
     id: FaceId,
-    known: &mut BTreeMap<FaceId, bool>,
+    known: &mut BTreeMap<FaceId, Shape>,
     meter: &mut Meter<'_>,
-) -> Result<bool, LocalError> {
+) -> Result<Shape, LocalError> {
     meter.step()?;
     if let Some(&is) = known.get(&id) {
         return Ok(is);
     }
     let is = match body.face(id).map(Face::surface) {
-        None | Some(Surface::Plane(_)) => false,
+        None | Some(Surface::Plane(_)) => Shape::Flat,
         Some(s @ Surface::Nurbs(_)) => {
             meter.pay(1)?;
             let read =
                 scx_boolean::analytic_reading(s, body.resolution(), meter.budget, meter.stop)
                     .map_err(LocalError::Boolean)?;
-            !matches!(read.map(|r| r.surface), Some(Surface::Plane(_)))
+            match read.map(|r| r.surface) {
+                None => Shape::Open,
+                Some(Surface::Plane(_)) => Shape::Flat,
+                Some(_) => Shape::Bent,
+            }
         }
-        Some(_) => true,
+        Some(Surface::Procedural(_)) => Shape::Open,
+        Some(_) => Shape::Bent,
     };
     known.insert(id, is);
     Ok(is)
 }
 
-/// Which of `shown` are one part ([module](self)): a number for each, the same for one part. `bent` are
-/// the faces that may join two.
-fn parts_of(
-    shown: &[Shown],
-    bent: &BTreeMap<FaceId, bool>,
+/// Whether the face `id` bends along `side` at the part `gone`: whether the edge leaves the face's tangent
+/// plane at the crest by half of `zone` or more, at the corner, at the place or at the end `to`. On a wall
+/// that is level at its crest it does so by the whole fall, and on a flat face it never does.
+fn bends(
+    side: &Side<'_>,
+    id: FaceId,
+    gone: &Gone,
+    to: f64,
+    zone: f64,
     meter: &mut Meter<'_>,
-) -> Result<Vec<usize>, LocalError> {
+) -> Result<bool, LocalError> {
+    meter.pay(4)?;
+    let [top, low] = gone.on;
+    for u in side.edge.uses_on(|f| f.id() == id) {
+        meter.step()?;
+        let above = [Approach::Above; 2];
+        let Some(n) = u.face().surface().normal(u.uv_at(low), above) else {
+            continue;
+        };
+        let off = |t: f64| (side.curve.point(t) - gone.at).dot(n.as_vec()).abs();
+        if [side.from, top, to]
+            .into_iter()
+            .any(|t| off(t) >= 0.5 * zone)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The faces to name for the part `gone` that `side` shows, and whether they bend ([`Shown::walls`]).
+fn walls(
+    side: &Side<'_>,
+    faces: &[(FaceId, Shape)],
+    gone: &Gone,
+    to: f64,
+    zone: f64,
+    meter: &mut Meter<'_>,
+) -> Result<(BTreeSet<FaceId>, bool), LocalError> {
+    let mut bent = BTreeSet::new();
+    for &(f, is) in faces {
+        meter.step()?;
+        if is == Shape::Bent || is == Shape::Open && bends(side, f, gone, to, zone, meter)? {
+            bent.insert(f);
+        }
+    }
+    if !bent.is_empty() {
+        return Ok((bent, true));
+    }
+    let all_flat = faces.iter().all(|f| f.1 == Shape::Flat);
+    let rest = faces.iter().filter(|f| all_flat || f.1 != Shape::Flat);
+    Ok((rest.map(|f| f.0).collect(), false))
+}
+
+/// Which of `shown` are one part ([module](self)): a number for each, the same for one part. Only a
+/// face that bends at both joins two.
+fn parts_of(shown: &[Shown], meter: &mut Meter<'_>) -> Result<Vec<usize>, LocalError> {
     let mut on: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
     for (i, s) in shown.iter().enumerate() {
         for &f in &s.walls {
             meter.step()?;
-            if bent.get(&f) == Some(&true) {
+            if s.bent {
                 on.entry(f).or_default().push(i);
             }
         }
@@ -417,14 +493,9 @@ fn parts_of(
 }
 
 /// The warnings for the parts that the edges at the face `by` show, one for each part.
-fn told(
-    by: FaceId,
-    shown: &[Shown],
-    bent: &BTreeMap<FaceId, bool>,
-    meter: &mut Meter<'_>,
-) -> Result<Vec<Warning>, LocalError> {
+fn told(by: FaceId, shown: &[Shown], meter: &mut Meter<'_>) -> Result<Vec<Warning>, LocalError> {
     let mut groups: BTreeMap<usize, Vec<&Shown>> = BTreeMap::new();
-    for (s, part) in shown.iter().zip(parts_of(shown, bent, meter)?) {
+    for (s, part) in shown.iter().zip(parts_of(shown, meter)?) {
         meter.step()?;
         groups.entry(part).or_default().push(s);
     }
@@ -535,26 +606,22 @@ fn read<K>(
             if gone.is_empty() {
                 continue;
             }
-            let mut walls = BTreeSet::new();
+            let mut shapes = Vec::new();
             for &f in &faces {
-                if bent(body, f, &mut known, meter)? {
-                    walls.insert(f);
-                }
-            }
-            if walls.is_empty() {
-                walls = faces;
+                shapes.push((f, shape(body, f, &mut known, meter)?));
             }
             for gone in gone {
-                meter.pay(1 + u64::try_from(walls.len()).unwrap_or(u64::MAX) / u64::from(LONG))?;
+                let (walls, bent) = walls(side, &shapes, &gone, to, zone, meter)?;
                 shown.push(Shown {
                     edge,
-                    walls: walls.clone(),
+                    walls,
+                    bent,
                     gone,
                     still,
                 });
             }
         }
-        out.extend(told(id, &shown, &known, meter)?);
+        out.extend(told(id, &shown, meter)?);
     }
     Ok(out)
 }
@@ -774,33 +841,36 @@ mod tests {
         let shown = |edge: usize, wall: usize, low: f64, after: f64| Shown {
             edge,
             walls: BTreeSet::from([f[wall]]),
+            bent: true,
             gone: Gone {
                 after,
                 low,
                 at: Point3::new(0.0, 0.0, low),
+                on: [0.0; 2],
             },
             still: true,
         };
-        let parts = |list: &[Shown], bent: bool| {
-            let known = f.iter().map(|&f| (f, bent)).collect();
+        let parts = |list: &[Shown]| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let mut meter = Meter {
                 budget: &mut budget,
                 stop: &stop,
                 steps: 0,
             };
-            parts_of(list, &known, &mut meter).unwrap()
+            parts_of(list, &mut meter).unwrap()
         };
-        let list = [
+        let mut list = [
             shown(0, 0, -2.0, 1.0),
             shown(0, 0, -1.0, 1.5),
             shown(1, 0, -1.0, 1.4),
             shown(2, 1, -1.0, 1.4),
         ];
-        assert_eq!(parts(&list, true), [0, 1, 1, 3]);
-        assert_eq!(parts(&list, false), [0, 1, 2, 3]);
+        assert_eq!(parts(&list), [0, 1, 1, 3]);
+        // the face isn't shown to bend at one of the two
+        list[2].bent = false;
+        assert_eq!(parts(&list), [0, 1, 2, 3]);
         // the heights do not overlap
         let apart = [shown(0, 0, -2.0, 1.0), shown(1, 0, 1.2, 1.4)];
-        assert_eq!(parts(&apart, true), [0, 1]);
+        assert_eq!(parts(&apart), [0, 1]);
     }
 }
