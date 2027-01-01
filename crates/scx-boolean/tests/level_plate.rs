@@ -5,21 +5,23 @@
 //! one stretch and lies inside the round in the rest. Where the middle of the curve comes to lie
 //! doesn't count: the seam anywhere, the faces split, the same body. Every volume is by hand.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::panic, clippy::unwrap_used)]
 
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanError, BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Scope, check};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder, torus};
 
 /// The tube's seams: round angles, and one that is none.
@@ -35,9 +37,9 @@ fn way(deg: f64) -> Vec3 {
     Vec3::new(fmath::cos(a), fmath::sin(a), 0.0)
 }
 
-fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Brep {
-    let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
-    let size = [0, 1, 2].map(|i| mm(hi[i] - lo[i]));
+fn cuboid([x0, y0, z0]: [f64; 3], [x1, y1, z1]: [f64; 3]) -> Brep {
+    let at = Frame::new(Point3::new(x0, y0, z0), Vec3::Z, Vec3::X).unwrap();
+    let size = [x1 - x0, y1 - y0, z1 - z0].map(mm);
     block(&at, size, &Document::default()).unwrap().body
 }
 
@@ -155,35 +157,109 @@ fn a_rod_with_a_level_plate_over_part_of_it() {
     }
 }
 
-/// The rod's and the box's faces split across the touch at x = 9, clear of the plate over 12 to 17:
-/// one stretch of the touch then has no plate of its own, and still runs on into one that has.
+/// `body` with its faces split at x = 9.
+fn split(body: &Brep) -> Brep {
+    let beyond = cuboid([9.0, -50.0, -50.0], [60.0, 50.0, 50.0]);
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    imprint(body, &beyond, Imprint::Edges, &mut cx.cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// `body` with every face written as a spline.
+fn splines(body: &Brep) -> Brep {
+    scx_bodyq::nurbs_twin(body, &[]).unwrap().body
+}
+
+/// The rod's and the box's faces split across the touch at x = 9: one stretch of the touch then has no
+/// plate of its own, and still runs on into one that has. The cut is the same with every face a spline.
 #[test]
 fn a_split_across_the_touch_changes_nothing() {
     let around = cuboid([-3.0, -8.0, -5.0], [23.0, 8.0, 2.0]);
-    let (part, v) = rod([12.0, 17.0]);
-    let beyond = cuboid([9.0, -50.0, -50.0], [60.0, 50.0, 50.0]);
-    let split = |b: &Brep| {
-        let doc = Document::default();
-        let mut cx = PlainCx::new();
-        imprint(b, &beyond, Imprint::Edges, &mut cx.cx(&doc))
-            .unwrap()
-            .body
-    };
-    let (halves, top) = (split(&part), split(&around));
-    for (a, b, what) in [
-        (&around, &halves, "rod split"),
-        (&top, &part, "box split"),
-        (&top, &halves, "both split"),
-    ] {
-        right(a, b, BooleanOp::Subtract, 2912.0 - v, what);
+    let above = cuboid([-3.0, -8.0, 2.0], [23.0, 8.0, 6.0]);
+    for over in [[0.0, 8.0], [5.0, 8.0], [12.0, 17.0], [12.0, 20.0]] {
+        let (part, v) = rod(over);
+        let halves = split(&part);
+        for (part, cut, what) in [
+            (&halves, false, "rod"),
+            (&part, true, "box"),
+            (&halves, true, "both"),
+        ] {
+            let what = format!("plate over {over:?}, split: {what}");
+            let boxed = |b: &Brep| if cut { split(b) } else { b.clone() };
+            let (around, above) = (boxed(&around), boxed(&above));
+            right(&around, part, BooleanOp::Subtract, 2912.0 - v, &what);
+            let written = [splines(&around), splines(part)];
+            let [around, part_too] = &written;
+            right(around, part_too, BooleanOp::Subtract, 2912.0 - v, &what);
+            right(part, &above, BooleanOp::Union, 1664.0 + v, &what);
+        }
+    }
+}
+
+/// The same surfaces written as splines, the plate's top alone, the rod's wall alone, or every face of the
+/// part: the box less it is the same body.
+#[test]
+fn faces_written_as_splines_change_nothing() {
+    let around = cuboid([-3.0, -8.0, -5.0], [23.0, 8.0, 2.0]);
+    for over in [[0.0, 8.0], [5.0, 8.0], [12.0, 17.0]] {
+        let (part, v) = rod(over);
+        let of = |wanted: &dyn Fn(&Surface) -> bool| -> Vec<FaceId> {
+            let its = part.faces().filter(|f| wanted(f.surface()));
+            its.map(scx_brep::Face::id).collect()
+        };
+        let top = of(&|s| {
+            matches!(s, Surface::Plane(p)
+                if p.frame().z().as_vec().z.abs() > 0.5 && p.frame().origin().z > 1.0)
+        });
+        let wall = of(&|s| matches!(s, Surface::Cylinder(_)));
+        for (faces, what) in [(top, "top"), (wall, "wall"), (of(&|_| true), "all")] {
+            assert!(!faces.is_empty(), "{what}");
+            let part = scx_bodyq::nurbs_twin_of(&part, &faces).unwrap().body;
+            let what = format!("plate over {over:?}, splines: {what}");
+            right(&around, &part, BooleanOp::Subtract, 2912.0 - v, &what);
+        }
+    }
+}
+
+/// A box leaned by 3e-7 and standing 8e-6 off the part doesn't touch it exactly, and its plane runs out of
+/// the resolution on the way. It is refused, as before, or a body the full check finds nothing wrong with:
+/// slit in the new order, the touch ran a second time beside the plate's edge.
+#[test]
+fn a_leaned_box_gives_no_faulty_body() {
+    let doc = Document::default();
+    let (part, _) = ring(0.0, 20.0, true);
+    let over = cuboid([-20.0, -20.0, 2.0], [20.0, 20.0, 6.0]);
+    let lean = Affine::rotation(Point3::new(0.0, 0.0, 2.0), Vec3::Y, 3e-7).unwrap();
+    let up = |z: f64| Affine::reflection(Point3::new(0.0, 0.0, z), Vec3::Z).unwrap();
+    let mut over = over.edit();
+    for map in [lean, up(0.0), up(4e-6)] {
+        over.transform(&map, &doc).unwrap();
+    }
+    let over = over.finish(&doc).unwrap().0;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for [a, b] in [
+            [&part, &over],
+            [&over, &part],
+            [&splines(&part), &splines(&over)],
+        ] {
+            let Ok(body) = made(a, b, BooleanOp::Union, proofs) else {
+                continue;
+            };
+            let mut cx = PlainCx::new();
+            let found = check(&body, &mut cx.cx(&doc), Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{proofs:?}: {found:?}");
+        }
     }
 }
 
 /// The work is paid for: the cut's own report is enough, one unit less is not, and a stop ends it.
+/// The rod is split, so every step about the touch has its part in it.
 #[test]
 fn the_cut_needs_the_work_it_reports() {
     let around = cuboid([-3.0, -8.0, -5.0], [23.0, 8.0, 2.0]);
-    let (part, _) = rod([12.0, 17.0]);
+    let part = split(&rod([12.0, 17.0]).0);
     let doc = Document::default();
     let run = |mut cx: PlainCx| {
         boolean(&around, &part, BooleanOp::Subtract, &mut cx.cx(&doc)).map(|d| d.report.work)

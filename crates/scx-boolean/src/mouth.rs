@@ -733,7 +733,7 @@ pub(crate) fn open(
             // perf: a held pair costs stage 4's second ask where its line is no sole link; a
             // free cylinder's D5 is 15.1M to 3.3M instructions (88, PF3404), and with its seam
             // lying beside the line 34.0M to 5.5M (88, PF3445).
-            let held = crevice || exact_line_touch(faces);
+            let held = crevice || exact_line_touch(faces, [fa.surface(), fb.surface()]);
             if held && links.is_none_or(|l| l.contains(&pair)) {
                 Ok((answer, Answer::Touching { crevice }))
             } else {
@@ -828,7 +828,7 @@ fn open_past_seam(
     Ok(None)
 }
 
-/// Whether `faces` (`a`'s, then `b`'s), a plane and a cylinder, touch exactly along a line:
+/// Whether `faces` (`a`'s, then `b`'s), on `surfaces`, a plane and a cylinder, touch exactly along a line:
 /// the cylinder's axis stands its radius off the plane within rounding at both ends of the
 /// cylinder face's extent along it (`PF3057`). The axis's distance from the plane is affine
 /// along it, so the two ends hold for every height between. A cylinder that stands off or
@@ -838,9 +838,9 @@ fn open_past_seam(
 /// PF5775).
 ///
 /// Its work is the cylinder face's box and two plane distances, or four for a torus.
-fn exact_line_touch(faces: [Face<'_>; 2]) -> bool {
+pub(crate) fn exact_line_touch(faces: [Face<'_>; 2], surfaces: [&Surface; 2]) -> bool {
     let [a, b] = faces;
-    let (plane, (cylinder, face)) = match (a.surface(), b.surface()) {
+    let (plane, (cylinder, face)) = match (surfaces[0], surfaces[1]) {
         (Surface::Plane(p), Surface::Cylinder(c)) => (p, (c, b)),
         (Surface::Cylinder(c), Surface::Plane(p)) => (p, (c, a)),
         (Surface::Plane(p), Surface::Torus(k)) | (Surface::Torus(k), Surface::Plane(p)) => {
