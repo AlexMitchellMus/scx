@@ -22457,9 +22457,10 @@ struct Hung {
 
 /// The rib on `face` that hangs on a wall the straight edge `edge` ends at (#4657), inside the
 /// band `ask` lays there: from the foot the edge ends at, the run of walls' feet comes forward of
-/// that foot's line, over the face beside the edge. A run that stays on the line or goes behind it
-/// is the end's own, which the blend's end rule decides ([`WallBand::follows`]). `None` where
-/// there is none, where the foot the edge ends at is no straight line, or where the band is not
+/// that foot's line, over the face beside the edge, and holds the contact line or comes back to the
+/// foot's line before it. A run that stays on the line or goes behind it, also after a piece that
+/// steps in, is the end's own, which the blend's end rule decides ([`WallBand::follows`]), and one
+/// that ends with the face before the contact line leaves a blend too large. `None` where there is none, where the foot the edge ends at is no straight line, or where the band is not
 /// read in closed form.
 ///
 /// # Errors
@@ -22539,15 +22540,14 @@ fn hung_at(
             let Some((forward, deep)) = body.vertex(to).map(|x| seen(x.point())) else {
                 break;
             };
+            let passed = deep < back - tol;
             if let Some(foot) = foot
-                && forward <= tol
+                && (!passed || forward.abs() <= tol)
             {
-                return Ok(Some(Hung {
-                    foot,
-                    passed: deep < back - tol,
-                }));
+                return Ok(Some(Hung { foot, passed }));
             }
-            if deep >= back - tol {
+            // (past the contact line, or behind the line after a rib: an opening that widens)
+            if !passed || (foot.is_some() && forward < 0.0) {
                 break;
             }
             spend(budget, cx.stop)?;
@@ -22573,12 +22573,6 @@ fn hung_at(
                 foot = Some(g.id());
             }
             (at, from) = (g, to);
-        }
-        if let Some(foot) = foot {
-            return Ok(Some(Hung {
-                foot,
-                passed: false,
-            }));
         }
     }
     Ok(None)
