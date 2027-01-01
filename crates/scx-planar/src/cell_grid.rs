@@ -51,6 +51,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::line::segment_point_distance_2d;
 use scx_num::polygon::{convex_hull, signed_area};
+use scx_num::predicates::orient2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
@@ -894,17 +895,21 @@ fn point_polygon_gap(poly: &[Point2], p: Point2) -> (f64, bool) {
     (gap, inside)
 }
 
-/// Whether the segments `a`-`b` and `c`-`d` cross or touch.
-fn segments_meet(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
-    let side =
-        |p: Point2, q: Point2, r: Point2| cross((q.x - p.x, q.y - p.y), (r.x - p.x, r.y - p.y));
-    let (s1, s2) = (side(a, b, c), side(a, b, d));
-    let (s3, s4) = (side(c, d, a), side(c, d, b));
-    s1 * s2 <= 0.0 && s3 * s4 <= 0.0
+/// Whether the segments `a`-`b` and `c`-`d` cross: the ends of each lie strictly on either
+/// side of the other's line (exactly, [`orient2d`]). Segments that only touch, or that lie on
+/// one line, do not cross, however far apart they are.
+fn segments_cross(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
+    let splits = |p: Point2, q: Point2, r: Point2, s: Point2| {
+        let side = orient2d(p, q, r);
+        side.is_ne() && orient2d(p, q, s) == side.reverse()
+    };
+    splits(a, b, c, d) && splits(c, d, a, b)
 }
 
 /// The distance between the segment `a`-`b` and the convex counter-clockwise polygon
-/// `poly`: zero when they meet.
+/// `poly`: zero when they cross or `a` is inside. Where they only touch, or run along each
+/// other, an end of one is on the other, and the least distance of the ends is the zero (but
+/// for rounding).
 fn segment_polygon_gap(poly: &[Point2], a: Point2, b: Point2) -> f64 {
     let n = poly.len();
     if point_polygon_gap(poly, a).1 {
@@ -917,7 +922,7 @@ fn segment_polygon_gap(poly: &[Point2], a: Point2, b: Point2) -> f64 {
         let (Some(&c), Some(&d)) = (poly.get(k), poly.get((k + 1) % n)) else {
             continue;
         };
-        if segments_meet(a, b, c, d) {
+        if segments_cross(a, b, c, d) {
             return 0.0;
         }
         gap = gap.min(point_segment_gap(c, a, b));
@@ -1969,5 +1974,48 @@ impl Planner<'_> {
             }));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A square of side 5 and segments beside it, along its lower side's line and through it,
+    /// turned by 24 angles: the gap is the one of the unturned places, in both directions.
+    #[test]
+    fn the_gap_to_a_segment_on_a_side_s_line_is_the_way_along_it() {
+        let square = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)];
+        let cases = [
+            ("apart, past the side's end", (6.2, 0.0), (9.0, 0.0), 1.2),
+            ("apart, before its start", (-4.0, 0.0), (-1.0, 0.0), 1.0),
+            ("touching its end", (5.0, 0.0), (9.0, 0.0), 0.0),
+            ("touching its start", (-3.0, 0.0), (0.0, 0.0), 0.0),
+            ("overlapping it", (4.0, 0.0), (9.0, 0.0), 0.0),
+            ("inside it", (1.0, 0.0), (3.0, 0.0), 0.0),
+            ("the side itself", (0.0, 0.0), (5.0, 0.0), 0.0),
+            ("the side inside it", (-2.0, 0.0), (7.0, 0.0), 0.0),
+            ("across the square", (-1.0, 2.0), (6.0, 3.0), 0.0),
+            ("through two corners", (-1.0, -1.0), (6.0, 6.0), 0.0),
+            ("ending in the square", (-1.0, 2.0), (2.0, 2.0), 0.0),
+            ("beside it", (-1.0, -2.0), (6.0, -2.0), 2.0),
+        ];
+        for k in 0..24 {
+            let (sin, cos) = fmath::sin_cos(f64::from(k) * PI / 12.0);
+            let turned = |(x, y): (f64, f64)| {
+                Point2::new(12.3 + cos * x - sin * y, -7.7 + sin * x + cos * y)
+            };
+            let poly = square.map(turned);
+            for (name, from, to, want) in cases {
+                let (a, b) = (turned(from), turned(to));
+                for (a, b) in [(a, b), (b, a)] {
+                    let gap = segment_polygon_gap(&poly, a, b);
+                    assert!(
+                        (gap - want).abs() <= 1e-12,
+                        "{name}, turned by {k} twelfths of pi: {gap}, not {want}"
+                    );
+                }
+            }
+        }
     }
 }
