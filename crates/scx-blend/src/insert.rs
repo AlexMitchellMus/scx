@@ -17292,6 +17292,8 @@ fn ends_before(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
+    budget.charge(1)?;
+    stop.check()?;
     let Some(c) = plan.corner(v) else {
         return Ok(false);
     };
@@ -17304,20 +17306,9 @@ fn ends_before(
         return Ok(false);
     };
     let f = if r.covers(a) { b } else { a };
-    let mut other = None;
-    'chains: for c in plan.chains() {
-        budget.charge(1)?;
-        stop.check()?;
-        for x in c.trace().map_or(&[][..], |t| t.runs()) {
-            budget.charge(1)?;
-            stop.check()?;
-            if x.covers(f) {
-                other = Some(x);
-                break 'chains;
-            }
-        }
-    }
-    let Some(other) = other else {
+    budget.charge(1)?;
+    stop.check()?;
+    let Some((other, _)) = plan.first_run(f) else {
         return Ok(false);
     };
     let Some(at) = body

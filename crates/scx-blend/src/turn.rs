@@ -80,13 +80,7 @@ pub(crate) mod slight;
 
 /// The traced run of edge `e`.
 fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
-    plan.chains()
-        .iter()
-        .find(|c| c.chain().links().iter().any(|l| l.covers(e)))?
-        .trace()?
-        .runs()
-        .iter()
-        .find(|r| r.covers(e))
+    plan.run_in_chain(e)
 }
 
 /// Whether the round of edge `e` is a net: traced, with no analytic form.
