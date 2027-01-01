@@ -182371,3 +182371,27 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Left.** With all the faces at the corner stored as splines, 2,127 of those 2,880 rows are refused, one distance and two alike, as on the base.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
 - Tests: `two_distances_at_a_slot.rs`.
+
+## PF14038 as built (01-01), issue #4768: the sampled curve check reads the shape, not the parameter
+
+- **Was.** Under `Proofs::Sample` tests 12 and 14 searched each span at the curve's stored parameter, with the solver's steps and
+  thresholds (`EFF_ZERO` and the like) as lengths of that parameter. On a short span three of the five guesses then counted as answers
+  themselves, the span became a range with the value of one of them, and a range takes in the points it meets whatever their values: the
+  tight reading was there and was lost. Far from the parameter 0 a short span also holds few floats or none, and a corner between
+  them was never read.
+- **Measured cause**, 12,000 random curves against their copies shifted by 2^10 to 2^40 or scaled by 2^-10 to 2^-40: 611 corners found near 0
+  were missed in one direction or both. In 582 of them a stored parameter reads the corner below the tolerance. With the range taken out
+  68 are left.
+- **Now** (`shape_check::sampled::least`): each piece is searched as a curve of its own (`NurbsCurve::piece_from`) in fractions of its length.
+  It is one answer only where its values agree, and no answer takes in another's. Distances to the curve's ends are not read from the
+  rounded parameter, and the place told is never rounded into the next span.
+- **Also.** `Curve::property_zeros_sampled` (the sampled blend trace) reads a spline's piece from its own start. So does
+  `zero_speed_stretch`, in both proof modes and for the trims: far out a smooth end that stops was failed.
+- **The limit, kept on purpose.** Test 14's tolerance is the box over the parameter length once that is above 1 (row PF4510). The same shape with its
+  knots scaled up is held to a smaller radius (`a_longer_parameter_holds_the_same_corner_to_a_smaller_radius`).
+- **After.** In that table, in the same with a stopped end and in the 12,000 curves of #4768, every curve reads the same near 0 and as a copy, each way
+  round, and near 0 the counts of each answer are the base's. The sampled check of the first table's curves costs 14 % fewer instructions.
+- **Left.** The trims' test 13 reads fixed places of the stored parameter, so far out it reads fewer. With exact proofs a stopped
+  end can be left open on its speed far out (at 10^6 for the test's cubic), and is told as undecided.
+- sampled: no new site (`SampledCurveMinimum`, `SampledTrace`). retries: none. splits: none.
+- Tests: `shape_check.rs` (corner shifted and scaled, the limit, a stopped end), `property_truth.rs` (crossings in a span of few floats).
