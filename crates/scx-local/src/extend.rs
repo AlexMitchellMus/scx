@@ -152,7 +152,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
-use scx_brep::op::{Cx, Done, Mm, Owing, Raise, Report, record_owed, sampled_warnings};
+use scx_brep::op::{Cx, Done, Event, Mm, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FirstUses, UseGeom, VertexId,
     VertexRecord,
@@ -567,7 +567,7 @@ fn grow_sheet(
         } else {
             x.by_kind(&picked, proofs, how)?
         };
-        let (made, changes, _) = build(sheet, &plan, cx)?;
+        let (made, changes, _) = build(sheet, &plan, None, cx)?;
         check_loops(&made, &plan.faces)?;
         let free = core::mem::take(&mut x.free);
         if !free.is_empty() {
@@ -604,7 +604,8 @@ fn grow_sheet(
 /// them, to where they cross `mating` (module docs, the mate). A corner already on `mating`
 /// stays, so an edge on it is left as it is.
 ///
-/// The work in the report is the sections and curve-surface intersections made.
+/// The work in the report is all the budget the call used: reading the edges, the sections and
+/// intersections, and the fits of the moved face's pcurves.
 ///
 /// # Errors
 ///
@@ -650,7 +651,8 @@ fn mated_edges(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
     let res = cx.doc.resolution();
-    let mut on_net = one_procedural(sheet);
+    let mut on_net = false;
+    let alone = sheet.faces().len() == 1;
     let mut mating: BTreeMap<EdgeId, Surface> = BTreeMap::new();
     for &(edge, surface) in onto {
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
@@ -662,7 +664,9 @@ fn mated_edges(
         let f = sheet
             .face(fin.face)
             .ok_or_else(|| absent(fin.face.into()))?;
-        on_net = on_net || matches!(f.surface(), Surface::Nurbs(_));
+        on_net = on_net
+            || matches!(f.surface(), Surface::Nurbs(_))
+            || (alone && grown_by_net(f.surface()));
         if mating.insert(edge, surface.clone()).is_some() {
             return Err(ExtendRefusal::Repeated(edge).into());
         }
@@ -701,8 +705,8 @@ fn mated_edges(
         x.plan(picked, cx.settings.proofs)?
     };
     let owed = x.take_owed();
+    let (mut made, changes, raised) = build(sheet, &plan, Some(&mut *budget), cx)?;
     let work = budget.used();
-    let (mut made, changes, raised) = build(sheet, &plan, cx)?;
     check_loops(&made, &plan.faces)?;
     for o in owed {
         cx.scratch.owe(o.owed, o.at);
@@ -2691,18 +2695,19 @@ fn nurbs_and_planes(sheet: &Brep) -> bool {
 /// definition, an offset by its base, a revolution or an extrusion by its exact B-spline
 /// form), PF1883.
 fn one_procedural(sheet: &Brep) -> bool {
-    let mut faces = sheet.faces();
-    match (faces.next(), faces.next()) {
-        (Some(f), None) => match f.surface() {
-            Surface::Procedural(p) => matches!(
-                p.definition(),
-                Definition::Blend(_)
-                    | Definition::Offset(_)
-                    | Definition::Revolution(_)
-                    | Definition::Extrusion(_)
-            ),
-            _ => false,
-        },
+    sheet.faces().len() == 1 && sheet.faces().all(|f| grown_by_net(f.surface()))
+}
+
+/// Whether `surface` is procedural and of a kind [`one_procedural`] takes.
+fn grown_by_net(surface: &Surface) -> bool {
+    match surface {
+        Surface::Procedural(p) => matches!(
+            p.definition(),
+            Definition::Blend(_)
+                | Definition::Offset(_)
+                | Definition::Revolution(_)
+                | Definition::Extrusion(_)
+        ),
         _ => false,
     }
 }
@@ -3110,7 +3115,7 @@ impl Grow<'_, '_> {
     ) -> Result<(Brep, scx_brep::Changes, BTreeSet<FaceId>), LocalError> {
         let sheet = self.work.body;
         let plan = self.curved_trim(picked, proofs, how)?;
-        let (made, changes, _) = build(sheet, &plan, cx)?;
+        let (made, changes, _) = build(sheet, &plan, None, cx)?;
         check_loops(&made, &plan.faces)?;
         curved::laps(sheet, &made, &plan.faces)?;
         Ok((made, changes, plan.faces))
@@ -4654,10 +4659,15 @@ fn slot(
     Err(ExtendUnsupported::Vertex(v).into())
 }
 
-/// The draft of the plan, finished.
+/// The phase told before a moved face's pcurves are fitted.
+const FIT: &str = "extend: fit";
+
+/// The draft of the plan, finished. The pcurves that are fitted are charged to `budget`, each face's to
+/// a fresh one of the context's where none is given.
 fn build(
     body: &Brep,
     plan: &Plan,
+    mut budget: Option<&mut Budget>,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, scx_brep::Changes, Vec<Raise>), LocalError> {
     let mut draft = body.edit();
@@ -4736,9 +4746,11 @@ fn build(
     let mut raised = Vec::new();
     for f in &plan.faces {
         if plan.fitted.contains(f) {
-            let mut budget = cx.budget();
+            cx.trace.event(Event::Phase(FIT));
+            let mut own = cx.budget();
+            let budget = budget.as_deref_mut().unwrap_or(&mut own);
             let fitted = draft
-                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => LocalDefect::Pcurves(e).into(),

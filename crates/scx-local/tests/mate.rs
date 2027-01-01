@@ -43,7 +43,7 @@ use common::{
     procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::Brep;
-use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Done, Event, NoTrace, PlainCx, Scratch, Settings, Trace};
 use scx_local::{
     ExtendRefusal, Extended, LocalError, LocalRefusal, mate_sheet_edge, mate_sheet_edges,
 };
@@ -506,4 +506,55 @@ fn edges_that_share_corners_move_together() {
     let twice = with_cx(|cx| mate_sheet_edges(&b, &[onto[0], onto[0]], cx)).err();
     let twice_named = LocalError::Refused(LocalRefusal::Extend(ExtendRefusal::Repeated(right)));
     assert_eq!(twice, Some(twice_named));
+}
+
+/// Sets the stop when a moved face's pcurves are about to be fitted.
+struct StopAtFit<'a>(&'a Stop);
+
+impl Trace for StopAtFit<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("extend: fit") {
+            self.0.set();
+        }
+    }
+}
+
+/// The top of the parabola sheet moved up to a level plane and to a leaning one: the fit of the face's
+/// pcurves, most of the work, is on the call's one budget. What the report states is enough and one unit
+/// less isn't; a stop as the fit begins ends the call with only the plan paid for.
+#[test]
+fn a_fitted_face_is_paid_from_the_mates_own_budget() {
+    let b = parabola_sheet_to(1.0);
+    let top = edge_through(&b, [0.5, 0.25, 1.0]);
+    let document = doc();
+    for onto in [
+        plane([0.0, 0.0, 1.5], [0.0, 0.0, 1.0]),
+        plane([0.0, 0.0, 1.2], [-0.2, 0.0, 1.0]),
+    ] {
+        let on = |grant: u64, at_fit: bool| {
+            let (settings, stop) = (Settings::new().with_budget(grant), Stop::new());
+            let (watch, mut scratch) = (StopAtFit(&stop), Scratch::new());
+            let trace: &dyn Trace = if at_fit { &watch } else { &NoTrace };
+            let mut cx = Cx::new(&document, &settings, &mut scratch, &stop, trace);
+            let made = mate_sheet_edges(&b, &[(top, &onto)], &mut cx);
+            let kind = made.as_ref().err().map(LocalError::kind);
+            (
+                kind,
+                made.map_or(0, |m| m.report.work),
+                scratch.unreported(),
+            )
+        };
+        let (kind, work, lost) = on(u64::MAX, false);
+        assert_eq!((kind, lost), (None, 0));
+        let (kind, _, plan) = on(u64::MAX, true);
+        assert_eq!(kind, Some(ErrorKind::Cancelled));
+        assert!(0 < plan && 2 * plan < work, "{plan} of {work}");
+        assert_eq!(on(work, false), (None, work, 0));
+        // the plan's share alone, and what the fit alone took, were once enough to be told or to build
+        for grant in [plan, work - plan, work - 1] {
+            let (kind, _, lost) = on(grant, false);
+            assert_eq!(kind, Some(ErrorKind::Exhausted), "{grant} of {work}");
+            assert!(lost > grant, "{lost} of {grant}");
+        }
+    }
 }
