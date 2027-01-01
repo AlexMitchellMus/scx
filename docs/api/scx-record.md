@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 6: the record format (research 63 §7), bytes and text, no files.
 
-**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 107 (107 with a doc comment)
+**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 109 (109 with a doc comment)
 
 ### Entry-point functions
 
