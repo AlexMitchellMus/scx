@@ -96,7 +96,8 @@ use scx_bodyq::{BodyqError, closest_to_point};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Mm, Report, Warning, WarningKind, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, KeptIndex, Operand, Origin, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, KeptIndex, Operand, Origin,
+    VertexId,
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -106,6 +107,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Axis, Point3, Vec3};
@@ -1124,32 +1126,83 @@ fn wall_of(body: &Brep, w: FaceId, up: Vec3, promotes: bool) -> Option<Wall> {
         Some(r @ Ruling::Plane { .. }) => r.holds(up).then_some(Wall::Plane),
         Some(r @ Ruling::Axis { origin, .. }) => r.holds(up).then_some(Wall::Cylinder { origin }),
         None => match surface {
-            Surface::Nurbs(n) if promotes && net_is_extrusion(n, up) => Some(Wall::Extrusion),
+            Surface::Nurbs(n)
+                if promotes && net_is_extrusion(n, up, body.resolution().zone().mm()) =>
+            {
+                Some(Wall::Extrusion)
+            }
             _ => None,
         },
     }
 }
 
+/// The positive finite `w` as `m 2^e` with `m` in `[1, 2)`, exactly; `None` for any other number.
+fn mantissa_and_exponent(w: f64) -> Option<(f64, i64)> {
+    const BITS: u32 = f64::MANTISSA_DIGITS - 1;
+    const BIAS: i64 = 1023;
+    if !(w.is_finite() && w > 0.0) {
+        return None;
+    }
+    // (a subnormal number is a normal one by 2^54, exactly)
+    let (w, by) = if w.is_normal() {
+        (w, 0)
+    } else {
+        (w * f64::from_bits(((BIAS as u64) + 54) << BITS), 54)
+    };
+    let bits = w.to_bits();
+    let e = i64::try_from(bits >> BITS).ok()? - BIAS - by;
+    let m = f64::from_bits((bits & ((1 << BITS) - 1)) | ((BIAS as u64) << BITS));
+    Some((m, e))
+}
+
+/// The quotient `b / a` of two positive weights as `q 2^e`, `q` in `(1/2, 2)` by one rounding, with no
+/// number formed that is too large or too small to hold its digits.
+fn weights_ratio(a: f64, b: f64) -> Option<(f64, i64)> {
+    let ((a, i), (b, j)) = (mantissa_and_exponent(a)?, mantissa_and_exponent(b)?);
+    Some((b / a, j - i))
+}
+
+/// How far the quotient `x` of [`weights_ratio`] is from `y`, as a part of `y`: infinite where they are
+/// more than a few times apart.
+fn ratios_apart(x: (f64, i64), y: (f64, i64)) -> f64 {
+    // (`x.0 / y.0` is in (1/4, 4), so equal quotients are at most two powers of two apart here)
+    let by = match x.1 - y.1 {
+        -2 => 0.25,
+        -1 => 0.5,
+        0 => 1.0,
+        1 => 2.0,
+        2 => 4.0,
+        _ => return f64::INFINITY,
+    };
+    (x.0 / y.0 * by - 1.0).abs()
+}
+
 /// Whether the NURBS surface `s` is an extrusion along the unit `up`, read from its net (the
 /// pin's `net_is_extrusion`): in one direction it is of degree 1 with two rows of points, each
 /// point of the second row the matching point of the first moved by one vector along `up` (to
-/// the rounding of the points, relative to the net's size), with the same weight. Every
-/// ruling of the surface is then that vector's line, exactly as the net holds it.
-fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3) -> bool {
+/// the rounding of the points, relative to the net's size), and the weights of the two rows in
+/// one ratio, whatever their size and that of the ratio ([`weights_ratio`]; the pin compares their
+/// difference with a length, so a leaning wall of small weights passes there). Every ruling of the
+/// surface is then that vector's line.
+///
+/// What the net is off by is held to `zone` over the whole of it. Each point of the second row is
+/// some way beside the line along `up` through its point of the first, and a mean of them no
+/// further than the furthest: an upper bound of that, every rounding of it counted. With weights
+/// off the one ratio by a part `e` of it, a point of the second row's curve is a mean of its points by
+/// weights up to that part off the first's, so it is at most `2 e / (1 - e)` of the points' reach
+/// further off. `e` is the part read and the roundings of reading it. Both roundings count where the
+/// net is very large, and a net they leave uncertain is declined. Anything else is no extrusion.
+fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
+    // 16 roundings of what is compared, the pin's
+    const ROUNDINGS: f64 = 16.0 * 1e-12;
+    // three quotients of half a unit each and a difference, doubled
+    const READING: f64 = 4.0 * f64::EPSILON;
     let net = s.points();
     let weight = |i: usize, j: usize| {
         s.weights()
             .and_then(|w| w.get(i, j).copied())
             .unwrap_or(1.0)
     };
-    let size = net
-        .rows()
-        .flatten()
-        .map(|p| Vec3::new(p[0], p[1], p[2]).length())
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-    // the pin's tolerance: 16 roundings of the net's size
-    let tol = 1e-12 * size * 16.0;
     // the pairs of points across the degree-1 direction
     let pairs: Vec<((usize, usize), (usize, usize))> =
         if s.degree(ParamAxis::U) == 1 && net.nrows() == 2 {
@@ -1159,27 +1212,48 @@ fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3) -> bool {
         } else {
             return false;
         };
-    let mut shift: Option<Vec3> = None;
+    // the difference of two points, enclosed, and no less than the length of such a one
+    let between = |a: Vec3, b: Vec3| {
+        let of = Ivl::difference;
+        Vec3::new(of(b.x, a.x), of(b.y, a.y), of(b.z, a.z))
+    };
+    let longest = |v: Vec3<Ivl>| norm3_upper([v.x.mag(), v.y.mag(), v.z.mag()]);
+    let along = up.map(Ivl::from);
+    let (mut size, mut first) = (1.0_f64, None);
+    let (mut reach, mut beside) = (0.0_f64, 0.0_f64);
+    let (mut moved_off, mut ratio_off) = (0.0_f64, 0.0_f64);
     for ((i0, j0), (i1, j1)) in pairs {
         let (Some(a), Some(b)) = (net.get(i0, j0), net.get(i1, j1)) else {
             return false;
         };
-        let (wa, wb) = (weight(i0, j0), weight(i1, j1));
-        if (wa - wb).abs() > tol.max(1e-14 * wa.abs()) {
+        let (a, b) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
+        let Some(ratio) = weights_ratio(weight(i0, j0), weight(i1, j1)) else {
             return false;
-        }
-        let d = Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-        match shift {
-            None => shift = Some(d),
-            Some(first) if (d - first).length() > tol => return false,
-            Some(_) => {}
-        }
+        };
+        let d = b - a;
+        let (a0, d0, ratio0) = *first.get_or_insert((a, d, ratio));
+        size = size.max(a.length()).max(b.length());
+        reach = reach.max(longest(between(a0, a)));
+        beside = beside.max(longest(between(a, b).cross(along)));
+        moved_off = moved_off.max((d - d0).length());
+        ratio_off = ratio_off.max(ratios_apart(ratio, ratio0));
     }
-    let Some(d) = shift else {
+    let Some((_, d, _)) = first else {
         return false;
     };
-    let len = d.length();
-    len > tol && (d * (1.0 / len)).cross(up).length() <= SQUARE.max(tol / len)
+    let (len, tol) = (d.length(), ROUNDINGS * size);
+    // (written so that what is not a number is declined)
+    if !(ratio_off <= ROUNDINGS && moved_off <= tol && len > tol) {
+        return false;
+    }
+    if d.cross(up).length() > (SQUARE * len).max(tol) {
+        return false;
+    }
+    // (by the length `up` really has: it is 1 only to its rounding)
+    let beside = Ivl::from(beside) / along.dot(along).sqrt();
+    let e = Ivl::from(ratio_off + READING);
+    let off = beside + Ivl::from(2.0) * e / (Ivl::from(1.0) - e) * Ivl::from(reach);
+    off.hi <= zone
 }
 
 /// The point of edge `e` at the fraction `s` of its interval.
@@ -5057,18 +5131,44 @@ impl Cut {
 }
 
 /// A picked arc of a rim: an edge on a circle between a flat face and a cylinder along its
-/// normal, the angles of its ends on the circle and the most its cut reaches on either face.
+/// normal, or a net that is an extrusion along it ([`wall_of`]), the angles of its ends on the circle
+/// and the most its cut reaches on either face.
 struct Rim<'a> {
     circle: &'a scx_curve::Circle,
     span: [f64; 2],
     /// The flat face's outward normal.
     up: Vec3,
+    /// Whether the flat face lies inside the circle (a bar's end), not round it (a hole's mouth).
+    within: bool,
     reach: f64,
 }
 
+/// Pays for reading `e` as a [`Rim`]: one, and the points of the nets beside it, each of which
+/// [`wall_of`] may walk.
+///
+/// # Errors
+///
+/// The budget exhausted and a stop.
+fn pay_rim(
+    body: &Brep,
+    e: EdgeId,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<(), InsertError> {
+    stop.check()?;
+    let nets = body.edge(e).into_iter().flat_map(scx_brep::Edge::uses);
+    let points: usize = nets
+        .map(|u| match u.face().surface() {
+            Surface::Nurbs(n) => n.points().nrows() * n.points().ncols(),
+            _ => 0,
+        })
+        .sum();
+    Ok(budget.charge(1 + points as u64)?)
+}
+
 impl<'a> Rim<'a> {
-    /// The rim `e` blended as `ask`; `None` for any other edge and for a law.
-    fn of(body: &'a Brep, e: EdgeId, ask: &BlendAsk) -> Option<Self> {
+    /// The rim `e` blended as `ask`, its wall read from a net where geometry `promotes`; `None` for
+    /// any other edge and for a law.
+    fn of(body: &'a Brep, e: EdgeId, ask: &BlendAsk, promotes: bool) -> Option<Self> {
         let EdgeShape::Curve {
             curve: Curve::Circle(circle),
             interval,
@@ -5079,10 +5179,19 @@ impl<'a> Rim<'a> {
         let [f, g] = <[FaceId; 2]>::try_from(faces_of(body, e)).ok()?;
         let on = |flat: FaceId, wall: FaceId| {
             let up = scx_bodyq::outward_plane(body, flat).ok()?.outward;
-            let ruling = Ruling::of(body.face(wall)?.surface())?;
-            (matches!(ruling, Ruling::Axis { .. }) && ruling.holds(up)).then_some(up)
+            // (extruded along the normal from the circle, a net is the cylinder over that)
+            match wall_of(body, wall, up, promotes)? {
+                Wall::Cylinder { .. } | Wall::Extrusion => Some((flat, up)),
+                Wall::Plane => None,
+            }
         };
-        let up = on(f, g).or_else(|| on(g, f))?;
+        let (flat, up) = on(f, g).or_else(|| on(g, f))?;
+        // a face lies to the left of its loops about its normal out of the material: `up`, for a loop
+        // that runs along the edge's use where that is the surface's own normal, else against it
+        let used = body.edge(e)?.uses().find(|u| u.face().id() == flat)?;
+        let front = used.face().shell(FaceSide::Front).region().is_solid();
+        let along = (used.sense() == Sense::Forward) != front;
+        let within = (Vec3::from(circle.frame().z()).dot(up) > 0.0) == along;
         // the two faces are square to each other all along the rim
         let reach = match &ask.size {
             Size::Radius(r) => r.mm(),
@@ -5098,18 +5207,22 @@ impl<'a> Rim<'a> {
             circle,
             span: [interval.evaluate(0.0), interval.evaluate(1.0)],
             up,
+            within,
             reach,
         })
     }
 
     /// Convex parts holding the ring's cut along the arc: within the reach of the circle across
-    /// the axis, and from the flat face to the reach below it (the pick is convex).
+    /// the axis, and from the flat face to the reach below it, on the side of the circle that face is
+    /// on (the pick is convex).
     fn parts(&self, tol: f64) -> Vec<Hull> {
         let (o, radius) = (self.circle.frame().origin(), self.circle.radius().mm());
-        let (inner, outer) = (
-            (radius - self.reach - tol).max(0.0),
-            radius + self.reach + tol,
-        );
+        let [inward, outward] = if self.within {
+            [self.reach, 0.0]
+        } else {
+            [0.0, self.reach]
+        };
+        let (inner, outer) = ((radius - inward - tol).max(0.0), radius + outward + tol);
         // no part of a convex pick's cut stands over its flat face, so none is in a box below it
         let down = [Vec3::ZERO, self.up * -(self.reach + tol)];
         // out from the axis at the angle `t` of the circle, `r` far
@@ -5153,10 +5266,10 @@ impl<'a> Rim<'a> {
     }
 
     /// Whether `other` runs on along the same circle past an end the two share: the circle about
-    /// the same axis in the same plane, and the arcs' directions `leaving` that end (this one's,
-    /// then the other's) opposite. The circles' own axes are read beside the faces' normals (a
-    /// short arc lies within the tolerance of a face its whole circle leaves), up to sign: a
-    /// circle may be stored turning either way.
+    /// the same axis in the same plane, the flat on the same side of it, and the arcs' directions
+    /// `leaving` that end (this one's, then the other's) opposite. The circles' own axes are read
+    /// beside the faces' normals (a short arc lies within the tolerance of a face its whole circle
+    /// leaves), up to sign: a circle may be stored turning either way.
     fn runs_on(&self, other: &Self, leaving: [Vec3; 2], tol: f64) -> bool {
         let (a, b) = (self.circle, other.circle);
         let radius = a.radius().mm();
@@ -5164,6 +5277,7 @@ impl<'a> Rim<'a> {
         a.frame().origin().distance(b.frame().origin()) <= tol
             && (radius - b.radius().mm()).abs() <= tol
             && self.up.dot(other.up) > 0.0
+            && self.within == other.within
             && self.up.cross(other.up).length() * radius <= tol
             && axes[0].cross(axes[1]).length() * radius <= tol
             && leaving[0].dot(leaving[1]) < 0.0
@@ -5178,9 +5292,12 @@ impl<'a> Rim<'a> {
 /// band is the box of all those arcs grown by `grow`, so it holds the share. `None` elsewhere:
 /// what a cut takes past any other end is not known here.
 ///
+/// Each edge read is paid for ([`pay_rim`]), and the picks each step of a walk looks through.
+///
 /// The band of three sizes about the arc's box holds much more: three walls round a hole part
 /// its rim into arcs one of which never meets the wall opposite, though its band does (row
 /// PF5983).
+#[allow(clippy::too_many_arguments)] // the pick, its like, and what is paid
 fn rim_cut(
     body: &Brep,
     p: &Pick,
@@ -5188,30 +5305,41 @@ fn rim_cut(
     each: &[Pick],
     grow: f64,
     tol: f64,
-) -> Option<Cut> {
-    let ask = asks.get(p.ask)?;
+    promotes: bool,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Cut>, InsertError> {
+    let (Some(ask), Some([v0, v1])) = (asks.get(p.ask), ends(body, p.edge)) else {
+        return Ok(None);
+    };
     let mut share = vec![p.edge];
-    let [v0, v1] = ends(body, p.edge)?;
     if v0 != v1 {
         for v in [v0, v1] {
-            share.extend(run_to_pick(body, p, v, asks, each, tol)?);
+            let paid = (&mut *budget, stop);
+            let Some(run) = run_to_pick(body, p, v, asks, each, tol, promotes, paid)? else {
+                return Ok(None);
+            };
+            share.extend(run);
         }
     }
     let mut boxes = Vec::with_capacity(share.len());
     let mut parts = Vec::new();
     for e in share {
-        boxes.push(body.edge(e)?.bounding_box()?.expanded(grow)?);
-        parts.extend(Rim::of(body, e, ask)?.parts(tol));
+        pay_rim(body, e, (budget, stop))?;
+        let held = body.edge(e).and_then(|e| e.bounding_box()?.expanded(grow));
+        let (Some(held), Some(rim)) = (held, Rim::of(body, e, ask, promotes)) else {
+            return Ok(None);
+        };
+        boxes.push(held);
+        parts.extend(rim.parts(tol));
     }
-    let all = Extent3d::hull(boxes.iter().flat_map(Extent3d::corners))?;
-    Some(Cut {
-        band: Boxed::world(&all)?,
-        parts,
-    })
+    let all = Extent3d::hull(boxes.iter().flat_map(Extent3d::corners));
+    let band = all.and_then(|all| Boxed::world(&all));
+    Ok(band.map(|band| Cut { band, parts }))
 }
 
 /// The arcs not picked on the circle of the picked rim `p` from its end `v` to the next pick of
 /// its size and section, or round to `p` itself; `None` where the walk ends at anything else.
+#[allow(clippy::too_many_arguments)] // as [`rim_cut`]'s
 fn run_to_pick(
     body: &Brep,
     p: &Pick,
@@ -5219,39 +5347,50 @@ fn run_to_pick(
     asks: &[BlendAsk],
     each: &[Pick],
     tol: f64,
-) -> Option<Vec<EdgeId>> {
-    let ask = asks.get(p.ask)?;
-    let rim = Rim::of(body, p.edge, ask)?;
+    promotes: bool,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Vec<EdgeId>>, InsertError> {
+    pay_rim(body, p.edge, (budget, stop))?;
+    let Some(ask) = asks.get(p.ask) else {
+        return Ok(None);
+    };
+    let Some(rim) = Rim::of(body, p.edge, ask, promotes) else {
+        return Ok(None);
+    };
     let (mut from, mut passed) = (p.edge, Vec::new());
     // no walk is longer than the edges
     for _ in 0..body.edges().count() {
-        let back = leaving(body, from, v)?;
-        let mut on = body
-            .vertex(v)?
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|&e| {
-                e != from
-                    && Rim::of(body, e, ask)
-                        .zip(leaving(body, e, v))
-                        .is_some_and(|(r, out)| rim.runs_on(&r, [back, out], tol))
-            });
-        let (Some(e), None) = (on.next(), on.next()) else {
-            return None;
+        let (Some(back), Some(at)) = (leaving(body, from, v), body.vertex(v)) else {
+            return Ok(None);
         };
-        if e == p.edge {
-            return Some(passed);
+        let mut on = None;
+        for e in at.edges().map(scx_brep::Edge::id).filter(|&e| e != from) {
+            pay_rim(body, e, (budget, stop))?;
+            let along = Rim::of(body, e, ask, promotes)
+                .zip(leaving(body, e, v))
+                .is_some_and(|(r, out)| rim.runs_on(&r, [back, out], tol));
+            if along && on.replace(e).is_some() {
+                return Ok(None);
+            }
         }
+        let Some(e) = on else { return Ok(None) };
+        if e == p.edge {
+            return Ok(Some(passed));
+        }
+        budget.charge(each.len() as u64)?;
         if let Some(q) = each.iter().find(|q| q.edge == e) {
-            let other = asks.get(q.ask)?;
-            return (other.size == ask.size && other.section == ask.section).then_some(passed);
+            let same = asks.get(q.ask);
+            let same = same.is_some_and(|o| o.size == ask.size && o.section == ask.section);
+            return Ok(same.then_some(passed));
         }
         passed.push(e);
-        let [a, b] = ends(body, e)?;
+        let Some([a, b]) = ends(body, e) else {
+            return Ok(None);
+        };
         v = if a == v { b } else { a };
         from = e;
     }
-    None
+    Ok(None)
 }
 
 /// A pick's band: the box holding its cut (`cut_reach` and the tolerance past its edge), in
@@ -6223,12 +6362,16 @@ fn all_into_walls(
         };
         // perf: PF5983: on this route only: a walk of each picked rim's circle, and up to eight
         // separating-axis tests where a pick's band had one
-        cut_bands.push(
-            rim_cut(body, p, asks, &each, reach + tolerance, tolerance).unwrap_or_else(|| Cut {
-                band: cut,
-                parts: vec![Hull::from(&cut)],
-            }),
-        );
+        let promotes = cx.promotes();
+        let grow = reach + tolerance;
+        let rim = reading(since, cx, |b, cx| {
+            let paid = (b, cx.stop);
+            rim_cut(body, p, asks, &each, grow, tolerance, promotes, paid)
+        })?;
+        cut_bands.push(rim.unwrap_or_else(|| Cut {
+            band: cut,
+            parts: vec![Hull::from(&cut)],
+        }));
         sections.push(section);
         bands.push(band);
     }
@@ -8071,9 +8214,15 @@ mod tests {
             circle,
             span: [0.0, 1.0],
             up,
+            within: true,
             reach: 1.0,
         };
         let first = rim(&flat, up);
+        let mouth = Rim {
+            within: false,
+            ..rim(&flat, up)
+        };
+        assert!(!first.runs_on(&mouth, [along, along * -1.0], 1e-5));
         assert!(first.runs_on(&rim(&flat, up), [along, along * -1.0], 1e-5));
         assert!(!first.runs_on(&rim(&flat, up), [along, along], 1e-5));
         let other = rim(&tilted, tilted_up);
@@ -8083,5 +8232,275 @@ mod tests {
         assert!(!first.runs_on(&rim(&tilted, up), [along, along * -1.0], 1e-5));
         let (over, _, _) = turned(core::f64::consts::PI);
         assert!(first.runs_on(&rim(&over, up), [along, along * -1.0], 1e-5));
+    }
+
+    /// t2's review 1439J: a quarter of a cylinder and a wall over the same points that leans by
+    /// over six degrees at the arc's middle, one weight of its lower row halved. The one is an
+    /// extrusion and the other none, at weights of any size, the net's directions either way round,
+    /// at the origin and far from it, the lower row's weights in one ratio to the upper's or equal.
+    #[test]
+    fn a_net_s_rulings_are_read_from_its_weights_ratios() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let b = core::f64::consts::FRAC_1_SQRT_2;
+        let (line, arc) = (
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        );
+        let net = |k: [f64; 2], lower: [f64; 3], far: f64, shear: f64, turned: bool| {
+            let row = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let point = |r: usize, c: usize| {
+                let [x, y] = row[c];
+                let (down, over) = if r == 0 { (0.0, 0.0) } else { (10.0, shear) };
+                [x + far + over, y - far, far - down]
+            };
+            let weight = |r: usize, c: usize| k[r] * [[1.0, b, 1.0], lower][r][c];
+            let (mut points, mut weights) = (Vec::new(), Vec::new());
+            let [rows, cols] = if turned { [3, 2] } else { [2, 3] };
+            for i in 0..rows {
+                for j in 0..cols {
+                    let (r, c) = if turned { (j, i) } else { (i, j) };
+                    points.push(point(r, c));
+                    weights.push(weight(r, c));
+                }
+            }
+            let points = Net::new(rows, cols, points).unwrap();
+            let weights = Net::new(rows, cols, weights).unwrap();
+            let (u, v) = if turned { (&arc, &line) } else { (&line, &arc) };
+            NurbsSurface::new(u.clone(), v.clone(), points, Some(weights)).unwrap()
+        };
+        let wall = |k: f64, lower, far, shear, turned| net([k, k], lower, far, shear, turned);
+        let read = |s: &NurbsSurface<3>| super::net_is_extrusion(s, Vec3::Z, 1e-5);
+        for turned in [false, true] {
+            for k in [1e-14, 1.0, 1e14] {
+                for far in [0.0, 1e5] {
+                    let what = format!("turned {turned}, weights by {k}, {far} off");
+                    for lower in [[1.0, b, 1.0], [3.0, 3.0 * b, 3.0]] {
+                        assert!(read(&wall(k, lower, far, 0.0, turned)), "{what}");
+                        // and not where it is sheared by more than the directions' allowance
+                        assert!(!read(&wall(k, lower, far, 1e-3, turned)), "{what}");
+                    }
+                    let leaning = wall(k, [1.0, 0.5 * b, 1.0], far, 0.0, turned);
+                    assert!(!read(&leaning), "{what}");
+                }
+            }
+        }
+        // review 1440O: rows so far apart in size that one's weights over the other's are no number
+        // that holds its digits, or none at all, either row the small one
+        let two = |e: i32| f64::from_bits(u64::try_from(1023 + e).unwrap() << 52);
+        for [x, y] in [[54, -1020], [540, -534], [1020, -1020]] {
+            for k in [[two(x), two(y)], [two(y), two(x)]] {
+                for turned in [false, true] {
+                    let what = format!("{x} {y}, turned {turned}, {k:?}");
+                    assert!(read(&net(k, [1.0, b, 1.0], 0.0, 0.0, turned)), "{what}");
+                    let leaning = net(k, [1.0, 0.75 * b, 1.0], 0.0, 0.0, turned);
+                    assert!(!read(&leaning), "{what}");
+                }
+            }
+        }
+        // the reading's own roundings count over a very large net
+        let far = |x: f64| {
+            let points = [[x, 0.0], [x, x], [0.0, x]];
+            let rows = [0.0, -10.0].map(|z| points.map(|[x, y]| [x, y, z]));
+            let points = Net::new(2, 3, rows.concat()).unwrap();
+            NurbsSurface::new(line.clone(), arc.clone(), points, None).unwrap()
+        };
+        assert!(read(&far(1e6)) && !read(&far(1e11)));
+        // so far off that the points' rounding is over the resolution, a shift of that size is none
+        let coarse = wall(1.0, [1.0, b, 1.0], 1e7, 5e-5, false);
+        assert!(!read(&coarse));
+    }
+
+    /// Review 1441F: two rows so far apart that a plain difference of their points loses how far one
+    /// lies beside the other's ruling. Such a net is declined, whichever row is first, the net's
+    /// directions either way round, the weights equal or far apart; where the rulings are parallel
+    /// to within the resolution and the numbers show it, it is an extrusion.
+    #[test]
+    fn a_ruling_s_lean_is_read_with_the_roundings_of_a_large_net() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let (line, arc) = (
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        );
+        let two = |e: i32| f64::from_bits(u64::try_from(1023 + e).unwrap() << 52);
+        let all = |rows: [[[f64; 3]; 3]; 2], up: Vec3, extrusion: bool| {
+            for weights in [None, Some([two(540), two(-540)])] {
+                for [first, second] in [[0, 1], [1, 0]] {
+                    for turned in [false, true] {
+                        let [n, m] = if turned { [3, 2] } else { [2, 3] };
+                        let at = |i: usize, j: usize| {
+                            let (r, c) = if turned { (j, i) } else { (i, j) };
+                            ([first, second][r], c)
+                        };
+                        let each = || (0..n).flat_map(|i| (0..m).map(move |j| (i, j)));
+                        let points = each().map(|(i, j)| at(i, j)).map(|(r, c)| rows[r][c]);
+                        let points = Net::new(n, m, points.collect()).unwrap();
+                        let weights = weights.map(|w| {
+                            let w = each().map(|(i, j)| w[at(i, j).0]);
+                            Net::new(n, m, w.collect()).unwrap()
+                        });
+                        let (u, v) = if turned { (&arc, &line) } else { (&line, &arc) };
+                        let what = format!("{rows:?} {weights:?} {first} {turned}");
+                        let s = NurbsSurface::new(u.clone(), v.clone(), points, weights).unwrap();
+                        assert_eq!(super::net_is_extrusion(&s, up, 1e-5), extrusion, "{what}");
+                    }
+                }
+            }
+        };
+        let b = core::f64::consts::FRAC_1_SQRT_2;
+        let slanted = Vec3::new(b, b, 0.0);
+        // the lower row's points `beside` off the line along `slanted`, by sqrt(1/2) of it
+        let apart = |h: f64, beside: [f64; 3]| {
+            let z = [0.0, 5.0, 10.0];
+            [
+                [0, 1, 2].map(|c| [beside[c], 0.0, z[c]]),
+                z.map(|z| [h, h, z]),
+            ]
+        };
+        // 3.5e-5 off at one corner, which the difference of 2^40 and 5e-5 doesn't hold
+        all(apart(two(40), [0.0, 0.0, 0.00005]), slanted, false);
+        all(apart(two(20), [0.0, 0.0, 0.00005]), slanted, false);
+        // 1.00000031e-5 off all along, and 9.97e-6
+        all(apart(two(20), [0.00001414214; 3]), slanted, false);
+        all(apart(two(20), [0.0000141; 3]), slanted, true);
+        all(apart(two(20), [0.0; 3]), slanted, true);
+        // parallel, but `slanted` itself isn't known to 1e-5 over 2^40; along an axis it is
+        all(apart(two(40), [0.0; 3]), slanted, false);
+        let high = [0.0, two(40)].map(|z| [0.0, 5.0, 10.0].map(|x| [x, 0.0, z]));
+        all(high, Vec3::Z, true);
+        // a small net far off: what counts is its own reach, and one step of its points' numbers,
+        // 2^-17 at 2^35 and 2^-16 at 2^36
+        for (far, held) in [(two(35), true), (two(36), false)] {
+            let row = |z: f64, x: f64| [[far, far, z], [far + 5.0, far, z], [x, far + 5.0, z]];
+            all([row(0.0, far), row(10.0, far)], Vec3::Z, true);
+            all([row(0.0, far), row(10.0, far.next_up())], Vec3::Z, held);
+        }
+    }
+
+    /// Issue 3841: a walk round a disc's rim parted into arcs pays for each edge it reads: the exact
+    /// grant serves, one less is exhausted, a stop is a stop, and the work goes with the arcs.
+    #[test]
+    fn a_walk_round_a_parted_rim_is_paid() {
+        let doc = Document::default();
+        let used = [8_u32, 16, 32].map(|n| {
+            let at = |i: u32| {
+                let t = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
+                Point2::new(10.0 * scx_num::fmath::cos(t), 10.0 * scx_num::fmath::sin(t))
+            };
+            let arc = |i: u32| Segment::Arc {
+                centre: Point2::new(0.0, 0.0),
+                start: at(i),
+                end: at(i + 1),
+                sense: Sense::Forward,
+            };
+            let mut plain = PlainCx::new();
+            let outline = (0..n).map(arc).collect();
+            let cx = &mut plain.cx(&doc);
+            let disc = prism(&Frame::WORLD, outline, Vec::new(), [0.0, 5.0], cx);
+            let disc = disc.unwrap().unwrap();
+            let top = |e: &Edge<'_>| {
+                let level = |v| (disc.vertex(v).unwrap().point().z - 5.0).abs() < 1e-9;
+                let level = e.ends().into_iter().all(level);
+                level && faces_of(&disc, e.id()).len() == 2
+            };
+            let edge = disc.edges().find(top).unwrap().id();
+            let asks = [crate::BlendAsk {
+                edges: vec![edge],
+                size: crate::Size::Radius(Length::from_mm(1.0)),
+                section: scx_surface::blend::Section::Circle,
+            }];
+            let each = super::picks(&asks).unwrap();
+            let cut = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let paid = (&mut budget, stop);
+                let cut = super::rim_cut(&disc, &each[0], &asks, &each, 1.0, 1e-5, true, paid);
+                (cut.map(|c| c.map(|c| c.parts.len())), budget.used())
+            };
+            let (whole, used) = cut(u64::MAX, &Stop::new());
+            assert!(whole.unwrap().unwrap() >= n as usize);
+            assert!(cut(used, &Stop::new()).0.unwrap().is_some());
+            let short = cut(used - 1, &Stop::new()).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            let stop = Stop::new();
+            stop.set();
+            let stopped = cut(u64::MAX, &stop);
+            assert!(
+                matches!(stopped.0, Err(InsertError::Stopped)),
+                "{stopped:?}"
+            );
+            assert_eq!(stopped.1, 0);
+            used
+        });
+        assert!(
+            used[2] <= 2 * used[1] + 8 && used[1] <= 2 * used[0] + 8,
+            "{used:?}"
+        );
+        assert!(used[0] >= 8, "{used:?}");
+    }
+
+    /// Issue 3841: a tube's four rims, on planes and cylinders and on nets, each cut by a chamfer of 1:
+    /// the cut keeps to the side of its circle the flat face is on, inside at the outer wall and
+    /// outside at the bore. A net's wall is read only where geometry is promoted.
+    #[test]
+    fn a_rim_s_cut_keeps_to_the_side_of_its_circle_the_flat_is_on() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let tube = {
+            let mut plain = PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let of = |r: f64, cx: &mut Cx<'_>| {
+                let made = scx_make::cylinder(&Frame::WORLD, mm(r), mm(10.0), cx);
+                made.unwrap().body
+            };
+            let (outer, bore) = (of(8.0, cx), of(5.0, cx));
+            let made = scx_boolean::boolean(&outer, &bore, scx_boolean::BooleanOp::Subtract, cx);
+            made.unwrap().body
+        };
+        let nets = scx_bodyq::nurbs_twin(&tube, &[]).unwrap().body;
+        // (the twin's flats are put on their planes before the route reads a rim)
+        let flats: Vec<_> = (nets.faces().map(scx_brep::Face::id))
+            .filter_map(|f| {
+                let mut free = Budget::unlimited();
+                let read = crate::flat::read_as(&nets, f, 1e-9, &mut free, &Stop::new());
+                Some((
+                    f,
+                    read.unwrap()
+                        .filter(|s| matches!(s, scx_surface::Surface::Plane(_)))?,
+                ))
+            })
+            .collect();
+        let mut plain = PlainCx::new();
+        let nets = crate::flat::flatten(&nets, &flats, 1e-5, &mut plain.cx(&doc)).unwrap();
+        let mut rims = 0;
+        for (b, promotes) in [(&tube, true), (&nets.0, true), (&nets.0, false)] {
+            for e in b.edges().filter(|e| faces_of(b, e.id()).len() == 2) {
+                let edge = e.id();
+                let ask = crate::BlendAsk {
+                    edges: vec![edge],
+                    size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+                    section: scx_surface::blend::Section::Chord,
+                };
+                let rim = Rim::of(b, edge, &ask, promotes);
+                let on_nets = faces_of(b, edge).iter().any(|&f| {
+                    matches!(b.face(f).unwrap().surface(), scx_surface::Surface::Nurbs(_))
+                });
+                assert_eq!(rim.is_some(), promotes || !on_nets, "{edge:?}");
+                let Some(rim) = rim else { continue };
+                rims += 1;
+                let at = e.start().point();
+                let outer = (scx_num::fmath::hypot(at.x, at.y) - 8.0).abs() < 1e-9;
+                assert_eq!(rim.within, outer, "{edge:?}");
+                let [near, far] = if outer { [7.0, 8.0] } else { [5.0, 6.0] };
+                let points = rim.parts(1e-5).into_iter().flat_map(|h| h.points);
+                for p in points {
+                    let r = scx_num::fmath::hypot(p.x, p.y);
+                    // (an outer arc is held within its end tangents, an eighth of a turn at most)
+                    let tip = (far + 1e-4) / scx_num::fmath::cos(core::f64::consts::FRAC_PI_8);
+                    assert!(near - 1e-4 <= r && r <= tip, "{edge:?}: {r}");
+                    let depth = if at.z > 5.0 { 10.0 - p.z } else { p.z };
+                    assert!((-1e-9..=1.0 + 1e-4).contains(&depth), "{edge:?}: {depth}");
+                }
+            }
+        }
+        assert_eq!(rims, 8);
     }
 }
