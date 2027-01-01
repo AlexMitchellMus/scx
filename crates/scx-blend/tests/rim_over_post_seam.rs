@@ -11,17 +11,21 @@
     clippy::indexing_slicing
 )]
 
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::Cut;
-use scx_brep::Brep;
-use scx_brep::op::Proofs;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
-use crate::sc::{frame, mm, vol, with_cx};
+use crate::sc::{edge_at, frame, mm, vol, with_cx};
 use crate::two_rims_over_foot::{BOTTOM, CASES, TOP, post, rounded};
 
 /// The boss is at 270 degrees. Beside it, at the ends of what the rim's round takes, within that, right
@@ -30,17 +34,43 @@ const SEAMS: [f64; 11] = [
     200.0, 235.0, 240.0, 250.0, 262.0, 269.999, 270.0, 285.0, 290.0, 300.0, 330.0,
 ];
 
+/// All the places for the size `CASES[1]`, three for each other: each blend takes a second or so here.
+fn seams(r: f64) -> &'static [f64] {
+    if r == CASES[1].1 {
+        &SEAMS
+    } else {
+        &[250.0, 270.0, 300.0]
+    }
+}
+
+/// One solid in which the full check finds nothing wrong. It may leave a pair of faces undecided, as it
+/// does with the seam away from the boss.
+fn faultless(case: &str, b: &Brep) {
+    let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "{case}: {report:?}"
+    );
+}
+
+/// The seam leaves no trace: as many faces as with it away from the boss.
 #[test]
 fn a_rim_rolls_over_the_foot_round_wherever_the_seam_is() {
     for (boss, r, one) in CASES {
-        for seam in SEAMS {
+        let away = rounded(&post(0.0, 90.0, boss), &[TOP], r, Proofs::Sample).unwrap();
+        for &seam in seams(r) {
             let bare = post(0.0, seam, boss);
             for rim in [TOP, BOTTOM] {
                 let what = format!("boss {boss:?} r {r} seam {seam} rim {rim:?}");
                 let made = rounded(&bare, &[rim], r, Proofs::Sample)
                     .unwrap_or_else(|e| panic!("{what}: {e}"));
+                // the full check is most of the time here: one size has it
+                if r == CASES[1].1 && rim == TOP {
+                    faultless(&what, &made);
+                }
                 let took = vol(&bare) - vol(&made);
                 assert!((took - one).abs() < 1e-4, "{what}: took {took}");
+                assert_eq!(made.faces().count(), away.faces().count(), "{what}");
             }
         }
     }
@@ -49,29 +79,16 @@ fn a_rim_rolls_over_the_foot_round_wherever_the_seam_is() {
 #[test]
 fn both_rims_roll_over_the_foot_round_wherever_the_seam_is() {
     for (boss, r, one) in CASES {
-        for seam in SEAMS {
+        for &seam in seams(r) {
             let bare = post(0.0, seam, boss);
             let what = format!("boss {boss:?} r {r} seam {seam}");
             let made = rounded(&bare, &[TOP, BOTTOM], r, Proofs::Sample)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
+            if r == CASES[1].1 && (seam - 270.0).abs() < 25.0 {
+                faultless(&what, &made);
+            }
             let took = vol(&bare) - vol(&made);
             assert!((took - 2.0 * one).abs() < 2e-4, "{what}: took {took}");
-        }
-    }
-}
-
-/// The seam leaves no trace in what is built: as many faces as with the seam away from the boss.
-#[test]
-fn the_seam_adds_no_face() {
-    for (boss, r, _) in CASES {
-        let faces = |seam: f64| {
-            let bare = post(0.0, seam, boss);
-            let made = rounded(&bare, &[TOP], r, Proofs::Sample).unwrap();
-            made.faces().count()
-        };
-        let away = faces(90.0);
-        for seam in SEAMS {
-            assert_eq!(faces(seam), away, "boss {boss:?} r {r} seam {seam}");
         }
     }
 }
@@ -151,10 +168,93 @@ fn a_part_of_the_foot_circle_that_keeps_its_middle_is_never_wrong() {
                     "{what}"
                 );
                 if let Ok(made) = made {
+                    faultless(&format!("{what} {proofs:?}"), &made);
                     let took = vol(&bare) - vol(&made);
                     assert!((took - one).abs() < 1e-4, "{what} {proofs:?}: took {took}");
                 }
             }
         }
     }
+}
+
+/// The post's seam where the rim's round crosses the foot's circle, and beside it on either side: below,
+/// at and above the resolution. Never a wrong body; from a tenth of a millimetre on it builds.
+#[test]
+fn a_seam_at_or_beside_the_crossing_is_right_or_refused() {
+    let (boss, r, one) = CASES[1];
+    // the foot's ball, 4 in radius, is 9.8 from the boss's axis and 14 from the post's; the rim's rail is
+    // 8 over the boss's axis
+    let across = fmath::asin((9.8_f64 * 9.8 - 8.0 * 8.0).sqrt() / 14.0).to_degrees();
+    for side in [-1.0, 1.0] {
+        for mm_off in [0.0, 1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4, 0.1, -0.1] {
+            let seam = 270.0 + side * across + f64::to_degrees(mm_off / 10.0);
+            let bare = post(0.0, seam, boss);
+            let both = if mm_off == 0.0 { 2 } else { 1 };
+            for picks in [&[TOP][..], &[TOP, BOTTOM]].into_iter().take(both) {
+                let what = format!("side {side} off {mm_off} rims {}", picks.len());
+                match rounded(&bare, picks, r, Proofs::Sample) {
+                    Ok(made) => {
+                        faultless(&what, &made);
+                        let took = vol(&bare) - vol(&made);
+                        let want = one * picks.len() as f64;
+                        assert!((took - want).abs() < 2e-4, "{what}: took {took}");
+                    }
+                    Err(e) => assert!(mm_off.abs() < 0.1, "{what}: {e}"),
+                }
+            }
+        }
+    }
+}
+
+/// With the seam under the boss: every grant a little short of the least that builds is a spent budget,
+/// and a stop is a stop.
+#[test]
+fn a_short_grant_with_the_seam_under_the_boss_is_a_spent_budget() {
+    let (boss, r, _) = CASES[1];
+    let bare = post(0.0, 270.0, boss);
+    let run = |limit: u64, stopped: bool| {
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+        if stopped {
+            stop.set();
+        }
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&bare, TOP)],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let made = blend_with(&bare, &[ask], &BlendOptions::default(), &mut cx);
+        let made = made.map(|_| ()).map_err(|e| format!("{e:?}"));
+        (made, scratch.charged())
+    };
+    let builds = |limit: u64| match run(limit, false).0 {
+        Ok(()) => true,
+        Err(e) => {
+            assert!(e.contains("Exhausted"), "a grant of {limit}: {e}");
+            false
+        }
+    };
+    let (made, charged) = run(u64::MAX, false);
+    made.unwrap();
+    let (mut short, mut least) = (0, charged);
+    assert!(charged > 1000 && builds(least), "{charged}");
+    while least - short > 1 {
+        let mid = short + (least - short) / 2;
+        if builds(mid) {
+            least = mid;
+        } else {
+            short = mid;
+        }
+    }
+    for less in [2, 3, 5, 9, 17, 33, 65, 129, 257] {
+        assert!(!builds(least - less), "{less} less than {least} builds");
+    }
+    let stopped = run(u64::MAX, true).0;
+    assert!(
+        matches!(stopped, Err(ref e) if e.contains("Stopped")),
+        "{stopped:?}"
+    );
 }
