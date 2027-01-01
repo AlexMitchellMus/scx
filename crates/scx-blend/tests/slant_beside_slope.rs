@@ -344,11 +344,15 @@ fn a_slope_holds_no_pick_that_ends_elsewhere() {
                 for (what, other, block) in beside.others() {
                     // (beside the block's own back edge these are refused, here as before this rule: an edge at
                     // the corner can't be trimmed back)
+                    // (the rounds of 1 at 1 degree and of 2 at 2 degrees are refused since the rails' ends are searched
+                    // for (#4026); they came out wrong without a word before, and right with this rule alone)
                     let refused = [
                         (1.0, (0.5, true)),
+                        (1.0, (1.0, true)),
                         (1.0, (1.0, false)),
                         (2.0, (1.0, true)),
                         (2.0, (1.0, false)),
+                        (2.0, (2.0, true)),
                         (3.0, (2.0, true)),
                     ];
                     if block.is_none() && refused.contains(&(degrees, set)) {
