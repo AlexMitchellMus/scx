@@ -108,8 +108,8 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
-    Aim, Closed, CurveSurfaceHit, GapError, PcurveError, Procedural, Short, Surface, SurfaceError,
-    curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
+    Aim, Closed, CurveSurfaceHit, Definition, GapError, PcurveError, Procedural, Short, Surface,
+    SurfaceError, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
 use crate::crossing::Crossed;
@@ -3810,7 +3810,7 @@ type Carried = (
 /// ([`Procedural::exact_net`]); `None` for any other surface.
 fn net_of_blend(s: &Surface) -> Option<Surface> {
     match s {
-        Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Blend(_)) => {
+        Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
             p.exact_net().map(|n| Surface::Nurbs(Arc::new(n.clone())))
         }
         _ => None,
@@ -4386,13 +4386,72 @@ impl Work<'_, '_> {
         Ok(())
     }
 
+    /// The normal of `s` at `uv`, the place of `p` on it, as a body's edge that ends there sees it.
+    /// Within the tolerance of a point the surface's rulings or meridians all run to, that is the
+    /// limit there on a ball's net (a net has no normal of its own at such a point, or one of its
+    /// points' roundings) and `None` at a tip, a cone's or its net's: each ruling brings its own
+    /// normal, and a rounding past the tip they all point the other way.
+    fn normal_or_limit(
+        &mut self,
+        s: &Surface,
+        uv: Point2,
+        p: Point3,
+    ) -> Result<Option<Vec3>, LocalError> {
+        if matches!(s, Surface::Cone(c) if c.pole().point.distance(p) <= self.tol) {
+            return Ok(None);
+        }
+        // perf: a point of each side with an end, and the pole read only where `p` is on that side
+        let d = s.domain();
+        for side in Boundary::ALL {
+            let end = |d: ParamDomain, last: bool| match d {
+                ParamDomain::Bounded(e) => Some(if last { e.max() } else { e.min() }),
+                _ => None,
+            };
+            let on = match side {
+                Boundary::UMin | Boundary::UMax => {
+                    end(d.u, side == Boundary::UMax).map(|u| Point2::new(u, uv.y))
+                }
+                Boundary::VMin | Boundary::VMax => {
+                    end(d.v, side == Boundary::VMax).map(|v| Point2::new(uv.x, v))
+                }
+            };
+            let Some(on) = on else { continue };
+            if s.point(on).distance(p) > self.tol {
+                continue;
+            }
+            // an offset's pole is read on its base's net
+            let mut under = s;
+            while let Surface::Procedural(q) = under
+                && let Definition::Offset(o) = q.definition()
+            {
+                under = o.base();
+            }
+            let Some(net) = under.exact_net() else {
+                continue;
+            };
+            // the sides' rows, and the net beside a pole
+            let points = net.points().nrows() * net.points().ncols();
+            self.spend(points as u64)?;
+            let point = match s {
+                Surface::Nurbs(_) => s.collapsed_side(side),
+                _ => s.is_smooth_pole(side).unwrap_or(true),
+            };
+            if point {
+                let limit = s.pole_normal(on).ok().flatten();
+                return Ok(limit.map(scx_num::math::UnitVec3::as_vec));
+            }
+        }
+        Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
+    }
+
     /// Whether a new edge's run `new` at its start agrees with the run of the old edge `e` at its
     /// start (its parameter and direction there), read against the edge's two faces: each run's
     /// sign against the cross of the faces' normals there (the old surfaces at the old point, the
     /// new at the new; the new surfaces are oriented as the old, [`Self::orient`]). `None` where
-    /// the faces are not two distinct ones, a normal is not read, the normals are within
-    /// [`SQUARE`] of parallel (the faces touch there), or either run is within [`SQUARE`] of
-    /// square to the cross: the runs are then compared alone.
+    /// the faces are not two distinct ones, a normal is not read (as at a cone's tip,
+    /// [`Self::normal_or_limit`]), the normals are within [`SQUARE`] of parallel (the faces touch
+    /// there), or either run is within [`SQUARE`] of square to the cross: the runs are then compared
+    /// alone.
     fn run_against_faces(
         &mut self,
         (e, faces): (EdgeId, &[FaceId]),
@@ -4410,11 +4469,12 @@ impl Work<'_, '_> {
         let (Some(pa), Some(pb)) = (pa, pb) else {
             return Ok(None);
         };
-        let old = |f: FaceId, at: Point2| {
-            let n = self.body.face(f)?.surface().normal(at, SIDES)?;
-            Some(n.as_vec())
+        let body = self.body;
+        let mut old = |f: FaceId, at: Point2| {
+            let s = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+            self.normal_or_limit(s, at, s.point(at))
         };
-        let (Some(oa), Some(ob)) = (old(a, pa), old(b, pb)) else {
+        let (Some(oa), Some(ob)) = (old(a, pa)?, old(b, pb)?) else {
             return Ok(None);
         };
         // A face that stays keeps its uv: its new point is on the part its old one is on.
@@ -4426,7 +4486,7 @@ impl Work<'_, '_> {
                 self.foot_by(&s, new_p, near)?
             };
             let Some(uv) = uv else { return Ok(None) };
-            Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
+            self.normal_or_limit(&s, uv, new_p)
         };
         let (Some(na), Some(nb)) = (new(a, pa)?, new(b, pb)?) else {
             return Ok(None);
@@ -8435,8 +8495,9 @@ impl Work<'_, '_> {
                 let same = self.run_against_faces((e, &faces), at, (p0, dir))?;
                 if same.is_none() && matches!(faces[..], [a, b] if a != b) {
                     // The faces touch at the start (a round's wall where a ball blend on the
-                    // round's end leaves it): the same is read at the edge's end. Comparing
-                    // the runs alone took the crossing on the far side there (row PF8456).
+                    // round's end leaves it), or it is a cone's tip (a half cone's ruling,
+                    // issue 3982): the same is read at the edge's end. Comparing the runs alone
+                    // took the crossing on the far side there (row PF8456).
                     // perf: such an edge's end is inverted twice.
                     let t = self
                         .feet
