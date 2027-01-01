@@ -12,7 +12,7 @@
 //! outline made mostly of arcs).
 //!
 //! **A turn** ([`Turn`]) is the signed angle from the tangent a segment arrives with to the one
-//! the next leaves with, `atan2(cross, dot)` in `(-pi, pi]`: positive convex, negative inside,
+//! the next leaves with, `atan2(cross, dot)` in `[-pi, pi]`: positive convex, negative inside,
 //! zero smooth. It is scale-free where the pin's `(b - a) x (d - c) * winding` grew with the
 //! side lengths. Whether a negative turn *matters* is a geometric rule on the region's own
 //! resolution, in place of the pin's `-1e-9`: it is an inside corner when the sideways
@@ -163,8 +163,9 @@ pub struct Turn {
     pub joint: usize,
     /// Where the joint is.
     pub at: Point2,
-    /// The signed turn from the arriving tangent to the leaving one (radians, `(-pi, pi]`):
-    /// positive convex, negative inside, zero smooth.
+    /// The signed turn from the arriving tangent to the leaving one (radians, `[-pi, pi]`):
+    /// positive convex, negative inside, zero smooth. Where the outline turns straight back it is
+    /// pi or -pi, by the sign of the zero their cross product comes to.
     pub angle: f64,
     /// The sideways deviation the turn makes over the shorter adjacent side, `|angle|` times
     /// the shorter chord (mm). The turn is a corner, not a smooth joint, when this exceeds the
@@ -209,6 +210,7 @@ pub fn corners(region: &Region) -> Result<Corners, CornersError> {
     if n > 1 {
         for (a, (next, b)) in segs.iter().zip(segs.iter().enumerate().cycle().skip(1)) {
             let (t0, t1) = (a.derivative_at(1.0), b.derivative_at(0.0));
+            // Not wrapped into (-pi, pi]: -pi is a turn straight back inside, and pi a convex one.
             let angle = fmath::atan2(cross(t0, t1), t0.dot(t1));
             let reach = angle.abs() * chord(a).min(chord(b));
             turns.push(Turn {

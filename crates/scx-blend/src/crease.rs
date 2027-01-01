@@ -192,6 +192,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Place, Region, Segment};
@@ -12882,20 +12883,13 @@ impl RailCircle {
     /// The turn of `p` past the end, away from the edge, in `(-pi, pi]`, and how far `p` stands
     /// off the circle.
     fn past(&self, p: Point3) -> (f64, f64) {
-        let tau = core::f64::consts::TAU;
         let x = p - self.centre;
         let z = x.dot(self.axis);
         let flat = x - self.axis * z;
         let off = fmath::hypot(flat.length() - self.radius, z - self.height);
         let [u, s] = self.from;
         let a = fmath::atan2(flat.dot(s), flat.dot(u));
-        let d = (self.out() * (a - self.angle)).rem_euclid(tau);
-        let d = if d > core::f64::consts::PI {
-            d - tau
-        } else {
-            d
-        };
-        (d, off)
+        (wrap_angle(self.out() * (a - self.angle)), off)
     }
 
     /// Whether the rail `d` past the end is still on the side of `end` it is kept on, by more than

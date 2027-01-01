@@ -54,6 +54,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQ};
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::Approach;
 
 use crate::Curve;
@@ -385,7 +386,16 @@ impl Num for f64 {
             return (f64::NAN, false);
         }
         let a = <f64 as Trig>::atan2(y, x);
-        (if ccw && a < 0.0 { a + TAU } else { a }, false)
+        let a = if ccw {
+            if a < 0.0 { a + TAU } else { a }
+        } else if y == 0.0 {
+            wrap_angle(a)
+        } else {
+            // Only the cut itself is brought to pi. Just past it the angle may round to -pi, and
+            // that stays: the enclosure of such a point has no pi in it.
+            a
+        };
+        (a, false)
     }
 }
 

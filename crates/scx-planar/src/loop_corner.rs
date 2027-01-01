@@ -354,6 +354,8 @@ pub fn opening_corner(into: CornerEnd, out: CornerEnd, d: f64, closed: Opening) 
             centre: out.at,
             radius: d.abs(),
             start: (end - out.at).angle(),
+            // Not wrapped into (-pi, pi]: between tangents straight back on each other, -pi and pi
+            // are the two ways round.
             sweep: fmath::atan2(turn, into.along.dot(*out.along)),
         }]),
         Opening::Tangent if turn.abs() < RUNS_ON => {
