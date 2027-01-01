@@ -107,7 +107,7 @@ fn moved(body: &Brep, tread: FaceId, by: f64, proofs: Proofs) -> [(Brep, u64); 3
     });
     let to = Surface::Plane(Plane::new(frame(5.0 + by)));
     let replaced = with_cx(proofs, |cx| {
-        direct::replace_faces(body, &[(tread, to)], cx).unwrap()
+        direct::replace_faces_with(body, &[(tread, to)], scx_local::PastEnd::AsBefore, cx).unwrap()
     });
     [
         (offset.body, offset.report.work),
