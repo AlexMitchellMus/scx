@@ -394,7 +394,10 @@ fn a_valley_beside_another_moved_face_is_no_end() {
             let mut meter = Meter::new(&mut budget, cx.stop);
             meter.stop_after = stop_after;
             let found = read(&body, (&asks, &picks), PastEnd::Stop, &mut meter);
-            let found = found.map(|f| (f.places.len(), f.undecided.len(), f.held.len()));
+            let found = found.map(|f| {
+                let ends = f.places.iter().filter(|p| p.takes != Takes::Along);
+                (ends.count(), f.undecided.len(), f.held.len())
+            });
             let found = found.map_err(|e| (e.kind(), matches!(e, LocalError::Stopped)));
             (found, budget.used())
         })

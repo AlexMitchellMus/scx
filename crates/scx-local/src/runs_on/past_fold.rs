@@ -236,6 +236,8 @@ enum Takes {
     /// Both are one: the moved face goes over the open past the end. To cut through is another thing where a face stands over
     /// against it there ([`End::faced`]).
     Either,
+    /// The neighbour goes on, along with another moved face: no end ([`End::taken_along`]).
+    Along,
 }
 
 /// An end passed that leaves something.
@@ -529,7 +531,10 @@ fn read(
                     _ => None,
                 };
                 for place in places {
-                    if end.taken_along(&place, along, meter)? {
+                    if let Some(with) = end.taken_along(&place, along, meter)? {
+                        found
+                            .places
+                            .extend(end.as_gone_along(&strip, place, with, meter)?);
                         continue;
                     }
                     if end.taken_by_others(&place, &pieces, &flats, &targets, meter)?
@@ -562,6 +567,7 @@ fn read(
                     match takes {
                         Takes::Own | Takes::Either => found.held.extend(&run.faces),
                         Takes::Next => found.apart = true,
+                        Takes::Along => {}
                     }
                     if takes != Takes::Either {
                         let passed = end.passed_at(
@@ -1701,7 +1707,7 @@ impl<'a> End<'a> {
         Ok(())
     }
 
-    /// Whether the neighbour goes along with a face that moves too, so that `place` is no end of it. `along` are such faces, each with the
+    /// Whether the neighbour goes along with a face that moves too, so that `place` is no end of it: the plane that one gets to. `along` are such faces, each with the
     /// corner at which the strip's side along it begins.
     ///
     /// All move at the same time, each by the same part of its way. So the strip's side runs on that face as it
@@ -1714,9 +1720,9 @@ impl<'a> End<'a> {
         place: &Place,
         along: [Option<(&Run, Point3)>; 2],
         meter: &mut Meter<'_>,
-    ) -> Result<bool, LocalError> {
+    ) -> Result<Option<Flat>, LocalError> {
         let Some((at, out)) = place.plane.filter(|_| place.near) else {
-            return Ok(false);
+            return Ok(None);
         };
         for (beside, corner) in along.into_iter().flatten() {
             if (corner - at).dot(out) * self.way <= self.zone {
@@ -1748,10 +1754,97 @@ impl<'a> End<'a> {
                 }
             }
             if left.is_empty() {
-                return Ok(true);
+                return Ok(beside.plane);
             }
         }
-        Ok(false)
+        Ok(None)
+    }
+
+    /// `place`, which is no end, as one to look at in the move made: whether the moved face has got to its corner with the neighbour, which goes along
+    /// `with` another moved plane. That corner lies on this one or, past the valley, on the plane past the fold. Where that face ends before, the look is at
+    /// its end, and there is none where even the valley lies farther on: such a move is not taken for right. The point looked at lies next to it, in what the move takes or adds there.
+    fn as_gone_along(
+        &self,
+        strip: &Strip,
+        place: Place,
+        with: Flat,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Passed>, LocalError> {
+        // Far enough from the planes to be told from them.
+        let off = self.way * self.zone * 10.;
+        let shift = |(at, out): Flat, by: f64| (at + out * by, out);
+        let next_to = |to: Flat, past: Flat| meet([to, shift(strip.own, off), shift(past, -off)]);
+        let moved = shift(strip.to, -off);
+        let at = match (place.plane, meet([strip.to, strip.own, with])) {
+            (Some(past), Some(corner)) if (corner - past.0).dot(past.1) * self.way > 0. => {
+                next_to(moved, with)
+            }
+            (Some(past), Some(_)) => {
+                // The farthest end of the fold with the neighbour itself: the place may hold more of its line, farther on beside another face.
+                let mut far: Option<Point3> = None;
+                for e in place.edges.iter().filter_map(|&e| self.body.edge(e)) {
+                    meter.spend(1)?;
+                    if !e.fins().any(|x| place.beside.contains(&x.face)) {
+                        continue;
+                    }
+                    for v in [e.start().point(), e.end().point()] {
+                        if far.is_none_or(|f| strip.depth(v) > strip.depth(f)) {
+                            far = Some(v);
+                        }
+                    }
+                }
+                let on = strip
+                    .own
+                    .1
+                    .cross(past.1)
+                    .normalized()
+                    .map(scx_num::math::UnitVec3::as_vec);
+                let valley = meet([strip.own, with, past]);
+                match (far, on) {
+                    // The neighbour is used up before the valley is reached: a point there tells nothing of what comes after.
+                    (Some(far), Some(_))
+                        if strip.depth(far) < strip.depth(strip.to.0)
+                            && valley.is_none_or(|v| strip.depth(v) >= strip.depth(far)) =>
+                    {
+                        None
+                    }
+                    (Some(far), Some(on)) if strip.depth(far) < strip.depth(strip.to.0) => {
+                        // Short of that end: back against the way.
+                        let ahead = strip.depth(far + on) > strip.depth(far);
+                        let back = if ahead { -on } else { on };
+                        next_to((far + back * (self.zone * 20.), on), past)
+                    }
+                    _ => next_to(moved, past),
+                }
+            }
+            _ => None,
+        };
+        let (Some(&beside), Some(&past)) = (place.beside.first(), place.past.first()) else {
+            return Ok(None);
+        };
+        let end = EndPassed {
+            face: self.face.id(),
+            beside,
+            past,
+            edges: place.edges.into_iter().collect(),
+            left: if self.way > 0. {
+                LeftAtEnd::Gap
+            } else {
+                LeftAtEnd::Stock
+            },
+            from: Length::ZERO,
+            along: Vec::new(),
+        };
+        Ok(Some(Passed {
+            end,
+            at,
+            clear: None,
+            past: BTreeSet::new(),
+            around: BTreeSet::new(),
+            tells: false,
+            takes: Takes::Along,
+            reach: None,
+        }))
     }
 
     /// Whether other moved faces take all that would stay at `place`: every corner of the faces past the end that is not
@@ -2032,6 +2125,8 @@ impl Passed {
                 }
                 Ok(stays)
             }
+            // Where that isn't told the move is not taken for right.
+            (_, Takes::Along) => Ok(Some(same(self.at)? == Some(false))),
             (None, Takes::Own) => Ok(same(self.at)?.map(|stays| !stays)),
             (Some(went), Takes::Own) => {
                 let stays = same(self.at)?;
@@ -2414,7 +2509,10 @@ impl EndsPassed {
                 None
             }
         };
-        let own = self.places.iter().any(|p| p.takes == Takes::Own);
+        // The spaces swept are taken one face after another, so beside a neighbour that goes along with another moved face what comes out
+        // would hang on the order of the faces.
+        let own = self.places.iter().any(|p| p.takes == Takes::Own)
+            && !self.places.iter().any(|p| p.takes == Takes::Along);
         let mut cause = None;
         if self.past == PastEnd::Stop && own && !self.apart {
             let since = (cx.scratch.charged(), cx.scratch.unreported());

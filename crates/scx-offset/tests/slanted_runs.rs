@@ -309,3 +309,33 @@ fn two_runs_moved_alike_past_a_ridge_do_not_stop_in_silence() {
         true,
     );
 }
+
+/// The move as before is wrong here, 2064.79833, 1811.50668 and 2123.84707: to stop must not hand it on without a word. Right by hand, or refused by name.
+#[test]
+fn a_wrong_body_as_before_is_not_handed_on_where_a_move_stops() {
+    let rises = vec![[-15., 8.], [-1., 8.], [1., 11.], [10., 11.]];
+    let dips = vec![[-20., 10.], [-1., 8.5], [1., 8.6], [12., 10.]];
+    for (wall, roof, i, j, hand) in [
+        (widens(), rises, (1, 1.0), (1, 0.3), 2_070.640_12),
+        (widens(), falls(), (0, 1.0), (1, 0.3), 1_818.706_61),
+        (widens(), dips, (1, 1.0), (2, 1.0), 2_123.868_28),
+    ] {
+        let (want, _) = by_hand(lines(&wall, i), lines(&roof, j));
+        assert!((want - hand).abs() < 1e-4, "{want}");
+        let body = bar(&wall, &roof);
+        let asks = [
+            (face(&body, &wall, i.0, Vec3::Y, 1.0), i.1),
+            (face(&body, &roof, j.0, Vec3::Z, 1.0), j.1),
+        ];
+        for asks in [asks, [asks[1], asks[0]]] {
+            let asks = asks.map(|(f, d)| (f, Length::from_mm(d)));
+            let made = run(Proofs::Sample, |cx| {
+                offset_faces_with(&body, &asks, Join::Extend, PastEnd::Stop, cx)
+            });
+            match made {
+                Ok(made) => assert!((vol(&made.body) - want).abs() < 1e-3, "{}", vol(&made.body)),
+                Err(e) => assert!(format!("{e:?}").contains("PastFold"), "{e:?}"),
+            }
+        }
+    }
+}
