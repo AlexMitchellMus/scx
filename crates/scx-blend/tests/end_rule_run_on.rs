@@ -1201,3 +1201,205 @@ fn the_halves_of_a_mixed_blend_add_up() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(summed >= 60, "{summed}");
 }
+
+/// A side of the opening whose stretches `at` of `x` stand that far ahead of its front (behind it below 0), and what a
+/// blend of 2.5 that follows it leaves there, for its two sections, chamfer and round.
+fn stretched(at: &[([f64; 2], f64)]) -> (SideLine, [f64; 2]) {
+    let mut line: SideLine = vec![[-1.0, 15.0]];
+    let mut x = 1.0;
+    for &([a, b], by) in at {
+        if a > x {
+            line.extend([[x, 15.0], [a, 15.0]]);
+        }
+        line.extend([[a, 15.0 - by], [b, 15.0 - by]]);
+        x = b;
+    }
+    if x < 4.0 {
+        line.extend([[x, 15.0], [4.0, 15.0]]);
+    }
+    line.dedup();
+    let left = [false, true].map(|round| {
+        let to = |x: f64| area((round, 2.5), x.min(2.5));
+        at.iter().map(|&([a, b], by)| by * (to(b) - to(a))).sum()
+    });
+    (line, left)
+}
+
+/// The sides [`each_end_goes_by_its_own_shape_beside_a_rib`] puts at either end, each with whether it holds a blend of 2.5.
+fn far_sides() -> Vec<(&'static str, bool, SideLine, [f64; 2])> {
+    let all: [(&str, bool, &[([f64; 2], f64)]); 7] = [
+        ("plain", false, &[]),
+        ("rib", true, &[([1.0, 1.6], 1.0)]),
+        ("rib to past the contact", true, &[([1.0, 2.8], 1.0)]),
+        (
+            "piece, set back a little",
+            false,
+            &[([1.0, 1.6], 1.0), ([1.6, 4.0], -0.000_02)],
+        ),
+        (
+            "piece, set back",
+            false,
+            &[([1.0, 1.6], 1.0), ([1.6, 4.0], -0.1)],
+        ),
+        ("notch", false, &[([1.0, 1.6], -0.5)]),
+        ("recess", false, &[([1.0, 4.0], -0.3)]),
+    ];
+    let side = |(name, holds, at)| {
+        let (line, left) = stretched(at);
+        (name, holds, line, left)
+    };
+    all.map(side).to_vec()
+}
+
+/// A rib at one end of an edge holds a blend there and there alone: the other end is cut as its own shape asks (#4657),
+/// by either rule that stops, for each pair of ends in both orders, with the sides' feet whole and split, and on
+/// flat faces stored as splines.
+#[test]
+fn each_end_goes_by_its_own_shape_beside_a_rib() {
+    let sides = far_sides();
+    let mut wrong = Vec::new();
+    for near in &sides {
+        for far in &sides {
+            if !near.1 && !far.1 {
+                continue;
+            }
+            let whole = wall(&near.2, &far.2);
+            let split = foot_split(&foot_split(&whole, -1.0, &[14.9]), 1.0, &[14.9]);
+            let faces: Vec<_> = whole.faces().map(|f| f.id()).collect();
+            let nets = scx_bodyq::nurbs_twin_of(&whole, &faces).unwrap().body;
+            for (kind, b) in [("whole", &whole), ("split", &split), ("nets", &nets)] {
+                for round in [false, true] {
+                    let ask = (round, 2.5);
+                    let left: f64 = [near, far]
+                        .iter()
+                        .filter(|s| s.1)
+                        .map(|s| s.3[usize::from(round)])
+                        .sum();
+                    let want = 30.0 * area(ask, 2.5) - left;
+                    for style in [EndStyle::Square, EndStyle::AsBefore] {
+                        for proofs in MODES {
+                            let what = format!(
+                                "{} / {} {kind} {ask:?} {style:?} {proofs:?}",
+                                near.0, far.0
+                            );
+                            let opts = styled(style, WallFoot::Stop);
+                            match blended(b, &[TOP], ask, &opts, proofs) {
+                                Ok(made) => {
+                                    sound(&what, &made.done.body);
+                                    let took = vol(b) - vol(&made.done.body);
+                                    if (took - want).abs() > 1e-6 {
+                                        wrong.push(format!("{what}: {took}, not {want}"));
+                                    }
+                                    if told(b, &made).iter().any(|x| !x.is_empty()) {
+                                        wrong.push(format!("{what}: said to run past"));
+                                    }
+                                }
+                                Err(e) => wrong.push(format!("{what}: {e:?}")),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Where a foot passes the front's line at a small angle, whether the run goes behind it is read from how far it goes,
+/// not from the foot's direction: split where it passes, on a line or near an arc's tangent, it gives the same (#4657).
+#[test]
+fn a_foot_that_passes_the_fronts_line_slowly_gives_the_same_split() {
+    let mut wrong = Vec::new();
+    for d in [0.001, 0.004, 0.02] {
+        let side: SideLine = vec![
+            [-1.0, 15.0],
+            [1.0, 15.0],
+            [1.0, 14.0],
+            [1.3, 14.0],
+            [1.3, 15.0 - d],
+            [2.1, 15.0 + d],
+            [4.0, 15.0 + d],
+        ];
+        let whole = wall(&side, &side);
+        let mut draft = whole.edit();
+        for s in [-1.0, 1.0] {
+            let id = edge_at(&whole, [1.7, s * 15.0, 45.0]);
+            let EdgeShape::Curve { interval, .. } = whole.edge(id).unwrap().shape() else {
+                panic!("no curve")
+            };
+            draft.split_edge(id, interval.mid()).unwrap();
+        }
+        let split = draft.finish(&Document::default()).unwrap().0;
+        for (kind, b) in [("whole", &whole), ("split", &split)] {
+            for ask in [(false, 2.5), (true, 2.5)] {
+                let want = 30.0 * area(ask, 2.5);
+                let opts = at_ends(b, ask, [EndStyle::Square; 2], WallFoot::Stop);
+                for proofs in MODES {
+                    let what = format!("{d} {kind} {ask:?} {proofs:?}");
+                    match blended(b, &[TOP], ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Two edges of one opening, its front's and its back's, in either order: a rib on one side and a piece with the side
+/// set back behind it on the other, and each edge's each end has its own cut (#4657).
+#[test]
+fn two_edges_beside_a_rib_keep_their_ends_apart_in_either_order() {
+    // (the rib is 1 to 1.4 in from either edge, the piece as well)
+    let rib: SideLine = [[-1.0, 15.0], [0.6, 15.0], [0.6, 14.0], [1.0, 14.0]].to_vec();
+    let on = |last: &[[f64; 2]]| [rib.as_slice(), last].concat();
+    let ribs = on(&[
+        [1.0, 15.0],
+        [2.0, 15.0],
+        [2.0, 14.0],
+        [2.4, 14.0],
+        [2.4, 15.0],
+        [4.0, 15.0],
+    ]);
+    let pieces = on(&[
+        [1.0, 15.1],
+        [2.0, 15.1],
+        [2.0, 14.0],
+        [2.4, 14.0],
+        [2.4, 15.0],
+        [4.0, 15.0],
+    ]);
+    let back = [3.0, 0.0, 45.0];
+    let mut wrong = Vec::new();
+    for (near, far) in [(&ribs, &pieces), (&pieces, &ribs)] {
+        let b = wall(near, far);
+        for ask in [(false, 1.3), (true, 1.3)] {
+            let held = area(ask, 1.0) - area(ask, 0.6);
+            let want = 2.0 * (30.0 * area(ask, 1.3) - held);
+            for picks in [[TOP, back], [back, TOP]] {
+                for proofs in MODES {
+                    let what = format!("{ask:?} {picks:?} {proofs:?}");
+                    let opts = styled(EndStyle::Square, WallFoot::Stop);
+                    match blended(&b, &picks, ask, &opts, proofs) {
+                        Ok(made) => {
+                            sound(&what, &made.done.body);
+                            let took = vol(&b) - vol(&made.done.body);
+                            if (took - want).abs() > 1e-6 {
+                                wrong.push(format!("{what}: {took}, not {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

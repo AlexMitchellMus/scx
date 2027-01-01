@@ -3332,15 +3332,12 @@ fn plan(
     body: &Brep,
     picked: &[EdgeId],
     (opts, size, carry, stand): (&BlendOptions, f64, Cones, bool),
-    (judged, fronts): (&[Reached], &[fronts::Front]),
+    (judged, fronts): (&[Reached], &fronts::Fronts),
     reach: impl Fn(EdgeId, FaceId, &mut Cx<'_>) -> Result<Deep, InsertError>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<WallColumn>, InsertError> {
-    let front_at = |face: FaceId, foot: EdgeId, pick: EdgeId| {
-        let mut all = fronts.iter();
-        all.find(|f| f.face == face && f.foot == foot && f.pick == pick)
-            .copied()
-    };
+    let front_at =
+        |face: FaceId, foot: EdgeId, pick: EdgeId| fronts.get(&(face, foot, pick)).copied();
     let mut columns = Vec::new();
     let mut loops = opening::Loops::default();
     let mut seen_faces: Vec<FaceId> = Vec::new();
@@ -6206,14 +6203,14 @@ fn all_into_walls(
     // the ends that the blend alone would stop on their front's plane do so here too (#4657); beside a run-on they
     // are blended by their own routes
     let fronts = if over {
-        Vec::new()
+        fronts::Fronts::new()
     } else {
         let mut budget = cx.budget();
         let read = fronts::stopping(body, asks, &each, &mut budget, cx);
         cx.scratch.note_charged(budget.uncounted());
         read?
     };
-    let known = (judged, &fronts[..]);
+    let known = (judged, &fronts);
     let mut columns = plan(body, &picked, (opts, size, carry, stand), known, deep, cx)?;
     if over {
         let [mine, others] = reading(since, cx, |b, cx| {

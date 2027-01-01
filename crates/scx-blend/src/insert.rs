@@ -22599,6 +22599,8 @@ fn hung_at(
             if !passed || (foot.is_some() && forward < -tol) {
                 break;
             }
+            #[cfg(test)]
+            crate::trace::sets_the_stop(cx.stop, budget.used());
             spend(budget, cx.stop)?;
             let next = ring
                 .beside(at.id())
@@ -58775,6 +58777,55 @@ mod several_faces {
         let (got, used) = on(u64::MAX, &stop, &f);
         assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
         assert_eq!(used, 0);
+    }
+
+    /// The walk along the feet of a rib on an edge's end wall is paid, and a stop set between two of its steps
+    /// ends it (#4657).
+    #[test]
+    fn the_walk_along_a_rib_is_paid_and_ends_at_a_stop() {
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mut block = |at: [f64; 3], size: [f64; 3]| {
+            let at = Point3::new(at[0], at[1], at[2]);
+            let at = scx_num::frame::Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let size = size.map(Length::from_mm);
+            scx_make::block(&at, size, &mut cx).unwrap().body
+        };
+        let plate = block([0.0; 3], [30.0, 24.0, 12.0]);
+        let wall = block([0.0, -6.0, 0.0], [30.0, 6.0, 26.0]);
+        let rib = block([4.0, -3.0, 12.0], [4.0, 4.0, 14.0]);
+        let join =
+            |a: &Brep, b: &Brep, cx: &mut Cx<'_>| boolean(a, b, BooleanOp::Union, cx).unwrap().body;
+        let mut cx = own.cx(&doc);
+        let body = join(&join(&plate, &wall, &mut cx), &rib, &mut cx);
+        let at = |e: &scx_brep::Edge<'_>| {
+            let (a, b) = (e.start().point(), e.end().point());
+            a.x == 0.0 && b.x == 0.0 && a.z == 12.0 && b.z == 12.0
+        };
+        let edge = body.edges().find(at).unwrap().id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(9.0))),
+            section: Section::Chord,
+        };
+        let walk = |budget: &mut Budget, cx: &Cx<'_>| {
+            let mut flats = crate::flat::Flats::default();
+            let hung = hung_foot(&body, edge, &ask, &mut flats, budget, cx)?;
+            Ok(hung.is_some())
+        };
+        is_paid(walk, &true);
+        let (got, all) = on(u64::MAX, &Stop::new(), walk);
+        assert!(got.unwrap());
+        for units in 1..all {
+            let got = crate::trace::stops_after(units, |stop| on(u64::MAX, stop, walk).0);
+            // (a stop after the last look of the walk is not seen by it)
+            if let Err(e) = got {
+                assert_eq!(e.kind(), ErrorKind::Cancelled, "{units}");
+            } else {
+                assert!(2 * units > all, "{units} of {all}");
+            }
+        }
     }
 
     /// The upright edges of a prism, each an ask and a chain of its own: the ends are read once each,

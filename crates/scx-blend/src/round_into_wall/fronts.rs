@@ -7,6 +7,8 @@
 //! a piece that steps in and short of a recess. [`stopping`] finds those ends, and [`held`] what the column gives
 //! back beside them: nothing that stands ahead of the front.
 
+use std::collections::BTreeMap;
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
@@ -24,11 +26,8 @@ use crate::opening::pay;
 /// its line within the blend.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Front {
-    pub(super) pick: EdgeId,
-    pub(super) face: FaceId,
-    /// The front wall's foot.
-    pub(super) foot: EdgeId,
-    /// The edge's end, and the foot's direction from there.
+    pick: EdgeId,
+    /// The edge's end, and the direction of the front's foot from there.
     from: Point3,
     along: Vec3,
     /// Square to the foot on the face, to the side the edge is on.
@@ -37,6 +36,9 @@ pub(super) struct Front {
     /// what stands at the edge's other end; 0 where none stands ahead. `None` where the two are not apart.
     pub(super) strip: Option<f64>,
 }
+
+/// The [`Front`]s, each by its face, the front's foot and the pick.
+pub(super) type Fronts = BTreeMap<(FaceId, EdgeId, EdgeId), Front>;
 
 /// One end of a pick on one of its faces, as [`strip`] walks the feet from there.
 struct Walk {
@@ -84,10 +86,10 @@ pub(super) fn stopping(
     each: &[Pick],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<Front>, InsertError> {
+) -> Result<Fronts, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let mut flats = crate::flat::Flats::default();
-    let mut out = Vec::new();
+    let mut out = Fronts::new();
     for p in each {
         pay(budget, cx.stop)?;
         let (Some(ask), Some(edge)) = (asks.get(p.ask), body.edge(p.edge)) else {
@@ -152,14 +154,15 @@ pub(super) fn stopping(
                     tol,
                 };
                 let wide = strip(body, &walk, &mut flats, budget, cx)?;
-                out.extend(wide.map(|strip| Front {
-                    pick: p.edge,
-                    face,
-                    foot,
-                    from,
-                    along,
-                    ahead,
-                    strip,
+                out.extend(wide.map(|strip| {
+                    let front = Front {
+                        pick: p.edge,
+                        from,
+                        along,
+                        ahead,
+                        strip,
+                    };
+                    ((face, foot, p.edge), front)
                 }));
             }
         }
@@ -191,6 +194,8 @@ fn strip(
     // (as far as the first foot past the contact line; what comes back from there is the other end's)
     let (mut here, mut leaves) = (true, false);
     while at != walk.edge {
+        #[cfg(test)]
+        crate::trace::sets_the_stop(cx.stop, budget.used());
         pay(budget, cx.stop)?;
         let (Some(g), Some(places)) = (body.edge(at), places(body, at)) else {
             return Ok(Some(None));
@@ -248,7 +253,8 @@ pub(super) fn held(
         return Ok(None);
     };
     let run = [run];
-    let mut strips = Vec::with_capacity(fronts.len());
+    let mut strips: Vec<(EdgeId, Region)> = Vec::with_capacity(fronts.len());
+    let mut of: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
     for f in fronts {
         let from = seen(&column.frame, f.from);
         let unit = |way: Vec3| way_seen(&column.frame, way).normalized().map(Vec2::from);
@@ -263,6 +269,7 @@ pub(super) fn held(
         let Some(region) = made(round.to_vec(), Vec::new()) else {
             return Ok(None);
         };
+        of.entry(f.pick).or_default().push(strips.len());
         strips.push((f.pick, region));
     }
     let mut budget = cx.budget();
@@ -280,7 +287,8 @@ pub(super) fn held(
             let Some(mut own) = op(&run, strip, RegionOp::Intersect)? else {
                 return Ok(None);
             };
-            for (_, its) in strips.iter().filter(|(p, _)| *p == q) {
+            let its = of.get(&q).into_iter().flatten();
+            for (_, its) in its.filter_map(|&i| strips.get(i)) {
                 let Some(less) = op(&own, its, RegionOp::Subtract)? else {
                     return Ok(None);
                 };
