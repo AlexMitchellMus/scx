@@ -126,15 +126,19 @@ pub(crate) fn identify_own(
 /// index order: what `pairs`, each of two items, link.
 fn linked(n: usize, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..n).collect();
-    // Only these are in a component of two: most vertices are in no pair.
-    let mut paired: Vec<usize> = Vec::new();
+    // Only these are in a component of two: most vertices are in no pair. Marked, not listed:
+    // vertices crowded in one place are in many pairs each.
+    let mut paired = vec![false; n];
     for (i, j) in pairs {
         union_find::join(&mut parent, i, j);
-        paired.extend([i, j]);
+        for k in [i, j] {
+            if let Some(mark) = paired.get_mut(k) {
+                *mark = true;
+            }
+        }
     }
-    paired.sort_unstable();
-    paired.dedup();
-    union_find::groups(&mut parent, paired.into_iter().map(|i| (i, i)))
+    let marked = paired.iter().enumerate().filter(|(_, mark)| **mark);
+    union_find::groups(&mut parent, marked.map(|(i, _)| (i, i)))
 }
 
 /// [`StitchUnsupported::Chain`] for an own group (of [`identify_own`]) with a member beyond
@@ -385,6 +389,17 @@ mod tests {
             matches!(e, StitchError::Unsupported(StitchUnsupported::Chain { .. })),
             "{e:?}"
         );
+    }
+
+    /// The components by their lowest member, each in index order, whatever order the pairs come
+    /// in; an item in no pair is in none.
+    #[test]
+    fn what_pairs_link_comes_by_its_lowest_member() {
+        let pairs = [(5, 7), (1, 6), (3, 5), (1, 2), (2, 6)];
+        let expected = [vec![1, 2, 6], vec![3, 5, 7]];
+        assert_eq!(linked(9, pairs.into_iter()), expected);
+        assert_eq!(linked(9, pairs.into_iter().rev()), expected);
+        assert!(linked(3, [].into_iter()).is_empty());
     }
 
     #[test]
