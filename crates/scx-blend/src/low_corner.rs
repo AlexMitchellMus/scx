@@ -546,9 +546,9 @@ impl LowTop {
                 let Some(size) = asks.get(*i).map(|a| a.size.scale().mm()) else {
                     return false;
                 };
-                // no points, nothing in the way
+                // a corner that is not finite is not told apart from anything
                 let (Some(column), Some(other)) = (column, Extent3d::hull(points)) else {
-                    return true;
+                    return false;
                 };
                 // twice each: a blend reaches further than its size where its faces meet at a slant
                 let clear = 2.0 * (most + size);

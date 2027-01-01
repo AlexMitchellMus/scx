@@ -7303,7 +7303,11 @@ pub(crate) fn flat_rows(
 ) -> Result<(), TessError> {
     let mut cost = Cost { face, budget, stop };
     let Some(over) = Extent2d::hull(s.uv.iter().copied()) else {
-        return Ok(());
+        if s.uv.is_empty() {
+            return Ok(());
+        }
+        // A place past every number: no count of rows holds it.
+        return check_walk(f64::INFINITY, u64::MAX, &mut cost);
     };
     let (lo, hi) = (over.min(), over.max());
     let dx = SIDE * e;
@@ -8843,6 +8847,21 @@ mod tests {
             run(1e-4, &mut Budget::unlimited(), &go),
             (Err(TessError::Refused(TessRefusal::FaceTooFine { .. })), 0)
         ));
+        // a place past every number is refused, and a face with no places has no rows
+        let places = [Point2::new(0., 0.), Point2::new(1., f64::INFINITY)];
+        for (uv, refused) in [(places.to_vec(), true), (Vec::new(), false)] {
+            let mut s = Points {
+                uv,
+                ..Points::default()
+            };
+            let mut all = Budget::unlimited();
+            let done = flat_rows(1.5, &surface, &mut s, FaceIndex::new(7), &mut all, &go);
+            let fine = matches!(
+                done,
+                Err(TessError::Refused(TessRefusal::FaceTooFine { .. }))
+            );
+            assert_eq!((fine, done.is_ok()), (refused, !refused));
+        }
         let halt = Stop::new();
         halt.set();
         assert_eq!(
