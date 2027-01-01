@@ -139,6 +139,9 @@ pub fn patch_sheet(
                 .map(|&b| f64::from_bits(b))
                 .filter(|&x| x > lo && x < hi)
                 .collect();
+            // The line has them by their bits, in which every negative number comes after the
+            // positive ones, and -2 after -1.
+            cuts.sort_by(f64::total_cmp);
             if from > to {
                 cuts.reverse();
             }

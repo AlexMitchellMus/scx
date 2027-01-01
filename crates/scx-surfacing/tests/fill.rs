@@ -540,6 +540,49 @@ fn patches_meeting_at_a_t_junction_sew_into_the_whole_saddle() {
     );
 }
 
+/// Where the patches lie in their parameter plane changes nothing: four long patches round nine
+/// small ones, so that one side of each long one is cut at two or four corners, with parameters
+/// from 0 up, on both sides of 0, and from 0 down.
+#[test]
+fn patches_at_negative_parameters_are_cut_in_order_along_a_side() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surfacing::patches::patch_sheet;
+    // The saddle z = x y / 4 over a box, its parameters x + from and y + from.
+    let patch = |[x0, x1]: [f64; 2], [y0, y1]: [f64; 2], from: f64| {
+        let knots = |a: f64, b: f64| {
+            let (a, b) = (a + from, b + from);
+            KnotVector::new(1, vec![a, a, b, b]).unwrap()
+        };
+        let at = |x: f64, y: f64| [x, y, 0.25 * x * y];
+        let net = vec![at(x0, y0), at(x0, y1), at(x1, y0), at(x1, y1)];
+        let net = Net::new(2, 2, net).unwrap();
+        NurbsSurface::new(knots(x0, x1), knots(y0, y1), net, None).unwrap()
+    };
+    for from in [0.0, -2.0, -5.0] {
+        let mut patches = vec![
+            patch([0.0, 5.0], [0.0, 1.0], from),
+            patch([0.0, 5.0], [4.0, 5.0], from),
+            patch([0.0, 1.0], [1.0, 4.0], from),
+            patch([4.0, 5.0], [1.0, 4.0], from),
+        ];
+        for x in [1.0, 2.0, 3.0] {
+            for y in [1.0, 2.0, 3.0] {
+                patches.push(patch([x, x + 1.0], [y, y + 1.0], from));
+            }
+        }
+        let sewn = with_cx(|cx| patch_sheet(&patches, cx)).unwrap();
+        let left = &sewn.report.left;
+        assert!(left.is_empty(), "from {from}: {left:?}");
+        let body = &sewn.done.body;
+        assert_eq!(body.faces().count(), 13, "from {from}");
+        // Each of the 28 inner edges has a face on either side; the rim is in 8 pieces.
+        let uses: Vec<usize> = body.edges().map(|e| e.uses().count()).collect();
+        let with = |n: usize| uses.iter().filter(|&&u| u == n).count();
+        assert_eq!([uses.len(), with(2), with(1)], [36, 28, 8], "from {from}");
+    }
+}
+
 /// The worst normal angle (radians) and normal-curvature jump (1/mm) across the edges of
 /// `face` to the faces beside it, read at 65 stations an edge from the two faces' own
 /// surfaces (each use's pcurve), the jump also clear of the hole's corners: at least
