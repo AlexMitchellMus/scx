@@ -1760,8 +1760,7 @@ impl Section<'_> {
     /// coming back near its own joint, the circular segment of 330 degrees with a section
     /// reaching to half a unit of the axis), the run's sweep holds those points twice, its
     /// lead's and its arc's, one body overlapping itself, which no cut by a tool can be made
-    /// on: [`FarEnd::Crosses`], the arc's radius at the joint and the section's reach towards
-    /// its axis, for the caller's `TightArc` (decided here, before any sweep).
+    /// on: the cutter is kept whole, for the lead is then swept alone ([`routed`]).
     ///
     /// # Errors
     ///
@@ -1913,11 +1912,7 @@ impl Section<'_> {
             .max(self.reach(m.at - dir * lead, -side));
         self.halted()?;
         if back - lift > self.zone {
-            let across = off - axis.as_vec() * off.dot(axis.as_vec());
-            let radius = across.length();
-            let reach = self.reach(m.at, -across / radius);
-            self.halted()?;
-            return Ok(FarEnd::Crosses { radius, reach });
+            return Ok(FarEnd::Whole);
         }
         let short = clipped(&c.cut, a, b, lift);
         if short.len() < 3 {
@@ -1938,9 +1933,6 @@ enum FarEnd {
     /// The cutter is kept short of the arc's far end: on the joint's side of the plane
     /// `a v + b n <= lift` in the cutter's `(v, n)` coordinates.
     Short { a: f64, b: f64, lift: f64 },
-    /// The lead itself reaches past the arc's far end into the arc's own sweep: the arc's
-    /// `radius` at the joint and the section's `reach` towards its axis (`TightArc`).
-    Crosses { radius: f64, reach: f64 },
 }
 
 /// A lead's cutter ([`Section::lead_cutter`]): in `frame` (`z` the corner's axis), the outline
@@ -3573,9 +3565,9 @@ pub(crate) fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<Fa
     changes.faces.from_operand(operand, g).next()
 }
 
-/// The pieces, not yet cut at their corners (`meet`), of each run whose two leads are swept
+/// The pieces, not yet cut at their corners (`meet`), of each run a lead of which is swept
 /// alone (PF3954) and whose lines' mitres meet inside the section once the run ends square
-/// at both its cut corners ([`walls::mitres_meet`] on the run's own pieces, placed as the run
+/// at that corner ([`walls::mitres_meet`] on the run's own pieces, placed as the run
 /// carries the section): the walls would refuse such a run `MitresMeet`, so its lines are
 /// cut at their corners too (PF3073's route, PF3982: the sector's radii past 295 degrees,
 /// the mitre at the apex on the gap side reaching past their far ends).
@@ -3585,6 +3577,7 @@ pub(crate) fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<Fa
 /// A [`Defect`] when a station does not place or a corner has no bisector.
 fn square_meets(
     profile: &Region,
+    path: &Path,
     planned: &[Planned],
     prepared: &[Routed],
     meet: &[bool],
@@ -3592,14 +3585,31 @@ fn square_meets(
 ) -> Result<Vec<usize>, MakeError> {
     let mut out = Vec::new();
     for (p, r) in planned.iter().zip(prepared) {
-        let alone = r.leads_past.len() == 2 && r.leads_past.iter().all(|c| c.alone);
-        if !alone || p.given.len() < 2 {
+        let alone = r.alone(p).map(|a| a.is_some());
+        if alone == [false; 2] || p.given.len() < 2 {
             continue;
         }
+        // a run with one lead swept alone has the other still
+        let leads = [
+            p.start.cut.is_some() && !alone[0],
+            p.end.cut.is_some() && !alone[1],
+        ];
         let (a0, px, _) = p.start.at;
-        let frame = Frame::new(a0, p.start.tangent.as_vec(), px)
-            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-        let lines = walls::mitres_meet(profile, &frame, &p.core, res.zone().mm())?;
+        let frame = if leads[0] {
+            r.frame
+        } else {
+            Frame::new(a0, p.start.tangent.as_vec(), px)
+                .ok_or(MakeError::Defect(Defect::PlaneFrame))?
+        };
+        let led;
+        let route = if leads == [false; 2] {
+            &p.core
+        } else {
+            led = p.route(path, leads, res)?;
+            &led
+        };
+        let lines = walls::mitres_meet(profile, &frame, route, res.zone().mm())?;
+        let lines = lines.get(usize::from(leads[0])..).unwrap_or(&[]);
         for (k, &meets) in lines.iter().enumerate() {
             if let (true, Some(&i)) = (meets, p.pieces.get(k))
                 && !meet.get(i).copied().unwrap_or(false)

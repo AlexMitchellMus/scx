@@ -79,6 +79,9 @@ struct MitreCut {
     /// Whether the mitre leaves the cut undefined there
     /// ([`Section::mitre_misses_inner_circle`](super::Section::mitre_misses_inner_circle)).
     undefined: bool,
+    /// Whether `cut` is kept to the joint's half of the run's own arc
+    /// ([`Section::joint_half`](super::Section::joint_half)).
+    halved: bool,
 }
 
 /// Every run planned and routed ([`Router::settled`]).
@@ -136,10 +139,11 @@ struct Asked<'c> {
 enum Meets {
     /// Nothing the run keeps.
     Nothing,
-    /// Another piece's sweep, at a corner left unmitred: the lead is swept alone.
+    /// A part of the run's sweep, by its cutter or by what the lead keeps: the lead is swept
+    /// alone and cut alone.
     Alone,
-    /// A part the run keeps; with the refusal, where that is the lead's own arc turned back.
-    Kept(Option<Refusal>),
+    /// The same of a run swept by sides, whose leads are then all swept alone.
+    Kept,
 }
 
 /// Whether the two leads of one run take a part of each other ([`side_by_side`]).
@@ -411,7 +415,7 @@ impl<'j, 'a> Router<'j, 'a> {
                 continue;
             }
             let more = match job.profile {
-                Profile::Region(r) => square_meets(r, &planned, &routed, &meet, job.res)?,
+                Profile::Region(r) => square_meets(r, job.path, &planned, &routed, &meet, job.res)?,
                 Profile::Chain(_) => Vec::new(),
             };
             if more.is_empty() {
@@ -490,7 +494,7 @@ impl<'j, 'a> Router<'j, 'a> {
             zone,
         );
         let mut leans_on = Vec::new();
-        let takes_wedge = match two {
+        let mut takes_wedge = match two {
             SideBySide::Crossing { takes_wedge } => {
                 // past defined mitres the route leans on them: where the neighbouring run leaves
                 // one undefined, the run is routed again (PF3982's route there)
@@ -500,30 +504,27 @@ impl<'j, 'a> Router<'j, 'a> {
             SideBySide::Apart | SideBySide::TakesKept => None,
         };
         let mut takes_kept = two == SideBySide::TakesKept;
-        // a cutter that takes the sweep of its own arc of more than a half turn,
-        // not kept short of the arc's far end, takes it on either route (the box
-        // holds the cutter): refused `TightArc` only where that own-arc hit is
-        // the first met; a hit on another piece first sends the run to the
-        // boxes, main's answer, short there
-        let mut tight = None;
         let mut alone = Vec::new();
         if !takes_kept {
             for j in 0..cut.leads_past.len() {
                 match self.lead_meets(p, known, &cut, j, &mut leans_on)? {
                     Meets::Nothing => {}
                     Meets::Alone => alone.push(j),
-                    Meets::Kept(r) => {
-                        tight = r;
+                    Meets::Kept => {
                         takes_kept = true;
                         break;
                     }
                 }
             }
         }
+        // the boxes of leads that cross would take what a lead's cutter meets
+        if !alone.is_empty() {
+            takes_wedge = takes_wedge.map(|_| true);
+        }
         let Cutters {
             boxes,
             mut leads_past,
-            mut mitre_cuts,
+            mitre_cuts,
             ..
         } = cut;
         if takes_kept && on_locus {
@@ -532,18 +533,15 @@ impl<'j, 'a> Router<'j, 'a> {
                 c.crossing = true;
             }
             takes_kept = false;
-            tight = None;
-        }
-        if let (Some(r), false) = (tight, by_sides) {
-            return Err(MakeError::Refused(r));
         }
         if !takes_kept {
             for j in alone {
                 if let Some(c) = leads_past.get_mut(j) {
                     c.alone = true;
+                    c.crossing = true;
                 }
             }
-        } else if by_sides {
+        } else {
             // a run swept by sides keeps every point it sweeps (its leads' parts past the
             // mitres take none of it): each lead is swept alone and cut by its own cutter
             // alone, so no cutter reaches the other lead or the run, and the run ends
@@ -552,9 +550,6 @@ impl<'j, 'a> Router<'j, 'a> {
             for c in &mut leads_past {
                 c.alone = true;
             }
-        } else {
-            leads_past.clear();
-            mitre_cuts.clear();
         }
         Ok(Routed {
             route,
@@ -660,13 +655,6 @@ impl<'j, 'a> Router<'j, 'a> {
         } else {
             FarEnd::Whole
         };
-        if let FarEnd::Crosses { radius, reach } = far {
-            return Err(MakeError::Refused(Refusal::TightArc {
-                piece: p.piece(end.own),
-                radius,
-                reach,
-            }));
-        }
         let mut whole = sec.lead_cutter(&m, exit, dir, lead, boxed, true)?.cut;
         if let FarEnd::Short { a, b, lift } = far {
             whole = clipped(&whole, a, b, lift);
@@ -742,6 +730,7 @@ impl<'j, 'a> Router<'j, 'a> {
             cut: whole,
             led,
             undefined: undefined && !on_locus,
+            halved: half.is_some(),
         };
         Ok((c, mitre))
     }
@@ -896,7 +885,7 @@ impl<'j, 'a> Router<'j, 'a> {
         // a lead swept alone is cut alone (PF3954): its cutter takes nothing of the
         // run's sweep (PF3982: the sector's radii past 295 degrees, the cutter at one
         // radius's arc corner reaching the other radius's band)
-        if c.alone {
+        if c.alone && !c.crossing {
             return Ok(Meets::Nothing);
         }
         let mitred = |e: &Mitre| {
@@ -907,6 +896,8 @@ impl<'j, 'a> Router<'j, 'a> {
                     .any(|u| u.undefined && u.corner == e.corner)
         };
         let whole_cut = prism(&c.frame, &c.cut, c.height);
+        let wedge = prism(&c.frame, &c.wedge, c.height);
+        let mut found = Meets::Nothing;
         for (k, piece) in p.given.iter().enumerate() {
             let own = (end.parts.0..=end.parts.1).contains(&k);
             // its own arc is asked once, whole, wherever the path divides it
@@ -920,7 +911,8 @@ impl<'j, 'a> Router<'j, 'a> {
             };
             // a cutter kept short of its own arc's far end takes none of its sweep
             // ([`Section::short_of_far_end`](super::Section::short_of_far_end))
-            if own && (c.short || matches!(piece, Piece::Line { .. })) {
+            let cuts_none = own && c.short;
+            if own && matches!(piece, Piece::Line { .. }) {
                 continue;
             }
             // another line's sweep is what lies on its own side of its two ends'
@@ -960,7 +952,10 @@ impl<'j, 'a> Router<'j, 'a> {
                     .iter()
                     .any(|h| !prisms_apart(cut.clone(), h.clone(), -zone))
             };
-            if !part.as_ref().is_some_and(meets) {
+            // what the lead keeps, up to its mitre: where it runs into the run's own sweep the two
+            // are no one body but a union's two (#4282)
+            let into = !by_sides && meets(&wedge);
+            if !into && (cuts_none || !part.as_ref().is_some_and(meets)) {
                 if let Some(corners) = leans
                     && meets(&whole_cut)
                 {
@@ -968,40 +963,36 @@ impl<'j, 'a> Router<'j, 'a> {
                 }
                 continue;
             }
-            // at a corner whose mitre is undefined (PF3722; by this run's cut or
-            // the neighbouring run's, `known`) the run keeps the swept points: a
-            // lead whose cutter reaches another piece's sweep is swept alone, cut
-            // by its cutter alone (PF3954), rather than the run taking the boxes
-            // (PF3982: past 295 degrees each radius's band reaches the other's
-            // arc corner)
-            let unmitred = cut
-                .mitre_cuts
-                .get(j)
-                .is_some_and(|m| m.undefined || known.contains(&m.corner));
-            if !own && !by_sides && unmitred {
-                return Ok(Meets::Alone);
+            if by_sides {
+                return Ok(Meets::Kept);
             }
-            let tight = match *piece {
-                Piece::Arc {
-                    centre,
-                    axis,
-                    start,
-                    angle,
-                } if own && angle > core::f64::consts::PI => {
-                    let off = start - centre;
-                    let out = off - axis.as_vec() * off.dot(axis.as_vec());
-                    let radius = out.length();
-                    let reach = sec.reach(start, -out / radius);
-                    Some(Refusal::TightArc {
-                        piece: p.piece(k),
-                        radius,
-                        reach,
-                    })
-                }
-                _ => None,
-            };
-            return Ok(Meets::Kept(tight));
+            // The cutter is the lead's: it may take nothing another piece sweeps. So the lead is
+            // swept alone and cut by it alone, and the run, ending square there, is cut by the
+            // mitre, kept to its own piece, or by nothing at a corner left unmitred (PF3954).
+            // Only past an arc of more than a half turn that turns out of the corner's plane is
+            // the mitre's cut not kept to the arc's near half: it would take the far end
+            let unkept = |u: &MitreCut| !(u.halved || u.undefined || known.contains(&u.corner));
+            if let Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } = *piece
+                && own
+                && angle.abs() > core::f64::consts::PI
+                && cut.mitre_cuts.get(j).is_some_and(unkept)
+            {
+                let off = start - centre;
+                let out = off - axis.as_vec() * off.dot(axis.as_vec());
+                let radius = out.length();
+                return Err(MakeError::Refused(Refusal::TightArc {
+                    piece: p.piece(k),
+                    radius,
+                    reach: sec.reach(start, -out / radius),
+                }));
+            }
+            found = Meets::Alone;
         }
-        Ok(Meets::Nothing)
+        Ok(found)
     }
 }
