@@ -13,8 +13,11 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-use scx_blend::{Chamfer, InsertError, Size};
-use scx_brep::Brep;
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_surface::blend::Section;
 
@@ -240,6 +243,39 @@ fn a_half_round_rib_is_kept() {
                 (took - right).abs() < 1e-4,
                 "{kind} {s}: {took}, not {right}"
             );
+        }
+    }
+}
+
+/// Every grant short of the work the report gives ends as spent, and never in another body.
+#[test]
+fn a_short_grant_is_spent() {
+    let b = part(false, &[AT_WALL]);
+    let edges = vec![edge_at(&b, [0.0, 12.0, 12.0])];
+    for (size, section) in [
+        (Size::Chamfer(Chamfer::Equal(mm(9.0))), Section::Chord),
+        (Size::Radius(mm(9.0)), Section::Circle),
+    ] {
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size,
+            section,
+        };
+        let on = |grant: Option<u64>| {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = match grant {
+                Some(units) => Settings::new().with_budget(units),
+                None => Settings::new(),
+            };
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend(&b, core::slice::from_ref(&ask), &mut cx).map(|d| d.done.report.work)
+        };
+        let whole = on(None).unwrap();
+        for k in 0..40 {
+            let grant = whole * k / 40;
+            let e = on(Some(grant)).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {whole}: {e:?}");
         }
     }
 }

@@ -10225,8 +10225,8 @@ fn round_draws_back(
     found
 }
 
-/// The contact of a constant round refused as too large, as running into the material or as not
-/// told from a curved foot (`e`), where its band holds the foot of a wall that hangs on the one its edge ends at (#4657, a rib
+/// The contact of a constant round refused as too large or as running into the material (`e`),
+/// where its band holds the foot of a wall that hangs on the one its edge ends at (#4657, a rib
 /// in the corner): under [`WallFoot::Stop`] the round goes into the walls, as a chamfer does.
 /// `None` for any other refusal or round.
 ///
@@ -10243,79 +10243,38 @@ fn round_by_end_wall(
     if opts.wall_foot != WallFoot::Stop {
         return Ok(None);
     }
-    // a curved foot not told in closed form or out of the band is refused as such
-    let untold = match e {
-        InsertError::Unrolled {
-            overflow,
-            why: RollWhy::WallFoot { .. },
-        } => match **overflow {
-            Overflow::Off { edge, .. } => asks
-                .iter()
-                .find(|a| a.edges.contains(&edge))
-                .filter(|a| {
-                    a.section != scx_surface::blend::Section::Chord
-                        && matches!(a.size, crate::Size::Radius(_))
-                })
-                .map(|a| (a, edge)),
-            _ => None,
-        },
-        _ => None,
-    };
-    let Some((ask, edge)) = untold.or_else(|| round_too_large(asks, e)) else {
+    let Some((ask, edge)) = round_too_large(asks, e) else {
         return Ok(None);
     };
     let mut budget = cx.budget();
     let mut flats = crate::flat::Flats::default();
-    let mut on = FeetOn::default();
-    let found = hung_foot(body, edge, ask, &mut on, &mut flats, &mut budget, cx);
+    let found = hung_foot(body, edge, ask, &mut flats, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
     found
 }
 
-/// The first foot the band of `ask` along `edge` holds on either face whose run goes on to the
-/// foot of a wall the edge ends at ([`crate::round_into_wall::run_ends_pick`]).
+/// The rib beside `edge`, on either of its faces, that hangs on a wall the edge ends at
+/// ([`hung_at`]), as a contact of the blend `ask`.
 ///
 /// # Errors
 ///
-/// A spent budget, a stop, or a bend not read.
+/// [`hung_at`]'s.
 fn hung_foot(
     body: &Brep,
     edge: EdgeId,
     ask: &BlendAsk,
-    on: &mut FeetOn,
     flats: &mut crate::flat::Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
-    let size = ask.size.scale().mm();
-    for side in body
-        .edge(edge)
-        .into_iter()
-        .flat_map(|e| e.fins().map(|f| f.face))
-    {
-        let held = on.held(body, (edge, side), ask, size, flats, budget, cx)?;
-        // the feet of one run are walked once
-        let mut walked = BTreeSet::new();
-        // (of a curved foot, not told in closed form, the route's plan decides)
-        for foot in held.feet.into_iter().chain(held.unread) {
-            if !walked.contains(&foot)
-                && crate::round_into_wall::run_ends_pick(
-                    body,
-                    side,
-                    [foot, edge],
-                    size,
-                    &mut walked,
-                    &mut flats.loops,
-                    budget,
-                    cx,
-                )?
-            {
-                return Ok(Some(crate::round_into_wall::Reached {
-                    pick: edge,
-                    side,
-                    foot,
-                }));
-            }
+    let faces = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
+    for side in faces.map(|f| f.face) {
+        if let Some(Hung { foot, .. }) = hung_at(body, (edge, side), ask, flats, budget, cx)? {
+            return Ok(Some(crate::round_into_wall::Reached {
+                pick: edge,
+                side,
+                foot,
+            }));
         }
     }
     Ok(None)
@@ -22487,220 +22446,168 @@ pub(crate) fn into_material(
     Ok((owed, floors))
 }
 
-/// The walls' feet on the faces of one body asked for so far ([`Self::held`]): each face's edges
-/// walked once, and found by their boxes, so that a face with a pick at each of its edges is not
-/// read as often as it has pairs of them.
-#[derive(Default)]
-struct FeetOn(BTreeMap<FaceId, FaceFeet>);
-
-/// The edges of one face that may be a wall's foot, by their boxes.
-struct FaceFeet {
-    edges: Vec<EdgeId>,
-    tree: scx_algo::box_tree::BoxTree<Extent3d>,
+/// The feet of a rib that hangs on a wall an edge ends at, as [`hung_at`] finds them.
+struct Hung {
+    /// The first of them inside the blend's band.
+    foot: EdgeId,
+    /// Whether the run comes back to the wall's line before the contact line: the band holds the
+    /// whole rib, and its rail passes it by.
+    passed: bool,
 }
 
-impl FeetOn {
-    /// The edges of `face` with two faces and a box. Of a net only the concave ones: it is proved
-    /// a plane only where it has one ([`WallBand::of`]).
-    fn on(
-        &mut self,
-        body: &Brep,
-        face: FaceId,
-        size: f64,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<&FaceFeet, InsertError> {
-        spend(budget, cx.stop)?;
-        let place = match self.0.entry(face) {
-            Entry::Occupied(x) => return Ok(x.into_mut()),
-            Entry::Vacant(x) => x,
-        };
-        let (mut edges, mut boxes) = (Vec::new(), Vec::new());
-        if let Some(f) = body.face(face) {
-            let net = matches!(f.surface(), Surface::Nurbs(_));
-            for u in f.uses() {
-                spend(budget, cx.stop)?;
-                let g = u.edge();
-                if g.uses().len() != 2
-                    || net
-                        && crate::carry_on::concave_edge(body, g.id(), size, budget, cx)?
-                            == Some(false)
-                {
-                    continue;
-                }
-                if let Some(b) = g.bounding_box() {
-                    edges.push(g.id());
-                    boxes.push(b);
-                }
-            }
-        }
-        // the tree is built over them
-        for _ in &boxes {
-            spend(budget, cx.stop)?;
-        }
-        let tree = scx_algo::box_tree::BoxTree::new(&boxes);
-        Ok(place.insert(FaceFeet { edges, tree }))
-    }
-
-    /// The walls' feet on `face` inside the band `ask` lays on it along the straight edge `edge`,
-    /// each sharp and concave and apart from the edge's ends (what starts there is the end's).
-    /// Empty where no band is read in closed form, and for a rim, whose inner feet are kept
-    /// beforehand ([`crate::keep_features`]).
-    ///
-    /// # Errors
-    ///
-    /// A spent budget, a stop, or a bend not read.
-    #[allow(clippy::too_many_arguments)]
-    fn held(
-        &mut self,
-        body: &Brep,
-        (edge, face): (EdgeId, FaceId),
-        ask: &BlendAsk,
-        size: f64,
-        flats: &mut crate::flat::Flats,
-        budget: &mut Budget,
-        cx: &Cx<'_>,
-    ) -> Result<Held, InsertError> {
-        let mut held = Held::default();
-        let Some(asked) = body
-            .edge(edge)
-            .filter(|e| e.start().id() != e.end().id() && e.uses().len() == 2)
-        else {
-            return Ok(held);
-        };
-        let on = self.on(body, face, size, budget, cx)?;
-        if on.edges.is_empty() {
-            return Ok(held);
-        }
-        let read = WallBand::of(body, edge, face, ask, size, flats, budget, cx)?;
-        let Some(band) = read.value else {
-            return Ok(held);
-        };
-        let Some(over) = band.boxed() else {
-            return Ok(held);
-        };
-        let tol = cx.doc.resolution().approx().mm();
-        let ends = asked.ends();
-        for g in on.near(&over, tol, budget, cx.stop)? {
-            spend(budget, cx.stop)?;
-            let Some(g) = body.edge(g) else {
-                continue;
-            };
-            if g.id() == edge || g.ends().iter().any(|v| ends.contains(v)) {
-                continue;
-            }
-            let EdgeShape::Curve { curve, interval } = g.shape() else {
-                continue;
-            };
-            let of_g = [g.start().point(), g.end().point()];
-            let inside = band.holds(curve, *interval, of_g, tol);
-            if inside == Some(false)
-                || inside.is_none() && band.clear((curve, *interval), tol, budget, cx.stop)?
-            {
-                continue;
-            }
-            let concave = crate::carry_on::concave_edge(body, g.id(), size, budget, cx)?;
-            if concave == Some(false) {
-                continue;
-            }
-            if inside.is_some() && concave.is_some() {
-                held.feet.push(g.id());
-            } else {
-                held.unread.push(g.id());
-            }
-        }
-        held.band = Some(band);
-        Ok(held)
-    }
-}
-
-impl FaceFeet {
-    /// The edges whose boxes come within `tol` of `over`, in the order of the face's loops: a unit
-    /// a box looked at, paid before it is.
-    fn near(
-        &self,
-        over: &Extent3d,
-        tol: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Vec<EdgeId>, InsertError> {
-        use core::ops::ControlFlow;
-        let mut found = Vec::new();
-        let walked = self.tree.visit_pruned(
-            &mut found,
-            |_, _| false,
-            |_, b| match spend(budget, stop) {
-                Ok(()) => ControlFlow::Continue(!b.are_disjoint(over, tol)),
-                Err(e) => ControlFlow::Break(e),
-            },
-            |found: &mut Vec<usize>, i| {
-                found.push(i);
-                ControlFlow::Continue(())
-            },
-        );
-        if let ControlFlow::Break(e) = walked {
-            return Err(e);
-        }
-        found.sort_unstable();
-        Ok(found
-            .into_iter()
-            .filter_map(|i| self.edges.get(i).copied())
-            .collect())
-    }
-}
-
-/// What [`FeetOn::held`] finds.
-#[derive(Default)]
-struct Held {
-    /// The feet inside the band.
-    feet: Vec<EdgeId>,
-    /// Those not told: curved ones that are not proved clear of it, and any whose bend is not
-    /// read.
-    unread: Vec<EdgeId>,
-    /// The band.
-    band: Option<WallBand>,
-}
-
-/// [`into_material`] for a rail that is on its face: the band between it and the edge may hold
-/// the whole foot of a wall, a rib's that hangs on the wall the edge ends at (#4657). The rail
-/// passes such a foot by, so nothing overflows, and the foot is part of the outer loop, so no
-/// feature is kept there ([`crate::keep_features`]): the blend took the material under it, and
-/// the full check has nothing to find. Under [`WallFoot::Stop`] it goes into the wall as one
-/// whose rail the foot stops does, or is refused as that is.
+/// The rib on `face` that hangs on a wall the straight edge `edge` ends at (#4657), inside the
+/// band `ask` lays there: from the foot the edge ends at, the run of walls' feet comes forward of
+/// that foot's line, over the face beside the edge. A run that stays on the line or goes behind it
+/// is the end's own, which the blend's end rule decides ([`WallBand::follows`]). `None` where
+/// there is none, where the foot the edge ends at is no straight line, or where the band is not
+/// read in closed form.
 ///
 /// # Errors
 ///
-/// [`InsertError::IntoMaterial`] where a foot is in the band; [`unread_foot`]'s for a curved one;
-/// a spent budget, a stop, or a bend not read.
-// perf: #4657: each face beside a convex straight pick has its edges' boxes read once, and each
-// pick its wedge on both faces
+/// A spent budget, a stop, or a defect of a bend's reading.
+// perf: #4657: beside a flat end face that falls away from the edge nothing is read; else a bend,
+// and where that is a wall's foot, the band and the run's bends as far as the contact line
+fn hung_at(
+    body: &Brep,
+    (edge, face): (EdgeId, FaceId),
+    ask: &BlendAsk,
+    flats: &mut crate::flat::Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Hung>, InsertError> {
+    let Some(asked) = body
+        .edge(edge)
+        .filter(|e| e.start().id() != e.end().id() && e.uses().len() == 2)
+    else {
+        return Ok(None);
+    };
+    let size = ask.size.scale().mm();
+    let tol = cx.doc.resolution().approx().mm();
+    let concave = |g, budget: &mut Budget| {
+        crate::carry_on::concave_edge(body, g, size, budget, cx).map(|c| c == Some(true))
+    };
+    let mut band = None;
+    for (v, other) in [(asked.start(), asked.end()), (asked.end(), asked.start())] {
+        let Some(first) = v
+            .edges()
+            .find(|g| g.id() != edge && g.uses().len() == 2 && g.fins().any(|f| f.face == face))
+        else {
+            continue;
+        };
+        let Some((_, along, faces)) = crate::carry_on::straight(body, first.id(), tol) else {
+            continue;
+        };
+        // forward of the foot's line on the face: the side the edge is on
+        let way = other.point() - v.point();
+        let Some(front) = (way - along * way.dot(along)).normalized().map(Vec3::from) else {
+            continue;
+        };
+        let falls = faces.iter().filter(|&&w| w != face).any(|&w| {
+            matches!(
+                body.face(w).map(scx_brep::Face::surface),
+                Some(Surface::Plane(_))
+            ) && crate::runout::outward(body, w).is_some_and(|n| n.dot(front) <= 0.0)
+        });
+        if falls || !concave(first.id(), budget)? {
+            continue;
+        }
+        let band = match &band {
+            Some(read) => read,
+            None => {
+                &*band.insert(WallBand::of(body, edge, face, ask, size, flats, budget, cx)?.value)
+            }
+        };
+        let Some(
+            band @ &WallBand::Strip {
+                start, into, back, ..
+            },
+        ) = band.as_ref()
+        else {
+            return Ok(None);
+        };
+        // how far forward of the line, and how deep in from the edge
+        let seen = |p: Point3| ((p - v.point()).dot(front), (p - start).dot(into));
+        let ring = flats.loops.of(body, face, budget, cx.stop)?;
+        let Some(ahead) = ring.beside(first.id()).map(|[a, _]| a == edge) else {
+            continue;
+        };
+        let (mut at, mut from, mut foot) = (first, v.id(), None);
+        loop {
+            // (to the far end of `at`, and on from there)
+            let [a, b] = at.ends();
+            let to = if a == from { b } else { a };
+            let Some((forward, deep)) = body.vertex(to).map(|x| seen(x.point())) else {
+                break;
+            };
+            if let Some(foot) = foot
+                && forward <= tol
+            {
+                return Ok(Some(Hung {
+                    foot,
+                    passed: deep < back - tol,
+                }));
+            }
+            if deep >= back - tol {
+                break;
+            }
+            spend(budget, cx.stop)?;
+            let next = ring.beside(at.id()).map(|[a, b]| if ahead { b } else { a });
+            let Some(g) = next
+                .filter(|&g| g != edge && g != first.id())
+                .and_then(|g| body.edge(g))
+            else {
+                break;
+            };
+            let EdgeShape::Curve { curve, interval } = g.shape() else {
+                break;
+            };
+            if !concave(g.id(), budget)? {
+                break;
+            }
+            let of_g = [g.start().point(), g.end().point()];
+            let middle = curve.point(0.5 * (interval.min() + interval.max()));
+            if foot.is_none()
+                && [of_g[0], of_g[1], middle].iter().any(|&p| seen(p).0 > tol)
+                && band.holds(curve, *interval, of_g, tol) != Some(false)
+            {
+                foot = Some(g.id());
+            }
+            (at, from) = (g, to);
+        }
+        if let Some(foot) = foot {
+            return Ok(Some(Hung {
+                foot,
+                passed: false,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// [`into_material`] for a rail that is on its face: the band between it and the edge may hold a
+/// whole rib that hangs on the wall the edge ends at (#4657). The rail passes the rib by, so
+/// nothing overflows, and its foot is part of the outer loop, so no feature is kept there
+/// ([`crate::keep_features`]): the blend took the material under it, and the full check has
+/// nothing to find. Under [`WallFoot::Stop`] it goes into the wall as one whose rail the foot
+/// stops does, or is refused as that is.
+///
+/// # Errors
+///
+/// [`InsertError::IntoMaterial`] where a rib is in the band ([`hung_at`]), and that one's.
 fn passed_feet(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     budget: &mut Budget,
-    cx: &mut Cx<'_>,
+    cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     if opts.wall_foot != WallFoot::Stop {
         return Ok(());
     }
-    // the faces a rail is off are judged already ([`off_into_material`])
-    let mut off = BTreeSet::new();
-    for o in plan.overflows() {
-        spend(budget, cx.stop)?;
-        if let Overflow::Off { edge, face, .. } = *o {
-            off.insert((edge, face));
-        }
-    }
     let mut flats = crate::flat::Flats::default();
-    let mut on = FeetOn::default();
-    for (chain, planned) in plan.chains().iter().enumerate() {
-        spend(budget, cx.stop)?;
+    for planned in plan.chains() {
         let Some(ask) = asks.get(planned.ask()) else {
-            continue;
-        };
-        let Some(size) = wall_judged(ask, opts.wall_foot) else {
             continue;
         };
         if planned.bend() != Bend::Convex {
@@ -22712,28 +22619,17 @@ fn passed_feet(
             .iter()
             .flat_map(|l| l.pieces().iter())
         {
-            for face in body
-                .edge(edge)
-                .into_iter()
-                .flat_map(|e| e.fins().map(|f| f.face))
-            {
-                spend(budget, cx.stop)?;
-                if off.contains(&(edge, face)) {
-                    continue;
-                }
-                let held = on.held(body, (edge, face), ask, size, &mut flats, budget, cx)?;
-                if let Some(&across) = held.feet.first() {
-                    return Err(InsertError::IntoMaterial { edge, across, face });
-                }
-                for foot in held.unread {
-                    let u = UnreadFoot {
-                        chain,
+            cx.stop.check()?;
+            let faces = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
+            for face in faces.map(|f| f.face) {
+                if let Some(Hung { foot, passed: true }) =
+                    hung_at(body, (edge, face), ask, &mut flats, budget, cx)?
+                {
+                    return Err(InsertError::IntoMaterial {
                         edge,
+                        across: foot,
                         face,
-                        foot,
-                        band: held.band.clone(),
-                    };
-                    unread_foot(body, plan, asks, &u, budget, cx)?;
+                    });
                 }
             }
         }
@@ -23179,13 +23075,12 @@ fn all_judged(
     let picks = asks
         .iter()
         .flat_map(|a| a.edges.iter().map(move |&e| (a, e)));
-    let mut on = FeetOn::default();
     let mut read = |ask: &BlendAsk, edge: EdgeId| -> Result<(), InsertError> {
         // a round beside a wall that hangs on the one its edge ends at (#4657)
         if ask.section != Section::Chord
             && matches!(ask.size, crate::Size::Radius(_))
             && wall_foot == WallFoot::Stop
-            && let Some(hung) = hung_foot(body, edge, ask, &mut on, &mut flats, &mut budget, cx)?
+            && let Some(hung) = hung_foot(body, edge, ask, &mut flats, &mut budget, cx)?
         {
             out.push(hung);
             return Ok(());
@@ -23210,13 +23105,11 @@ fn all_judged(
             if !band.off(body, side, &mut budget, cx)? {
                 // the rail is past the foot (#4657, [`passed_feet`])
                 if held && wall_foot == WallFoot::Stop {
-                    let at = (edge, side);
-                    let held = on.held(body, at, ask, size, &mut flats, &mut budget, cx)?;
-                    let foot = held.feet.iter().chain(&held.unread).next();
-                    out.extend(foot.map(|&foot| crate::round_into_wall::Reached {
+                    let hung = hung_at(body, (edge, side), ask, &mut flats, &mut budget, cx)?;
+                    out.extend(hung.map(|h| crate::round_into_wall::Reached {
                         pick: edge,
                         side,
-                        foot,
+                        foot: h.foot,
                     }));
                 }
                 continue;
@@ -23914,27 +23807,6 @@ impl WallBand {
             left.extend([[a, m], [m, b]]);
         }
         Ok(true)
-    }
-
-    /// The box of a straight edge's band; `None` for a rim's.
-    fn boxed(&self) -> Option<Extent3d> {
-        let Self::Strip {
-            start,
-            along,
-            into,
-            length,
-            back,
-            ..
-        } = *self
-        else {
-            return None;
-        };
-        let (end, deep) = (along * length, into * back);
-        let mut hull = scx_num::extent3d::Hull3d::EMPTY;
-        for p in [start, start + end, start + deep, start + end + deep] {
-            hull.add(p);
-        }
-        hull.finish()
     }
 
     /// Pieces of an edge [`Self::clear`] reads at most.
@@ -55538,13 +55410,8 @@ mod rest_tests {
 
 #[cfg(test)]
 mod wall_band_tests {
-    use super::*;
+    use super::{InsertError, not_on};
     use scx_bodyq::{BodyqError, BodyqRefusal};
-    use scx_brep::Document;
-    use scx_brep::op::{NoTrace, Scratch, Settings};
-    use scx_num::fmath;
-    use scx_num::frame::Frame;
-    use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
     /// A second face whose query fails is judged, never passed over (t2's 1222cH); only a
     /// contact read on the face excuses it.
@@ -55560,68 +55427,6 @@ mod wall_band_tests {
             not_on(Err(BodyqError::Cancelled)),
             Err(InsertError::Stopped)
         ));
-    }
-
-    /// The feet asked for at each top edge of a prism of `n` sides, within `budget`.
-    fn round_the_top(n: u32, budget: &mut Budget, stop: &Stop) -> Result<usize, InsertError> {
-        let doc = Document::default();
-        let corner = |k: u32| {
-            let at = TAU * f64::from(k % n) / f64::from(n);
-            Point2::new(100.0 * fmath::cos(at), 100.0 * fmath::sin(at))
-        };
-        let sides = (0..n).map(|k| Segment::line(corner(k), corner(k + 1)));
-        let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
-        let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
-        let body = made::extrude(&region, &Frame::WORLD, span, &doc)
-            .unwrap()
-            .body;
-        let up = |e: &scx_brep::Edge<'_>| {
-            e.ends()
-                .iter()
-                .all(|&v| body.vertex(v).is_some_and(|v| v.point().z > 4.0))
-        };
-        let edges: Vec<EdgeId> = body.edges().filter(up).map(scx_brep::Edge::id).collect();
-        assert_eq!(edges.len(), n as usize);
-        let size = Length::from_mm(0.5);
-        let ask = BlendAsk {
-            edges: edges.clone(),
-            size: crate::Size::Chamfer(crate::Chamfer::Equal(size)),
-            section: scx_surface::blend::Section::Chord,
-        };
-        let (settings, mut scratch) = (Settings::new(), Scratch::new());
-        let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-        let (mut on, mut flats) = (FeetOn::default(), crate::flat::Flats::default());
-        let mut found = 0;
-        for &e in &edges {
-            for f in body.edge(e).unwrap().fins().map(|f| f.face) {
-                let held = on.held(&body, (e, f), &ask, 0.5, &mut flats, budget, &cx)?;
-                found += held.feet.len() + held.unread.len();
-            }
-        }
-        Ok(found)
-    }
-
-    /// #4657: a pick at every edge of a face finds its feet by their boxes, not pair by pair; every
-    /// grant short of the whole work is spent, and a stop comes out as one.
-    #[test]
-    fn feet_are_found_for_work_that_grows_with_the_edges() {
-        let work = |n| {
-            let mut budget = Budget::unlimited();
-            assert_eq!(round_the_top(n, &mut budget, &Stop::new()).unwrap(), 0);
-            budget.used()
-        };
-        let (few, many) = (work(40), work(160));
-        assert!(many < 6 * few, "{few} for 40 edges, {many} for 160");
-        let whole = work(6);
-        assert!(round_the_top(6, &mut Budget::new(whole), &Stop::new()).is_ok());
-        for grant in 0..whole {
-            let short = round_the_top(6, &mut Budget::new(grant), &Stop::new()).unwrap_err();
-            assert_eq!(short.kind(), ErrorKind::Exhausted, "{grant}: {short:?}");
-        }
-        let stop = Stop::new();
-        stop.set();
-        let stopped = round_the_top(6, &mut Budget::unlimited(), &stop);
-        assert!(matches!(stopped, Err(InsertError::Stopped)));
     }
 }
 
