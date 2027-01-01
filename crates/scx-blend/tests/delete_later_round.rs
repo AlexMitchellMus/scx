@@ -579,6 +579,54 @@ fn uprights_come_off_beside_one_hardly_larger_than_the_later_round() {
     }
 }
 
+/// A boss 60 x 40 x 20 on a plate 100 x 80 x 10 with its foot rounded all the way round, over uprights larger, as
+/// large as and smaller than the foot round's radius: the ring's circle on a thin upright is smaller than its tube. Round
+/// the sharp corners the foot turns outwards, so it adds the corners' share. (With a
+/// corner of the boss left sharp the foot is mitred there, and the part of it beside the picks doesn't come off alone.)
+#[test]
+fn uprights_come_off_over_a_foot_round_larger_than_they_are() {
+    let plate = block([0.0; 3], [100.0, 80.0, 10.0]);
+    let part = union(&plate, &block([20.0, 20.0, 10.0], [80.0, 60.0, 30.0]));
+    let corners = [(20.0, 20.0), (80.0, 20.0), (80.0, 60.0), (20.0, 60.0)];
+    let sides = [
+        p(50.0, 20.0, 10.0),
+        p(80.0, 40.0, 10.0),
+        p(50.0, 60.0, 10.0),
+        p(20.0, 40.0, 10.0),
+    ];
+    for (upright, foot) in [(6.0, 2.0), (3.5, 3.0), (2.0, 3.0), (1.1, 4.0)] {
+        let one = fillet(&part, &corners.map(|(x, y)| p(x, y, 20.0)), upright);
+        let input = with_chains(&one, &sides, foot);
+        let want = 128_000.0 + added(foot, 200.0, -4.0);
+        let what = format!("uprights of {upright}, foot {foot}");
+        uprights_off(&what, &input, (upright, 4), (faces(&part) + 4, want));
+    }
+}
+
+/// A pocket's uprights hardly larger than its floor round: the floor round circles each nearer than its own radius, or just as near.
+/// One of them or all four go.
+#[test]
+fn an_upright_hardly_larger_than_the_later_round_comes_off() {
+    let outer = block([0.0; 3], [77.0, 59.0, 26.0]);
+    let part = cut(&outer, &block([10.0, 10.0, 9.0], [63.0, 47.0, 26.0]));
+    for (upright, later) in [(3.1, 1.7), (3.6, 2.0), (4.0, 2.0)] {
+        for n in [1, 4] {
+            let corners = [(10.0, 10.0), (63.0, 10.0), (63.0, 47.0), (10.0, 47.0)];
+            let at: Vec<Point3> = corners[..n].iter().map(|&(x, y)| p(x, y, 17.0)).collect();
+            let sides = [
+                p(36.0, 10.0, 9.0),
+                p(63.0, 28.0, 9.0),
+                p(36.0, 47.0, 9.0),
+                p(10.0, 28.0, 9.0),
+            ];
+            let input = with_chains(&fillet(&part, &at, upright), &sides, later);
+            let want = 84_781.0 + added(later, 180.0, 4.0);
+            let what = format!("{n} uprights of {upright}, later {later}");
+            uprights_off(&what, &input, (upright, n), (faces(&part) + 4, want));
+        }
+    }
+}
+
 /// The faces of the pocket after its four uprights went: the flats are the input's own, and each of the floor round's four
 /// straight pieces is named for the one it replaces, each once; the picks and the ring's pieces are no face's origin.
 #[test]

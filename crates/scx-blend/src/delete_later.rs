@@ -21,7 +21,8 @@
 //! than one face and its radius is not the selected face's own (a round of the same radius
 //! running on from it is the next round of its own chain). So is a piece of a ring whose tube is the
 //! round: the later round rolled round the selected round's end, as round a pocket's floor or a boss's
-//! top; only beside a selected face that is a round itself, smooth into two faces and into the ring. Where the selection
+//! top; only beside a selected face that is a round itself, smooth into two faces and into the ring. (A ring's radius
+//! is its tube's: its rail round a thin post's foot is a smaller circle.) Where the selection
 //! ends in several later rounds of one radius (on both sides of a wall), they come off and go back
 //! together; rounds of two radii are refused by name. Where a free-form patch is among them it decides
 //! the radius.
@@ -230,7 +231,17 @@ fn across_paid(
     Ok(across(body, f))
 }
 
-/// The radius of the round whose corner patch is `patch`: its least arc's.
+/// The radius of the ball that made the ring `s`: a torus's tube, also where the ball circles the axis
+/// nearer than its own radius. A ring's rails may be smaller circles than that, as round the foot of a post
+/// thinner than its foot round, so they don't tell it.
+fn ring_tube(s: &Surface) -> Option<f64> {
+    match s {
+        Surface::Torus(t) => Some(t.minor().mm()),
+        _ => SpindleView::of(s).map(|k| k.minor().mm()),
+    }
+}
+
+/// The radius of the round whose free-form corner patch lies `beside` these edges: its least arc's.
 fn patch_radius(beside: &[(EdgeId, FaceId)], body: &Brep) -> Option<f64> {
     (beside.iter())
         .filter_map(|&(e, _)| section(body, e))
@@ -297,17 +308,20 @@ fn corner_patches(
     let mut out = LaterRounds::default();
     let mut walked: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
     for ((face, by), between) in found {
-        let tube = match surface(body, face) {
-            Some(Surface::Torus(t)) => Some(t.minor().mm()),
-            Some(s) if free_form(s) => None,
-            _ => continue,
+        let Some(shape) = surface(body, face) else {
+            continue;
         };
-        let Some(radius) = patch_radius(&across_paid(body, face, budget, cx)?, body) else {
+        let tube = ring_tube(shape);
+        if tube.is_none() && !free_form(shape) {
+            continue;
+        }
+        let beside = across_paid(body, face, budget, cx)?;
+        let Some(radius) = tube.or_else(|| patch_radius(&beside, body)) else {
             continue;
         };
         let other = |r: f64| (r - radius).abs() > tol;
         let own = surface(body, by).and_then(round_radius);
-        if !own.is_none_or(other) || tube.is_some_and(other) {
+        if !own.is_none_or(other) {
             continue;
         }
         let ring = tube.is_some();

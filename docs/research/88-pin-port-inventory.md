@@ -134396,6 +134396,8 @@ A later round that rolls round an upright round's end is a piece of a ring there
 - **Seen as a later round's:** a piece of a ring whose tube is that round, beside a pick that is a round itself (smooth into two other faces). A free-form patch among them decides first, as before. Where the way over a ring fails, the delete's first refusal stands.
 - **Several later rounds of one radius** (both sides of a wall) come off together and go back together. Rings of two radii are refused by name (`LaterRoundCorner`); that was a refusal before too, since no ring was looked at.
 - **Known again:** a ring whose ball circles its axis nearer than its own radius keeps its blend's record, which differs once the round goes back on other edges. It is compared by the torus it lies on (the pin's `same_round` compares the definitions).
+- **A ring's radius is its tube's:** round the foot of a boss whose uprights are thinner than the foot round, the ring's circle on the upright is smaller than that.
+- **Still refused:** a boss's foot round where a corner of the boss is sharp. The foot is mitred there, and the walk over sections of the round finds only the part beside the picks, which doesn't come off alone.
 - **Work:** each later round is walked once, however many of its pieces lie beside the picks, and the walk is charged before it is done.
 - **The pin:** it builds the picks under rings of two radii in one step (`heal_round_by_round`), which is refused here. It refuses an upright between a foot patch and a ring at its top, which is built here.
 - Tests: scx-blend `delete_later_round` and `delete_later`'s own, by volumes by hand. sampled: none new. retries: none new. slow-downs: none known.
