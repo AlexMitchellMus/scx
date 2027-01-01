@@ -104,6 +104,11 @@ fn stays(case: &str, b: &Brep, round: bool) {
     takes(case, b, &[asked(b, &[LEFT, RIGHT], round)], on_walls(round));
 }
 
+/// Whether the blend says no, and not that a step failed, the budget ran out or the call was stopped.
+fn by_name(e: &InsertError) -> bool {
+    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+}
+
 /// The same, but where the post stands against a wall or across the slot the blend may have no end there
 /// and be refused, which is no defect.
 fn stays_or_is_refused(case: &str, b: &Brep) {
@@ -114,7 +119,7 @@ fn stays_or_is_refused(case: &str, b: &Brep) {
                 let v = vol(b) - vol(&d.done.body);
                 assert!((v - ON_WALLS).abs() < 1e-6, "{case} {proofs:?}: {v}");
             }
-            Err(e) => assert!(e.kind() != ErrorKind::Defect, "{case} {proofs:?}: {e:?}"),
+            Err(e) => assert!(by_name(&e), "{case} {proofs:?}: {e:?}"),
         }
     }
 }
@@ -368,7 +373,7 @@ fn a_wide_slot_at_a_slant_is_crossed_past_a_post() {
             lost.faces().len() == 0
         };
         assert!(
-            near.map_or_else(|e| e.kind() != ErrorKind::Defect, whole),
+            near.map_or_else(|e| by_name(&e), whole),
             "slanted {side}"
         );
     }
@@ -530,8 +535,7 @@ fn a_turned_and_moved_part_is_the_same() {
             } else {
                 // turned like this the blend has no end on the walls, with or without the change
                 let refused = blended(&b, &[ask], Proofs::Prove);
-                let named = |e: InsertError| e.kind() != ErrorKind::Defect;
-                assert!(refused.err().is_some_and(named), "{case}");
+                assert!(refused.is_err_and(|e| by_name(&e)), "{case}");
             }
         }
     }

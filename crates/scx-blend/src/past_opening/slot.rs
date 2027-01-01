@@ -2044,7 +2044,8 @@ impl Reader<'_> {
             .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], h| {
                 [lo.min(h), hi.max(h)]
             });
-        Ok(lo.max(-hi).max(0.0))
+        // (the sum makes one zero of the two: the order they are sorted in tells them apart)
+        Ok(lo.max(-hi).max(0.0) + 0.0)
     }
 
     /// Whether of the borders `all` of the wall of `end` one that runs along `run` as `e` does begins
