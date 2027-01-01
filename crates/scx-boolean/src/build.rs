@@ -4083,11 +4083,7 @@ impl Parting {
     /// How near this parting and `o`, parallel to rounding, come: the least distance of an end of
     /// one from the other.
     fn gap(&self, o: &Self) -> f64 {
-        let from = |p: Point3, [a, b]: [Point3; 2]| {
-            let d = b - a;
-            let t = ((p - a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
-            p.distance(a + d * t)
-        };
+        let from = |p: Point3, [a, b]: [Point3; 2]| scx_num::line::distance_to_segment(p, a, b);
         let ours = self.ends.map(|p| from(p, o.ends));
         let theirs = o.ends.map(|p| from(p, self.ends));
         ours.into_iter().chain(theirs).fold(f64::INFINITY, f64::min)

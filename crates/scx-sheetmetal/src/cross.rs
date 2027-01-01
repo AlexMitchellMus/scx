@@ -836,15 +836,7 @@ pub(crate) fn nearest(
     budget: &mut Budget,
 ) -> Result<(f64, f64), Unresolved> {
     let t = match *s {
-        Segment::Line { start, end } => {
-            let d = end - start;
-            let l2 = d.dot(d);
-            if l2 > 0.0 {
-                ((p - start).dot(d) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        }
+        Segment::Line { start, end } => scx_num::line::nearest_on_segment_2d(p, start, end).1,
         Segment::Arc { .. } => arc_param(s, p),
         _ => {
             let mut best = (0.0, s.start().distance(p));

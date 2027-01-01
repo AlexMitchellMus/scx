@@ -168,14 +168,7 @@ fn opens(
     }
     for (&q, &next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         tick()?;
-        let along = next - q;
-        let len = along.dot(along);
-        let t = if len > 0. {
-            ((foot - q).dot(along) / len).clamp(0., 1.)
-        } else {
-            0.
-        };
-        if (q + along * t - foot).length() + held < round {
+        if scx_num::line::distance_to_segment(foot, q, next) + held < round {
             return Some(true);
         }
     }

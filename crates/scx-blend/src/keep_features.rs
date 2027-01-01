@@ -2781,14 +2781,8 @@ impl Band {
                     w - axis * w.dot(axis)
                 };
                 let (a, b) = (off(p), off(q));
-                let d = b - a;
-                let len2 = d.dot(d);
-                let t = if len2 > 0.0 {
-                    (-a.dot(d) / len2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let near = (a + d * t).length();
+                let near =
+                    scx_num::line::distance_to_segment(Point3::ORIGIN, a.to_point(), b.to_point());
                 if let Some(span) = reach.0.first_mut() {
                     grow(span, near, a.length().max(b.length()));
                 }

@@ -9363,14 +9363,7 @@ fn rail_miss(body: &Brep, k: FaceId, q: Point3, accept: impl Fn(FaceId) -> bool)
             return None;
         };
         let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-        let ab = b - a;
-        let len2 = ab.dot(ab);
-        let s = if len2 > 0.0 {
-            ((q - a).dot(ab) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        accept(other).then(|| (a + ab * s - q).length())
+        accept(other).then(|| scx_num::line::distance_to_segment(q, a, b))
     };
     body.face(k)?.uses().filter_map(miss).min_by(f64::total_cmp)
 }

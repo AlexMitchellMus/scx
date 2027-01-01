@@ -1787,16 +1787,8 @@ fn clamped_at(knots: &[f64], degree: usize, at_max: bool) -> bool {
 /// Whether `p` is certainly within `tol` of the segment `a b`: of its point at the clamped
 /// projection of `p`'s middle, each enclosed by intervals.
 fn near_segment(p: V3, a: V3, b: V3, tol: f64) -> bool {
-    let mid = |x: V3| x.map(Ivl::mid);
-    let ([px, py, pz], [ax, ay, az], [bx, by, bz]) = (mid(p), mid(a), mid(b));
-    let d = [bx - ax, by - ay, bz - az];
-    let e = [px - ax, py - ay, pz - az];
-    let dd = d.iter().map(|x| x * x).sum::<f64>();
-    let s = if dd > 0.0 {
-        (e.iter().zip(&d).map(|(x, y)| x * y).sum::<f64>() / dd).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let mid = |x: V3| Point3::from_array(x.map(Ivl::mid));
+    let (_, s) = scx_num::line::nearest_on_segment(mid(p), mid(a), mid(b));
     let s = Ivl::from(s);
     let [a0, a1, a2] = a;
     let [b0, b1, b2] = b;

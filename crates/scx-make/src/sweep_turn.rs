@@ -474,14 +474,7 @@ fn radii(seg: &Segment) -> Result<(f64, f64), SweepSolidError> {
     let (da, db) = (a.distance(o), b.distance(o));
     Ok(match arc_form(seg)? {
         None => {
-            let d = (b.x - a.x, b.y - a.y);
-            let l2 = d.0 * d.0 + d.1 * d.1;
-            let t = if l2 > 0.0 {
-                (-(a.x * d.0 + a.y * d.1) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let near = fmath::hypot(a.x + t * d.0, a.y + t * d.1);
+            let near = scx_num::line::distance_to_segment_2d(o, a, b);
             (near.min(da).min(db), da.max(db))
         }
         Some((c, rho, a0, sweep)) => {

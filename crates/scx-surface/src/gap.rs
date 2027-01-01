@@ -5519,25 +5519,9 @@ impl CurveCurve<'_> {
 /// float projection gives (clamped to the chord), rounded up: a bound on `p`'s distance
 /// from the chord, as any point of it bounds that.
 fn to_chord(p: [Ivl; 3], b0: [Ivl; 3], b1: [Ivl; 3]) -> f64 {
-    let [x0, y0, z0] = b0;
-    let [x1, y1, z1] = b1;
-    let [px, py, pz] = p;
-    let d = Vec3::new(
-        x1.mid() - x0.mid(),
-        y1.mid() - y0.mid(),
-        z1.mid() - z0.mid(),
-    );
-    let len2 = d.dot(d);
-    let lam = if len2 > 0.0 {
-        let v = Vec3::new(
-            px.mid() - x0.mid(),
-            py.mid() - y0.mid(),
-            pz.mid() - z0.mid(),
-        );
-        (v.dot(d) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let mid = |q: [Ivl; 3]| Point3::from_array(q.map(Ivl::mid));
+    let (_, lam) = scx_num::line::nearest_on_segment(mid(p), mid(b0), mid(b1));
+    let ([x0, y0, z0], [x1, y1, z1]) = (b0, b1);
     let l = Ivl::from(if lam.is_finite() { lam } else { 0.0 });
     let q = [x0 + (x1 - x0) * l, y0 + (y1 - y0) * l, z0 + (z1 - z0) * l];
     norm(sub3(p, q)).hi

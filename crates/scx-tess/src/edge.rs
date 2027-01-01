@@ -1009,7 +1009,7 @@ fn clear_ends(
         }
         let (pa, pb) = (point(a), point(b));
         for f in [0.25, 0.5, 0.75] {
-            let off = crate::cap::to_segment(point(a + f * (b - a)), pa, pb);
+            let off = scx_num::line::distance_to_segment(point(a + f * (b - a)), pa, pb);
             out.chord = out.chord.max(Length::from_mm(off + zone));
         }
     }
@@ -2927,7 +2927,6 @@ mod sampled {
     use scx_num::vector3d::Point3;
 
     use super::{Need, Piece, Plan, QUARTER_TURN, SAMPLED_DEPTH, SAMPLED_SEGMENTS};
-    use crate::cap::to_segment;
     use crate::error::CurveSampleError;
 
     /// The Sample arm of the edge chord's bound site (PF4335): a line divided evenly
@@ -3064,7 +3063,7 @@ mod sampled {
                 let (q1, q3) = (point(a + 0.25 * (b - a)), point(a + 0.75 * (b - a)));
                 let sag = [q1, pm, q3]
                     .iter()
-                    .map(|&q| to_segment(q, pa, pb))
+                    .map(|&q| scx_num::line::distance_to_segment(q, pa, pb))
                     .fold(0.0, f64::max);
                 // A half chord of no length turns nothing: the pin's `mesher::edges::turn` (not a
                 // retry, the value the pin gives there).
@@ -5187,7 +5186,7 @@ mod tests {
                 .map(|i| {
                     let q = curve.point(hi * i as f64 / reads as f64);
                     poly.windows(2)
-                        .map(|w| crate::cap::to_segment(q, w[0], w[1]))
+                        .map(|w| scx_num::line::distance_to_segment(q, w[0], w[1]))
                         .fold(f64::INFINITY, f64::min)
                 })
                 .fold(0.0, f64::max);

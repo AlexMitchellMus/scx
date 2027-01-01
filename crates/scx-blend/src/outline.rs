@@ -6117,14 +6117,8 @@ fn reach(body: &Brep, x: EdgeId, (o, a): (Point3, Vec3)) -> Option<[f64; 4]> {
     match curve {
         Curve::Line(_) => {
             // the nearest point to the axis on the segment's radial shadow
-            let w = v1 - v0;
-            let ww = w.dot(w);
-            let t = if ww > 0.0 {
-                (-v0.dot(w) / ww).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let near = (v0 + w * t).length();
+            let near =
+                scx_num::line::distance_to_segment(Point3::ORIGIN, v0.to_point(), v1.to_point());
             Some([near.min(l0).min(l1), l0.max(l1), z0.min(z1), z0.max(z1)])
         }
         Curve::Circle(c) if Vec3::from(c.frame().z()).cross(a).length() <= DIR_TOL => {

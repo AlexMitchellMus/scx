@@ -1265,15 +1265,9 @@ fn norm(a: f64, b: f64) -> f64 {
 
 /// The distance from `p` to the segment `s`.
 fn point_seg(p: Rz, s: [Rz; 2]) -> f64 {
-    let [(ax, ay), (bx, by)] = s;
-    let (dx, dy) = (bx - ax, by - ay);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 {
-        (((p.0 - ax) * dx + (p.1 - ay) * dy) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    norm(p.0 - (ax + t * dx), p.1 - (ay + t * dy))
+    let [p, a, b] = [p, s[0], s[1]].map(|(r, z)| Point2::new(r, z));
+    let off = p - scx_num::line::nearest_on_segment_2d(p, a, b).0;
+    norm(off.x, off.y)
 }
 
 /// `(b - a) x (c - a)`.

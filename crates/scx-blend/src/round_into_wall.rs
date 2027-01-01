@@ -5350,11 +5350,8 @@ fn end_reach(
         }
     }
     let on_loop = |x: Point3| {
-        segs.iter().any(|&(a, b)| {
-            let ab = b - a;
-            let s = ((x - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
-            (a + ab * s - x).length() <= tol
-        })
+        segs.iter()
+            .any(|&(a, b)| scx_num::line::distance_to_segment(x, a, b) <= tol)
     };
     let mut out = [f64::INFINITY, f64::NEG_INFINITY];
     for q in [Vec3::ZERO, w.into[0] * backs[0], w.into[1] * backs[1]] {

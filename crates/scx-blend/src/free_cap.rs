@@ -5633,13 +5633,7 @@ fn middle([x, y, z]: [Ivl; 3]) -> Point3 {
 /// How far any point of the box `q` can lie from the segment between `ends`, at the most: from the
 /// segment's point nearest the middle of the box.
 fn off_segment(q: [Ivl; 3], [a, b]: [Point3; 2]) -> f64 {
-    let d = b - a;
-    let len2 = d.dot(d);
-    let k = if len2 > 0.0 {
-        ((middle(q) - a).dot(d) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let (_, k) = scx_num::line::nearest_on_segment(middle(q), a, b);
     let off = |x: Ivl, a: f64, b: f64| {
         let (a, b) = (Ivl::from(a), Ivl::from(b));
         (x - (a + (b - a) * Ivl::from(k))).square()

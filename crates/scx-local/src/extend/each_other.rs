@@ -1078,14 +1078,8 @@ fn line_edges(body: &Brep, edges: impl Iterator<Item = EdgeId>) -> Vec<(Point3, 
 /// Whether the segment `p`-`q` lies on one of `segments`: both its ends within `tol` of it (a
 /// segment is the hull of its ends).
 fn lies_on((p, q): (Point3, Point3), segments: &[(Point3, Point3)], tol: f64) -> bool {
-    segments
-        .iter()
-        .any(|(a, b)| to_segment(p, *a, *b) <= tol && to_segment(q, *a, *b) <= tol)
-}
-
-/// The distance from `p` to the segment `a`-`b`.
-fn to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    p.distance(scx_num::line::nearest_on_segment(p, a, b).0)
+    let on = |x: Point3, a: Point3, b: Point3| scx_num::line::distance_to_segment(x, a, b) <= tol;
+    segments.iter().any(|&(a, b)| on(p, a, b) && on(q, a, b))
 }
 
 /// The pin's `closes_corner`: refuses `out` (with `changes` over `sheet`) unless it closes the

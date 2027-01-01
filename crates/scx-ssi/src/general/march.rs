@@ -1628,13 +1628,7 @@ impl Hermite {
     /// Newton steps on `(c - q) . c' = 0`.
     fn nearest(&self, q: Point3) -> f64 {
         let [b0, .., b3] = self.b;
-        let d = b3 - b0;
-        let dd = d.dot(d);
-        let mut s = if dd > 0.0 {
-            ((q - b0).dot(d) / dd).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (_, mut s) = scx_num::line::nearest_on_segment(q, b0, b3);
         for _ in 0..4 {
             let (c1, c2) = self.derivs(s);
             let e = self.point(s) - q;

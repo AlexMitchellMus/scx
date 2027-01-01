@@ -23965,14 +23965,11 @@ impl WallBand {
                     let (a, b) = (from_axis(p), from_axis(q));
                     let (pp, qq) = (p - centre, q - centre);
                     let (pp, qq) = (pp - axis * pp.dot(axis), qq - axis * qq.dot(axis));
-                    let d = qq - pp;
-                    let dd = d.dot(d);
-                    let t = if dd > 0.0 {
-                        (-pp.dot(d) / dd).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let least = (pp + d * t).length();
+                    let least = scx_num::line::distance_to_segment(
+                        Point3::ORIGIN,
+                        pp.to_point(),
+                        qq.to_point(),
+                    );
                     return Some(least < hi && a.max(b) > lo);
                 }
                 let Curve::Circle(g) = curve else {

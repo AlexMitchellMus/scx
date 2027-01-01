@@ -357,10 +357,7 @@ fn between(a: &[Point2], b: &[Point2]) -> f64 {
 
 /// How far `o` is from the straight piece from `p` to `q`.
 fn to_edge(o: Point2, [p, q]: [Point2; 2]) -> f64 {
-    let way = q - p;
-    let share = ((o - p).dot(way) / way.dot(way)).clamp(0.0, 1.0);
-    let share = if share.is_finite() { share } else { 0.0 };
-    (o - (p + way * share)).length()
+    scx_num::line::distance_to_segment_2d(o, p, q)
 }
 
 /// The radius of the ball whose contacts are `wide` apart: the ball a chamfer of that width is
