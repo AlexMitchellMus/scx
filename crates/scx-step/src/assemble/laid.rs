@@ -13,8 +13,8 @@
 //! far the line ends from them. A corner that only laid edges end at is on no rim, and goes with them. The gap as the file has it is reported as a raise, as before.
 //!
 //! A line that moves could come to lie past a neighbour of it, or turn about at a pole. It is laid only
-//! where it has the room ([`room`]), also beside what else ends at its corners, as
-//! drawn and as laid: all are found first, and only then is any moved. A corner that anything but a laid edge names, a point bound among
+//! where it has the room ([`room`]) beside every other edge of the body, and beside the new lines of those
+//! at its corners: all are found first, and only then is any moved. A corner that anything but a laid edge names, a point bound among
 //! them, stays.
 //!
 //! Left as it is, with its gap recorded along it as before: an edge whose faces are not all on one
@@ -40,7 +40,7 @@ use scx_surface::{Aim, Surface, curve_curve_gap};
 
 use super::reach::Reach;
 use super::seam::{Work, seam_curve};
-use super::{Assembler, EdgeIn, Result, one_surface};
+use super::{Assembler, Result, one_surface};
 use crate::ProvedTo;
 use crate::import::BuildError;
 use crate::report::{GapKind, Raise};
@@ -72,8 +72,6 @@ struct Proposal {
     id: EdgeId,
     entity: u64,
     ends: [VertexId; 2],
-    /// The faces of its two uses.
-    faces: Vec<usize>,
     surface: Surface,
     laid: Laid,
     /// How far off its surface it is drawn.
@@ -113,7 +111,7 @@ impl Assembler<'_> {
         for (&id, faces) in on.iter().filter(|(_, faces)| faces.len() == 2) {
             proposed.extend(self.propose(id, faces, (&on, &mut before), work)?);
         }
-        let held = self.held_at_corners(&proposed, &on, work)?;
+        let held = self.held_at_corners(&proposed, work)?;
         let mut laid: BTreeMap<EdgeId, Surface> = BTreeMap::new();
         for (k, p) in proposed.into_iter().enumerate() {
             work.charge(1)?;
@@ -125,73 +123,37 @@ impl Assembler<'_> {
         self.lay_corners(&laid, work)
     }
 
-    /// The places in `proposed` of those that stay as drawn for an edge that ends at a corner of theirs:
+    /// The places in `proposed` of those that stay as drawn for another that is to be laid from a corner of
+    /// theirs: both of two whose new lines are not proved to go apart ([`room::both_compatible`]). Each was
+    /// compared with the other as drawn before ([`Room::takes`]). So each that is laid is clear of both
+    /// places its neighbours at a corner may end up in, whatever is decided of those, and the order of the
+    /// lists does not matter.
     ///
-    /// - one whose new line is not proved to go apart ([`room::compatible`]) from such an edge as drawn. An
-    ///   edge of its own faces was asked about before ([`Room::takes`]); here it is any other with a use on
-    ///   its surface, whether that is to be laid too or stays: it may stay for a third;
-    /// - both of two whose new lines are not proved to go apart.
-    ///
-    /// So each that is laid is clear of both places its neighbours at a corner may end up in, whatever is
-    /// decided of those, and the order of the lists does not matter.
-    ///
-    /// perf: a pass over the edges where any seam is proposed; each edge at a corner of one is paid for
-    /// before it is looked at, and the poles of two splines before they are compared.
+    /// perf: each proposed one at a corner of another is paid for before it is looked at.
     fn held_at_corners(
         &self,
         proposed: &[Proposal],
-        on: &BTreeMap<EdgeId, Vec<usize>>,
         work: &mut Work<'_>,
     ) -> Result<BTreeSet<usize>> {
         let mut held = BTreeSet::new();
-        if proposed.is_empty() {
-            return Ok(held);
-        }
         let zone = self.doc.resolution().zone().mm();
         work.charge(proposed.len())?;
-        let place: BTreeMap<EdgeId, usize> = proposed
-            .iter()
-            .enumerate()
-            .map(|(k, p)| (p.id, k))
-            .collect();
-        // the edges that end at each corner of a proposed one, each once
-        let mut at: BTreeMap<VertexId, Vec<&EdgeIn>> = (proposed.iter())
-            .flat_map(|p| p.ends)
-            .map(|v| (v, Vec::new()))
-            .collect();
-        work.charge(self.edges.len())?;
-        for e in &self.edges {
-            for v in e.ends {
-                if let Some(there) = at.get_mut(&v)
-                    && there.last().is_none_or(|last| last.id != e.id)
-                {
-                    there.push(e);
-                }
+        // those that end at each corner, each once
+        let mut at: BTreeMap<VertexId, BTreeSet<usize>> = BTreeMap::new();
+        for (k, p) in proposed.iter().enumerate() {
+            for v in p.ends {
+                at.entry(v).or_default().insert(k);
             }
         }
         for (k, p) in proposed.iter().enumerate() {
-            let mut beside: BTreeMap<EdgeId, &EdgeIn> = BTreeMap::new();
-            for v in p.ends {
-                let there = at.get(&v).map_or(&[][..], Vec::as_slice);
-                work.charge(1 + there.len())?;
-                beside.extend(there.iter().map(|e| (e.id, *e)));
-            }
-            beside.remove(&p.id);
-            for (id, e) in beside {
-                let uses = on.get(&id).map_or(&[][..], Vec::as_slice);
-                work.charge(1 + uses.len())?;
-                if !uses.iter().any(|f| p.faces.contains(f)) {
-                    if !self.any_on(uses, &p.surface, work)? {
-                        continue;
-                    }
-                    let drawn = (&e.curve, e.interval);
-                    if !room::compatible(p, (drawn, e.ends), zone, work)? {
-                        held.insert(k);
-                    }
-                }
+            let mut beside: BTreeSet<usize> = BTreeSet::new();
+            for there in p.ends.iter().filter_map(|v| at.get(v)) {
+                work.charge(there.len())?;
                 // each two once
-                let other = place.get(&id).filter(|&&other| other > k);
-                if let Some((&l, q)) = other.and_then(|l| Some((l, proposed.get(*l)?)))
+                beside.extend(there.range(k + 1..));
+            }
+            for l in beside {
+                if let Some(q) = proposed.get(l)
                     && !room::both_compatible(p, q, zone, work)?
                 {
                     held.extend([k, l]);
@@ -199,20 +161,6 @@ impl Assembler<'_> {
             }
         }
         Ok(held)
-    }
-
-    /// Whether any of `faces` lies on `surface`.
-    fn any_on(&self, faces: &[usize], surface: &Surface, work: &mut Work<'_>) -> Result<bool> {
-        for f in faces.iter().filter_map(|&f| self.faces.get(f)) {
-            if let (Surface::Nurbs(n), Surface::Nurbs(_)) = (surface, &f.surface) {
-                // compared pole by pole
-                work.charge(n.points().points().len())?;
-            }
-            if one_surface(surface, &f.surface) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Puts a seam on its line, and reports the gap it had.
@@ -415,14 +363,13 @@ impl Assembler<'_> {
             Some(room) => room,
             none => none.insert(Room::new(self, on, work)?),
         };
-        if !room.takes(self, (id, faces), &surface, &laid, [within, zone], work)? {
+        if !room.takes(id, &surface, &laid, [within, zone], work)? {
             return Ok(None);
         }
         Ok(Some(Proposal {
             id,
             entity,
             ends,
-            faces: faces.to_vec(),
             surface,
             laid,
             gap,
@@ -1034,19 +981,29 @@ mod tests {
         })
     }
 
-    /// The square from -2 to 2 at height 0, as a spline.
-    fn flat() -> Surface {
+    /// The square from -2 to 2 at height 0, as a spline with its last pole at `last`.
+    fn patch(last: [f64; 3]) -> Surface {
         let knots = || KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
-        let net = vec![
-            [-2.0, -2.0, 0.0],
-            [-2.0, 2.0, 0.0],
-            [2.0, -2.0, 0.0],
-            [2.0, 2.0, 0.0],
-        ];
+        let net = vec![[-2.0, -2.0, 0.0], [-2.0, 2.0, 0.0], [2.0, -2.0, 0.0], last];
         let net = Net::new(2, 2, net).unwrap();
         Surface::Nurbs(Arc::new(
             NurbsSurface::new(knots(), knots(), net, None).unwrap(),
         ))
+    }
+
+    fn flat() -> Surface {
+        patch([2.0, 2.0, 0.0])
+    }
+
+    /// [`flat`], and its plane written in other ways: its last pole moved by a rounding along it, and off
+    /// it as well, and the plane's own record.
+    fn written() -> [Surface; 4] {
+        [
+            flat(),
+            patch([2.0_f64.next_up(), 2.0, 0.0]),
+            patch([2.0_f64.next_up(), 2.0, 1e-15]),
+            Surface::Plane(Plane::new(Frame::WORLD)),
+        ]
     }
 
     /// Gives the second of two edges made by [`seamed_at`] a face of its own on `surface`.
@@ -1071,7 +1028,7 @@ mod tests {
 
     /// The other line from the corner lies on the wall already, so nothing is proposed for it and it stays.
     /// The new line would run on it for ten resolutions, or two: it stays too, also where the two are on
-    /// two faces of the surface. From the corner's own foot it is laid, and it alone. Where the two share
+    /// two faces of the surface, however the second is written. From the corner's own foot it is laid, and it alone. Where the two share
     /// no vertex it stays there too: it would end on the other. Whichever is listed first, each drawn to
     /// the corner or from it.
     #[test]
@@ -1094,17 +1051,21 @@ mod tests {
                     line(Point3::ORIGIN, -Vec3::X)
                 };
                 for two in [[&a, &b], [&b, &a]] {
-                    for split in [false, true] {
+                    for split in [None].into_iter().chain(written().map(Some)) {
+                        // a plane's own seam is never laid, so only the one that stays is on it
+                        if matches!(split, Some(Surface::Plane(_))) && *two[1] != b {
+                            continue;
+                        }
                         let both = two.map(|c| (c, [0.0, 1.0]));
                         let mut asm = seamed_at(&doc, &flat(), &both, true, corner);
                         let [e, f] = [0, 1].map(|k| asm.edges[k].ends);
                         assert_eq!(e.iter().any(|v| f.contains(v)), corner.is_some());
-                        if split {
-                            on_two_faces(&mut asm, &flat());
+                        if let Some(other) = &split {
+                            on_two_faces(&mut asm, other);
                         }
                         asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
                             .unwrap();
-                        let name = format!("{x} {corner:?} {turned:?} {split}");
+                        let name = format!("{x} {corner:?} {turned:?} {split:?}");
                         assert_eq!(asm.raised.len(), laid, "{name}");
                         for (e, was) in asm.edges.iter().zip(two) {
                             let stays = laid == 0 || *was == b;
@@ -1116,9 +1077,162 @@ mod tests {
         }
     }
 
+    /// Lays two seams that share no vertex, each on a face of its own on one of `walls`, and says which of
+    /// the two are laid: the same whichever is listed first, with its face.
+    fn end_to_end(a: &Curve, b: &Curve, long: f64, walls: [&Surface; 2]) -> [bool; 2] {
+        let doc = Document::default();
+        let told = [[0, 1], [1, 0]].map(|order| {
+            let two = order.map(|k| ([a, b][k], [0.0, long]));
+            let mut asm = seamed(&doc, walls[order[0]], &two, true);
+            let [e, f] = [0, 1].map(|k| asm.edges[k].ends);
+            assert!(!e.iter().any(|v| f.contains(v)));
+            on_two_faces(&mut asm, walls[order[1]]);
+            asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
+                .unwrap();
+            [0, 1].map(|k| asm.edges[order[k]].curve != *[a, b][k])
+        });
+        assert_eq!(told[0], told[1]);
+        told[0]
+    }
+
+    /// The same wall written in another way holds a seam as the same record does: with its frame moved
+    /// along the axis, or the next radius. The second seam runs on from where the first would end, `d` past it.
+    #[test]
+    fn an_edge_on_the_same_wall_written_another_way_holds_the_seam() {
+        let wall = |z: f64, r: f64| {
+            let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap())
+        };
+        let r = 5.0 + GAP;
+        let a = line(Point3::new(5.0, 0.0, 0.0), Vec3::Z);
+        for (d, laid) in [(-1e-4, false), (0.0, false), (0.02, false), (0.041, true)] {
+            let b = line(Point3::new(r, 0.0, 10.0 + d), Vec3::Z);
+            for other in [wall(0.0, r), wall(10.0, r), wall(0.0, r.next_up())] {
+                let told = end_to_end(&a, &b, 10.0, [&wall(0.0, r), &other]);
+                assert_eq!(told, [laid, false], "{d} {other:?}");
+            }
+        }
+    }
+
+    /// The same on a plane: as one spline twice, with a pole moved by a rounding along it or off it, and
+    /// beside a plane's own record.
+    #[test]
+    fn an_edge_on_the_same_plane_written_another_way_holds_the_seam() {
+        for (x, laid) in [
+            (1e-4, false),
+            (2e-5, false),
+            (0.0, false),
+            (-0.02, false),
+            (-0.041, true),
+        ] {
+            for turned in [false, true] {
+                let a = if x >= 0.0 {
+                    let [a, _] = opposite(x, [turned, false]);
+                    a
+                } else {
+                    // as far from the other as `-x`, `GAP` above the plane
+                    let from = Point3::new(-x, 0.0, GAP);
+                    if turned {
+                        line(from + Vec3::X, -Vec3::X)
+                    } else {
+                        line(from, Vec3::X)
+                    }
+                };
+                let b = line(Point3::ORIGIN, -Vec3::X);
+                for other in &written() {
+                    let told = end_to_end(&a, &b, 1.0, [&flat(), other]);
+                    assert_eq!(told, [laid, false], "{x} {turned} {other:?}");
+                }
+            }
+        }
+    }
+
+    /// An edge of another face on no surface of the seam's: one that crosses the wall at the seam's middle,
+    /// or beside it there, holds it; one farther off than twice the move does not. One that ends at its
+    /// corner and goes straight in from the wall, or out, does not hold it; one that runs along it does.
+    #[test]
+    fn an_edge_off_the_wall_holds_the_seam_where_it_is_near() {
+        let doc = Document::default();
+        let wall =
+            Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(5.0 + GAP), Sense::Forward).unwrap());
+        let up = line(Point3::new(5.0, 0.0, 0.0), Vec3::Z);
+        let corner = Point3::new(5.0, 0.0, 0.0);
+        for (from, way, laid) in [
+            (Point3::new(4.0, 0.0, 5.0), Vec3::X, false),
+            (Point3::new(4.0, 0.039, 5.0), Vec3::X, false),
+            (Point3::new(4.0, 0.041, 5.0), Vec3::X, true),
+            (Point3::new(5.0 + 2.9 * GAP, 0.0, 5.0), Vec3::X, false),
+            (Point3::new(5.0 + 3.1 * GAP, 0.0, 5.0), Vec3::X, true),
+            (corner, Vec3::X, true),
+            (corner, -Vec3::X, true),
+            (corner, Vec3::new(-1.0, 0.0, -1.0), true),
+            (corner, Vec3::new(-0.3, 0.0, 1.0), false),
+            (corner, Vec3::new(0.0, 0.1, 1.0), false),
+        ] {
+            let other = line(from, way);
+            for first in [true, false] {
+                let two = [(&up, [0.0, 10.0]), (&other, [0.0, 2.0])];
+                let two = if first { two } else { [two[1], two[0]] };
+                let mut asm = seamed(&doc, &wall, &two, true);
+                let flat = Surface::Plane(Plane::new(Frame::WORLD));
+                on_two_faces(&mut asm, if first { &flat } else { &wall });
+                if !first {
+                    asm.faces[0].surface = flat;
+                }
+                asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
+                    .unwrap();
+                assert_eq!(asm.raised.len(), usize::from(laid), "{from:?} {way:?}");
+            }
+        }
+    }
+
+    /// A point that bounds a face holds a seam that would come to lie on it or near it.
+    #[test]
+    fn a_point_near_the_new_line_holds_the_seam() {
+        let doc = Document::default();
+        let wall =
+            Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(5.0 + GAP), Sense::Forward).unwrap());
+        let up = line(Point3::new(5.0, 0.0, 0.0), Vec3::Z);
+        for (y, laid) in [(0.0, 0), (0.039, 0), (0.041, 1)] {
+            let mut asm = seamed(&doc, &wall, &[(&up, [0.0, 10.0])], true);
+            let v = asm.add_vertex(900, Point3::new(5.0 + GAP, y, 5.0)).unwrap();
+            asm.faces[0].points.push(v.id());
+            asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
+                .unwrap();
+            assert_eq!(asm.raised.len(), laid, "{y}");
+        }
+    }
+
+    /// A rod with a bevel, or a round, above it: both seams end at one vertex, drawn off both walls. Each
+    /// is laid on its own.
+    #[test]
+    fn the_seams_of_two_walls_that_meet_at_a_rim_are_both_laid() {
+        let doc = Document::default();
+        let r = 5.0 + GAP;
+        let rod = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        let up = line(Point3::new(5.0, 0.0, 0.0), Vec3::Z);
+        let top = Frame::new(Point3::new(0.0, 0.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        for degrees in [15.0_f64, 30.0, 45.0, 60.0] {
+            let lean = degrees.to_radians();
+            let way = Vec3::new(-fmath::sin(lean), 0.0, fmath::cos(lean));
+            let cone = Cone::new(top, mm(r), lean, Sense::Reversed).unwrap();
+            let bevel = line(Point3::new(5.0, 0.0, 10.0), way);
+            let mut asm = seamed(
+                &doc,
+                &rod,
+                &[(&up, [0.0, 10.0]), (&bevel, [0.0, 2.0])],
+                true,
+            );
+            on_two_faces(&mut asm, &Surface::Cone(cone));
+            asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
+                .unwrap();
+            assert_eq!(asm.raised.len(), 2, "{degrees}");
+        }
+    }
+
     /// Each of the two new lines clears the other as drawn, and the two would run on each other for 20
     /// resolutions, or four: both stay as drawn. From one foot both are laid. Whichever is listed first,
-    /// drawn to the corner or from it, on one face or on two of one surface.
+    /// drawn to the corner or from it, on one face or on two of one surface, however the second is written.
     #[test]
     fn two_seams_that_would_be_laid_on_each_other_both_stay() {
         let doc = Document::default();
@@ -1126,18 +1240,19 @@ mod tests {
             for turned in [[false, false], [true, false], [false, true], [true, true]] {
                 let [a, b] = opposite(x, turned);
                 for two in [[&a, &b], [&b, &a]] {
-                    for split in [false, true] {
+                    let [one, moved, off, _plane] = written();
+                    for split in [None, Some(one), Some(moved), Some(off)] {
                         let both = two.map(|c| (c, [0.0, 1.0]));
                         let mut asm = seamed_at(&doc, &flat(), &both, true, Some(Point3::ORIGIN));
                         let shared = |v| asm.edges.iter().all(|e| e.ends.contains(&v));
                         assert!(asm.edges.first().unwrap().ends.into_iter().any(shared));
-                        if split {
-                            on_two_faces(&mut asm, &flat());
+                        if let Some(other) = &split {
+                            on_two_faces(&mut asm, other);
                         }
                         let was: Vec<Curve> = asm.edges.iter().map(|e| e.curve.clone()).collect();
                         asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
                             .unwrap();
-                        let name = format!("{x} {turned:?} {split}");
+                        let name = format!("{x} {turned:?} {split:?}");
                         assert_eq!(asm.raised.len(), laid, "{name}");
                         let moved = asm.edges.iter().zip(&was).filter(|(e, c)| e.curve != **c);
                         assert_eq!(moved.count(), laid, "{name}");
@@ -1185,7 +1300,7 @@ mod tests {
         }
     }
 
-    /// Edges of another face, all in the seam's own place: each one met is paid for before the next is
+    /// Edges of another face, all beside the seam with their boxes near its own: each one met is paid for before the next is
     /// looked at, and a short grant and a stop among them come out as themselves.
     #[test]
     fn the_edges_near_a_seam_are_paid_for_one_by_one() {
@@ -1196,6 +1311,8 @@ mod tests {
         let made = |n: u64| {
             let mut asm = seamed(&doc, &wall, &[(&up, [0.0, 10.0])], true);
             let mut uses = Vec::new();
+            // 0.0389 off along x and along y: nearer than twice the move along each, farther in all
+            let up = line(Point3::new(5.0 - 0.0389, 0.0389, 0.0), Vec3::Z);
             for k in 0..n {
                 let ends = [0.0, 10.0].map(|t| (up.point(t), t));
                 let [start, end] = ends.map(|(p, t)| {

@@ -343,13 +343,14 @@ A raise is an increase of an entity's accuracy after it was set. It is legitimat
    vertices, which record how far off them it ends; the report names the gap as the file has it. A
    vertex that only such edges end at, and no face names as a point, is laid on the wall with them.
    A seam without the room for the move stays as drawn, with its gap recorded: one no longer than twice
-   its gap; one with a neighbour on its surface, of its own face or another, that near or, past their
-   corner, between the line and the wall; one with a neighbour that leaves their corner at under 45
-   degrees, whose turning there is not proved small, or that is not proved to meet the moved line at most
-   once there, for the line may start beside the corner; and one that ends that near a pole and not at
-   it. At a corner its new line is also compared, before any is moved, with each other edge that has a
-   use on the same surface, as drawn and as laid: where the two are not proved to leave each other there
-   and meet nowhere else, it stays, and so does the other where that was to be laid as well.
+   its gap; one with another edge of the body, or a point that bounds a face, nearer than twice the move
+   to the line as drawn or to the new one; one with a neighbour that leaves their corner at under 45
+   degrees, whose turning there is not proved small, that is not proved to meet the moved line at most
+   once there, for the line may start beside the corner, or that comes near the two lines again past
+   it; and one that ends that near a pole and not at it. What surface the other edge's face lies on is not
+   asked: two that are not proved the same may be so. Two seams that are both to be laid from one corner
+   are also compared as laid, before any is moved: where the two are not proved to leave each other there
+   and meet nowhere else, both stay.
    How far a circle's image round a wall is from the circle is a closed form; any other use's bound comes
    from a search that may end a 64th of the zone past the gap. A bound that ends just past its edge's
    record stays the use's accuracy, which its readers measure against, and its certificate states a closer

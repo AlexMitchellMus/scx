@@ -6,10 +6,12 @@
 //! foot of its end is half a turn round. So it is laid only where
 //!
 //! - it is longer than twice the way it moves, and so is every edge that ends where it does;
-//! - every other edge of its faces, and of any other face of the same surface, is farther than that from
-//!   the line as drawn, over the whole of both (their boxes are, split where they are not:
-//!   [`Room::apart`]), but for one that shares its corner;
-//! - an edge of its faces that shares its corner leaves that at 45 degrees or more, seen on the wall. As long as
+//! - every other edge of the body is farther than that from the line as drawn and from the new one, over
+//!   the whole of each (their boxes are, split where they are not: [`Room::apart`]), but for one that
+//!   shares its corner. So it is farther than one and a half times the move from every line between the
+//!   two. The same holds for a point that a face names as a bound;
+//! - an edge that shares its corner leaves that at 45 degrees or more from both lines ([`from_corner`]),
+//!   seen on the wall, or in space where it is steep to the wall. As long as
 //!   both turn by no more than 20 degrees from there, proved by their tangents' cones ([`Run`]), they
 //!   are proved to meet at most once and near the corner, or within the zone of it, or not at all
 //!   ([`parted`]). Their ends may lie apart: the line's end moves along the wall as well as onto it.
@@ -20,16 +22,17 @@
 //! - the wall is wider there than twice what the line may move to either side, or is at its pole
 //!   ([`narrow`]).
 //!
-//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. Two
-//! that share no corner, both to be laid, were farther apart than either moves twice, and stay apart,
-//! whichever of them is laid. Two that share one may start at different places: the corner can lie off
-//! both, and each starts at the foot of its own end. Their new lines are compared with each other before
-//! any is laid ([`both_compatible`]), and both stay as drawn where they are not proved to go apart. An
-//! edge of another face of the surface that ends at the seam's corner is compared with the new line as
-//! drawn, too ([`compatible`]), for it may stay so.
+//! Which face an edge bounds, and what that lies on, is not asked: two surfaces that are not proved the
+//! same may be so all the same (a cylinder's frame moved along its axis, a plane written as a spline), and
+//! a line can come down on an edge of another face without crossing one of its own first, for it starts
+//! off the wall. So an edge that crosses the wall near the seam holds it as well.
 //!
-//! Edges of other faces count because a line can come down on one without crossing an edge of its own face
-//! first: it starts off the wall.
+//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. Two
+//! that share no corner, both to be laid, were each farther from the other's old line than twice its own
+//! move, and stay apart, whichever of them is laid. Two that share one may start at different places: the
+//! corner can lie off both, and each starts at the foot of its own end. Their new lines are compared with
+//! each other before any is laid ([`both_compatible`]), and both stay as drawn where they are not proved
+//! to go apart.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use core::ops::ControlFlow;
@@ -37,7 +40,7 @@ use std::collections::BTreeMap;
 
 use scx_algo::box_tree::BoxTree;
 use scx_brep::{EdgeId, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -67,6 +70,10 @@ const CROSSING: f64 = core::f64::consts::FRAC_PI_6;
 /// between them, and [`TURN`]: 42.5 degrees.
 const ONWARD: f64 = 0.73;
 
+/// The sine of the angle to the wall from which an edge is steep to it, 60 degrees: seen along the normal
+/// it is too short to tell its way, and in space it is that far from every line on the wall.
+const STEEP: f64 = 0.866;
+
 /// How often a run is halved before it is said to turn too much.
 const HALVINGS: u32 = 16;
 
@@ -76,14 +83,12 @@ const SAME_WAY: f64 = 0.8;
 /// The share of the distance asked for below which pieces are not split any further: they are near.
 const LEAST_PIECE: f64 = 1.0 / 16.0;
 
-/// An edge as it is drawn.
+/// An edge as it is drawn, or a point that bounds a face: a line of no length, with no `id`.
 struct Drawn {
-    id: EdgeId,
+    id: Option<EdgeId>,
     curve: Curve,
     interval: Extent1d,
     ends: [VertexId; 2],
-    /// The faces that use it.
-    faces: Vec<usize>,
 }
 
 /// The edges of a body as they are drawn, to be asked which are near one.
@@ -99,8 +104,8 @@ pub(super) struct Room {
 /// The first stretch of a curve from a corner, over which it turns little.
 struct Run {
     over: Extent1d,
-    /// The way it goes there, seen along the wall's normal at the corner. Every tangent of it, seen so,
-    /// is within `turn` of that.
+    /// The way it goes there, seen along the wall's normal at the corner or in space. Every tangent of it,
+    /// seen so, is within `turn` of that.
     way: Vec3,
     /// No more than [`TURN`].
     turn: f64,
@@ -109,19 +114,19 @@ struct Run {
 /// An end of a seam.
 struct End {
     vertex: VertexId,
-    /// Where the line as drawn ends, and the new one.
-    at: [Point3; 2],
-    /// The wall's normal there, where it has one, and the first runs of the old line and the new.
-    runs: Option<(UnitVec3, [Run; 2])>,
+    /// Whether the seam starts there.
+    first: bool,
+    /// The wall's normal there, where it has one.
+    normal: Option<UnitVec3>,
 }
 
 /// A piece of a curve.
 pub(super) type Piece<'a> = (&'a Curve, Extent1d);
 
 impl Room {
-    /// The edges of `asm` that `on` names, each with the faces that use it.
+    /// The edges of `asm` that `on` names, those that a face uses, and the points that bound a face.
     ///
-    /// perf: a box for each edge and a tree of them, once for a body with a seam to be laid.
+    /// perf: a box for each and a tree of them, once for a body with a seam to be laid.
     pub(super) fn new(
         asm: &Assembler<'_>,
         on: &BTreeMap<EdgeId, Vec<usize>>,
@@ -131,28 +136,43 @@ impl Room {
         let mut boxes = Vec::new();
         for e in &asm.edges {
             work.charge(weight(&e.curve))?;
-            let Some(faces) = on.get(&e.id) else {
+            if !on.contains_key(&e.id) {
                 continue;
-            };
+            }
             let Some(b) = box_over(&e.curve, e.interval) else {
-                return Ok(Self {
-                    edges: Vec::new(),
-                    place: BTreeMap::new(),
-                    tree: BoxTree::new(&[]),
-                    blind: true,
-                });
+                return Ok(Self::blind());
             };
             edges.push(Drawn {
-                id: e.id,
+                id: Some(e.id),
                 curve: e.curve.clone(),
                 interval: e.interval,
                 ends: e.ends,
-                faces: faces.clone(),
             });
             boxes.push(b);
         }
+        for f in &asm.faces {
+            work.charge(1 + f.points.len())?;
+            for &v in &f.points {
+                let at = asm.vertex_point(v).and_then(|p| {
+                    let here = Line::new(p, Vec3::X).ok()?;
+                    Some((here, Extent1d::new(0.0, 0.0)?, Extent3d::from_point(p)?))
+                });
+                let Some((here, interval, b)) = at else {
+                    return Ok(Self::blind());
+                };
+                edges.push(Drawn {
+                    id: None,
+                    curve: Curve::Line(here),
+                    interval,
+                    ends: [v, v],
+                });
+                boxes.push(b);
+            }
+        }
         work.charge(boxes.len())?;
-        let place = edges.iter().enumerate().map(|(k, e)| (e.id, k)).collect();
+        let place = (edges.iter().enumerate())
+            .filter_map(|(k, e)| Some((e.id?, k)))
+            .collect();
         Ok(Self {
             edges,
             place,
@@ -161,16 +181,22 @@ impl Room {
         })
     }
 
-    /// Whether edge `id` of `faces` may be put on `laid`, no point of it moving farther than `by`. An edge
-    /// of no face of `faces` that is on `surface` and ends at a corner of it is not asked about here:
-    /// [`Assembler::held_at_corners`] does.
+    /// Of a body with an edge or a point that has no box.
+    fn blind() -> Self {
+        Self {
+            edges: Vec::new(),
+            place: BTreeMap::new(),
+            tree: BoxTree::new(&[]),
+            blind: true,
+        }
+    }
+
+    /// Whether edge `id` may be put on `laid`, a line of `surface`, no point of it moving farther than `by`.
     ///
-    /// perf: the edges whose boxes are near the seam's, the surfaces of their faces, and pieces of those on
-    /// its surface.
+    /// perf: the edges and points whose boxes are near the seam's or its new line's, and pieces of those.
     pub(super) fn takes(
         &self,
-        asm: &Assembler<'_>,
-        (id, faces): (EdgeId, &[usize]),
+        id: EdgeId,
         surface: &Surface,
         laid: &Laid,
         [by, zone]: [f64; 2],
@@ -196,6 +222,9 @@ impl Room {
         let Some(own) = box_over(old.0, old.1).filter(|b| b.max_length() > far) else {
             return Ok(false);
         };
+        let Some(own) = box_over(new.0, new.1).map(|b| b.union(own)) else {
+            return Ok(false);
+        };
         let mut ends: Vec<End> = Vec::new();
         for (k, v) in edge.ends.into_iter().enumerate() {
             let normal = laid
@@ -207,26 +236,23 @@ impl Room {
                 old.0.point(t),
                 new.0.point(if k == 0 { new.1.min() } else { new.1.max() }),
             ];
-            let runs = match normal {
-                Some(n) => {
-                    let ([a, b], true) = (
-                        [run(old, k == 0, n, work)?, run(new, k == 0, n, work)?],
-                        aside(at[1] - at[0], n) <= by,
-                    ) else {
-                        return Ok(false);
-                    };
-                    match (a, b) {
-                        (Some(a), Some(b)) if a.way.dot(b.way) >= SAME_WAY => Some((n, [a, b])),
-                        _ => return Ok(false),
-                    }
+            // at a pole there is no normal, and no way to tell the ways of two apart
+            if let Some(n) = normal {
+                let ways = [
+                    run(old, k == 0, Some(n), work)?,
+                    run(new, k == 0, Some(n), work)?,
+                ];
+                let [Some(a), Some(b)] = ways else {
+                    return Ok(false);
+                };
+                if aside(at[1] - at[0], n) > by || a.way.dot(b.way) < SAME_WAY {
+                    return Ok(false);
                 }
-                // at a pole there is no normal, and no way to tell the ways of two apart
-                None => None,
-            };
+            }
             ends.push(End {
                 vertex: v,
-                at,
-                runs,
+                first: k == 0,
+                normal,
             });
         }
         // Each box looked at is paid for before the next is, whether it is near or not.
@@ -238,19 +264,12 @@ impl Room {
                 Err(e) => ControlFlow::Break(Err(e)),
             },
             |work, k| {
-                let clear = self.edges.get(k).map_or(Ok(true), |other| {
-                    if other.id == id {
-                        return Ok(true);
+                let clear = match self.edges.get(k) {
+                    Some(other) if other.id != Some(id) => {
+                        Self::clear_of(other, [old, new], &ends, by, zone, work)
                     }
-                    work.charge(other.faces.len())?;
-                    let own = other.faces.iter().any(|f| faces.contains(f));
-                    let corner = || other.ends.iter().any(|v| edge.ends.contains(v));
-                    if own || (!corner() && asm.any_on(&other.faces, surface, work)?) {
-                        Self::clear_of(other, [old, new], &ends, [by, zone], work)
-                    } else {
-                        Ok(true)
-                    }
-                });
+                    _ => Ok(true),
+                };
                 match clear {
                     Ok(true) => ControlFlow::Continue(()),
                     not => ControlFlow::Break(not),
@@ -263,15 +282,21 @@ impl Room {
         }
     }
 
-    /// Whether `other`, an edge of the seam's faces or its surface, leaves the seam the room to go from `old` to `new`.
+    /// Whether `other` leaves the seam the room to go from `old` to `new`.
     fn clear_of(
         other: &Drawn,
         [old, new]: [Piece<'_>; 2],
         ends: &[End],
-        [by, zone]: [f64; 2],
+        by: f64,
+        zone: f64,
         work: &mut Work<'_>,
     ) -> Result<bool> {
         let (piece, far) = ((&other.curve, other.interval), 2.0 * by);
+        let corner = |v: &VertexId| ends.iter().any(|end| end.vertex == *v);
+        if other.id.is_none() && other.ends.iter().any(corner) {
+            // the seam's own corner
+            return Ok(true);
+        }
         // the stretches of the old line and of this edge that a corner parts, and those of the new line
         let (mut before, mut after) = (Vec::new(), Vec::new());
         for end in ends {
@@ -279,28 +304,26 @@ impl Room {
                 if v != end.vertex {
                     continue;
                 }
-                let Some((n, runs)) = &end.runs else {
+                let Some(n) = end.normal else {
                     return Ok(false);
                 };
-                let t = if first { piece.1.min() } else { piece.1.max() };
-                let Some(own) = run(piece, first, *n, work)? else {
-                    return Ok(false);
-                };
-                let from = piece.0.point(t);
-                let apart = runs.iter().zip(end.at).all(|(x, at)| {
-                    let off = from - at;
-                    parted(x, &own, off - **n * off.dot(**n), zone)
-                });
-                if !apart || aside(from - end.at[0], *n) > by {
+                if aside(start(piece, first) - start(old, end.first), n) > by {
                     return Ok(false);
                 }
-                let [was, now] = runs;
-                before.push((was.over, own.over));
-                after.push((now.over, own.over));
+                let two = (piece, first);
+                let Some(was) = from_corner((old, end.first), two, n, zone, work)? else {
+                    return Ok(false);
+                };
+                let Some(now) = from_corner((new, end.first), two, n, zone, work)? else {
+                    return Ok(false);
+                };
+                before.push(was);
+                after.push(now);
             }
         }
         if before.is_empty() {
-            return Self::apart(old, piece, far, &[], work);
+            return Ok(Self::apart(old, piece, far, &[], work)?
+                && Self::apart(new, piece, far, &[], work)?);
         }
         if box_over(piece.0, piece.1).is_none_or(|b| b.max_length() <= far) {
             return Ok(false);
@@ -352,9 +375,13 @@ impl Room {
     }
 }
 
-/// [`compatible`] for the lines proposed for two seams.
+/// Whether the lines proposed for two seams that share a corner are proved to leave each other there and
+/// meet nowhere else: at each shared corner their first runs are [`parted`], from where each line starts,
+/// and all the rest of one is farther than the zone from all the rest of the other.
 ///
 /// The two are taken in an order of their own places, so it does not matter which is given first.
+///
+/// perf: the first runs at each shared corner, and pieces of the two lines where they are near.
 pub(super) fn both_compatible(
     a: &Proposal,
     b: &Proposal,
@@ -379,27 +406,10 @@ pub(super) fn both_compatible(
     } else {
         [a, b]
     };
-    let second = ((&b.laid.curve, b.laid.over), b.ends);
-    compatible(a, second, zone, work)
-}
-
-/// Whether the line proposed for `a` and `two`, which ends at `ends` and shares a corner with it, are
-/// proved to leave each other there and meet nowhere else: at each shared corner their first runs are
-/// [`parted`], from where each line starts, and all the rest of one is farther than the zone from all the
-/// rest of the other.
-///
-/// perf: two runs for each shared corner, and pieces of the two lines where they are near.
-pub(super) fn compatible(
-    a: &Proposal,
-    (two, ends): (Piece<'_>, [VertexId; 2]),
-    zone: f64,
-    work: &mut Work<'_>,
-) -> Result<bool> {
-    work.charge(1)?;
-    let one: Piece<'_> = (&a.laid.curve, a.laid.over);
+    let [one, two]: [Piece<'_>; 2] = [a, b].map(|p| (&p.laid.curve, p.laid.over));
     let mut but = Vec::new();
     for (k, v) in a.ends.into_iter().enumerate() {
-        for (l, w) in ends.into_iter().enumerate() {
+        for (l, w) in b.ends.into_iter().enumerate() {
             if v != w {
                 continue;
             }
@@ -409,20 +419,43 @@ pub(super) fn compatible(
             else {
                 return Ok(false);
             };
-            let (Some(s), Some(t)) = (run(one, k == 0, n, work)?, run(two, l == 0, n, work)?)
-            else {
+            let Some(runs) = from_corner((one, k == 0), (two, l == 0), n, zone, work)? else {
                 return Ok(false);
             };
-            let from =
-                |c: Piece<'_>, first: bool| c.0.point(if first { c.1.min() } else { c.1.max() });
-            let off = from(two, l == 0) - from(one, k == 0);
-            if !parted(&s, &t, off - *n * off.dot(*n), zone) {
-                return Ok(false);
-            }
-            but.push((s.over, t.over));
+            but.push(runs);
         }
     }
     Room::apart(one, two, zone, &but, work)
+}
+
+/// Where `piece` starts (`first`) or ends.
+fn start(piece: Piece<'_>, first: bool) -> Point3 {
+    let over = piece.1;
+    piece.0.point(if first { over.min() } else { over.max() })
+}
+
+/// The first runs of `one`, a line along a wall with the normal `n` there, and `two` from a corner they
+/// share, each from its start or its end, where they are proved [`parted`]; `None` where they are not.
+///
+/// Seen along the normal, two that do not meet there do not meet. One that leaves the wall [`STEEP`]ly is
+/// a point seen so, or nearly: that is compared in space.
+fn from_corner(
+    (one, a): (Piece<'_>, bool),
+    (two, b): (Piece<'_>, bool),
+    n: UnitVec3,
+    zone: f64,
+    work: &mut Work<'_>,
+) -> Result<Option<(Extent1d, Extent1d)>> {
+    let Some(way) = run(two, b, None, work)?.map(|r| r.way) else {
+        return Ok(None);
+    };
+    let view = (way.dot(*n).abs() < STEEP).then_some(n);
+    let (Some(s), Some(t)) = (run(one, a, view, work)?, run(two, b, view, work)?) else {
+        return Ok(None);
+    };
+    let off = start(two, b) - start(one, a);
+    let off = view.map_or(off, |n| off - *n * off.dot(*n));
+    Ok(parted(&s, &t, off, zone).then_some((s.over, t.over)))
 }
 
 /// What reading a piece of `curve` costs.
@@ -443,7 +476,7 @@ fn aside(v: Vec3, normal: UnitVec3) -> f64 {
     (v - *normal * v.dot(*normal)).length()
 }
 
-/// Whether the runs `a` and `b`, `b` starting `off` from where `a` does, both seen along one normal, are
+/// Whether the runs `a` and `b`, `b` starting `off` from where `a` does, both seen along one normal or both in space, are
 /// proved to meet nowhere but where two edges that share a corner may.
 ///
 /// Where they meet, the way along `a` to there less the way along `b` is `off`. Each of the two ways is in
@@ -475,7 +508,7 @@ fn parted(a: &Run, b: &Run, off: Vec3, zone: f64) -> bool {
     off.dot(onward) < ONWARD * apart * onward.length()
 }
 
-/// The run of `piece` from its start (`first`) or its end, seen along `normal`: the whole of it, or a half,
+/// The run of `piece` from its start (`first`) or its end, seen along `normal`, or in space: the whole of it, or a half,
 /// a quarter and so on, the longest whose tangents are all proved within [`TURN`] of its chord. `None`
 /// where none is.
 ///
@@ -486,7 +519,7 @@ fn parted(a: &Run, b: &Run, off: Vec3, zone: f64) -> bool {
 fn run(
     (curve, over): Piece<'_>,
     first: bool,
-    normal: UnitVec3,
+    normal: Option<UnitVec3>,
     work: &mut Work<'_>,
 ) -> Result<Option<Run>> {
     let mut long = over.max() - over.min();
@@ -502,7 +535,7 @@ fn run(
         };
         if let Some(cone) = curve.tangent_cone(part.min(), part.max()) {
             let chord = if first { cone.axis } else { -cone.axis };
-            let flat = chord - *normal * chord.dot(*normal);
+            let flat = normal.map_or(chord, |n| chord - *n * chord.dot(*n));
             let seen = flat.length();
             if cone.half_angle <= seen * fmath::sin(TURN) {
                 return Ok(Some(Run {
