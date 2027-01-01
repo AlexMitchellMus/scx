@@ -428,8 +428,10 @@ fn use_keys<'a>(
     let mut uses: Vec<(FaceId, EdgeId, bool)> = Vec::new();
     for (id, face) in faces {
         purse.look()?;
-        let of = face.loops.iter().flat_map(|l| &l.uses);
-        uses.extend(of.map(|u| (id, u.edge, u.sense == Sense::Forward)));
+        for l in &face.loops {
+            let of = l.uses.iter();
+            uses.extend(of.map(|u| (id, u.edge, u.sense == Sense::Forward)));
+        }
     }
     uses.sort_unstable();
     Ok(uses)

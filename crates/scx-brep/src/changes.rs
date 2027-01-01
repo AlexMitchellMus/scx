@@ -887,6 +887,9 @@ impl<I: Id + Ord, S> Snaps<I, S> {
     }
 }
 
+/// The entities gone through between two looks at a stop, where each is but a few words.
+const HEARD: usize = 64;
+
 /// What a draft records as it edits, for [`Changes`].
 #[derive(Debug, Clone)]
 pub(crate) struct Log {
@@ -1084,7 +1087,7 @@ impl Log {
 
     /// The changes from the draft's start to `t`. `pay` is told of the entries read on top of a few
     /// passes over the tables and [`Log::entries`]: the steps from merge to merge, and what the order
-    /// of the pieces is read from; and of none, to hear a stop, at each entry of those passes.
+    /// of the pieces is read from; and of none, to hear a stop, in the course of those passes.
     ///
     /// # Errors
     ///
@@ -1169,9 +1172,12 @@ impl Log {
             }
         }
         removed.sort_unstable();
-        let mut created: Vec<(I, Origins)> = Vec::new();
+        let mut created: Vec<(I, Origins)> =
+            Vec::with_capacity(table.slots().saturating_sub(start));
         for slot in start..table.slots() {
-            pay(0)?;
+            if slot % HEARD == 0 {
+                pay(0)?;
+            }
             let Some((id, _)) = table.at(slot) else {
                 continue;
             };
@@ -1245,8 +1251,10 @@ impl Log {
             .iter()
             .map(|(id, o)| (*id, o.as_slice()))
             .chain(merged.iter().map(|m| (m.survivor, m.taken.as_slice())));
-        for (id, o) in named {
-            pay(0)?;
+        for (n, (id, o)) in named.enumerate() {
+            if n % HEARD == 0 {
+                pay(0)?;
+            }
             for f in o.iter().filter_map(|o| I::of(o.part_of()?)) {
                 if f != id {
                     pieces.entry(f).or_default().push(id);
