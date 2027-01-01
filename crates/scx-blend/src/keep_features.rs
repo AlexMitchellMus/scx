@@ -620,14 +620,34 @@ impl KeepError {
         }
     }
 
-    /// The edges that may be in the way, each named by `to`, least first and once each.
-    pub(crate) fn candidates_as(&mut self, to: &dyn Fn(scx_brep::EdgeId) -> scx_brep::EdgeId) {
-        if let Self::OneOfRounds { edges, .. } | Self::RoundsNotTold { edges, .. } = self {
-            for e in edges.iter_mut() {
-                *e = to(*e);
+    /// Each picked edge this names read by `to`; those that may be in the way least first and once each.
+    pub(crate) fn edges_as(&mut self, to: &dyn Fn(scx_brep::EdgeId) -> scx_brep::EdgeId) {
+        match self {
+            Self::OneOfRounds { edges, .. } | Self::RoundsNotTold { edges, .. } => {
+                for e in edges.iter_mut() {
+                    *e = to(*e);
+                }
+                edges.sort();
+                edges.dedup();
             }
-            edges.sort();
-            edges.dedup();
+            Self::SealedCut { edge, .. } | Self::Planes { edge } | Self::GapUnder { edge, .. } => {
+                *edge = to(*edge);
+            }
+            Self::Delete(..)
+            | Self::Mouth(..)
+            | Self::Make(..)
+            | Self::Boolean(..)
+            | Self::OtherRound { .. }
+            | Self::Unbounded { .. }
+            | Self::BoreNotCarried { .. }
+            | Self::SidesDoNotClose { .. }
+            | Self::SidesNotTold { .. }
+            | Self::MouthNotTold { .. }
+            | Self::Beside { .. }
+            | Self::SupportTaken { .. }
+            | Self::StandsInCut { .. }
+            | Self::Others(..)
+            | Self::Loose => {}
         }
     }
 

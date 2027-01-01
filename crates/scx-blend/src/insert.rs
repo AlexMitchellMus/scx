@@ -9363,7 +9363,7 @@ pub(crate) fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>
             Name::Turn(cause) => cause.edges_as(to),
             Name::Over(over) => *over = over.on(to),
             Name::Roll(why) => *why = why.on(to),
-            Name::Boss(cause) => cause.candidates_as(to),
+            Name::Boss(cause) => cause.edges_as(to),
             Name::Carried(carried) | Name::Alone(carried) => within(carried, to),
             // the edge beside a size is given on its own
             Name::TooLarge(..) | Name::TooSmall(..) | Name::Beside(..) => {}
@@ -52903,8 +52903,8 @@ mod fit_named {
     #[expect(clippy::too_many_lines, reason = "one row for each refusal")]
     fn every_edge_a_refusal_names_is_the_pick() {
         use crate::{
-            BesideWhy, CornerError, CreaseError, EndAtWhy, EndPickWhy, FillError, MixedError,
-            NoRoomWhy, RunOnWhy, SweptRefusal, TouchingError, WedgeWhy,
+            BesideWhy, CornerError, CreaseError, EndAtWhy, EndPickWhy, FillError, KeepError,
+            MixedError, NoRoomWhy, RunOnWhy, SweptRefusal, TouchingError, WedgeWhy,
         };
         use scx_num::units::Length;
         let (picked, piece) = (EdgeId::from_raw(20), EdgeId::from_raw(23));
@@ -52924,6 +52924,11 @@ mod fit_named {
             overflow: Box::new(Overflow::UsesUp { chain: 0, edge }),
             why,
         };
+        let cut = || {
+            let cause = scx_boolean::BooleanError::Cancelled;
+            Box::new(crate::insert::RunOutWhy::Boolean(cause))
+        };
+        let kept = |cause| InsertError::Kept { face, cause };
         let all = |edge: EdgeId| {
             vec![
                 InsertError::NoRoom {
@@ -53075,6 +53080,57 @@ mod fit_named {
                     site: None,
                 },
                 InsertError::TooSmall { edge, fits: 1.0 },
+                InsertError::ClosedTurn {
+                    edge,
+                    cause: scx_local::LocalError::Stopped,
+                },
+                InsertError::RimCone {
+                    edge,
+                    cause: crate::RimConeError::HoldsNone,
+                },
+                InsertError::CrossingPasses {
+                    edge,
+                    cause: Box::new(scx_boolean::BooleanError::Cancelled),
+                },
+                InsertError::RunOutDefect { edge, cause: cut() },
+                InsertError::BallEnds { edge, cause: cut() },
+                InsertError::Joint {
+                    edge,
+                    across: edge,
+                    cause: scx_bodyq::BodyqError::Cancelled,
+                },
+                InsertError::RestUnsettled {
+                    face,
+                    edge,
+                    of: edge,
+                    gap: Err(super::GapError::Procedural),
+                },
+                kept(KeepError::SealedCut {
+                    edge,
+                    cut: vec![wall],
+                }),
+                kept(KeepError::Planes { edge }),
+                kept(KeepError::GapUnder {
+                    support: face,
+                    edge,
+                    over: None,
+                }),
+                InsertError::AtPole {
+                    face: None,
+                    vertex,
+                    link: crate::PoleLink::Rail { at: 0.0 },
+                    cause: Box::new(InsertError::Side { edge }),
+                },
+                trace(TraceError::Grazing {
+                    edge,
+                    boundary: edge,
+                }),
+                trace(TraceError::ContinuesTangentially {
+                    edge,
+                    boundary: edge,
+                    next: edge,
+                }),
+                geom(GeomError::Crossing { edge, other: edge }),
                 InsertError::Plan(PlanError::HoldUndecided { face, edge }),
                 roll(
                     edge,
@@ -53115,7 +53171,7 @@ mod fit_named {
                 },
                 InsertError::WholeRim {
                     face,
-                    cause: crate::KeepError::RoundsNotTold {
+                    cause: KeepError::RoundsNotTold {
                         support: face,
                         edges: Vec::new(),
                         why,

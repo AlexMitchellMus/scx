@@ -188,6 +188,7 @@ impl InsertError {
             | Self::AtPole { cause, .. }
             | Self::BesidePole { cause, .. }
             | Self::RibUse { cause, .. } => see(Name::Carried(cause)),
+            // (the edge beside a pole, `PoleLink::Over`, is the draft's and not a pick)
             // the cause of a capped foot is of the walls continued, a part of its own
             Self::CappedFoot { .. }
             // no edge, ask or size
