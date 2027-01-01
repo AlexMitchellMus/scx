@@ -89,7 +89,7 @@ use super::guide::{
     rounds, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::HeldSections;
-use super::rail_turns::{Along, COARSE};
+use super::rail_turns::{Along, COARSE, Walls};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, centroid_by, direction_at, in_slab,
     loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
@@ -158,7 +158,8 @@ pub fn loft_rails_space(
 }
 
 /// [`loft_rails_space`] by `rules`: [`LoftRules::weighted_spacing`] spaces its wires and
-/// [`LoftRules::leaning_stations`] is for three rails or more.
+/// [`LoftRules::leaning_stations`] is for three rails or more, and
+/// [`LoftRules::mitre_chords`] follows a winding rail to a pipe's mitre.
 ///
 /// # Errors
 ///
@@ -423,7 +424,10 @@ fn held(
     // certificate (`through`).
     // perf: only for sections not already on one knot vector: their lengths, and each knot's
     // removal tried once.
-    let Unified { mut curves, moved } = unify_column(&curves)?;
+    let Unified {
+        mut curves,
+        mut moved,
+    } = unify_column(&curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -613,6 +617,8 @@ fn held(
         }
         if !rules.weighted_spacing {
             rows = Along {
+                mitre_chords: (rules.mitre_chords && closed && fit == RailFit::Scale)
+                    .then_some(Walls::Fitted(tol)),
                 rail,
                 met: &met,
                 planes: &planes,
@@ -625,6 +631,14 @@ fn held(
         }
         if let Some(found) = &rows {
             compatible = found.curves(&compatible)?;
+            // The last circle drawn again as the first brought there: the rail is at one place on both.
+            if let Some(paired) = found.paired()
+                && let (Some(c), [first, .., last]) = (curves.last_mut(), per.as_mut_slice())
+            {
+                *c = paired.curve.clone();
+                last.u = first.u;
+                moved += paired.off;
+            }
             for (k, laid) in found.laid() {
                 let c = compatible
                     .curve(*k)
@@ -656,6 +670,15 @@ fn held(
                 );
                 planes.insert(k, Some(laid.normal));
                 normals.insert(k, laid.normal);
+                // The skin's own way over the whole loft can go back along a short leg of a wide bend, and
+                // faces that leg's section backwards. Both legs lean less than a right angle from the mitre.
+                if laid.winding.is_some() {
+                    for n in &mut normals {
+                        if n.dot(laid.normal) < 0.0 {
+                            *n = -*n;
+                        }
+                    }
+                }
                 curves.insert(k, c);
             }
             v = chord_lengths(&compatible, false, rules, stop)?;
@@ -727,6 +750,9 @@ fn held(
     };
     let guides = Railed::of(
         Parts {
+            winding: rows
+                .as_ref()
+                .and_then(|r| Some(r.laid().first()?.1.winding.as_ref()?.legs)),
             drawn: planes.iter().map(Option::is_some).collect(),
             corners,
             turned: (rows.is_some() || turns && !closed).then(|| shares.clone()),

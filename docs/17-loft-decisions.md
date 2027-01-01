@@ -13,6 +13,7 @@ circles about one axis with those radii at those heights.
 
 | Date | Question | Answer | What stands in the code |
 |---|---|---|---|
+| 2026-12-31 | Where do stations go when a rail winds around a pipe at a mitre? | Take equal shares of the chord and the mitre slope for a new loft. | [`LoftRules::mitre_chords`](#a-winding-rail-at-a-mitre) |
 | 2026-12-31 | How is a free loft through three or more curved sections spaced, and how do its ends leave? | As in solidcore, both, for a new loft. A saved one keeps the way it was made. | [`LoftRules::curve_spacing`, `LoftRules::cubic_ends`](#spacing-and-ends) |
 | 2026-12-31 | Does it change a loft how a section is drawn: where a circle is cut, or whether a side is one line or two? | No, in a new loft: it is made through the curves drawn whole. Where a whole circle starts can still count, [off one axis](#spacing-and-ends). A saved one keeps the way it was made. | [`LoftRules::whole_curves`](#sections-drawn-in-parts) |
 | 2026-12-31 | Two rails or more run on the walls that the loft has without them, but far round it or at their own pace. What do they do to it? | Nothing, in a new loft. A saved one keeps the way it was made. | [`LoftRules::own_walls`](#rails-on-the-lofts-own-walls) |
@@ -28,6 +29,55 @@ circles about one axis with those radii at those heights.
 | Date | Question | Answer then | Replaced |
 |---|---|---|---|
 | 2026-12-23 | How is a free loft through three or more curved sections spaced? | As scx did it: by the control points | on 2026-12-31, [below](#spacing-and-ends) |
+
+## A winding rail at a mitre
+
+**2026-12-31.** A rail winds round a pipe in two straight chords. The pipe has two equal end
+circles and turns at a mitre. How far along a chord is the station halfway along a leg?
+[The maintainer's answer](https://github.com/tangency-labs/scx/issues/3975#issuecomment-8258664558)
+is halfway, with half the mitre's slope. This starts where a corner has already been found.
+Finding the corner in rows 1 to 3 of [#3975](https://github.com/tangency-labs/scx/issues/3975)
+is a separate question.
+
+Seen along a leg, each point of the end circle travels along a chord, turning and scaling with
+the rail. Its height at the mitre is set by the plane halfway between the two leg directions.
+Take the same fraction of that height as of the chord. Turning a sloping section and moving it
+as a whole can put the rail on the wall while moving the opposite side out of place.
+
+In rows 4 and 5, each leg is 10 long, the radius is 5, the bend is 60° and each chord spans
+67°. At fraction t the squared radius is 25 (1 − 2 t (1 − t) (1 − cos 67°)). Integrating gives
+1,251.784. With the seam at 35.13° the earlier curves give 1,258.330 and 1,258.470.
+Taking shorter steps alone leaves both too large. With the chords both give 1,251.784 at
+tolerance 0.004. Outlines already pair the ends of each chord. Bisecting the pipe's legs
+at the mitre brings both from 1,251.710 to 1,251.784.
+
+**[The rule](https://github.com/tangency-labs/scx/issues/3975#issuecomment-8258750791).**
+`LoftRules::mitre_chords` is on in `for_new_loft()` and off in `as_saved()`. It applies to
+a single scaling rail winding between two equal circles on two straight legs. A saved loft
+without it keeps the former construction. With `weighted_spacing` there is no intermediate
+mitre to change. Row 4 at 35.13° then keeps its 1,568.691.
+
+**How the circles are written.** Equal parameters on the two circles are equal angles from the rail
+only where both start alike and have like weights. So a loft of curves takes the first circle, brought
+onto the last one with the rail on the rail, in place of the last one as drawn. It is the same circle
+to about the resolution, and what it is off goes into the loft's stated error. Without that, turning
+the second circle's start alone by 1.3 in row 4 gave 1,115.848, with 3.68 for the radius of 5 at the
+mitre. An outline's points are paired by its own rules, and where they don't wind with the rail it
+keeps the former construction.
+
+A rail that winds evenly by more than 135° in all is refused, as it was where both circles start alike:
+the sections could have turned the other way as well. The limit is a careful choice, the same as for
+other lofts that turn with a rail. It isn't measured, and it doesn't say that a wider one can't be
+built. Exactly 135° is built, to within the resolution round the pipe. With the second start turned, some of those were
+built before, and the ones we saw were far off.
+
+**A leg too short for its winding.** Seen along a leg of length L on which the rail winds by w,
+the tube is narrowest halfway, r cos(w / 2). About that waist the wall goes on along the leg by
+L − r tan(bend / 2) / cos(w / 2) where it goes on least. From nought down it crosses itself: at
+a bend of 120° with 60° on each leg and a radius of 5, that is a leg of 10. The wall made is off
+the true one, so the loft is refused as turning too tightly when little more is left: for curves
+1.25 √(tolerance · r), 0.18 at a tolerance of 0.004 and a radius of 5, and for outlines r / 160.
+Both are measured, on pipes of radius 5 at tolerances from 0.0003 to 0.1.
 
 ## Spacing and ends
 
