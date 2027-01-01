@@ -49,7 +49,7 @@ const PIVOT_FLOOR: f64 = 1e-18;
 /// or a damping not finite and positive; [`RegularizedError::NotFinite`] for a number of the
 /// system, of its triangle or of the solution that is not finite;
 /// [`RegularizedError::IllConditioned`] where the square of a diagonal entry of the triangle is
-/// at most `1e-18`.
+/// at most `1e-18`, or the entry is within the rounding of its column.
 pub fn damped_least_squares(
     coefficients: &[Vec<f64>],
     rhs: &[f64],
@@ -75,7 +75,8 @@ pub fn damped_least_squares(
     {
         return Err(RegularizedError::NotFinite);
     }
-    // The smaller side of `A`: its columns and then `b`, or its rows. `sqrt(damping) I` is below.
+    // The smaller side of `A`: its columns and then `b`, or its rows. `sqrt(damping) I` is below, or
+    // above where no coefficient is as large: under larger rows, small ones lose their last digits.
     let column_space = columns < rhs.len();
     let (count, width, long) = if column_space {
         (columns, columns + 1, rhs.len())
@@ -83,6 +84,12 @@ pub fn damped_least_squares(
         (rhs.len(), rhs.len(), columns)
     };
     let mut stacked = Vec::with_capacity((long + count) * width);
+    let root = damping.sqrt();
+    let below = coefficients.iter().flatten().any(|a| a.abs() >= root);
+    let damped = |i: usize| (0..width).map(move |j| if i == j { root } else { 0.0 });
+    if !below {
+        stacked.extend((0..count).flat_map(damped));
+    }
     if column_space {
         for (row, &b) in coefficients.iter().zip(rhs) {
             stacked.extend_from_slice(row);
@@ -93,14 +100,14 @@ pub fn damped_least_squares(
             stacked.extend(coefficients.iter().filter_map(|row| row.get(i)));
         }
     }
-    let root = damping.sqrt();
-    for i in 0..count {
-        stacked.extend((0..width).map(|j| if i == j { root } else { 0.0 }));
+    if below {
+        stacked.extend((0..count).flat_map(damped));
     }
     let triangle = Matrix::from_row_major(long + count, width, stacked)
         .ok()
         .and_then(|a| triangular_factor(&a))
         .ok_or(RegularizedError::NotFinite)?;
+    let rounding = (long + count) as f64 * f64::EPSILON;
     // Row `i` of the triangle from its diagonal on, with the part of `b` last in the column space.
     let mut upper: Vec<&[f64]> = Vec::with_capacity(count);
     for (i, row) in triangle
@@ -111,7 +118,9 @@ pub fn damped_least_squares(
     {
         let row = row.get(i..).unwrap_or_default();
         let diagonal = row.first().copied().unwrap_or(0.0);
-        if diagonal * diagonal <= PIVOT_FLOOR {
+        let above = triangle.as_slice().iter().skip(i).step_by(width).take(i);
+        let most = above.fold(0.0, |most: f64, r| most.max(r.abs()));
+        if diagonal * diagonal <= PIVOT_FLOOR || diagonal.abs() <= rounding * most {
             return Err(RegularizedError::IllConditioned { row: i });
         }
         upper.push(row);
@@ -351,6 +360,50 @@ mod tests {
             assert!(other[48..].iter().all(|x| *x == 0.0));
             let off = error(&other[..48], &x);
             assert!(off < 1e-10, "{count}, the two spaces: {off}");
+        }
+    }
+
+    /// Coefficients far below the root of the damping: the answer is almost `Aᵀ b / damping`.
+    #[test]
+    fn coefficients_below_the_damping_keep_their_digits() {
+        // (`AᵀA` is at most 14 v² beside the damping)
+        for (v, most) in [(1e-8, 2e-5), (1e-12, 1e-12), (1e-100, 1e-14)] {
+            let rows = [vec![v, 2.0 * v], vec![3.0 * v, -v], vec![v, v]];
+            for (unknowns, count) in [(2, 3), (2, 2)] {
+                let b = [1.0, -0.5, 0.25];
+                let x = damped_least_squares(&rows[..count], &b[..count], unknowns, 1e-10)
+                    .expect("a fit");
+                let want: Vec<f64> = (0..unknowns)
+                    .map(|j| (0..count).map(|i| rows[i][j] * b[i]).sum::<f64>() / 1e-10)
+                    .collect();
+                let off = error(&x, &want);
+                assert!(off < most, "{v} {count}: {off}");
+            }
+        }
+    }
+
+    /// Coefficients so large that nothing of what tells the conditions apart is left above their
+    /// rounding are refused and not answered by that rounding.
+    #[test]
+    fn coefficients_that_hide_the_others_are_ill_conditioned() {
+        // one unknown in every condition: in the row space each column is `v` and little else
+        let wide = |v: f64| vec![vec![v, 1.0, 2.0], vec![v, 3.0, 1.0], vec![v, -1.0, 4.0]];
+        // one condition over every unknown, in the column space
+        let tall = |v: f64| vec![vec![v, v], vec![1.0, 2.0], vec![3.0, 1.0]];
+        let b = [1.0, 2.0, 3.0];
+        let x = damped_least_squares(&wide(1e3), &b, 3, 1e-10).expect("a fit");
+        for (row, want) in wide(1e3).iter().zip(b) {
+            let got: f64 = row.iter().zip(&x).map(|(a, x)| a * x).sum();
+            assert!((got - want).abs() < 1e-6, "{got}");
+        }
+        for v in [1e20, 1e100] {
+            for (rows, unknowns) in [(wide(v), 3), (tall(v), 2)] {
+                let got = damped_least_squares(&rows, &b, unknowns, 1e-10);
+                assert!(
+                    matches!(got, Err(RegularizedError::IllConditioned { .. })),
+                    "{v} {unknowns}: {got:?}"
+                );
+            }
         }
     }
 }
