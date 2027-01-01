@@ -1105,6 +1105,36 @@ fn rails_on_the_walls_of_three_curved_sections_keep_the_loft_of_the_same_rules()
     }
 }
 
+/// A rail that misses a section by 0.5 is refused at the first try by the rule too: the sections are
+/// matched once more than without it, and the rails not tried again on the other walls.
+#[test]
+fn a_rail_that_misses_a_section_is_refused_at_once() {
+    let doc = Document::with_resolution(Resolution::default());
+    let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
+    let rails = [line([8.0, 0.0], [8.0, 0.0]), line([-8.5, 0.0], [-8.0, 0.0])];
+    let ask = |rules: LoftRules| {
+        let mut plain = PlainCx::with_budget(1 << 40);
+        let how = Loft::new(rules);
+        let made = loft_rails(
+            &circles(),
+            &how,
+            &rails,
+            RailFit::Scale,
+            tolerance,
+            &mut plain.cx(&doc),
+        );
+        let Err(MakeError::Loft(LoftError::Refused(r))) = made else {
+            panic!("{made:?}");
+        };
+        let (rail, section) = (1, 0);
+        assert_eq!(r, LoftRefusal::OffSection { rail, section });
+        plain.charged()
+    };
+    let (without, with) = (ask(LoftRules::as_saved()), ask(LoftRules::for_new_loft()));
+    // (tried three times it was 5.8 times as much)
+    assert!(with < 4 * without, "{with} {without}");
+}
+
 /// The same cylinder drawn in two or three arcs, cut at places a drilled hole's seam may stand at:
 /// by the rule it is left as it is too.
 #[test]
