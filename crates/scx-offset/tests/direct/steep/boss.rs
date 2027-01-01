@@ -624,6 +624,61 @@ fn the_slope_stops_between_a_hole_and_a_boss() {
     });
 }
 
+/// The bore and a square hole turned 30 degrees, on a body turned over and far off, the underside
+/// read either way round: the same volume. A blind pocket from below, or a third hole, is refused by name.
+#[test]
+fn a_square_hole_and_a_bore_stay_beside_the_slope_wherever_the_body_is() {
+    use core::f64::consts::PI;
+    use scx_boolean::{BooleanOp::Subtract, BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let drilled = drill_plate(&slab(cx), -4., 5., cx);
+        let square = prism(&beside_the_corner(30.), [-9., 9.], cx);
+        let plate = boolean(&drilled, &square, Subtract, cx).unwrap().body;
+        let b = boolean(&plate, cube, Union, cx).unwrap().body;
+        let lid = top(&b);
+        let under = b.faces().find(|f| f.loops().len() == 3).unwrap().id();
+        let angle = 60_f64.to_radians();
+        let want = PLATE - 4. * PI - 96. + 500. / 3_f64.sqrt();
+        for swap in [false, true] {
+            for (shift, by) in [(Vec3::ZERO, 0.), (Vec3::new(1e3, -700., 300.), 1.9)] {
+                let map = Affine::translation(shift)
+                    * Affine::rotation(Point3::ORIGIN, Vec3::new(3., -5., 8.), by).unwrap();
+                let mut d = b.edit();
+                if swap {
+                    d.edit_face(under, |f| f.loops.swap(1, 2)).unwrap();
+                }
+                d.transform(&map, cx.doc).unwrap();
+                let b = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+                let turn = Motion::Rotate {
+                    point: map.apply(Point3::new(0., 0., 10.)),
+                    axis: map.apply_vec(Vec3::Y).normalized().unwrap(),
+                    angle,
+                };
+                let done = move_faces_with(&b, &[lid], turn, AtPlate::Stop, cx).unwrap();
+                let got = valid(&done.body, cx);
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{shift:?} {swap}: {got}, not {want}"
+                );
+            }
+        }
+        let pocket = prism(
+            &[[14., 14.], [17., 14.], [17., 17.], [14., 17.]],
+            [-9., -2.],
+            cx,
+        );
+        let dented = boolean(&b, &pocket, Subtract, cx).unwrap().body;
+        let thrice = drill_plate(&b, 16., -3., cx);
+        for b in [&dented, &thrice] {
+            let lid = top(b);
+            for done in tilt(b, lid, (Point3::new(0., 0., 10.), angle), AtPlate::Stop, cx) {
+                let named = LocalCause::Move(MoveUnsupported::StopAtPlate { face: lid });
+                assert_eq!(done.err(), Some(LocalError::Unsupported(named)));
+            }
+        }
+    });
+}
+
 /// At x = 10 / tan(60°) the edge of the slope crosses the opening at
 /// y = 0, and in the second case another one at y = 10.
 #[test]
