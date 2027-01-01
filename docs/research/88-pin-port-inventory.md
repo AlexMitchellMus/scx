@@ -182517,3 +182517,35 @@ Tests: scx-offset `part_gone`, volumes, turns and places by hand.
 - **Left, as on the base.** Spline copies of two faces in one plane are refused by name, whichever of them moves. A boss or a pit that shares its hole with a level face goes along under `Stop` too, with the warnings `EndNotDecided` and `FaceUsedUp`; lowered short of it, `offset_faces` and `direct::move_faces` refuse by name and the local move builds. With a round face on the body, a move past a boss beside or near a level face is refused.
 - pin-shape: none. sampled: none new. retries: none. slow-downs: none expected; not measured.
 - Tests: `level_middle.rs`.
+
+## PF14000 and PF14040 as built (01-01): a touch that is a round's own rim in one stretch stays closed (#4718, #4772)
+
+- **Was.** A box whose top is level with a ring of tube and a plate in it, less that part, was refused or left undecided at most places of
+  the tube's seam. So was a box less a rod with a level plate over part of its length, wherever the plate didn't reach the rod's middle. The
+  plane touches the round along one curve: in one stretch that is the plate's own edge, in the rest it lies inside the round, where the wall
+  beside it is thinner than the resolution. `mouth::open` asked at the curve's middle whether to open that wall. Opened there, the mouth's
+  two lines ran on beside the plate's edge, where there is no wall.
+- **Now** (`mouth.rs`, `arcs`, `rimmed`, `round_edge`): the arcs of the first pass are read. A touch that is the edge between the round and its
+  own flat on the plane in any stretch keeps the tangent answer all along. Pairs whose arcs meet in a vertex and whose surfaces are the same
+  on both sides are one touch, so a split face changes nothing. `Answer::AtEdge` names the pairs closed because their middle lies on an edge.
+- **Slits** (`build/slit_order.rs`): over a split, one piece loses several contacts end to end. They are slit from the one that hangs on the
+  piece's boundary, each once; in the order of the faces, the next had both ends on loops and was refused. Only exact touches are put in
+  that order, a NURBS face read as the surface it is proved to be. With a contact that stands off its piece, a box leaned by 3e-7 and lifted
+  by 8e-6 came out with the touch a second time beside the plate's edge (`EdgesOverlap`); it stays refused.
+- **The stretch inside the round** is an edge of four fins, as solidcore has it. A whole tube or rod with no plate is opened there as before.
+- **Measured** in the case lab, volumes by hand, full check, main (join 1334) against this:
+  - rod and plate, 268 rows (8 places of the plate, seams, both orders, turned, splines, splits): 120 right, now 261;
+  - tube and plate, 456 rows (seams every 15 degrees, both orders, union, common part, other plates and sizes, turned, splines, lifts,
+    splits): 322 right, now 441;
+  - the tube's box slightly leaned and lifted, 128 rows: 18 right, the same 18 now;
+  - splits with every face a spline, 84 rows, against join 1335: 26 right, now 30.
+
+  No row that was right changed in volume or in its count of faces, edges and vertices.
+- **Left.** Spline copies in a union with a box on top, and of the tube's cut, have the right volume and some checks undecided, as on
+  main: the full check can't decide a spline wall that touches a spline plane along a line (#4628). With both bodies split and the tube's
+  seam at 300 degrees the cut, refused before, has the right volume, and the order of the faces round an edge 0.0063 long stays undecided. A box lifted or leaned
+  by part of the resolution has main's answers.
+- pin-shape: none. sampled: none new. retries: none. splits: none.
+- `perf:` a cut or union whose touches are not held has no new work. Instructions of a whole lab run with its check, against join 1335, on 11
+  cases both build: within 0.13 % either way. The rod cut that was refused (59 M) now runs to the end, check included (403 M).
+- Tests: `level_plate.rs`.

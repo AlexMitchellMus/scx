@@ -458,6 +458,9 @@ pub(crate) struct FaceFace {
     /// The pairs of [`FaceFace::touching`] whose line is a union's crevice (two cylinders,
     /// PF3356) rather than a wall's.
     pub(crate) held_crevices: BTreeSet<[FaceId; 2]>,
+    /// The pairs whose touch was read on an edge of one of the faces, and so was not held: the
+    /// same touch may run on into a held pair ([`crate::mouth::sole_links`], #4718).
+    pub(crate) at_edge: BTreeSet<[FaceId; 2]>,
     /// The pairs of leaning cylinders a union keeps the lens of as their crossing
     /// (`analytic::ThinLens::Cross`, PF4035): they meet only along its two crossings, as an
     /// opened pair meets only along its mouth's, which stage 5 reads the same way (PF4183,
@@ -9906,6 +9909,9 @@ fn pairs<'o>(
                 stop,
             )?;
             closed = answer;
+            if mouth == crate::mouth::Answer::AtEdge {
+                out.at_edge.insert([fa, fb]);
+            }
             if let crate::mouth::Answer::Opened { crevice } = mouth {
                 out.opened.insert([fa, fb]);
                 if crevice {
