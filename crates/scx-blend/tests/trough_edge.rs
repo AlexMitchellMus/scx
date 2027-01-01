@@ -339,12 +339,14 @@ fn sewn_as_its_solid(
     assert!(report.list.is_empty(), "{what}: {:?}", report.list);
     // the check under Prove may not decide whether a small round and the spline copy of the arc
     // it touches along the rail also cross near its end; it leaves that open on solids too
+    let made = |f: FaceId| sheets.face(f).is_none();
     let open = |u: &Undecided| {
         let Undecided::SsiRefused { a, b: other, cause } = u else {
             return false;
         };
         let untraced = matches!(cause, scx_ssi::SsiError::Untraced { .. });
-        let on_arc = [*a, *other].contains(&t.walls(&sheets)[1]);
+        let arc = t.walls(&sheets)[1];
+        let on_arc = (*a == arc && made(*other)) || (*other == arc && made(*a));
         t.nurbs && how == Proofs::Prove && untraced && on_arc
     };
     assert!(

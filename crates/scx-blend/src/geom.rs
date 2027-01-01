@@ -5004,8 +5004,8 @@ fn ready(
         let v = match ends.get(end) {
             // an open end's cut by its free edges' plane bows past the rails' ends as a cap's
             // does (row PF12158)
-            // perf: PF12158: there a net is marched on past the rails' ends, by at most half its
-            // span
+            // perf: PF12158: there a net is marched on past the rails' ends, a ball's by at most
+            // half the parameter span its trace had, and no farther than its other stops
             Some(
                 EndAt::Cut(..)
                 | EndAt::OnPlane(..)

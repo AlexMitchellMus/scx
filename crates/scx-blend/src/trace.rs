@@ -18643,7 +18643,7 @@ impl<'a> Tracer<'a> {
             || self.vanishes(dir).is_some()
             || self.blend.size().from_edge()
             || cur.rate_knot_line().is_some()
-            || self.step(cur) * more >= (limit - cur.t()).abs()
+            || self.step(cur, budget, stop)? * more >= (limit - cur.t()).abs()
         {
             return Ok(None);
         }
@@ -18660,8 +18660,9 @@ impl<'a> Tracer<'a> {
     ///
     /// The path is read at samples, which come as near to such a point in tens of steps as the
     /// certified march does in tens of thousands: its box test shortens each step as the sections'
-    /// system turns singular. They also pass every near miss that march passes. The read decides no
-    /// body: a leg it ends is refused, as the cap would refuse it.
+    /// system turns singular. They passed the near misses that march passed in the cases tried, which
+    /// is no proof that they pass each. The read decides no body: a leg it ends is refused, as the
+    /// cap would refuse it.
     fn turn_ahead(
         &self,
         from: &RailKnot,

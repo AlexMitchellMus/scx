@@ -969,11 +969,12 @@ pub(crate) fn drop_loose(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), LocalError> {
-    if !loose.is_empty() {
-        // (the slots of edges that are gone are gone over too)
-        let gone = draft.edge_slots().saturating_sub(draft.edges().len());
-        pay(gone, budget, stop)?;
+    if loose.is_empty() {
+        return Ok(());
     }
+    // (the slots of edges that are gone are gone over too)
+    let gone = draft.edge_slots().saturating_sub(draft.edges().len());
+    pay(gone, budget, stop)?;
     for e in draft.edges() {
         if loose.is_empty() {
             return Ok(());

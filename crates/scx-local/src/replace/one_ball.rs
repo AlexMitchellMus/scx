@@ -7,8 +7,10 @@
 //!
 //! Moved by one distance, each wall keeps its axis and its slope and touches the ball of another
 //! radius about the same centre: the whole figure, both conics with it, is the old one scaled about
-//! that centre ([`Scaled`]). So a place of the old edge, scaled, lies on the edge's own conic to
-//! rounding, and on the other one only at a crossing.
+//! that centre ([`Scaled`]). So a place of the old edge, scaled, lies on the edge's own conic, and on
+//! the other one only at a crossing: to rounding where both walls have exactly one centre and one
+//! radius. Where they have them only within the tolerance, the ratio is the first wall's, and the
+//! place lies off the conic by as much as the walls differ, scaled.
 
 use scx_num::fmath::hypot;
 use scx_num::frame::Frame;

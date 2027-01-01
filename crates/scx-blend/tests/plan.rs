@@ -573,7 +573,7 @@ fn polygon_s_foot(n: u32) -> (Brep, BlendAsk) {
 }
 
 /// The plan of a plain polygon is paid in step with its edges (row `PF12088`): what each corner asks of the
-/// plan's chains is looked up, not searched for, so 2,304 edges fit a grant of 10,000,000 a hundred
+/// plan's chains is looked up, not searched for, so 2,304 edges fit a grant of 10,000,000 many
 /// times over. Every grant held here is the least one.
 #[test]
 fn a_polygon_s_plan_costs_as_much_for_each_edge_however_many() {
