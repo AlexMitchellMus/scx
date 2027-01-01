@@ -457,7 +457,7 @@ fn one_end_that_keeps_the_rule_before_goes_up_the_wall() {
 }
 
 /// Above a bend to 10 degrees a chamfer of 4 is not run on, and is refused by name. The rule before keeps the body it
-/// built, for both ends and for one beside an end asked to stop.
+/// built, for both ends and for one beside an end asked to stop, and says at each that it stopped.
 #[test]
 fn where_a_run_on_is_refused_the_rule_before_builds_what_it_did() {
     let block = Block::of([&[(0.0, 80.0), (1.5, 10.0)]; 2]);
@@ -468,11 +468,7 @@ fn where_a_run_on_is_refused_the_rule_before_builds_what_it_did() {
         size: 4.0,
     };
     let asks = asks(block, &[vec![edge]], blend);
-    let run = |opts: &BlendOptions| {
-        under(Proofs::Prove, |cx| {
-            blend_with(&body, &asks, opts, cx).map(|m| m.done.body)
-        })
-    };
+    let run = |opts: &BlendOptions| under(Proofs::Prove, |cx| blend_with(&body, &asks, opts, cx));
     let refused = run(&styled(EndStyle::RunOn)).unwrap_err();
     assert!(matches!(refused, InsertError::RunOn { .. }), "{refused:?}");
     let one = BlendOptions {
@@ -487,9 +483,10 @@ fn where_a_run_on_is_refused_the_rule_before_builds_what_it_did() {
     // 2 (8 16/2 + (4 1.5^2/2 - 1.5^3/3 + 1.5 2.5^2/2) / tan 80)
     for opts in [BlendOptions::default(), one] {
         let made = run(&opts).unwrap();
-        let taken = vol(&body) - vol(&made);
+        let taken = vol(&body) - vol(&made.done.body);
         assert!((taken - 130.843_273).abs() < 1e-6, "{taken}");
-        crate::sc::sound("no run-on", &made);
+        crate::sc::sound("no run-on", &made.done.body);
+        assert_eq!(stopped(&made), 2);
     }
 }
 
@@ -696,6 +693,264 @@ fn two_blends_beside_a_slot_both_go_up_the_wall() {
                             let faces = body.faces().len() + 2 + caps;
                             assert_eq!(solid.faces().len(), faces, "{case}");
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a cavity in the section takes of the blend of 2.5 beside it, by the lengths of its section there: from the
+/// heights `z`, over the widths `y` from the side.
+fn taken_already(flat: bool, [y0, y1]: [f64; 2], [z0, z1]: [f64; 2], long: f64) -> f64 {
+    let wide = |z: f64| {
+        let up = 2.5 - z;
+        let w = if flat {
+            up
+        } else {
+            2.5 - (6.25 - up * up).sqrt()
+        };
+        (w.min(y1) - y0).max(0.0)
+    };
+    // (the width falls with the height: to where it is none)
+    let (mut low, mut high) = (z0, z1.min(2.5));
+    for _ in 0..80 {
+        let mid = low.midpoint(high);
+        *(if wide(mid) > 0.0 { &mut low } else { &mut high }) = mid;
+    }
+    long * simpson(&wide, [z0, low], 400)
+}
+
+/// A cavity of the part ends exactly where the rule before caps the blend, so that one face is the cap and a wall of the
+/// cavity. That wall stays beside the blend that goes up, and is no part of the cap left there. So it is with the cavity
+/// a hundredth farther in or out, at either end.
+#[test]
+fn a_cavity_that_ends_in_the_caps_plane_does_not_hold_the_blend_back() {
+    let bend = out(BENT, 1.5, false);
+    for (flat, [y0, y1], [z0, z1], runs_on) in [
+        (true, [0.25, 0.5], [2.05, 2.4], 50.473_950_298_2),
+        (false, [0.015, 0.06], [2.0, 2.3], 21.592_958_160_3),
+    ] {
+        let blend = Blend { flat, size: 2.5 };
+        for (walls, sign) in [([UPRIGHT, BENT], 1.0), ([BENT, UPRIGHT], -1.0)] {
+            let block = Block::of(walls);
+            for off in [0.0, 0.01, -0.01] {
+                let (from, to) = (bend + off - 0.5, bend + off);
+                let low = if sign > 0.0 { from } else { -to };
+                let cavity = crate::sc::block([low, y0 - HALF, z0], [0.5, y1 - y0, z1 - z0]);
+                let body = cut(&block.body(), &cavity);
+                let picks = [vec![block.lower_edge(&body, -HALF)]];
+                for ends in STYLES {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let case = format!("{blend:?} {walls:?} {off} {ends:?} {proofs:?}");
+                        let made = blended((block, &body), &picks, blend, ends, proofs);
+                        let solid = &made.done.body;
+                        let taken = vol(&body) - vol(solid);
+                        let want =
+                            block.takes(blend, ends) - taken_already(flat, [y0, y1], [z0, z1], 0.5);
+                        assert!((taken - want).abs() < 1e-6, "{case}: {taken} for {want}");
+                        if ends != EndStyle::Square {
+                            assert!((taken - runs_on).abs() < 1e-6, "{case}: {taken}");
+                        }
+                        let report = under(proofs, |cx| scx_check::check(solid, cx, Scope::Full));
+                        assert!(report.unwrap().is_clean(), "{case}");
+                        if ends == EndStyle::AsBefore {
+                            assert_eq!(stopped(&made), 0, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Cavities in the caps' plane of other kinds: one open through the wall's lower part, whose own face takes the cap in,
+/// and one round a post, so that the post's end is a piece of the cap that meets the blend nowhere. Each time the
+/// blend with no style asked is the one that runs on.
+#[test]
+fn a_cap_in_the_cavitys_own_face_or_in_two_pieces_is_passed() {
+    let block = Block::of([UPRIGHT, BENT]);
+    let bend = out(BENT, 1.5, false);
+    let slab = |[y0, y1]: [f64; 2], [z0, z1]: [f64; 2], end: f64| {
+        crate::sc::block([end - 0.5, y0 - HALF, z0], [0.5, y1 - y0, z1 - z0])
+    };
+    let open = slab([0.25, 3.25], [1.0, 4.0], bend);
+    let round_a_post = cut(
+        &slab([0.15, 0.5], [1.55, 1.95], bend + 0.01),
+        &crate::sc::block([bend - 1.0, 0.25 - HALF, 1.7], [2.0, 0.15, 0.1]),
+    );
+    // the ring's section is 0.35 by 0.4 less 0.15 by 0.1, all in what the blend takes
+    let ring = block.takes(
+        Blend {
+            flat: true,
+            size: 2.5,
+        },
+        EndStyle::RunOn,
+    ) - 0.5 * 0.125;
+    for (cavity, by_hand) in [(open, None), (round_a_post, Some(ring))] {
+        let body = cut(&block.body(), &cavity);
+        let picks = [vec![block.lower_edge(&body, -HALF)]];
+        let blend = Blend {
+            flat: true,
+            size: 2.5,
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let take = |ends| {
+                let made = blended((block, &body), &picks, blend, ends, proofs);
+                let solid = &made.done.body;
+                let report = under(proofs, |cx| scx_check::check(solid, cx, Scope::Full));
+                assert!(report.unwrap().is_clean(), "{ends:?} {proofs:?}");
+                (vol(&body) - vol(solid), stopped(&made))
+            };
+            let ((before, said), (on, _)) = (take(EndStyle::AsBefore), take(EndStyle::RunOn));
+            assert!((before - on).abs() < 1e-6, "{before} for {on}");
+            assert!(
+                by_hand.is_none_or(|v| (on - v).abs() < 1e-6),
+                "{on} for {by_hand:?}"
+            );
+            assert_eq!(said, 0);
+        }
+    }
+}
+
+/// What is left of a cap is asked on the operation's one allowance too, where a cavity ends in the cap's plane: the
+/// stated work is enough, any less ends as spent and never as a blend that stopped, and a stop ends it.
+#[test]
+fn what_is_left_of_a_cap_is_asked_on_the_one_allowance() {
+    let block = Block::of([UPRIGHT, BENT]);
+    let blend = Blend {
+        flat: true,
+        size: 2.5,
+    };
+    let bend = out(BENT, 1.5, false);
+    let holed = |end: f64| {
+        let cavity = crate::sc::block([end - 0.5, 0.25 - HALF, 2.05], [0.5, 0.25, 0.35]);
+        cut(&block.body(), &cavity)
+    };
+    let run = |body: &Brep, budget: u64, stopped: bool| -> Result<(Blended, u64), InsertError> {
+        let asks = asks(block, &[vec![block.lower_edge(body, -HALF)]], blend);
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(budget));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = blend_with(body, &asks, &BlendOptions::default(), &mut cx)?;
+        Ok((made, cx.scratch.charged()))
+    };
+    let all = u64::MAX / 4;
+    let (body, beside) = (holed(bend), holed(bend - 0.01));
+    let (made, charged) = run(&body, all, false).unwrap();
+    let work = made.done.report.work;
+    assert!(work >= charged, "{work} of {charged}");
+    // the second region and its Boolean are there only where a face lies in the cap's plane, and are told
+    let without = run(&beside, all, false).unwrap().0.done.report.work;
+    assert!(work > without, "{work} for {without}");
+    let want = vol(&body) - vol(&made.done.body);
+    for grant in (0..60).map(|k| work * k / 60).chain(work - 64..=work) {
+        match run(&body, grant, false) {
+            Ok((made, _)) => {
+                assert!(grant + 8 > work, "{grant} of {work}");
+                let taken = vol(&body) - vol(&made.done.body);
+                assert!((taken - want).abs() < 1e-9, "{grant}: {taken}");
+            }
+            Err(e) => {
+                assert!(grant < work, "{grant} of {work}: {e:?}");
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {work}");
+            }
+        }
+    }
+    let halted = run(&body, all, true).unwrap_err();
+    assert_eq!(halted.kind(), ErrorKind::Cancelled);
+}
+
+/// A chamfer whose face touches a cavity's corner along a line. Asked to run on it is built. With no style asked the
+/// piece past the cap may fail to join there: the blend is built all the same, and then says that it stopped.
+#[test]
+fn a_chamfer_that_touches_a_cavity_runs_on_or_says_that_it_stopped() {
+    let blend = Blend {
+        flat: true,
+        size: 2.5,
+    };
+    for (walls, sign) in [([UPRIGHT, BENT], 1.0), ([BENT, UPRIGHT], -1.0)] {
+        let block = Block::of(walls);
+        let end = out(BENT, 1.5, false);
+        for off in [0.0, 0.01, -0.01] {
+            let low = if sign > 0.0 {
+                end + off - 0.5
+            } else {
+                -end - off
+            };
+            let cavity = crate::sc::block([low, 0.5 - HALF, 2.0], [0.5; 3]);
+            let body = cut(&block.body(), &cavity);
+            let picks = [vec![block.lower_edge(&body, -HALF)]];
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("{walls:?} {off} {proofs:?}");
+                let take = |ends| {
+                    let made = blended((block, &body), &picks, blend, ends, proofs);
+                    let solid = &made.done.body;
+                    let report = under(proofs, |cx| scx_check::check(solid, cx, Scope::Full));
+                    assert!(report.unwrap().is_clean(), "{case} {ends:?}");
+                    (vol(&body) - vol(solid), stopped(&made))
+                };
+                let want = block.takes(blend, EndStyle::RunOn);
+                let (on, _) = take(EndStyle::RunOn);
+                assert!((on - want).abs() < 1e-6, "{case}: {on} for {want}");
+                let (before, said) = take(EndStyle::AsBefore);
+                let goes_on = (before - want).abs() < 1e-6;
+                assert_eq!(said, usize::from(!goes_on), "{case}: {before}");
+            }
+        }
+    }
+}
+
+/// How many ends the blend says it stopped at, a part of the wall left past it.
+fn stopped(made: &Blended) -> usize {
+    let warnings = made.done.report.warnings.iter();
+    warnings
+        .filter(|w| matches!(w.kind, WarningKind::BlendStoppedUnderRise { .. }))
+        .count()
+}
+
+/// A slot between two picked edges, open at the far end and above `high` closed at the bend, so that one face in the
+/// caps' plane lies beside both blends. Up to where the run-on itself is refused the old ends stay and the blend says
+/// so; from there on both go up the wall, in either order.
+#[test]
+fn one_face_in_the_plane_of_two_caps_holds_neither_blend_back() {
+    let block = Block::of([UPRIGHT, BENT]);
+    let bend = out(BENT, 1.5, false);
+    for high in [1.65, 2.499_98, 2.5, 2.500_02] {
+        let low = crate::sc::block([-30.0, 0.0, -1.0], [60.0, 0.25, 1.0 + high]);
+        let up = crate::sc::block([-30.0, 0.0, high - 0.01], [30.0 + bend, 0.25, 6.0 - high]);
+        let body = cut(&cut(&block.body(), &low), &up);
+        let [a, b] = [0.0, 0.25].map(|y| edge_at(&body, [0.0, y, 0.0]));
+        for flat in [true, false] {
+            // (a round of 2.5 is refused there by every style)
+            if high == 2.499_98 && !flat {
+                continue;
+            }
+            let blend = Blend { flat, size: 2.5 };
+            for picks in [[vec![a], vec![b]], [vec![b], vec![a]]] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("{high} {blend:?} {picks:?} {proofs:?}");
+                    let asks = asks(block, &picks, blend);
+                    let run =
+                        |ends| under(proofs, |cx| blend_with(&body, &asks, &styled(ends), cx));
+                    let made = run(EndStyle::AsBefore).unwrap();
+                    let taken = vol(&body) - vol(&made.done.body);
+                    let report = under(proofs, |cx| {
+                        scx_check::check(&made.done.body, cx, Scope::Full)
+                    });
+                    assert!(report.unwrap().is_clean(), "{case}");
+                    let want = 2.0 * block.takes(blend, EndStyle::RunOn);
+                    if high < 2.5 {
+                        let refused = run(EndStyle::RunOn).unwrap_err();
+                        assert!(matches!(refused, InsertError::RunOn { .. }), "{refused:?}");
+                        assert!(taken < want - 1e-3, "{case}: {taken} for {want}");
+                        assert_eq!(stopped(&made), 2, "{case}");
+                    } else {
+                        assert!((taken - want).abs() < 1e-6, "{case}: {taken} for {want}");
+                        assert_eq!(stopped(&made), 0, "{case}");
                     }
                 }
             }

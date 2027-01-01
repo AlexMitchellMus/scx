@@ -4396,7 +4396,7 @@ fn step_read(
         let (stated, charged, mut spent) = (done.done.report.work, cx.scratch.charged(), 0);
         let join = |cx: &mut Cx<'_>| {
             let mut left = cx.budget();
-            let made = crate::crease::rising::join(&up, body, done, &mut Vec::new(), &mut left, cx);
+            let made = crate::crease::rising::join(&up, body, done, &mut left, cx);
             spent = left.used();
             made
         };
@@ -4409,14 +4409,20 @@ fn step_read(
         }
         made?
     };
-    // (the blend here stops there as `Square` does)
-    let mut done = done;
+    // (the blend here stops there as `Square` does, and says so where no run-on is built)
+    let (mut done, mut stays) = (done, Vec::new());
     if !may.is_empty() {
         let picks = Picks::read(asks, cx)?;
         for rise in &may {
             let at = (rise.edge, rise.v);
-            if goes_up((body, &picks, opts), at, since, &mut done, cx)? {
-                done = joined(rise, body, done, &mut Vec::new(), since, cx)?.0;
+            let Some(mut went) = goes_up((body, &picks, opts), at, since, &mut done, cx)? else {
+                continue;
+            };
+            if went {
+                (done, went) = joined(rise, body, done, since, cx)?;
+            }
+            if !went {
+                stays.push(rise.said(false));
             }
         }
     }
@@ -4530,6 +4536,10 @@ fn step_read(
         done.done.report.warnings.extend(said);
         done.done.report.warnings.sort();
     }
+    if !stays.is_empty() {
+        done.done.report.warnings.extend(stays);
+        done.done.report.warnings.sort();
+    }
     if !as_before && let Some(idle) = crate::ends::unchanged(asks, opts, &ends) {
         done.done.report.warnings.push(idle);
         done.done.report.warnings.sort();
@@ -4541,13 +4551,15 @@ fn step_read(
 /// `done`, the blend of `asks` by the rule before the styles in an operation that began at `since`, taken on up each
 /// end wall at whose bend that rule capped it square to the edge, by neither style (#3610,
 /// [`crate::crease::rising::bends`]). It says nothing of that, as the rule says nothing of its ends. An end where no
-/// run-on is built stays capped, whatever the others do.
+/// run-on is built stays capped, whatever the others do, and the blend says so
+/// ([`WarningKind::BlendStoppedUnderRise`]).
 ///
 /// # Errors
 ///
 /// A spent budget, a stop and a defect.
 // perf: #3610: the corners at each picked edge's ends; only where an end wall bends out there the finished body's
-// faces; only where one is the cap the ends read, that edge blended alone and a region and a Boolean
+// faces; only where one is the cap the ends read, that edge blended alone and a region and a Boolean, and a second of
+// each where a face is left in the cap's plane
 fn past_bends(
     body: &Brep,
     asks: &[BlendAsk],
@@ -4583,6 +4595,7 @@ fn past_bends(
     cx.scratch
         .note_charged(done.done.report.work.saturating_sub(own));
     let before = cx.scratch.charged();
+    let mut stays = Vec::new();
     let rises = reading(since, cx, |b, cx| {
         let mut own: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
         for m in &done.made {
@@ -4597,8 +4610,8 @@ fn past_bends(
                 spend(b, cx.stop)?;
                 faces.push(*f);
             }
-            let of = (body, &done.done.body);
-            if let Some((bend, _)) = rising::capped(bends, &faces, of, tol, || spend(b, cx.stop))? {
+            let made = &done.done.body;
+            if let Some(bend) = rising::capped(bends, &faces, made, tol, || spend(b, cx.stop))? {
                 capped.insert(*at, (bend, run));
             }
         }
@@ -4625,8 +4638,10 @@ fn past_bends(
                 continue;
             };
             let paid = |n| spend_units(b, cx.stop, n);
-            if let Some(r) = r.begun_at_cap(body, bend, tol, paid)? {
-                begun.push((r, bend, run));
+            let said = r.said(false);
+            match r.begun_at_cap(body, bend, tol, paid)? {
+                Some(r) => begun.push((r, bend, run)),
+                None => stays.push(said),
             }
         }
         Ok(begun)
@@ -4637,26 +4652,58 @@ fn past_bends(
         // (read again: what was joined before may have parted it)
         let before = cx.scratch.charged();
         let here = reading(since, cx, |b, cx| {
-            own_caps(&[bend], &run, (body, &done), tol, b, cx.stop)
+            own_caps(&[bend], &run, &done, tol, b, cx.stop)
         })?;
         done.done.report.work += cx.scratch.charged().saturating_sub(before);
-        let Some((_, mut caps)) = here else {
+        if here.is_none() {
             continue;
-        };
+        }
         if !runs_on_alone((body, &picks, opts), at, since, &mut done, cx)? {
+            stays.push(rise.said(false));
             continue;
         }
         let back = done.clone();
-        let (made, went) = joined(&rise, body, done, &mut caps, since, cx)?;
+        let (made, mut went) = joined(&rise, body, done, since, cx)?;
         done = made;
         // a cap left in part is the end of no style either
-        if went && !caps.is_empty() {
+        if went && cap_left(&rise, body, &mut done, since, cx)? {
             let work = done.done.report.work;
             done = back;
             done.done.report.work = work;
+            went = false;
+        }
+        if !went {
+            stays.push(rise.said(false));
         }
     }
+    if !stays.is_empty() {
+        done.done.report.warnings.extend(stays);
+        done.done.report.warnings.sort();
+    }
     Ok(done)
+}
+
+/// Whether `done`, just joined at `rise`, has some of the cap there left, or that is not told
+/// ([`crate::crease::rising::Rise::cap_left`]), for a defect too; the work in its report.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn cap_left(
+    rise: &Rise,
+    body: &Brep,
+    done: &mut Blended,
+    since: u64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let (began, charged) = (Began::now(cx), cx.scratch.charged());
+    let left = reading(since, cx, |b, cx| rise.cap_left(body, done, b, cx));
+    done.done.report.work += cx.scratch.charged().saturating_sub(charged);
+    match left {
+        Ok(left) => Ok(left),
+        Err(e) if began.halted(&e, cx) => Err(e),
+        Err(_) => Ok(true),
+    }
 }
 
 /// The ask of each picked edge, the first where more hold it, and whether more than one pick is asked.
@@ -4728,7 +4775,7 @@ impl<'a> Picks<'a> {
     }
 }
 
-/// The caps at the first of `bends` of the faces `made` has of the blend of the edges `run` ([`crate::crease::rising::capped`]).
+/// The first of `bends` at which there is a cap of the faces `made` has of the blend of the edges `run` ([`crate::crease::rising::capped`]).
 ///
 /// # Errors
 ///
@@ -4736,11 +4783,11 @@ impl<'a> Picks<'a> {
 fn own_caps(
     bends: &[crate::crease::rising::Bend],
     run: &BTreeSet<EdgeId>,
-    (body, made): (&Brep, &Blended),
+    made: &Blended,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(crate::crease::rising::Bend, Vec<FaceId>)>, InsertError> {
+) -> Result<Option<crate::crease::rising::Bend>, InsertError> {
     let mut own = Vec::new();
     for m in &made.made {
         spend(budget, stop)?;
@@ -4748,8 +4795,8 @@ fn own_caps(
             own.push(m.face);
         }
     }
-    let of = (body, &made.done.body);
-    crate::crease::rising::capped(bends, &own, of, tol, || spend(budget, stop))
+    let made = &made.done.body;
+    crate::crease::rising::capped(bends, &own, made, tol, || spend(budget, stop))
 }
 
 /// Whether `e` ends the operation though it is met in a step that may be left out: a spent budget or a stop, whose
@@ -4758,17 +4805,16 @@ fn ends_it(e: &InsertError) -> bool {
     matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Defect)
 }
 
-/// `done` with the piece at `rise` joined, or as it is where that is refused, and whether it was joined; the work of
-/// either in its report. Where it was joined `caps` are left as [`crate::crease::rising::join`] leaves them.
+/// `done` with the piece at `rise` joined, or as it is where that is refused or fails for a fault of the kernel's own, and
+/// whether it was joined; the work of either in its report.
 ///
 /// # Errors
 ///
-/// A spent budget, a stop and a defect.
+/// A spent budget and a stop.
 fn joined(
     rise: &Rise,
     body: &Brep,
     mut done: Blended,
-    caps: &mut Vec<FaceId>,
     since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<(Blended, bool), InsertError> {
@@ -4777,7 +4823,7 @@ fn joined(
     let join = |cx: &mut Cx<'_>| {
         let mut own = cx.budget();
         let one = core::slice::from_ref(rise);
-        let made = crate::crease::rising::join(one, body, done.clone(), caps, &mut own, cx);
+        let made = crate::crease::rising::join(one, body, done.clone(), &mut own, cx);
         (made, own.used())
     };
     let (made, _) = crate::balance::on_balance(&mut left, cx, join, |(_, spent)| *spent)?;
@@ -4786,7 +4832,7 @@ fn joined(
             done = made;
             true
         }
-        Err(e) if began.halted(&e, cx) || ends_it(&e) => return Err(e),
+        Err(e) if began.halted(&e, cx) => return Err(e),
         Err(_) => false,
     };
     done.done.report.work = stated + left.used();
@@ -4871,14 +4917,14 @@ fn runs_on_alone(
 }
 
 /// Whether the rule before goes up the wall at the end `at` of a request that names a style at another: it does where
-/// it caps the edge blended alone at the wall's bend, and the run-on is built.
+/// it caps the edge blended alone at the wall's bend, and the run-on is built. `None` where it caps nothing there.
 fn goes_up(
     (body, picks, opts): (&Brep, &Picks<'_>, &BlendOptions),
     at: (EdgeId, VertexId),
     since: u64,
     done: &mut Blended,
     cx: &mut Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Option<bool>, InsertError> {
     use crate::crease::rising;
     let tol = cx.doc.resolution().approx().mm();
     let bends = rising::bends(body, at.0, at.1, tol);
@@ -4887,21 +4933,23 @@ fn goes_up(
         blend_unplaced(body, one, &old, cx)
     })?;
     let Some(made) = made else {
-        return Ok(false);
+        return Ok(None);
     };
     let charged = cx.scratch.charged();
     let capped = reading(since, cx, |b, cx| {
-        own_caps(
-            &bends,
-            &BTreeSet::from([at.0]),
-            (body, &made),
-            tol,
-            b,
-            cx.stop,
-        )
+        own_caps(&bends, &BTreeSet::from([at.0]), &made, tol, b, cx.stop)
     })?;
     done.done.report.work += cx.scratch.charged().saturating_sub(charged);
-    Ok(capped.is_some() && runs_on_alone((body, picks, opts), at, since, done, cx)?)
+    if capped.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(runs_on_alone(
+        (body, picks, opts),
+        at,
+        since,
+        done,
+        cx,
+    )?))
 }
 
 /// Those of `ends` whose level top rises beside them and whose style `of` takes

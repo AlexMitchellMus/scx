@@ -15,8 +15,12 @@
 use std::collections::BTreeSet;
 
 use super::super::end_reads::three_edges;
-use super::{ALONG, Lie, Rise, Run, Top, unit};
+use super::{ALONG, CreaseError, Lie, Rise, Run, Top, piece, unit};
+use crate::{Blended, InsertError};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Face, FaceId, VertexId};
+use scx_num::budget::Budget;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -69,8 +73,9 @@ pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Ben
     read().unwrap_or_default()
 }
 
-/// The first of `bends` at which the blend whose own faces in `made` are `own` is capped, and its caps there: flat
-/// faces square to the edge that `body` does not have, each meeting one of `own` along an edge. Another blend's cap in
+/// The first of `bends` at which the blend whose own faces in `made` are `own` is capped: a flat face there, square to
+/// the edge, meets one of `own` along an edge. Such a face may reach past the blend's section, where a wall of the part
+/// lies in its plane, and may be that wall's own face, grown: what of it is the cap [`Rise::cap_left`] tells. Another blend's cap in
 /// the same plane, however near, meets none of them, and one that another blend took away is not there. `pay` is asked
 /// before each edge of `own` is read, and for each face met at it.
 ///
@@ -80,10 +85,10 @@ pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Ben
 pub(crate) fn capped<E>(
     bends: &[Bend],
     own: &[FaceId],
-    (body, made): (&Brep, &Brep),
+    made: &Brep,
     tol: f64,
     mut pay: impl FnMut() -> Result<(), E>,
-) -> Result<Option<(Bend, Vec<FaceId>)>, E> {
+) -> Result<Option<Bend>, E> {
     let mut beside: BTreeSet<FaceId> = BTreeSet::new();
     for f in own.iter().filter_map(|f| made.face(*f)) {
         for u in f.uses() {
@@ -102,26 +107,96 @@ pub(crate) fn capped<E>(
             let Some(Surface::Plane(p)) = made.face(*f).map(Face::surface) else {
                 return false;
             };
-            let was = body.face(*f).map(Face::surface);
             Vec3::from(p.frame().z()).cross(b.out).length() <= ALONG
                 && (p.frame().origin() - b.at).dot(b.out).abs() <= tol
-                && !was.is_some_and(|s| matches!(s, Surface::Plane(q) if q == p))
         };
-        let mut caps = Vec::new();
         for f in &beside {
             pay()?;
             if cap(f) {
-                caps.push(*f);
+                return Ok(Some(*b));
             }
-        }
-        if !caps.is_empty() {
-            return Ok(Some((*b, caps)));
         }
     }
     Ok(None)
 }
 
+/// Whether a face of `body` lies in the plane through `at` square to `out`, as far as its corners tell: each is within
+/// `tol` of it. A face that lies there has them there, a plane or a net. `pay` is asked before each face and corner.
+///
+/// # Errors
+///
+/// `pay`'s.
+fn any_in_plane<E>(
+    body: &Brep,
+    (at, out): (Point3, Vec3),
+    tol: f64,
+    mut pay: impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    for f in body.faces() {
+        pay()?;
+        let mut in_it = false;
+        for u in f.uses() {
+            pay()?;
+            in_it = (u.end().point() - at).dot(out).abs() <= tol;
+            if !in_it {
+                break;
+            }
+        }
+        if in_it {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Rise {
+    /// Whether `made`, with this end's pieces joined, still has some of the cap they begin at ([`Self::begun_at_cap`]):
+    /// material past it under the blend's own section. A wall of the part in the cap's plane beside the section, or
+    /// another blend's cap, is none of it, in one face with the cap or not; nor is what meets the section along a line
+    /// or in a point. So it is asked of the material, by the section carried on past the cap, and not of the faces.
+    /// What that Boolean only samples is noted on `made`.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::RunOn`] where that is not told; a spent budget, a stop, a defect.
+    // perf: #3610: each face's corners up to the first off the plane; a region and a Boolean only where a face lies in it
+    pub(crate) fn cap_left(
+        &self,
+        body: &Brep,
+        made: &mut Blended,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let follow = self.follow.as_ref().ok_or_else(|| self.refused())?;
+        let (Some(v), Some(from)) = (body.vertex(self.v), follow.from) else {
+            return Err(self.refused());
+        };
+        let plane = (v.point() + follow.out * from, follow.out);
+        // (the cap is found within `tol` of its bend, and its corners within `tol` of it)
+        let tol = 2.0 * cx.doc.resolution().approx().mm();
+        let stop = cx.stop;
+        if !any_in_plane(&made.done.body, plane, tol, || {
+            crate::opening::pay(budget, stop)
+        })? {
+            return Ok(false);
+        }
+        let all = Run {
+            tops: Vec::new(),
+            low: false,
+        };
+        let (section, _) = piece((self, follow), &all, body, budget, cx)?;
+        let under = crate::balance::nested(budget, cx, |cx| {
+            boolean(&made.done.body, &section, BooleanOp::Intersect, cx)
+                .map_err(CreaseError::Boolean)
+        })
+        .map_err(|e| self.of(e))?;
+        made.done.note_all(&under.body);
+        let left = any_in_plane(&under.body, plane, tol, || {
+            crate::opening::pay(budget, stop)
+        })?;
+        Ok(left)
+    }
+
     /// This end, its pieces begun at the cap the rule before set at `bend`; `None` where they can't be followed.
     ///
     /// Where the wall above the bend stands out past the lower part's plane its pieces hold all there is past the cap.
