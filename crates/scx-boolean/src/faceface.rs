@@ -1338,7 +1338,7 @@ fn along_a_lying_edge(
     curve: &Curve,
     t: Extent1d,
     ends: [&Point; 2],
-    off: f64,
+    (off, traced): (f64, bool),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1404,12 +1404,47 @@ fn along_a_lying_edge(
                 continue;
             };
             let walls = [o, other].map(|o| o.face.surface());
-            if follows_rim((edge, over), walls, (reach, off, slack), budget, stop)? {
+            if follows_rim((edge, over), walls, (reach, off, slack), budget, stop)?
+                || (traced
+                    && !walls.iter().all(|s| crate::rim_section::reads(s))
+                    && crosses_steeply((edge, over), [o, other], reach, budget, stop)?)
+            {
                 return Ok(Some((o.side, e)));
             }
         }
     }
     Ok(None)
+}
+
+/// The sampled arm of [`along_a_lying_edge`], for a piece whose trace is itself known by samples alone
+/// (its record owes the proof) and a wall [`follows_rim`] has no closed distance of: whether at the
+/// samples of the rim's stretch `over` the other wall is within `reach` and stands at 30 degrees or more to
+/// the rim's own. Nothing is said between the samples; the run is owed.
+// perf: two surface feet a sample, seven samples.
+fn crosses_steeply(
+    (rim, over): (&Curve, Extent1d),
+    of: [&Of<'_>; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for f in fractions() {
+        let q = rim.point(over.min() + f * over.length());
+        let mut normals = [Vec3::ZERO; 2];
+        for (n, o) in normals.iter_mut().zip(of) {
+            stop.check()?;
+            let (uv, _, far) = surface_foot(o.face, o.side, q, budget, stop)?;
+            let normal = o.face.surface().normal(uv, [Approach::Above; 2]);
+            let Some(u) = normal.filter(|_| far <= reach) else {
+                return Ok(false);
+            };
+            *n = u.as_vec();
+        }
+        if normals[0].cross(normals[1]).length() < 0.5 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// How far the edge of the use `u` is proved to stand off the use's own face: the use's bound, not the edge's
@@ -9507,6 +9542,8 @@ fn pairs<'o>(
         ..FaceFace::default()
     };
     let mut beside = Vec::new();
+    // the stretches that stand only along a strip ([`bounds_a_strip`])
+    let mut by_strip: Vec<Span> = Vec::new();
     let mut off = Vec::new();
     let mut pole_along: Vec<PoleAlong> = Vec::new();
     let mut fresh = Vec::new();
@@ -10576,6 +10613,7 @@ fn pairs<'o>(
                     &rulings,
                     out.opened.contains(&[fa, fb]),
                     welded,
+                    &mut by_strip,
                 ),
                 &found.touches,
                 (
@@ -10722,6 +10760,11 @@ fn pairs<'o>(
         }
         ix.owe_run(o.side, o.edge);
         beside.extend(o.spans);
+    }
+    for s in by_strip {
+        if bounds_a_strip(ops, &out.coincident, &s, budget, stop)? {
+            beside.push(s);
+        }
     }
     // Stage 2's spans, then the stretches it read as crossings ([`stretch`]), each once: the
     // pairs of both faces beside an edge may name one.
@@ -12068,7 +12111,14 @@ fn sections(
         &mut Vec<Moved>,
     ),
     joins: &mut Vec<pole_join::Join>,
-    (fresh, dips, rulings, opened, welded): (&mut Vec<EdgeEnd>, &mut Dips, &[Point3], bool, bool),
+    (fresh, dips, rulings, opened, welded, by_strip): (
+        &mut Vec<EdgeEnd>,
+        &mut Dips,
+        &[Point3],
+        bool,
+        bool,
+        &mut Vec<Span>,
+    ),
     read_touches: &[VertexTouch],
     (unites, keeps_lens): (bool, bool),
 ) -> Result<bool, BooleanError> {
@@ -12750,8 +12800,17 @@ fn sections(
         for ((t, verdict), &ends) in judged.iter_mut().zip(&held) {
             if *verdict == Verdict::Keep
                 && let [Some(p), Some(q)] = ends.map(|i| i.and_then(|i| merged(points, i)))
-                && let Some((side, e)) =
-                    along_a_lying_edge(ops, of, &curve, *t, [p, q], off, acc, budget, stop)?
+                && let Some((side, e)) = along_a_lying_edge(
+                    ops,
+                    of,
+                    &curve,
+                    *t,
+                    [p, q],
+                    (off, sampled.is_some()),
+                    acc,
+                    budget,
+                    stop,
+                )?
             {
                 // The crossing is proved to go with the edge. That the piece is a curve of the crossing at all
                 // rests on its samples where the trace was not certified: its own record goes with it.
@@ -12866,7 +12925,7 @@ fn sections(
             Verdict::Along(side, e) | Verdict::Turns(side, e, _) => {
                 if let [Some(i), Some(j)] = ends {
                     let mid = curve.point(t.mid());
-                    beside.extend(stretch(
+                    match stretch(
                         ops,
                         ix,
                         of,
@@ -12878,7 +12937,10 @@ fn sections(
                         acc,
                         budget,
                         stop,
-                    )?);
+                    )? {
+                        Some((s, true)) => by_strip.push(s),
+                        found => beside.extend(found.map(|(s, _)| s)),
+                    }
                 }
             }
             Verdict::Beside(side, e) => {
@@ -12916,6 +12978,13 @@ fn sections(
                     budget,
                     stop,
                 )?;
+                let stretched = match stretched {
+                    Some((s, true)) => {
+                        by_strip.push(s);
+                        None
+                    }
+                    found => found.map(|(s, _)| s),
+                };
                 if let Some(face) = crease {
                     off.push(OffEdge {
                         side,
@@ -13381,6 +13450,9 @@ fn local_definitions(
 /// each other on it. It lies on the other face within coincidence, so it stands for the
 /// section there.
 ///
+/// With it, whether it stands only where the face shares a strip with one beside the edge, which is known
+/// when every pair is read ([`bounds_a_strip`]).
+///
 /// Stage 2 reads an edge that crosses a surface at a small angle as a crossing, not as a
 /// span, though it stays within coincidence of the surface for a while on either side. Where
 /// another point falls in that while (a screw's seam, its axis 4e-4 off its hole's: #24064),
@@ -13406,7 +13478,7 @@ fn stretch(
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Span>, BooleanError> {
+) -> Result<Option<(Span, bool)>, BooleanError> {
     let (Some(ed), Some(other)) = (
         ops.of(side).edge(e),
         of.iter().find(|o| o.side == side.other()),
@@ -13420,7 +13492,10 @@ fn stretch(
     else {
         return Ok(None);
     };
-    // Stage 2's spans are in (side, edge, face) order: one there answers for the edge. A
+    // Stage 2's spans are in (side, edge, face) order: one there answers for the edge, unless the piece
+    // goes on from that span's end: a strip that ends at a knot leaves a piece from there to a seam
+    // close by, off the edge by less than the coincidence, and with neither the piece nor the
+    // edge there the cut is open from the knot to the seam (PF13385). A
     // weld's half across an edge (PF4075, [`crate::weld::Beside`]) is answered only where a
     // span covers the piece's own stretch: stage 2 reads the edge's dip under the ball's
     // face between its two crossings as no span, and the half's piece there is the band's
@@ -13435,10 +13510,20 @@ fn stretch(
         .unwrap_or_default()
         .iter()
         .take_while(|s| (s.side, s.edge, s.face) == (side, e, face));
-    if !weld && answered.clone().next().is_some() {
-        return Ok(None);
-    }
     let mut cuts = ix.along(side, ed, interval);
+    let mut by_strip = false;
+    if !weld && answered.clone().next().is_some() {
+        // only a strip of a spline wall ends at a knot
+        if !(of.iter()).any(|o| matches!(o.face.surface(), Surface::Nurbs(_))) {
+            return Ok(None);
+        }
+        let near = ops.coincidence(recorded(ed.accuracy()), acc);
+        let over = answered.clone().map(|s| s.t);
+        if !goes_on_from_a_span(over, (&cuts, ends), line, near, budget, stop)? {
+            return Ok(None);
+        }
+        by_strip = true;
+    }
     if !ends.iter().all(|i| cuts.iter().any(|(_, k)| k == i)) {
         return Ok(None);
     }
@@ -13468,10 +13553,18 @@ fn stretch(
                 reach,
                 budget,
                 stop,
-            )?
-            || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
+            )?)
     {
         return Ok(None);
+    }
+    if let Some(w) = t
+        && !weld
+        && net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?
+    {
+        if !goes_on_along_the_face(ops, ix, spans, (side, ed), face, ends, budget, stop)? {
+            return Ok(None);
+        }
+        by_strip = true;
     }
     if let (Some(points), Some(window)) = (off, found)
         && window_leaves(
@@ -13487,7 +13580,7 @@ fn stretch(
     {
         return Ok(None);
     }
-    Ok(t.map(|t| Span {
+    let span = t.map(|t| Span {
         side,
         edge: e,
         face,
@@ -13497,7 +13590,115 @@ fn stretch(
         read: reach,
         stub: reach,
         bridged: None,
+    });
+    Ok(span.map(|s| (s, by_strip)))
+}
+
+/// Whether the face of the stretch `s` shares a region with a face beside the stretch's edge (`coincident`, in
+/// the pairs' order or any other): it lies along that region's side.
+// perf: a unit for each coincident pair, for each stretch read by its strip.
+fn bounds_a_strip(
+    ops: Operands<'_>,
+    coincident: &[Coincidence],
+    s: &Span,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    stop.check()?;
+    budget.charge(coincident.len() as u64)?;
+    let Some(edge) = ops.of(s.side).edge(s.edge) else {
+        return Ok(false);
+    };
+    Ok(edge.fins().any(|f| {
+        let pair = match s.side {
+            Side::A => [f.face, s.face],
+            Side::B => [s.face, f.face],
+        };
+        coincident.iter().any(|c| c.faces == pair)
     }))
+}
+
+/// Whether one of the points `ends` is within `near` of an end of a span of the edge `line`: the spans
+/// are `over`, and `cuts` holds the edge's points with their parameters.
+// perf: a unit for each of the edge's points, and for each span and one for each pair of its ends with a point.
+fn goes_on_from_a_span(
+    over: impl Iterator<Item = Extent1d>,
+    (cuts, ends): (&[(f64, usize)], [usize; 2]),
+    line: &Curve,
+    near: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    stop.check()?;
+    budget.charge(cuts.len() as u64)?;
+    let places: Vec<Point3> = (cuts.iter().filter(|(_, k)| ends.contains(k)))
+        .map(|&(t, _)| line.point(t))
+        .collect();
+    for t in over {
+        stop.check()?;
+        budget.charge(1 + 2 * places.len() as u64)?;
+        let at = [t.min(), t.max()].map(|t| line.point(t));
+        if (places.iter()).any(|p| at.iter().any(|q| p.distance(*q) <= near)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether another edge of the operand lies on `face` from the end of the edge `ed` that is one of `ends`
+/// on: stage 2 has a span of it there that reaches the vertex the two share.
+///
+/// Between its crossing and its end an edge may stand in the wall, by less than the resolution. Where the
+/// wall's section runs beside it to nothing but the wall's own tip, both are dropped (PF3434). Where the next
+/// edge goes on along the wall from the vertex, the two edges are one boundary of the strip the faces share, and
+/// without this one's stretch it is open (PF13385). Only of a strip: a wall that dips a hair into the plane and
+/// comes back has the same two edges, and nothing between them to bound (PF6749, [`bounds_a_strip`]).
+// perf: a unit for each edge of a vertex or two, with a search of the spans, and one for each span read.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn goes_on_along_the_face(
+    ops: Operands<'_>,
+    ix: &Index,
+    spans: &[Span],
+    (side, ed): (Side, Edge<'_>),
+    face: FaceId,
+    ends: [usize; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let at = |e: Edge<'_>, v: VertexId, t: &Extent1d| {
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            return false;
+        };
+        let [from, to] = e.ends();
+        (from == v && t.min() <= interval.min()) || (to == v && interval.max() <= t.max())
+    };
+    let EdgeShape::Curve { interval, .. } = ed.shape() else {
+        return Ok(false);
+    };
+    let held = ix.along(side, ed, interval);
+    let [from, to] = ed.ends();
+    for (v, t) in [(from, interval.min()), (to, interval.max())] {
+        if !held.iter().any(|&(at, i)| at == t && ends.contains(&i)) {
+            continue;
+        }
+        let Some(vx) = ops.of(side).vertex(v) else {
+            continue;
+        };
+        for e in vx.edges().filter(|e| e.id() != ed.id()) {
+            stop.check()?;
+            budget.charge(1)?;
+            let first = spans.partition_point(|s| (s.side, s.edge, s.face) < (side, e.id(), face));
+            for s in (spans.get(first..).unwrap_or_default().iter())
+                .take_while(|s| (s.side, s.edge, s.face) == (side, e.id(), face))
+            {
+                budget.charge(1)?;
+                if at(e, v, &s.t) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The window of an edge between two of its `cuts` (its points, in parameter order) next to
@@ -19094,6 +19295,64 @@ mod circle_bulge_tests {
                 .unwrap()
                 .unwrap();
             assert!((gap - 5e-6).abs() < 1e-9, "lean {lean}: {gap:e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod goes_on_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Spans from 0 to 1, 2 to 3 and so on along a line, and the edge's points 5 and 6 at `at`, among others.
+    fn ask(n: u32, at: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<bool, BooleanError> {
+        let line = scx_curve::Line::new(Point3::new(1.0, 2.0, 3.0), Vec3::X).unwrap();
+        let over =
+            (0..n).map(|k| Extent1d::new(2.0 * f64::from(k), 2.0 * f64::from(k) + 1.0).unwrap());
+        let cuts = [(at[1], 6), (0.0, 2), (at[0], 5), (1.0, 9)];
+        goes_on_from_a_span(over, (&cuts, [5, 6]), &line.into(), 1e-5, budget, stop)
+    }
+
+    /// Only the piece's own points count, at either end of any span, to the tolerance and no farther.
+    #[test]
+    fn a_piece_goes_on_from_the_end_of_any_span_of_its_edge() {
+        let told = |at| ask(3, at, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        for end in 0..6 {
+            let end = f64::from(end);
+            for off in [0.0, 9e-6, -9e-6] {
+                assert!(
+                    told([end + off, 7.5]) && told([7.5, end + off]),
+                    "{end} {off}"
+                );
+            }
+            assert!(
+                !told([end + 1.1e-5, 7.5]) && !told([7.5, end - 1.1e-5]),
+                "{end}"
+            );
+        }
+    }
+
+    /// Each span is paid for and the stop asked before it is read.
+    #[test]
+    fn the_spans_of_an_edge_are_paid_for_and_stop() {
+        for n in [1, 4, 16] {
+            let ask = |budget: &mut Budget, stop: &Stop| ask(n, [100.5, 200.5], budget, stop);
+            let cost = 4 + 5 * u64::from(n);
+            let mut all = Budget::unlimited();
+            assert!(!ask(&mut all, &Stop::new()).unwrap());
+            assert_eq!(all.used(), cost);
+            assert!(!ask(&mut Budget::new(cost), &Stop::new()).unwrap());
+            for short in [1, cost] {
+                let got = ask(&mut Budget::new(cost - short), &Stop::new());
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{short}: {got:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            let got = ask(&mut Budget::unlimited(), &stop);
+            assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
         }
     }
 }

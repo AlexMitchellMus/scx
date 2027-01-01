@@ -321,6 +321,8 @@ pub(crate) fn thin_at_contacts(
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
     let mut thin = Thin::default();
+    // What [`strip_depth`] says of a pair, read once.
+    let mut strips: BTreeMap<[FaceId; 2], f64> = BTreeMap::new();
     let solid_kept = kept;
     // PF3319: how much a tangent section's wall may thicken along it past its middle, per
     // pair: two cylinders' surfaces along a line section part by at most the line's length
@@ -478,8 +480,18 @@ pub(crate) fn thin_at_contacts(
                     // These pieces' alone: nothing is held for the pair ([`Thin::depths`]).
                     net.bound
                 } else if whole {
-                    let depth = pair_depth(ops, faces, side);
-                    if side.is_some() {
+                    let mut depth = pair_depth(ops, faces, side);
+                    let strip = depth >= zone;
+                    if strip {
+                        let known = strips.get(&faces).copied();
+                        let read = match known {
+                            Some(d) => d,
+                            None => strip_depth(ops, ff, faces, budget, stop)?,
+                        };
+                        strips.insert(faces, read);
+                        depth = depth.min(read);
+                    }
+                    if side.is_some() || (strip && depth < zone) {
                         thin.deepen(faces, depth);
                     }
                     depth
@@ -1094,6 +1106,73 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
             .map_or(f64::INFINITY, |f| f.bound)
     };
     off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
+}
+
+/// The film between a plane face and a net face at most, over all that the pair shares: how far off the
+/// plane the net's own Bézier points over the shared regions are, for the net lies in their hull. A wall
+/// that shares a strip with the plane and goes off elsewhere is as far off it as the whole face for
+/// [`pair_depth`]; the solid the build leaves out of the pair lies between the pieces that are one place,
+/// which are the strip's. Infinite for any other pair, a region not known by its outline and a weight
+/// not proved positive.
+// perf: only for a pair whose film would be refused: a unit for each point of the net, and for each
+// region the points of the patches it meets, no more than those of the net's spans.
+fn strip_depth(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    faces: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
+        return Ok(f64::INFINITY);
+    };
+    let (plane, net, on_a) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Nurbs(n)) => (p, n, false),
+        (Surface::Nurbs(n), Surface::Plane(p)) => (p, n, true),
+        _ => return Ok(f64::INFINITY),
+    };
+    let (o, z) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let (mut far, mut asked) = (0.0_f64, false);
+    for c in ff.coincident.iter().filter(|c| c.faces == faces) {
+        for region in &c.shared {
+            stop.check()?;
+            budget.charge(net.points().points().len() as u64)?;
+            let SharedRegion::Polygon(shared) = region else {
+                return Ok(f64::INFINITY);
+            };
+            let outline = if on_a { &shared.on_a } else { &shared.on_b };
+            let patches = scx_num::extent2d::Extent2d::hull(outline.iter().copied())
+                .and_then(|over| scx_nurbs_surface::bezier::patches_within(net, &over));
+            let Some(patches) = patches else {
+                return Ok(f64::INFINITY);
+            };
+            for ([x, y, zz, w], [ex, ey, ez, ew]) in patches.iter().flat_map(|p| &p.net) {
+                let least = w - ew;
+                if least.is_nan() || least <= 0.0 {
+                    return Ok(f64::INFINITY);
+                }
+                let q = Point3::new(x / w, y / w, zz / w);
+                let slack: f64 = [
+                    (z.x, q.x, o.x, ex),
+                    (z.y, q.y, o.y, ey),
+                    (z.z, q.z, o.z, ez),
+                ]
+                .iter()
+                .map(|(n, q, o, e)| {
+                    let stored = COORD_ROUNDINGS * f64::EPSILON * (q.abs() + o.abs());
+                    n.abs() * (stored + (*e + q.abs() * ew) / least)
+                })
+                .sum();
+                let height = (q - o).dot(z).abs() + slack;
+                if height.is_nan() {
+                    return Ok(f64::INFINITY);
+                }
+                far = far.max(height);
+                asked = true;
+            }
+        }
+    }
+    Ok(if asked { far } else { f64::INFINITY })
 }
 
 /// How much more than at `at`, its middle, a straight piece `curve` over `t` (a lying edge,
