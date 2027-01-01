@@ -78,6 +78,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -3617,7 +3618,7 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d, own: bool) -> [Optio
                 };
                 let about = if own { back(oe) } else { origin };
                 let [th0, thq] = [t0, tq].map(|t| angle(back(edge(t)), about));
-                let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
+                let d = wrap_angle(thq - th0);
                 let sense = if d >= 0.0 {
                     Sense::Forward
                 } else {
@@ -3789,7 +3790,7 @@ fn conic_copy(
     };
     let read = |t: f64| angle(curve.point(t) + shift);
     let (th0, thq) = (read(t0), read(tq));
-    let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
+    let d = wrap_angle(thq - th0);
     let sense = if d >= 0.0 {
         Sense::Forward
     } else {
