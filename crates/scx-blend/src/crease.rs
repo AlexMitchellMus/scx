@@ -206,6 +206,7 @@ mod end_piece;
 mod end_reads;
 mod landing;
 mod lone;
+mod narrow_run;
 mod tip;
 
 use crate::chain::{decide_sides, read};
@@ -5130,8 +5131,26 @@ fn taken(
             // a region run off a face across its cliff that changed a face farther off: the
             // roll's refusal (row BL16-rest)
             let cliffs = cliffs_of.get(i).copied().unwrap_or([None; 2]);
-            if let Some(face) = ran_past(body, step, plan, r, &cliffs, &cut, &others) {
-                return Err(refuse(RollWhy::Blocked { face }));
+            // unless each face from the edge's own to that one is the part's outline (row PF13048)
+            // perf: only where that refusal stood: the edges of the faces changed along the outline
+            if let Some(mut ok) = past_ok(body, plan, r, &cliffs) {
+                ok.extend(&others);
+                if changed_off(body, step, &ok, &cut).is_some() {
+                    let reach = match &mut reach {
+                        Some(reach) => reach,
+                        none => none.insert(past_touch::Reach::of(step.1, &cut, budget, cx.stop)?),
+                    };
+                    let mut on = BTreeSet::new();
+                    for x in tool.members.iter().filter_map(|&o| rounds.get(o)) {
+                        on.extend(narrow_run::faces(body, reach, x, tol, budget, cx.stop)?);
+                    }
+                    let farther = all_strayed(body, step, (&ok, &on), &cut, true, |n| {
+                        sides::pay(n, budget, cx.stop)
+                    })?;
+                    if let Some(&face) = farther.first() {
+                        return Err(refuse(RollWhy::Blocked { face }));
+                    }
+                }
             }
             // a convex region that opened other air (a closed hollow, or past a sealed
             // cavity's walls): refused as the room check refuses a round built on its faces
@@ -11477,7 +11496,9 @@ fn turned_start(old: (&EdgeShape, Sense), new: (&EdgeShape, Sense)) -> bool {
 /// (an [`Overflow::Off`] of its chain) or one across that face's edges (row `PF2007`). The
 /// run-on carries the round on through the end face to the creases beyond it, the pin's
 /// crease trim; a face farther off is another feature the prism reached, which the trim does
-/// not take. Read on the step's input `step` as [`stray_ok`]; the face named is `body`'s.
+/// not take. A region run off a face across its cliff may also change the faces that follow on the
+/// part's outline ([`narrow_run`], row `PF13048`): its caller reads this check's parts itself. Read
+/// on the step's input `step` as [`stray_ok`]; the face named is `body`'s.
 fn ran_past(
     body: &Brep,
     step: (&Brep, Option<&Changes>),

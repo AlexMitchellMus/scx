@@ -181933,3 +181933,29 @@ One resolution of the face must be left at its tightest place, so the size named
 - **The balance.** The offset and the cut of a hollow run on what the deletion before them leaves. A walk over a face's uses is paid loop by loop, before it is made.
 - Tests: scx-offset `shell_law_corner_in_wall.rs`, scx-local `one_ball_tests.rs`. sampled: none. retries: none. slow-downs: none known; the two walls of each
   edge with a crossing are read once.
+
+## PF13048 as built (2026-12-31): chamfers over several narrow faces in a row (#3770)
+
+**Seen.** Two chamfers beside one another, one of them reaching over two narrow faces to the long face behind: refused, `blend_too_large`, at every size tried. One of the two alone was refused too from the size at which it takes both narrow faces whole, and over three narrow faces in most sizes.
+
+**Causes, two.**
+- The crease trim refused a cut that changed a face farther off than one edge from the two it blends (`crease::ran_past`), taking it for another feature. A third face of the outline is as far off.
+- Two chamfers on one flat are each built alone and intersected, but only where neither ran off its other face (`insert::crossing_bands`). Where one did, the pair was refused naming half the flat.
+
+**Cure.** `crease/narrow_run.rs`: where that refusal stood, the outline is followed from the blended faces, from face to face. An edge is a way on where it is straight and runs along the picked one, lies in the region (beside a stretch of the pick, on its side of the chord through the feet, outside a round's ball), and is convex between two faces that turn from one another by one angle all along it. The face beyond it may then be changed. That a face changed is not enough: the change says that something cut it somewhere, not that this region went over that edge. A wall's foot is concave, so walls are still refused. In `crossing_bands` a chamfer may run off its other face too where the part turns away at that face's far edge (`turning_away`); at a wall's foot the pair is refused naming a size, as before. Rounds are as they were there.
+
+**One angle along the edge** (`steady_turn.rs`). The bend is read at one place of the edge, so it is taken only where that place speaks for all of it: next to a plane, a cylinder, a cone or a surface swept along the edge, a net read as the one it is proved to be. A wall ruled between two lines that are not parallel can turn away in the middle and out at one end; no chamfer or round is let over an edge to one.
+
+**One allowance.** Finding the pair reads a plan, the bands and the narrow faces' edges, every pole of a spline among them, and the pair is now blended on what that left, noted once. The work a tied pair reports is what it needs, to the unit; it had been built with less than it reported.
+
+**Pin.** `run_out::chamfer_lands_past_convex_side` (#44272) walks the same outline before it builds, for a pair of chamfers, over at most eight flat faces with no hole in them. Here the walk reads the cut that was made, on the route that already took one narrow face; a lone chamfer, a round and a curved face between are taken with it.
+
+**Measured** against volumes by hand, each row on main before this and here, in both modes, both pick orders and on spline copies. The Full check is clean on every body built.
+- 88 rows of part and size (one to four narrow faces, both ends of the part, narrow faces on both sides, an arc between, one pick and two, a wall behind): 38 right in every way before, 76 now, to 2e-6. The other 12 are refused as before: 4 would cut under a wall, 4 end short of a wall that the tip of the region past the last face would enter, 3 are a round beside a chamfer that cross on the flat between them, and 1 is two rounds there on planes, at a size between two that build.
+- 96 rows on one part with two narrow faces, twelve sizes around the width of the flat (2.6 to 4): 74 before, 92 now. The 4 left are the round over the narrow faces at 2.6 and 2.8, where it crosses the chamfer, and at 3.8 and 4.
+- 414 rows of a round beside a chamfer, of one size and of two, with the round kept and rolled past: 260 before, 326 now.
+- In none of these is a body wrong, before or here, and none that was built is lost. A chamfer that takes the flat whole with the picked edge of a round beside it leaves the round on that edge (row `PF13219`), also where the chamfer goes on over the narrow faces.
+
+- `perf:` only where the cut was refused: the step's changes, read once, and the edges of the faces along the outline. A pair of chamfers of which one runs off its other face is now built, in place of a refusal.
+- sampled: none. retries: none. splits: none.
+- Tests: `scx-blend/tests/chamfer_past_narrow.rs`, and in the crate `insert/narrow_pair.rs` and `crease/narrow_run/tests.rs`.

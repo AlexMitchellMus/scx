@@ -8771,7 +8771,12 @@ fn blend_uncrossed(
         Before::Rims(rims) => earlier.rims = Some(past.insert(rims)),
         Before::Refused(refused) => return Err(refused),
         Before::Tied(tie) => {
-            let made = blend_tied(body, asks, opts, &tie, earlier, cx)?;
+            // the pair is blended on what finding it left
+            let read = left.used();
+            cx.scratch.note_charged(read);
+            let made = on_the_rest(left, read, cx, |cx| {
+                blend_tied(body, asks, opts, &tie, earlier, cx)
+            })?;
             return stood(body, made, (asks, opts, earlier), before, cx);
         }
     }
@@ -13174,6 +13179,9 @@ mod gap_tests {
 #[cfg(test)]
 mod ends_widening;
 mod lead_beside;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod narrow_pair;
 mod pole_seat;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -15074,7 +15082,7 @@ fn bands_before(
         }
     }
     let refused = |e: Option<InsertError>| e.map_or(Before::Clear, Before::Refused);
-    let Some(tie) = tied_chamfers(body, asks, opts, budget, cx) else {
+    let Some(tie) = tied_chamfers(body, asks, opts, budget, cx)? else {
         return Ok(refused(fit(asks, budget)?));
     };
     let (chamfers, every) = chamfered_edges(body, &tie.rest, budget, cx.stop)?;
@@ -15102,15 +15110,15 @@ fn tied_chamfers(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<Tie> {
+) -> Result<Option<Tie>, InsertError> {
     if opts.taken_whole != TakenWhole::Carry {
-        return None;
+        return Ok(None);
     }
     let tol = cx.doc.resolution().approx().mm();
     if !could_tie(body, asks, opts.chamfers_meet, tol) {
-        return None;
+        return Ok(None);
     }
-    let plan = crate::plan::plan_after(
+    let planned = crate::plan::plan_after(
         body,
         asks,
         Earlier::default(),
@@ -15119,16 +15127,22 @@ fn tied_chamfers(
         cx.stop,
         opts.reads(cx.settings.proofs),
         cx.promotes(),
-    )
-    .ok()?;
-    let carried: Vec<EdgeId> = crossing_bands(body, &plan, asks, Some(opts.chamfers_meet), tol)
-        .carried
-        .iter()
-        .filter_map(|&k| plan.chains().get(k))
-        .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
-        .collect();
+    );
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(cause) if crate::carry_on::stops(cause.kind()) => return Err(InsertError::Plan(cause)),
+        Err(_) => return Ok(None),
+    };
+    let over = turning_away(body, &plan, tol, budget, cx.stop)?;
+    let carried: Vec<EdgeId> =
+        crossing_bands(body, &plan, asks, Some((opts.chamfers_meet, &over)), tol)
+            .carried
+            .iter()
+            .filter_map(|&k| plan.chains().get(k))
+            .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
+            .collect();
     if carried.is_empty() {
-        return None;
+        return Ok(None);
     }
     let (mut rest, mut places, mut gone) = (Vec::new(), Vec::new(), Vec::new());
     for (i, a) in asks.iter().enumerate() {
@@ -15144,12 +15158,74 @@ fn tied_chamfers(
             places.push(i);
         }
     }
-    (!rest.is_empty()).then_some(Tie {
+    Ok((!rest.is_empty()).then_some(Tie {
         plan,
         rest,
         places,
         carried: gone,
-    })
+    }))
+}
+
+/// The faces the chains of `plan` run off whose far edges along the pick all turn away from the
+/// part: a chamfer goes on over such a face to the next (row `PF13048`). One that ends at a wall's
+/// foot is none, and neither is one whose far edge is not read, or whose next face does not turn by
+/// one angle all along that edge ([`crate::steady_turn`]). In the order of their ids.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each overflow and each edge of those faces, and what the
+/// reads of the lines and the next faces charge.
+fn turning_away(
+    body: &Brep,
+    plan: &Plan,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<FaceId>, InsertError> {
+    use crate::steady_turn::{steady, straight, turns_away};
+    let mut out = BTreeSet::new();
+    for o in plan.overflows() {
+        crate::flat::pay(1, budget, stop)?;
+        let Overflow::Off { edge, face, .. } = *o else {
+            continue;
+        };
+        let line = straight(body, edge, tol, budget, stop)?;
+        let (Some((at, along)), Some(side)) = (line, body.face(face)) else {
+            continue;
+        };
+        let (mut found, mut away) = (false, true);
+        for u in side.uses() {
+            crate::flat::pay(1, budget, stop)?;
+            let e = u.edge();
+            if e.id() == edge {
+                continue;
+            }
+            let line = straight(body, e.id(), tol, budget, stop)?;
+            if !line.is_some_and(|(_, d)| crate::carry_on::parallel(d, along)) {
+                continue;
+            }
+            // from the pick across the face to this edge, against the next face's way out
+            let v = e.start();
+            let off = v.point() - at;
+            let across = off - along * off.dot(along);
+            crate::flat::pay(e.fins().count() as u64, budget, stop)?;
+            found = true;
+            away = match e.fins().map(|x| x.face).find(|&g| g != face) {
+                Some(g) => {
+                    steady(body, g, along, tol, budget, stop)?
+                        && turns_away(body, g, (v.id(), v.point()), (across, tol), budget, stop)?
+                }
+                None => false,
+            };
+            if !away {
+                break;
+            }
+        }
+        if found && away {
+            out.insert(face);
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 /// Row `PF3953`: whether two asked equal chord chamfers (setbacks within `tol`) could tie as
@@ -19158,7 +19234,9 @@ struct Crossing {
 /// The block's floor and top front rounds at 11 each (main and the pin refused, `TooLarge`)
 /// build `A ∩ B`, and at 21 each (both rounds wider than the face, their rails off it on the
 /// shared face; main refused `Unrolled`, the pin `TooLarge`) too: here a band may also run
-/// off the shared face ([`Overflow::Off`] on it), with no other overflow. Past half the
+/// off the shared face ([`Overflow::Off`] on it), with no other overflow; a chamfer's may also run
+/// off its other face where that turns away at its far edge, one of the faces given with `chamfers`
+/// ([`turning_away`], row `PF13048`). Past half the
 /// width of the face both share, the same holds wherever two equal rounds sit on its two
 /// parallel edges: #199's 14 x 6 x 10 bar's uprights past 3, a rib's two top edges past half
 /// its width. Each such pair builds `A ∩ B` with a crease along the face's middle, in place of
@@ -19196,7 +19274,7 @@ fn crossing_bands(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    chamfers: Option<ChamfersMeet>,
+    chamfers: Option<(ChamfersMeet, &[FaceId])>,
     tol: f64,
 ) -> Crossing {
     struct Band {
@@ -19224,7 +19302,7 @@ fn crossing_bands(
         off: Vec<FaceId>,
     }
     // the rounds' pairs, or the chamfers' and what two on one flat leave
-    let (rounds, meet) = (chamfers.is_none(), chamfers.unwrap_or_default());
+    let (rounds, (meet, over)) = (chamfers.is_none(), chamfers.unwrap_or_default());
     let bands: Vec<Band> = plan
         .chains()
         .iter()
@@ -19403,7 +19481,10 @@ fn crossing_bands(
             // rounds build together, their crease ended there, as on main
             let beside = (sa.0 - sb.0).abs() <= tol
                 && (sa.1 - sb.1).abs() <= tol
-                && [a, b].iter().all(|x| x.off.iter().all(|&g| g == f));
+                // a chamfer built alone goes on over a narrow face that turns away (row PF13048)
+                && [a, b]
+                    .iter()
+                    .all(|x| x.off.iter().all(|g| *g == f || over.binary_search(g).is_ok()));
             let tie = beside && other_faces_parallel(body, a.faces, b.faces, f, long, tol);
             if (a.size - b.size).abs() <= tol {
                 if tie {
