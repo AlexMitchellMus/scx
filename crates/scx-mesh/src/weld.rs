@@ -34,6 +34,7 @@
 use scx_algo::box_tree::BoxTree;
 use scx_brep::Document;
 use scx_num::extent3d::Extent3d;
+use scx_num::key_bits;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 
@@ -117,7 +118,7 @@ pub(crate) fn indexed(
         if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
             return Err(MeshError::Refused(MeshRefusal::NotFinite { at: corner(i) }));
         }
-        by_point.push(([p.x + 0.0, p.y + 0.0, p.z + 0.0].map(f64::to_bits), i));
+        by_point.push(([p.x, p.y, p.z].map(key_bits), i));
     }
     by_point.sort_unstable();
     // The distinct points ("sites"): each its first corner; each corner its site.

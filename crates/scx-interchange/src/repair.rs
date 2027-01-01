@@ -79,6 +79,7 @@ use scx_base::union_find;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath as det;
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, Vec3};
 
 type V3 = Point3;
@@ -435,11 +436,7 @@ fn same_points(positions: &[V3]) -> Result<Vec<u32>, RepairRefusal> {
         .map_err(|_| RepairRefusal::Limit)?;
     for (i, p) in positions.iter().enumerate() {
         let i = u32::try_from(i).map_err(|_| RepairRefusal::Limit)?;
-        out.push(
-            *first
-                .entry(p.map(|c| (c + 0.0).to_bits()).to_array())
-                .or_insert(i),
-        );
+        out.push(*first.entry(p.map(key_bits).to_array()).or_insert(i));
     }
     Ok(out)
 }

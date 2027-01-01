@@ -46,6 +46,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::key_bits;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -1726,7 +1727,7 @@ impl Build<'_> {
             return self.shared_vertex(ev, at, 0.0);
         }
         // the two zeros are one place
-        let key = ((at.x + 0.0).to_bits(), (at.y + 0.0).to_bits());
+        let key = (key_bits(at.x), key_bits(at.y));
         if let Some(&v) = base_at.get(&key) {
             return Ok(v);
         }

@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use scx_base::union_find::{join, root};
 use scx_num::budget::{Budget, Stop};
+use scx_num::key_bits;
 use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -401,7 +402,7 @@ fn seam_ends(p: &PlanPiece, top: &Top<'_>) -> Result<Option<(Point2, Point2)>, T
 
 /// A place as a key, the two zeros one number.
 fn bits(p: Point2) -> (u64, u64) {
-    ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits())
+    (key_bits(p.x), key_bits(p.y))
 }
 
 fn apart(a: Point2, b: Point2) -> f64 {
