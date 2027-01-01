@@ -24,8 +24,12 @@
 //!
 //! **Where the face across itself goes past the turn**, the way the edge goes, the body is cut off flat there,
 //! or filled up to there: all that stands out past the plane goes, a crest too, and the next place the edge
-//! passes it is right (issue #3743). So it is where the edge's faces move as well: with the face across
-//! moved first there is no turn left for them to pass. Nothing is told of such an edge.
+//! passes it is right (issue #3743). Where the edge's faces stay, nothing is told of such an edge. Where they
+//! move as well, the two are taken one after the other, the face across first ([`next_stretch`]): past each
+//! turn it goes beyond it meets the edge on a later stretch, between two turns, and from there the edge's
+//! own faces take the corner along, as far as that stretch goes and no farther. So a second crest is not
+//! lost behind the first. A place before the first turn stays one too: a wall moved in can keep that
+//! meeting, and then nothing was cut off.
 //!
 //! A cylinder or a cone about the axis of a turned wall is to its seam what a plane is: in the half plane of
 //! the seam it is one straight line. Beside any other face, or one that turns, nothing is told.
@@ -75,7 +79,7 @@ enum Ends {
 /// The cosine within which two faces are square to each other.
 const UPRIGHT: f64 = 1.0e-9;
 
-/// A curved edge at the corner being placed and the place on it past which the corner moved can't lie.
+/// A curved edge at the corner being placed and the parts of it over which the corner moved can lie.
 #[derive(Clone, Copy)]
 pub(crate) struct Leg<'a> {
     edge: EdgeId,
@@ -83,10 +87,24 @@ pub(crate) struct Leg<'a> {
     face: FaceId,
     curve: &'a Curve,
     run: Extent1d,
-    /// The part of the run up to that place, and the place.
+    /// The part of the run up to the first place where the way ends.
     before: Extent1d,
-    last: f64,
+    /// The later part where the face across meets the edge once it has itself gone past that place
+    /// ([`next_stretch`]).
+    later: Option<Extent1d>,
     ends: Ends,
+}
+
+impl Leg<'_> {
+    /// Whether the corner moved can stand over `foot` (its parameter and point): on one of the parts, or
+    /// within `tol` of an end of one.
+    fn reaches(&self, (at, p): (f64, Point3), tol: f64) -> bool {
+        let near = |t: f64| self.curve.point(t).distance(p) <= tol;
+        [Some(self.before), self.later]
+            .into_iter()
+            .flatten()
+            .any(|part| part.contains_value(at, 0.0) || near(part.min()) || near(part.max()))
+    }
 }
 
 /// The least part of the moves' length by which a place may miss where they lead: the edge of two faces
@@ -97,58 +115,102 @@ fn along(v: Vec3<Ivl>, n: Vec3) -> Ivl {
     v.x * Ivl::from(n.x) + v.y * Ivl::from(n.y) + v.z * Ivl::from(n.z)
 }
 
-/// The last place before `c`, going from `from` to `to`, turns back against the plane's normal `n` by `zone` or
-/// more, or with `through` the first place read where it is as far behind its start; `None` where it does
-/// not, or where that is not told in [`PIECES`] pieces.
+/// What [`Reading::next`] comes to.
+enum Read {
+    /// The next place, and its height.
+    At(f64, f64),
+    /// The end of the edge, read before.
+    End,
+    /// More than [`PIECES`] pieces since the last turn.
+    Unread,
+}
+
+/// A curve read from one end of a run to the other for its height along `n` over its start.
 ///
-/// Over a piece the slope against `n` has one sign, or the piece lies within a quarter of the zone; what
-/// is neither is halved. So between the places read the curve is nowhere farther out than at them by more
-/// than that quarter. The place given is the last that is within half the zone of the farthest.
-/// With it comes how far along `n` the farthest place read lies from the start.
+/// Over a piece between two places the slope against `n` has one sign, or the piece lies within a quarter of
+/// the zone; what is neither is halved. So between the places read the curve is nowhere farther out than
+/// at them by more than that quarter.
+struct Reading<'c> {
+    curve: &'c Curve,
+    n: Vec3,
+    start: Point3,
+    zone: f64,
+    here: f64,
+    /// The ends of the pieces still to read, the next one last.
+    ends: Vec<f64>,
+    read: u32,
+}
+
+impl<'c> Reading<'c> {
+    fn new(curve: &'c Curve, [from, to]: [f64; 2], n: Vec3, zone: f64) -> Self {
+        Self {
+            curve,
+            n,
+            start: curve.point(from),
+            zone,
+            here: from,
+            ends: vec![to],
+            read: 0,
+        }
+    }
+
+    /// The next place. Each piece is paid for before it is read, by the spans of the curve it meets.
+    ///
+    /// # Errors
+    ///
+    /// Where the budget runs out or the stop is set.
+    fn next(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Read, LocalError> {
+        while let Some(&end) = self.ends.last() {
+            stop.check().map_err(|_| LocalError::Stopped)?;
+            let (a, b) = (self.here.min(end), self.here.max(end));
+            let spans = u64::try_from(self.curve.spans_over(a, b)).unwrap_or(u64::MAX);
+            budget.charge(spans).map_err(CurveError::Exhausted)?;
+            self.read += 1;
+            if self.read > PIECES {
+                return Ok(Read::Unread);
+            }
+            let over = self.curve.enclose_jet_over(a, b);
+            let [d] = over.d;
+            let slope = along(d, self.n);
+            let p = over.point;
+            let lies = along(Vec3::new(p.x, p.y, p.z), self.n);
+            let middle = 0.5 * (self.here + end);
+            let sure = slope.lo >= 0.0 || slope.hi <= 0.0 || lies.hi - lies.lo <= 0.25 * self.zone;
+            if !sure && middle > a && middle < b {
+                self.ends.push(middle);
+                continue;
+            }
+            self.ends.pop();
+            self.here = end;
+            return Ok(Read::At(
+                end,
+                (self.curve.point(end) - self.start).dot(self.n),
+            ));
+        }
+        Ok(Read::End)
+    }
+}
+
+/// The last place before the curve of `reading` turns back by the zone or more, or with `through` the first
+/// place read where it is as far behind its start; `None` where it does not, or where that is not told in
+/// [`PIECES`] pieces.
 ///
-/// Each piece is paid for before it is read, by the spans of the curve it meets.
+/// The place given is the last that is within half the zone of the farthest. With it comes how far along
+/// the normal the farthest place read lies from the start.
 ///
 /// # Errors
 ///
 /// Where the budget runs out or the stop is set.
 fn turn(
-    c: &Curve,
-    ([from, to], through): ([f64; 2], bool),
-    n: Vec3,
-    zone: f64,
+    reading: &mut Reading<'_>,
+    through: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, LocalError> {
-    let start = c.point(from);
-    let height = |t: f64| (c.point(t) - start).dot(n);
+    let zone = reading.zone;
     let mut way = 0.0;
-    let (mut most, mut at, mut here) = (0.0, from, from);
-    // the ends of the pieces still to read, the next one last
-    let mut ends = vec![to];
-    let mut read = 0;
-    while let Some(&end) = ends.last() {
-        stop.check().map_err(|_| LocalError::Stopped)?;
-        let (a, b) = (here.min(end), here.max(end));
-        let spans = u64::try_from(c.spans_over(a, b)).unwrap_or(u64::MAX);
-        budget.charge(spans).map_err(CurveError::Exhausted)?;
-        read += 1;
-        if read > PIECES {
-            return Ok(None);
-        }
-        let over = c.enclose_jet_over(a, b);
-        let [d] = over.d;
-        let slope = along(d, n);
-        let p = over.point;
-        let lies = along(Vec3::new(p.x, p.y, p.z), n);
-        let middle = 0.5 * (here + end);
-        let sure = slope.lo >= 0.0 || slope.hi <= 0.0 || lies.hi - lies.lo <= 0.25 * zone;
-        if !sure && middle > a && middle < b {
-            ends.push(middle);
-            continue;
-        }
-        ends.pop();
-        here = end;
-        let h = height(end);
+    let (mut most, mut at) = (0.0, reading.here);
+    while let Read::At(t, h) = reading.next(budget, stop)? {
         if way == 0.0 {
             if h.abs() < zone {
                 continue;
@@ -157,17 +219,90 @@ fn turn(
         }
         let h = way * h;
         if h > most - 0.5 * zone {
-            at = end;
+            at = t;
         }
         most = h.max(most);
         if through && h <= -zone {
-            return Ok(Some((end, way * most)));
+            return Ok(Some((t, way * most)));
         }
         if !through && most - h >= zone {
             return Ok(Some((at, way * most)));
         }
     }
     Ok(None)
+}
+
+/// Where the corner can lie once the face across has gone `by` along its normal, past the turn that `reading`
+/// has just come to ([`turn`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Later {
+    /// Between these places.
+    Between(f64, f64),
+    /// Anywhere up to this place.
+    UpTo(f64),
+    /// Nowhere that is told: the edge ends on its way back, or takes too many pieces.
+    Nowhere,
+}
+
+/// The stretch between two turns on which the edge first comes past the height `by` the way it set out. A turn
+/// no higher than `by` is one the face has gone past too; the last stretch is taken where none comes so far, as
+/// the edge runs on there.
+///
+/// With `through` turns are not told. There it is all up to the first place where the edge has come back
+/// through the height `by`, having been past it.
+///
+/// # Errors
+///
+/// Where the budget runs out or the stop is set.
+fn next_stretch(
+    reading: &mut Reading<'_>,
+    (by, through): (f64, bool),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Later, LocalError> {
+    let zone = reading.zone;
+    let (way, by) = (by.signum(), by.abs());
+    reading.read = 0;
+    // the turn last come to, its height, and whether the edge is on its way out from it
+    let place = reading.here;
+    let mut height = way * (reading.curve.point(place) - reading.start).dot(reading.n);
+    let (mut at, mut out, mut low) = (place, false, place);
+    let mut past = false;
+    loop {
+        let (t, h) = match reading.next(budget, stop)? {
+            Read::At(t, h) => (t, way * h),
+            Read::End if through => return Ok(Later::UpTo(reading.here)),
+            Read::End if out => return Ok(Later::Between(low, reading.here)),
+            Read::End | Read::Unread => return Ok(Later::Nowhere),
+        };
+        if through {
+            past |= h > by;
+            if past && h <= by - zone {
+                return Ok(Later::UpTo(t));
+            }
+            continue;
+        }
+        // how far the edge has come on since the turn, the way it goes now
+        let sign = if out { 1.0 } else { -1.0 };
+        let on = sign * (h - height);
+        if on > -0.5 * zone {
+            at = t;
+        }
+        if on > 0.0 {
+            height = h;
+        }
+        if on <= -zone {
+            if out && height > by {
+                return Ok(Later::Between(low, at));
+            }
+            if !out {
+                low = at;
+            }
+            out = !out;
+            (at, height) = (t, h);
+            reading.read = 0;
+        }
+    }
 }
 
 /// Whether a face that goes `by` along its normal goes the way of an edge that turns `top` along it from its
@@ -241,24 +376,37 @@ impl<'a> Work<'a, '_> {
             let Some(ends) = self.told_by(&fins, vertex.point())? else {
                 continue;
             };
-            let to = (way, ends == Ends::Through);
-            let last = turn(curve, to, n, zone, self.budget, self.stop)?;
-            let from = way[0];
+            let through = ends == Ends::Through;
+            let mut reading = Reading::new(curve, way, n, zone);
+            let Some((last, top)) = turn(&mut reading, through, self.budget, self.stop)? else {
+                continue;
+            };
+            let part = |a: f64, b: f64| Extent1d::new(a.min(b), a.max(b));
+            let Some(before) = part(way[0], last) else {
+                continue;
+            };
+            let by = self.goes(old, n)?;
             let still = !fins.iter().any(|f| self.new.contains_key(f));
-            if let Some((last, top)) = last
-                && !past_the_turn(self.goes(old, n)?, top, still)
-                && let Some(before) = Extent1d::new(from.min(last), from.max(last))
-            {
-                legs.push(Leg {
-                    edge: edge.id(),
-                    face,
-                    curve,
-                    run: *interval,
-                    before,
-                    last,
-                    ends,
-                });
-            }
+            let later = if !past_the_turn(by, top, still) {
+                None
+            } else if still {
+                continue;
+            } else {
+                match next_stretch(&mut reading, (by, through), self.budget, self.stop)? {
+                    Later::Between(a, b) => part(a, b),
+                    Later::UpTo(b) => part(way[0], b),
+                    Later::Nowhere => None,
+                }
+            };
+            legs.push(Leg {
+                edge: edge.id(),
+                face,
+                curve,
+                run: *interval,
+                before,
+                later,
+                ends,
+            });
         }
         Ok(legs)
     }
@@ -407,7 +555,7 @@ impl<'a> Work<'a, '_> {
             && (!still || p.distance(at) <= off))
     }
 
-    /// Takes from `hits` those past the end of a leg ([module](self)). Where that leaves none, the
+    /// Takes from `hits` those off the parts of a leg ([module](self)). Where that leaves none, the
     /// vertex being placed says so ([`GapCause::MeetingEnded`]).
     ///
     /// # Errors
@@ -434,8 +582,7 @@ impl<'a> Work<'a, '_> {
                     .feet
                     .invert(leg.curve, p, Some(run), self.budget, self.stop)?;
                 let foot = leg.curve.foot_within(run, p, found);
-                let past = !leg.before.contains_value(foot.at, 0.0)
-                    && leg.curve.point(leg.last).distance(foot.point) > self.tol
+                let past = !leg.reaches((foot.at, foot.point), self.tol)
                     && self.led(&leg, (foot.point, p), back.is_some())?;
                 if !past {
                     kept.push(*hit);
@@ -462,7 +609,7 @@ mod tests {
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{past_the_turn, turn};
+    use super::{Later, Reading, next_stretch, past_the_turn, turn};
     use crate::error::LocalError;
 
     /// The cubic with these heights at its four points, 1 apart along x.
@@ -479,11 +626,10 @@ mod tests {
 
     fn turned(heights: [f64; 4], way: [f64; 2], zone: f64) -> Option<f64> {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let c = cubic(heights);
         turn(
-            &cubic(heights),
-            (way, false),
-            Vec3::Z,
-            zone,
+            &mut Reading::new(&c, way, Vec3::Z, zone),
+            false,
             &mut budget,
             &stop,
         )
@@ -517,8 +663,8 @@ mod tests {
         for sign in [1.0, -1.0] {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let c = cubic([0.0, sign, -sign, 0.0]);
-            let way = ([0.0, 1.0], false);
-            let found = turn(&c, way, Vec3::Z, 1e-5, &mut budget, &stop).unwrap();
+            let mut reading = Reading::new(&c, [0.0, 1.0], Vec3::Z, 1e-5);
+            let found = turn(&mut reading, false, &mut budget, &stop).unwrap();
             let (_, top) = found.unwrap();
             assert!((top - sign * 3.0_f64.sqrt() / 6.0).abs() < 1e-5, "{top}");
             assert!(past_the_turn(sign * 0.3, top, false));
@@ -533,8 +679,9 @@ mod tests {
     fn an_edge_that_comes_back_short_of_its_start_is_not_through() {
         let through = |heights| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let way = ([0.0, 1.0], true);
-            turn(&cubic(heights), way, Vec3::Z, 1e-5, &mut budget, &stop)
+            let c = cubic(heights);
+            let mut reading = Reading::new(&c, [0.0, 1.0], Vec3::Z, 1e-5);
+            turn(&mut reading, true, &mut budget, &stop)
                 .unwrap()
                 .map(|(at, _)| at)
         };
@@ -548,12 +695,118 @@ mod tests {
         let (c, way) = (cubic([0.0, 1.0, -1.0, 0.0]), [0.0, 1.0]);
         let read = |grant: u64, stop: &Stop| {
             let mut budget = Budget::new(grant);
-            let found = turn(&c, (way, false), Vec3::Z, 1e-5, &mut budget, stop);
+            let mut reading = Reading::new(&c, way, Vec3::Z, 1e-5);
+            let found = turn(&mut reading, false, &mut budget, stop);
             (found, budget.used())
         };
         let (whole, used) = read(u64::MAX, &Stop::new());
         assert!(whole.unwrap().is_some());
         assert!(read(used, &Stop::new()).0.unwrap().is_some());
+        for grant in 0..used {
+            assert!(read(grant, &Stop::new()).0.is_err(), "{grant} of {used}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(read(used, &stop).0, Err(LocalError::Stopped)));
+    }
+
+    /// Heights at the whole numbers 0, 1, 2, ..., straight between them: every one inside is a turn.
+    fn zigzag(heights: &[f64]) -> Curve {
+        let points = heights.iter().zip(0_u32..);
+        let points = points.map(|(z, x)| [f64::from(x), 0.0, *z]).collect();
+        let last = heights.len() - 1;
+        let inner = (0_u32..).take(heights.len()).map(f64::from);
+        let knots = core::iter::once(0.0)
+            .chain(inner)
+            .chain(core::iter::once(f64::from(u32::try_from(last).unwrap())))
+            .collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    fn later(c: &Curve, way: [f64; 2], by: f64, through: bool) -> Later {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut reading = Reading::new(c, way, Vec3::Z, 1e-5);
+        let first = turn(&mut reading, through, &mut budget, &stop).unwrap();
+        assert!(first.is_some_and(|(_, top)| past_the_turn(by, top, false)));
+        next_stretch(&mut reading, (by, through), &mut budget, &stop).unwrap()
+    }
+
+    /// Whether the two are the same within a thousandth along the edge.
+    fn alike(found: Later, want: Later) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        match (found, want) {
+            (Later::Between(a, b), Later::Between(c, d)) => near(a, c) && near(b, d),
+            (Later::UpTo(a), Later::UpTo(b)) => near(a, b),
+            (found, want) => found == want,
+        }
+    }
+
+    #[test]
+    fn a_face_past_some_turns_meets_the_edge_before_the_next() {
+        // tops of 1, 3, 2 and 5 at 1, 3, 5 and 7, with dips between them
+        let heights = [0.0, 1.0, -1.0, 3.0, 0.5, 2.0, -2.0, 5.0, 4.0, 9.0];
+        for sign in [1.0, -1.0] {
+            let c = zigzag(&heights.map(|h| sign * h));
+            for (by, want) in [
+                (1.0, Later::Between(2.0, 3.0)),
+                (2.9, Later::Between(2.0, 3.0)),
+                // past the second top the third, lower, is passed too
+                (3.0, Later::Between(6.0, 7.0)),
+                (4.9, Later::Between(6.0, 7.0)),
+                (5.5, Later::Between(8.0, 9.0)),
+                // none comes so far: the last stretch, which runs on
+                (12.0, Later::Between(8.0, 9.0)),
+            ] {
+                let found = later(&c, [0.0, 9.0], sign * by, false);
+                assert!(alike(found, want), "{sign} {by}: {found:?}");
+            }
+        }
+        // from the other end, the heights from there on
+        let c = zigzag(&heights.map(|h| h - 9.0));
+        let back: Vec<f64> = heights.iter().rev().map(|h| h - 9.0).collect();
+        let found = later(&zigzag(&back), [9.0, 0.0], 2.0, false);
+        assert!(alike(found, Later::Between(7.0, 6.0)), "{found:?}");
+        let found = later(&c, [9.0, 0.0], -6.0, false);
+        assert!(alike(found, Later::Between(7.0, 6.0)), "{found:?}");
+    }
+
+    #[test]
+    fn an_edge_that_ends_on_its_way_back_has_no_later_stretch() {
+        let c = zigzag(&[0.0, 1.0, -1.0, 3.0, 0.0]);
+        let whole = [0.0, 4.0];
+        assert!(alike(
+            later(&c, whole, 2.0, false),
+            Later::Between(2.0, 3.0)
+        ));
+        assert_eq!(later(&c, whole, 3.5, false), Later::Nowhere);
+    }
+
+    #[test]
+    fn beside_a_leaning_side_the_way_ends_where_the_edge_comes_back_through_the_moved_face() {
+        let c = zigzag(&[0.0, 1.0, -1.0, 3.0, 2.5, 4.0, 1.0, 9.0]);
+        let found = |by| later(&c, [0.0, 7.0], by, true);
+        // at 2 the dip to 2.5 stays short of the face; the edge is back at it at 5 + 2/3
+        let Later::UpTo(end) = found(2.0) else {
+            panic!("{:?}", found(2.0));
+        };
+        assert!(end > 5.666 && end <= 6.0, "{end}");
+        assert!(alike(found(5.0), Later::UpTo(7.0)), "{:?}", found(5.0));
+    }
+
+    #[test]
+    fn a_later_stretch_is_paid_for_and_stops() {
+        let c = zigzag(&[0.0, 1.0, -1.0, 3.0, 0.5, 5.0, 2.0, 9.0]);
+        let read = |grant: u64, stop: &Stop| {
+            let mut reading = Reading::new(&c, [0.0, 7.0], Vec3::Z, 1e-5);
+            turn(&mut reading, false, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let mut budget = Budget::new(grant);
+            let found = next_stretch(&mut reading, (4.0, false), &mut budget, stop);
+            (found, budget.used())
+        };
+        let (whole, used) = read(u64::MAX, &Stop::new());
+        assert!(alike(whole.unwrap(), Later::Between(4.0, 5.0)));
+        assert!(read(used, &Stop::new()).0.is_ok());
         for grant in 0..used {
             assert!(read(grant, &Stop::new()).0.is_err(), "{grant} of {used}");
         }
