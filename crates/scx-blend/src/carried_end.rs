@@ -428,8 +428,8 @@ type Pay<'a> = dyn FnMut(u64) -> Result<(), InsertError> + 'a;
 ///
 /// # Errors
 ///
-/// A spent budget or a stop: a unit for each knot rectangle of a net, before it is read, and as many again
-/// where the net's own reading has no answer and its normals are enclosed instead.
+/// A spent budget or a stop: a unit for each knot rectangle of a net, before it is read, and where the
+/// net's own reading has no answer one for each that its normals are enclosed over instead.
 fn tilt(
     s: &Surface,
     uv: Extent2d,
@@ -437,20 +437,86 @@ fn tilt(
     pay: &mut Pay<'_>,
 ) -> Result<Option<f64>, InsertError> {
     // (a round's is the net its points are, held as the blend it is)
-    if let Some(n) = s.exact_net() {
-        if let Some(t) = net_tilt(n, uv, axes, pay)? {
-            return Ok(Some(t));
+    let normal = match s.exact_net() {
+        Some(n) => {
+            if let Some(t) = net_tilt(n, uv, axes, pay)? {
+                return Ok(Some(t));
+            }
+            net_normal(s, n, uv, pay)?
         }
-        let along = |axis, over| spans(n, axis, over).count() as u64;
-        let all = along(ParamAxis::U, uv.x_interval()) * along(ParamAxis::V, uv.y_interval());
-        pay(all)?;
-    }
-    let Some(n) = s.normal_direction_over(uv) else {
+        None => s.normal_direction_over(uv),
+    };
+    let Some(n) = normal else {
         return Ok(None);
     };
     let [x, y, z] = axes.map(|a| dot([n.x, n.y, n.z], a));
     let across = (x.square() + y.square()).sqrt().lo;
     Ok((across > 0.0 && z.is_finite()).then(|| z.mag() / across * (1.0 + ROOM)))
+}
+
+/// [`Surface::normal_direction_over`] of `s`, whose net is `n`, read a knot rectangle at a time: the same
+/// boxes joined in the same order, other copies of a period and parts of no width among them.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each rectangle, before it is read.
+fn net_normal(
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    uv: Extent2d,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Vec3<Ivl>>, InsertError> {
+    let (us, vs) = (uv.x_interval(), uv.y_interval());
+    let (Some(us), Some(vs)) = (home(n, ParamAxis::U, us), home(n, ParamAxis::V, vs)) else {
+        return Ok(None);
+    };
+    let mut all: Option<Vec3<Ivl>> = None;
+    for &u in &us {
+        for &v in &vs {
+            for (u0, u1) in between_knots(n, ParamAxis::U, u) {
+                for (v0, v1) in between_knots(n, ParamAxis::V, v) {
+                    pay(1)?;
+                    let Some(one) = Extent2d::from_bounds(u0, v0, u1, v1)
+                        .and_then(|r| s.normal_direction_over(r))
+                    else {
+                        return Ok(None);
+                    };
+                    all = Some(all.map_or(one, |a| {
+                        Vec3::new(a.x.hull(one.x), a.y.hull(one.y), a.z.hull(one.z))
+                    }));
+                }
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Where on `n`'s own knots `over` is read along `axis`: a few parts at most, however many periods off it
+/// lies. `None` where that cannot be told.
+fn home(n: &NurbsSurface<3>, axis: ParamAxis, over: Extent1d) -> Option<Vec<Ivl>> {
+    let (lo, hi) = (over.min(), over.max());
+    if n.read_in_place(axis, lo, hi) {
+        Some(vec![Ivl::new(lo, hi)])
+    } else {
+        n.parts_read(axis, Ivl::new(lo, hi))
+    }
+}
+
+/// `over` cut at the knots of `n` along `axis` inside it, each part found as it is asked for; one of no
+/// width is one part.
+fn between_knots(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    over: Ivl,
+) -> impl Iterator<Item = (f64, f64)> + '_ {
+    let knots = n.knots(axis);
+    let mut from = Some(over.lo);
+    core::iter::from_fn(move || {
+        let lo = from?;
+        let next = knots.get(knots.partition_point(|k| *k <= lo)).copied();
+        from = next.filter(|k| *k < over.hi);
+        Some((lo, from.unwrap_or(over.hi)))
+    })
 }
 
 /// The knot spans of `n` along `axis` that `over` has a part of, each by its knot's index with that part.
@@ -1233,43 +1299,56 @@ mod tests {
         }
     }
 
+    /// A net of degree one on `[0, 1]` each way, `spans` by as many, through `at` of its knots.
+    fn squares(spans: u32, at: impl Fn(f64, f64) -> [f64; 3]) -> NurbsSurface<3> {
+        let part = |k: u32| f64::from(k) / f64::from(spans);
+        let inner = (0..=spans).map(part);
+        let knots: Vec<f64> = [0.0].into_iter().chain(inner).chain([1.0]).collect();
+        let k = KnotVector::new(1, knots).unwrap();
+        let count = spans as usize + 1;
+        let mut points = Vec::with_capacity(count * count);
+        for i in 0..=spans {
+            points.extend((0..=spans).map(|j| at(part(i), part(j))));
+        }
+        let points = Net::new(count, count, points).unwrap();
+        NurbsSurface::new(k.clone(), k, points, None).unwrap()
+    }
+
+    /// What [`tilts`] read on a budget of `grant` with a stop set once `halt` units are paid, and the
+    /// units paid.
+    fn tilts_paid(
+        s: &Surface,
+        uv: Extent2d,
+        axes: &[Vec3; 3],
+        grant: u64,
+        halt: u64,
+    ) -> (Result<Option<f64>, InsertError>, u64) {
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let mut pay = |units: u64| -> Result<(), InsertError> {
+            stop.check()?;
+            budget.charge(units)?;
+            if budget.charged() >= halt {
+                stop.set();
+            }
+            Ok(())
+        };
+        let got = tilts(s, uv, axes, 0.0, &mut pay);
+        (got, budget.charged())
+    }
+
     /// Every knot rectangle of a net is paid for before it is read, in each part a face is quartered in
     /// again: as many units as rectangles on a side that stands along the edge, a budget one short of that
     /// spent at the last, and a stop heard at the next.
     #[test]
     fn a_net_sides_lean_is_paid_by_the_rectangle() {
-        let net = |spans: u32| {
-            let inner = (0..=spans).map(|k| f64::from(k) / f64::from(spans));
-            let knots: Vec<f64> = [0.0].into_iter().chain(inner).chain([1.0]).collect();
-            let k = KnotVector::new(1, knots).unwrap();
-            let count = spans as usize + 1;
-            let part = |k: u32| f64::from(k) / f64::from(spans);
-            let points =
-                (0..=spans).flat_map(|i| (0..=spans).map(move |j| [0.0, part(i), part(j)]));
-            let points = Net::new(count, count, points.collect()).unwrap();
-            NurbsSurface::new(k.clone(), k, points, None).unwrap()
-        };
         let upright = [Vec3::X, Vec3::Y, Vec3::Z];
         let (sin, cos) = (scx_num::fmath::sin(0.1), scx_num::fmath::cos(0.1));
         let leaning = [Vec3::new(cos, 0.0, -sin), Vec3::Y, Vec3::new(sin, 0.0, cos)];
         for spans in [4_u32, 64] {
-            let n = net(spans);
+            let n = squares(spans, |u, v| [0.0, u, v]);
             let (uv, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
             let all = u64::from(spans * spans);
-            // what it read, and the units paid: a grant, and a stop set once `halt` are paid
-            let read = |axes: &[Vec3; 3], grant: u64, halt: u64| {
-                let (mut budget, stop) = (Budget::new(grant), Stop::new());
-                let mut pay = |units: u64| -> Result<(), InsertError> {
-                    stop.check()?;
-                    budget.charge(units)?;
-                    if budget.charged() >= halt {
-                        stop.set();
-                    }
-                    Ok(())
-                };
-                let got = tilts(&s, uv, axes, 0.0, &mut pay);
-                (got, budget.charged())
-            };
+            let read = |axes: &[Vec3; 3], grant, halt| tilts_paid(&s, uv, axes, grant, halt);
             let (got, paid) = read(&upright, all, u64::MAX);
             assert!(got.unwrap().unwrap() <= UPRIGHT);
             assert_eq!(paid, all, "{spans}");
@@ -1287,6 +1366,68 @@ mod tests {
             let (got, _) = read(&leaning, u64::MAX, all + 1);
             assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
         }
+    }
+
+    /// Where a net's own reading has no answer, on a line across it or on another copy of its period, the
+    /// rectangles its normals are enclosed over are paid one by one: a budget of none or one short is
+    /// spent, a stop is heard half way, a second read costs what the first did, and the enclosure is the
+    /// surface's own.
+    #[test]
+    fn a_net_read_by_its_normals_is_paid_by_the_rectangle() {
+        let upright = [Vec3::X, Vec3::Y, Vec3::Z];
+        let over = |u0, u1| Extent2d::from_bounds(u0, 0.0, u1, 1.0).unwrap();
+        // once around a square tube, a quarter of the way on each side
+        let around = |u: f64, v: f64| {
+            let t = 4.0 * u;
+            let x = (t - 1.0).clamp(0.0, 1.0) - (t - 3.0).clamp(0.0, 1.0);
+            let y = t.clamp(0.0, 1.0) - (t - 2.0).clamp(0.0, 1.0);
+            [0.25 * x, 0.25 * y, v]
+        };
+        for spans in [64_u32, 256] {
+            let flat = squares(spans, |u, v| [0.0, u, v]);
+            let tube = squares(spans, around).with_period(ParamAxis::U).unwrap();
+            let [flat, tube] = [flat, tube].map(|n| Surface::Nurbs(Arc::new(n)));
+            let line = u64::from(spans);
+            // 7/64 of the way around, on the knots' own copy and on the next
+            let side = line * 7 / 64 * line;
+            for (s, uv, all) in [
+                (&flat, over(0.0, 0.0), line),
+                (&flat, over(0.5, 0.5), line),
+                (&flat, over(1.0, 1.0), line),
+                (&tube, over(1.0 / 64.0, 0.125), side),
+                (&tube, over(1.0 + 1.0 / 64.0, 1.125), side),
+            ] {
+                let read = |grant, halt| tilts_paid(s, uv, &upright, grant, halt);
+                let (cold, paid) = read(all, u64::MAX);
+                let cold = cold.unwrap().unwrap();
+                assert!(cold <= UPRIGHT, "{cold}");
+                assert_eq!(paid, all, "{spans} {uv:?}");
+                let (warm, paid) = read(all, u64::MAX);
+                assert_eq!((warm.unwrap(), paid), (Some(cold), all));
+                for grant in [0, all - 1] {
+                    let (got, paid) = read(grant, u64::MAX);
+                    assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+                    // the unit that overran it is counted, and nothing after it
+                    assert_eq!(paid, grant + 1);
+                }
+                let (got, paid) = read(all, all / 2);
+                assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+                assert_eq!(paid, all / 2);
+                let n = s.exact_net().unwrap();
+                let parts = net_normal(s, n, uv, &mut |_| Ok(())).unwrap();
+                assert_eq!(parts, s.normal_direction_over(uv));
+            }
+        }
+        // over the cut, from inside one span to inside another
+        let tube = squares(64, around).with_period(ParamAxis::U).unwrap();
+        let (s, uv) = (Surface::Nurbs(Arc::new(tube.clone())), over(0.99, 1.01));
+        let mut paid = 0;
+        let parts = net_normal(&s, &tube, uv, &mut |units| {
+            paid += units;
+            Ok(())
+        });
+        assert_eq!(parts.unwrap(), s.normal_direction_over(uv));
+        assert_eq!(Some(paid as usize), s.normal_pieces(uv, 1 << 20));
     }
 
     /// A rail's lean is its steepest, read from its derivative; one that turns back has none.
