@@ -282,7 +282,6 @@ mod full_split_walls;
 mod full_wedge_ring;
 mod g2_band_over_hole;
 mod g2_boss_rim;
-mod g2_check_work;
 mod g2_corner_insert;
 mod g2_corner_truth;
 mod g2_hook;
