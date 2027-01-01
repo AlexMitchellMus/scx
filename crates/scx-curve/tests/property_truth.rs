@@ -551,6 +551,43 @@ fn a_circles_turn_about_its_axis_is_its_parameter_up_to_the_cut() {
     ));
 }
 
+/// The line starts opposite `from`, where the turn is pi, and goes on past the cut, where it is
+/// -pi and more. No number given is a -0: the frame's cross product makes one.
+#[test]
+fn a_line_from_the_half_turn_on_has_its_greatest_turn_there() {
+    let (mut b, s) = (Budget::new(1 << 20), Stop::new());
+    let turn = Measure::Turn {
+        origin: p(0.0, 0.0, 0.0),
+        axis: unit(0.0, -1.0, 0.0),
+        from: unit(-1.0, 0.0, 0.0),
+        ccw: false,
+    };
+    let c = line(p(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let most = c.greatest(ext(0.0, 1.0), turn, 1e-12, &mut b, &s).unwrap();
+    assert_eq!((most.at, most.value), (0.0, PI));
+    let least = c.least(ext(0.0, 1.0), turn, 1e-12, &mut b, &s).unwrap();
+    assert!(least.value <= -PI + 1e-12 && least.at < 1e-11, "{least:?}");
+}
+
+/// The first double past pi is past the cut, though its turn rounds to -pi.
+#[test]
+fn an_arc_from_just_past_the_half_turn_has_its_greatest_turn_at_its_end() {
+    let (mut b, s) = (Budget::new(1 << 20), Stop::new());
+    let turn = Measure::Turn {
+        origin: p(0.0, 0.0, 0.0),
+        axis: UnitVec3::Z,
+        from: UnitVec3::X,
+        ccw: false,
+    };
+    let most = circle(1.0)
+        .greatest(ext(PI.next_up(), 4.0), turn, 1e-12, &mut b, &s)
+        .unwrap();
+    assert!(
+        most.at == 4.0 && (most.value - (4.0 - TAU)).abs() < 1e-12,
+        "{most:?}"
+    );
+}
+
 #[test]
 fn a_circles_least_angle_to_a_plane_is_where_it_crosses_it() {
     let (mut b, s) = (Budget::new(1 << 20), Stop::new());
