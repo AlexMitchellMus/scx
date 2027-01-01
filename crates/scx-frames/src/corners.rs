@@ -104,6 +104,10 @@ pub enum CornersError {
     /// The outline turns straight back where segment `joint` starts, or so nearly that it makes less
     /// than the resolution, and it and the segment before it bend alike there: neither their tangents
     /// nor their curvatures tell a convex tip from an inside corner.
+    ///
+    /// [`ErrorKind::Unsupported`], as the outline is a valid one: a region refuses a segment laid back
+    /// on the one before it, but at a coarse resolution it takes an ellipse's arc beside the circle
+    /// that bends as it does.
     EqualBends {
         /// The index of the segment that leaves the joint, as [`Turn::joint`].
         joint: usize,
