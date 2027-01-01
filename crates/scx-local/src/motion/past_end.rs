@@ -42,10 +42,13 @@ impl PastEnd {
         }
     }
 
-    /// The choice of a saved [`Self::code`]; `None` for any other word. A record without one is
-    /// [`PastEnd::AsBefore`].
+    /// The choice of a saved feature, by its [`Self::code`]; `None` for any other word. One that has no code was saved before there was
+    /// a choice: [`PastEnd::AsBefore`], never the default, which is [`PastEnd::Stop`].
     #[must_use]
-    pub fn from_code(code: &str) -> Option<Self> {
+    pub fn from_code(code: Option<&str>) -> Option<Self> {
+        let Some(code) = code else {
+            return Some(Self::AsBefore);
+        };
         [Self::Stop, Self::CutThrough, Self::AsBefore]
             .into_iter()
             .find(|a| a.code() == code)

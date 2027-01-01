@@ -32,9 +32,9 @@
 //! own edges is out of reach ([`Sweep::clears`]). A neighbour that moves too is left out, and so is a fold that is not straight. The rim of a hole through the neighbour
 //! is no end of it, but where the moved face is a wall of that hole. And a face whose hole is the foot of the walls
 //! beside the moved one is not past them: a boss pushed down into its plate leaves a pocket there, and a pocket's floor
-//! raised out of its mouth leaves a boss. So too a hole in the moved face, or a boss on it: passed whole it goes along
-//! (rows `PF8476` and `PF8492`), with all that its walls lead to ([`Sweep::holds`]). A chamfered or rounded rim passed whole, and an
-//! upright wall that ends at a level face, are decided too ([`Sweep::passes_rims`]). Where a wall of it ends on the way and other
+//! raised out of its mouth leaves a boss. A hole in the moved face, or a boss on it, is no exception: passed whole, the stock under its floor or the
+//! gap over its top stays, and the walls' surfaces bound the move ([`Sweep::passes_rims`]; as before there was a choice it went along,
+//! rows `PF8476` and `PF8492`). Nothing stays past a dimple that closes by itself ([`Sweep::holds`]). A chamfered or rounded rim passed whole is decided too. Where a wall of it ends on the way and other
 //! parts go on, that is not decided here.
 
 mod sweep;
@@ -53,7 +53,7 @@ use scx_num::error::ErrorKind;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_surface::Surface;
-use sweep::{Sweep, Way, told, travel};
+use sweep::{Ledge, Ring, Sweep, Way, told, travel};
 
 /// A place where a moved face goes past the end of a face beside it, and leaves something under
 /// [`PastEnd::Stop`]. All ids are of the body given. [`EntityChanges::kept`](scx_brep::EntityChanges::kept) of the
@@ -441,7 +441,6 @@ fn read(
             let runs = end.runs(&pieces, &uses, &targets, picks, meter)?;
             let n = runs.len();
             if !outer {
-                // A hole passed whole takes its floor along, and a boss its top.
                 let beside = runs.iter().filter(|r| !r.moves).flat_map(|r| &r.faces);
                 if sweep.is_none() {
                     sweep = Some(swept(meter)?);
@@ -449,12 +448,21 @@ fn read(
                 let Some(sweep) = &sweep else { continue };
                 let mut near = Found::default();
                 near.near(*id, beside.clone(), sweep, body, meter)?;
-                if !near.undecided.is_empty()
-                    && !sweep.holds(body, beside.copied(), meter)?
-                    && !sweep.passes_rims(body, &near.undecided, end.way < 0., meter)?
-                {
-                    found.undecided.append(&mut near.undecided);
-                    found.unread_at.append(&mut near.unread_at);
+                if near.undecided.is_empty() || sweep.holds(body, beside.copied(), meter)? {
+                    continue;
+                }
+                let side = Ring {
+                    outer: false,
+                    into: end.way < 0.,
+                };
+                match sweep.passes_rims(body, &near.undecided, side, meter)? {
+                    Some(ledges) => {
+                        end.ledges(ledges, to, &near.undecided, &mut found, meter)?;
+                    }
+                    None => {
+                        found.undecided.append(&mut near.undecided);
+                        found.unread_at.append(&mut near.unread_at);
+                    }
                 }
                 continue;
             }
@@ -558,13 +566,19 @@ fn read(
             }
             // Beside an end that is read, the move is made another way.
             let alone = ends == (found.places.len(), found.held.len(), found.apart);
+            let side = Ring {
+                outer: true,
+                into: end.way < 0.,
+            };
             let settled = match &sweep {
                 Some(sweep) if alone && !near.undecided.is_empty() => {
-                    sweep.passes_rims(body, &near.undecided, end.way < 0., meter)?
+                    sweep.passes_rims(body, &near.undecided, side, meter)?
                 }
-                _ => false,
+                _ => None,
             };
-            if !settled {
+            if let Some(ledges) = settled {
+                end.ledges(ledges, to, &near.undecided, &mut found, meter)?;
+            } else {
                 found.undecided.append(&mut near.undecided);
                 found.unread_at.append(&mut near.unread_at);
             }
@@ -1597,6 +1611,79 @@ impl<'a> End<'a> {
         }))
     }
 
+    /// Notes the `ledges` past the walls of an outline of the moved face, which goes to `to`: one for each face that they end at. The walls and
+    /// those `beside` the moved face that end are run on.
+    fn ledges(
+        &mut self,
+        ledges: Vec<Ledge>,
+        to: Flat,
+        beside: &BTreeSet<FaceId>,
+        found: &mut Found,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), LocalError> {
+        if ledges.is_empty() {
+            return Ok(());
+        }
+        found.held.extend(beside);
+        let mut all: BTreeMap<FaceId, Passed> = BTreeMap::new();
+        for l in ledges {
+            meter.spend(1)?;
+            found.held.insert(l.wall);
+            if let Some(p) = all.get_mut(&l.past) {
+                if !p.end.edges.contains(&l.edge) {
+                    meter.spend(p.end.edges.len())?;
+                    p.end.edges.push(l.edge);
+                }
+                let least = (p.end.from.mm() * self.way).min(l.depth);
+                p.end.from = Length::from_mm(self.way * least);
+                continue;
+            }
+            let mut around = BTreeSet::from([l.past]);
+            for u in (self.body.face(l.past).into_iter()).flat_map(scx_brep::Face::uses) {
+                meter.spend(1)?;
+                around.extend(Self::across(u.edge(), l.past));
+            }
+            let by = match self.flat(l.past, meter)? {
+                None => AlongBy::NotDecided,
+                Some((at, n)) if n.cross(to.1).length() <= EFF_ZERO_RAD => {
+                    AlongBy::Offset(Length::from_mm((to.0 - at).dot(n)))
+                }
+                Some(_) => AlongBy::NoSingleDistance,
+            };
+            let end = EndPassed {
+                face: self.face.id(),
+                beside: l.wall,
+                past: l.past,
+                edges: vec![l.edge],
+                left: if self.way > 0. {
+                    LeftAtEnd::Gap
+                } else {
+                    LeftAtEnd::Stock
+                },
+                from: Length::from_mm(self.way * l.depth),
+                along: vec![Along { face: l.past, by }],
+            };
+            all.insert(
+                l.past,
+                Passed {
+                    end,
+                    at: Some(l.at),
+                    clear: l.clear,
+                    past: BTreeSet::from([l.past]),
+                    around,
+                    takes: Takes::Own,
+                    tells: true,
+                    reach: None,
+                },
+            );
+        }
+        for mut p in all.into_values() {
+            p.end.edges.sort_unstable();
+            found.places.push(p);
+        }
+        Ok(())
+    }
+
     /// Whether other moved faces take all that would stay at `place`: every corner of the faces past the end that is not
     /// on the end itself is one of a face beside another moved one, which that one goes over whole.
     fn taken_by_others(
@@ -1784,6 +1871,8 @@ pub struct EndsPassed {
     /// The moved faces at which one was met.
     unread_at: BTreeSet<FaceId>,
     asks: Vec<(FaceId, Goes)>,
+    /// The places at which the move kept is not told to have gone the way chosen.
+    unsure: Vec<usize>,
     /// What the reading cost, the looks at the moves made, and a move made and not kept: charged in the scratch, and told by
     /// the report, or as unreported where there is none.
     work: u64,
@@ -1806,7 +1895,7 @@ impl Passed {
         Some(refusal.into())
     }
 
-    /// Whether the move `done` went the way chosen here: to stop where `went` tells what became of the faces, else to cut
+    /// Whether the move `done` went the way chosen here, `None` where neither that nor the other is told: to stop where `went` tells what became of the faces, else to cut
     /// through. What stays, and what the plane run on alone takes, are asked at a
     /// point each. That the moved face stops at the plane of its neighbour is read off the whole of its outline.
     fn kept<K>(
@@ -1814,7 +1903,7 @@ impl Passed {
         done: &Done<K>,
         went: Option<&Went<'_>>,
         meter: &mut Meter<'_>,
-    ) -> Result<bool, LocalError> {
+    ) -> Result<Option<bool>, LocalError> {
         let mut same = |p: Option<Point3>| -> Result<Option<bool>, LocalError> {
             let Some(p) = p else { return Ok(None) };
             let stock = within(&done.body, p, meter)?;
@@ -1823,26 +1912,31 @@ impl Passed {
         match (went, self.takes) {
             // Where the next face takes over, both choices are one.
             (_, Takes::Next | Takes::Either) => {
-                Ok(same(self.at)? != Some(false) && same(self.clear)? != Some(false))
+                let stays = same(self.at)?;
+                if stays == Some(false) || same(self.clear)? == Some(false) {
+                    return Ok(Some(false));
+                }
+                Ok(stays)
             }
-            (None, Takes::Own) => Ok(same(self.at)? == Some(false)),
+            (None, Takes::Own) => Ok(same(self.at)?.map(|stays| !stays)),
             (Some(went), Takes::Own) => {
-                if same(self.at)? == Some(false) || same(self.clear)? == Some(true) {
-                    return Ok(false);
+                let stays = same(self.at)?;
+                if stays == Some(false) || same(self.clear)? == Some(true) {
+                    return Ok(Some(false));
                 }
                 let zone = done.body.resolution().zone().mm();
                 let Some(reach) = self.reach else {
-                    return Ok(true);
+                    return Ok(stays);
                 };
                 for f in went.pieces(self.end.face) {
                     meter.spend(1)?;
                     if let Some(f) = done.body.face(f)
                         && reach.passed(f, zone, meter)?
                     {
-                        return Ok(false);
+                        return Ok(Some(false));
                     }
                 }
-                Ok(true)
+                Ok(stays)
             }
         }
     }
@@ -2101,7 +2195,8 @@ impl EndsPassed {
         })
     }
 
-    /// The first place at which `done` did not go the way chosen.
+    /// The first place at which `done` surely did not go the way chosen. Where there is none, those at which it isn't told are kept for
+    /// [`EndsPassed::said`]: no word on what stays, and the end is not decided.
     fn missed<K>(&mut self, done: &Done<K>, cx: &mut Cx<'_>) -> Result<Option<usize>, LocalError> {
         self.on_the_rest(done.report.work, cx, |ends, meter| {
             let went = if ends.past == PastEnd::Stop {
@@ -2109,12 +2204,19 @@ impl EndsPassed {
             } else {
                 None
             };
+            let mut unsure = Vec::new();
             for (i, p) in ends.places.iter().enumerate() {
-                if !p.kept(done, went.as_ref(), meter)? {
-                    return Ok(Some(i));
+                match p.kept(done, went.as_ref(), meter)? {
+                    Some(true) => {}
+                    Some(false) => return Ok((Some(i), unsure)),
+                    None => unsure.push(i),
                 }
             }
-            Ok(None)
+            Ok((None, unsure))
+        })
+        .map(|(missed, unsure)| {
+            self.unsure = unsure;
+            missed
         })
     }
 
@@ -2258,7 +2360,14 @@ impl EndsPassed {
     /// One remnant has one word: where [`WarningKind::LeftStanding`] names a face of it, that is the word, and of two
     /// ends whose faces touch the first is said.
     #[must_use]
-    pub fn said<K>(self, mut done: Done<K>) -> Done<K> {
+    pub fn said<K>(mut self, mut done: Done<K>) -> Done<K> {
+        for i in std::mem::take(&mut self.unsure) {
+            if let Some(p) = self.places.get_mut(i) {
+                p.tells = false;
+                self.unread_at.insert(p.end.face);
+                self.unread.insert(p.end.beside);
+            }
+        }
         done.report = done.report.plus_work(self.work);
         done.report.unread = self.unread.into_iter().collect();
         let open = |&f: &FaceId| Warning {

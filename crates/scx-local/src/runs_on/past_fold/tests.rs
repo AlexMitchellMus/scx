@@ -191,3 +191,31 @@ fn passing_rims_is_paid_for_and_grows_with_them() {
     }
     assert!(works[1] < 5 * works[0], "{works:?}");
 }
+
+/// A rational curve a hair off an arc is none: with its weight up by 9e-10, half way along it lies 2e-5 outside the circle of 100000 that its ends and
+/// its corner have.
+#[test]
+fn a_curve_a_hair_off_an_arc_is_no_arc() {
+    let c = 0.5_f64.sqrt();
+    for r in [10., 1e5, 1e6] {
+        for (w, arc) in [(c, true), (c + 9e-10, false), (c - 9e-10, false)] {
+            let mut hull = vec![
+                [r * c, -r * c, 0., 1.],
+                [r * w / c, 0., 0., w],
+                [r * c, r * c, 0., 1.],
+            ];
+            for turn in ["on", "back"] {
+                let found = sweep::circle(&hull);
+                assert_eq!(found.is_some(), arc, "{r}, {w}, {turn}");
+                if let Some((middle, own)) = found {
+                    assert!(
+                        (middle - Point3::ORIGIN).length() <= 1e-13 * r,
+                        "{middle:?}"
+                    );
+                    assert!((own - r).abs() <= 1e-13 * r, "{own}");
+                }
+                hull.reverse();
+            }
+        }
+    }
+}

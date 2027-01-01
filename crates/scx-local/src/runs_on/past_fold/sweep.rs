@@ -19,6 +19,8 @@
 
 mod rims;
 
+pub(super) use rims::{Ledge, Ring};
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -319,8 +321,9 @@ struct Beside {
 }
 
 /// The middle and radius of the circle of which `hull` is an arc; `None` for another curve. The arc of a circle over twice the angle `a` is the
-/// rational curve of degree 2 whose two legs are alike, at `a` to the chord, with the middle weight `cos a`.
-fn circle(hull: &Hull) -> Option<(Point3, f64)> {
+/// rational curve of degree 2 whose two legs are alike, at `a` to the chord, with the middle weight `cos a`. Taken for one only where both hold to
+/// the rounding of its corners: a weight a hair off bends it out past the circle, by a part of its radius that no resolution knows.
+pub(super) fn circle(hull: &Hull) -> Option<(Point3, f64)> {
     let &[[ax, ay, az, u], [bx, by, bz, v], [cx, cy, cz, w]] = hull.as_slice() else {
         return None;
     };
@@ -334,8 +337,13 @@ fn circle(hull: &Hull) -> Option<(Point3, f64)> {
     let middle = p + (q - p) * 0.5;
     let high = (middle - top).length();
     let cos = 0.5 * (q - p).length() / first;
-    let least = 1e-9;
-    let arc = (first - second).abs() <= least * first && (v / (u * w).sqrt() - cos).abs() <= least;
+    let far = [p, top, q]
+        .iter()
+        .fold(0.0_f64, |far, c| far.max((*c - Point3::ORIGIN).length()));
+    let (least, round) = (1e-9, ROUND * far);
+    // Off by `d` in the weight, no point of it lies farther from the circle than a quarter of a leg by `d / cos`.
+    let arc =
+        (first - second).abs() <= round && (v / (u * w).sqrt() - cos).abs() * first <= round * cos;
     // From the corner of the legs the middle of the circle is as far as a leg over the sine.
     let sin = high / first;
     (arc && sin > least).then(|| {
@@ -345,6 +353,9 @@ fn circle(hull: &Hull) -> Option<(Point3, f64)> {
         )
     })
 }
+
+/// The rounding of a corner of an arc, as a part of how far it lies from the origin.
+const ROUND: f64 = 64. * f64::EPSILON;
 
 /// How far `goes` takes a face at most, `flat` its plane where it is flat.
 pub(super) fn travel(goes: &Goes, flat: Option<Flat>) -> Option<f64> {
@@ -625,17 +636,16 @@ impl<'a> Sweep<'a> {
         Ok((reach.from <= reach.to).then_some(reach))
     }
 
-    /// Whether all that `walls`, the faces round a hole in the moved face, lead to lies short of where that one goes: a pocket in it, or a
-    /// boss on it, that is passed whole. None of it moves.
+    /// Whether `walls`, the faces round a hole in the moved face, close by themselves short of where that one goes, with no other face past
+    /// them: a dimple in it, or a dome on it. Their surfaces run on meet there, so nothing stays. None of them moves.
     pub(super) fn holds(
         &self,
         body: &Brep,
         walls: impl IntoIterator<Item = FaceId>,
         meter: &mut Meter<'_>,
     ) -> Result<bool, LocalError> {
-        let mut seen: BTreeSet<FaceId> = walls.into_iter().collect();
-        let mut todo: Vec<FaceId> = seen.iter().copied().collect();
-        while let Some(f) = todo.pop() {
+        let walls: BTreeSet<FaceId> = walls.into_iter().collect();
+        for &f in &walls {
             let Some(face) = body.face(f).filter(|_| !self.travels.contains_key(&f)) else {
                 return Ok(false);
             };
@@ -645,13 +655,9 @@ impl<'a> Sweep<'a> {
                 if self.on(e) {
                     continue;
                 }
-                if !self.passes(e, -self.zone, meter)? {
+                if !self.passes(e, -self.zone, meter)? || e.fins().any(|x| !walls.contains(&x.face))
+                {
                     return Ok(false);
-                }
-                for x in e.fins() {
-                    if seen.insert(x.face) {
-                        todo.push(x.face);
-                    }
                 }
             }
             // One that bulges may stand out past its edges.

@@ -399,7 +399,7 @@ fn past_end(v: &Value) -> Read<scx_local::PastEnd> {
         return Ok(scx_local::PastEnd::AsBefore);
     }
     v.as_str()
-        .and_then(scx_local::PastEnd::from_code)
+        .and_then(|code| scx_local::PastEnd::from_code(Some(code)))
         .ok_or_else(|| format!("past_end: {v:?}").into())
 }
 

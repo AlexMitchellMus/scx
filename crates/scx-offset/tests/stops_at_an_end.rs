@@ -1622,10 +1622,6 @@ fn rims() -> Vec<(String, Brep, [f64; 3], f64, f64)> {
         -3.0,
         784.0 * PI + steep - top,
     ));
-    // A counterbore passed whole takes its ledge along, as a pocket does its floor: the bore is left.
-    let stepped = cut(&bored, &cylinder([20.0, 20.0, 6.0], up, 8.0, 30.0));
-    let left = (1600.0 - 25.0 * PI) * 5.0;
-    all.push(("ledge".into(), stepped, [35.0, 35.0, 10.0], -5.0, left));
     all
 }
 
@@ -1689,4 +1685,125 @@ fn a_rim_that_is_passed_whole_is_decided() {
         assert_eq!(told.decided(), clear, "{by}");
     }
     assert!(open.is_empty(), "{}:\n{}", open.len(), open.join("\n"));
+}
+
+/// Parts with a hole in the moved face, or a boss on it, that it passes, and how far; the volume with [`PastEnd::Stop`], with what the hole holds left
+/// as it is, and without.
+fn held() -> Vec<(&'static str, Brep, f64, f64, f64)> {
+    use core::f64::consts::PI;
+    let up = [0.0, 0.0, 1.0];
+    let plate = || slab([0.0; 3], [40.0, 40.0, 10.0]);
+    let rod = |z: f64, r: f64, h: f64| cylinder([20.0, 20.0, z], up, r, h);
+    let bored = cut(&plate(), &rod(-5.0, 5.0, 30.0));
+    let stepped = cut(&bored, &rod(6.0, 8.0, 30.0));
+    let slot = slab([20.0, 19.5, 6.0], [50.0, 20.5, 20.0]);
+    let round = cut(&plate(), &rod(6.0, 8.0, 30.0));
+    let square = cut(&plate(), &slab([14.0, 14.0, 6.0], [26.0, 26.0, 20.0]));
+    let island = union(&round, &rod(5.0, 3.0, 3.0));
+    let boss = union(&plate(), &rod(5.0, 5.0, 8.0));
+    // What the slot, 1 wide, takes in the counterbore's circle.
+    let within = 0.5 * 63.75_f64.sqrt() + 64.0 * fmath::asin(0.0625);
+    let hole = 25.0 * PI;
+    let ring = (64.0 - 25.0) * PI;
+    vec![
+        (
+            "ring",
+            stepped.clone(),
+            -5.0,
+            (1600.0 - hole) * 5.0 + ring,
+            (1600.0 - hole) * 5.0,
+        ),
+        (
+            "ring, just",
+            stepped.clone(),
+            -4.5,
+            (1600.0 - hole) * 5.5 + 0.5 * ring,
+            (1600.0 - hole) * 5.5,
+        ),
+        (
+            "ring and slot",
+            cut(&stepped, &slot),
+            -5.0,
+            (1600.0 - hole) * 5.0 + ring + 20.0 - within,
+            (1600.0 - hole) * 5.0,
+        ),
+        ("round floor", round, -5.0, 8000.0 + 64.0 * PI, 8000.0),
+        ("square floor", square, -5.0, 8144.0, 8000.0),
+        (
+            "island",
+            island,
+            -5.0,
+            8000.0 + 64.0 * PI + 18.0 * PI,
+            8000.0,
+        ),
+        ("boss", boss, 5.0, 24000.0 - 50.0 * PI, 24000.0),
+    ]
+}
+
+/// Stop has no exception for a hole in the moved face, or a boss on it: what lies under its floor, or over its top, stays as it is and is named, by the
+/// reading and by the move alike. A slot that leads out of the hole changes nothing. Where that is not built it is refused by name.
+#[test]
+fn what_a_hole_holds_stays_past_it() {
+    let mut wrong = Vec::new();
+    let mut built = 0;
+    for (name, body, by, stop, before) in held() {
+        let f = face_at(&body, [35.0, 35.0, 10.0]);
+        let i = body.faces().position(|x| x.id() == f).unwrap();
+        let nets = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let g = nets.faces().nth(i).unwrap().id();
+        let (turned, h) = slanted(&body, f);
+        for (form, b, f) in [
+            ("as it is", &body, f),
+            ("nets", &nets, g),
+            ("slanted", &turned, h),
+        ] {
+            let told = with_cx(|cx| move_reach(b, &[f], Motion::Offset(mm(by)), cx)).unwrap();
+            let left = if by < 0.0 {
+                LeftAtEnd::Stock
+            } else {
+                LeftAtEnd::Gap
+            };
+            if !told.decided() || told.ends.is_empty() || told.ends.iter().any(|e| e.left != left) {
+                wrong.push(format!("{name}, {form}: {told:?}"));
+            }
+            for call in CALLS {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for (past, want) in [
+                        (PastEnd::Stop, stop),
+                        (PastEnd::CutThrough, before),
+                        (PastEnd::AsBefore, before),
+                    ] {
+                        let what = format!("{name}, {form}, {call}, {proofs:?}, {past:?}");
+                        match moved(call, b, f, by, past, proofs) {
+                            Ok((made, said)) => {
+                                let v = vol(&made);
+                                sound(&what, &made);
+                                let named =
+                                    !standing(&said, f).is_empty() || !self::said(&said).is_empty();
+                                let undecided =
+                                    said.iter().any(|w| w.kind == WarningKind::EndNotDecided);
+                                if (v - want).abs() > 1e-4
+                                    || undecided
+                                    || (past == PastEnd::Stop && !named)
+                                {
+                                    wrong.push(format!("{what}: {v} for {want}, {said:?}"));
+                                }
+                                built += usize::from(past == PastEnd::Stop);
+                            }
+                            Err(e) if past != PastEnd::AsBefore && e.contains("PastFold") => {
+                                wrong.push(format!("{what}: refused by name"));
+                            }
+                            Err(e) => wrong.push(format!("{what}: {e}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{built} built; {}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }

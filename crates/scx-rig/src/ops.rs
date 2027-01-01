@@ -802,7 +802,7 @@ fn past_end(op: &str, p: &Json) -> Result<scx_local::PastEnd, Land> {
         return Ok(scx_local::PastEnd::AsBefore);
     }
     word.as_str()
-        .and_then(scx_local::PastEnd::from_code)
+        .and_then(|code| scx_local::PastEnd::from_code(Some(code)))
         .ok_or_else(|| input(op, "past_end"))
 }
 
