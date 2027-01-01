@@ -8319,9 +8319,26 @@ fn blend_unstepped(
     // chamfers whose bands reach past each other across an edge not asked, in two passes:
     // decided from the geometry before the band check, which refuses them as overlapping
     // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
-    if let Some(made) = crossing_ends_in_turns(body, asks, opts, earlier, cx)? {
+    let mut left = cx.budget();
+    if let Some(made) = crossing_ends_in_turns(body, asks, opts, earlier, &mut left, cx)? {
         return Ok(made);
     }
+    // what that read is part of the blend, whose bands do not meet so
+    let read = left.used();
+    on_the_rest(left, read, cx, |cx| {
+        blend_uncrossed(body, asks, clean, opts, earlier, cx)
+    })
+}
+
+/// The rest of [`blend_unstepped`], with no chamfers that meet across an edge not asked.
+fn blend_uncrossed(
+    body: &Brep,
+    asks: &[BlendAsk],
+    clean: Option<crate::own_splits::Clean>,
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     // equal chamfers whose bands cross, tied (row PF3953): built `A ∩ B` from the plan that
@@ -9061,9 +9078,12 @@ fn blend_uncut(
     if let Some(made) = crate::groove_tip::chamfer_closing_groove(body, asks, opts, cx)? {
         return Ok(made);
     }
-    if let Some(made) = crossing_ends_in_turns(body, asks, opts, earlier, cx)? {
+    let mut left = cx.budget();
+    if let Some(made) = crossing_ends_in_turns(body, asks, opts, earlier, &mut left, cx)? {
         return Ok(made);
     }
+    // what that read is part of what is built after it
+    let crossing = left.used();
     // an End whose cut reaches past another asked edge's End, in two passes, the other
     // first (row `PF2326`, [`crate::past_ends`]): decided from the geometry before the build
     // perf: PF2326, SD248: topology only on a blend without such a pair of Ends; where one
@@ -9073,7 +9093,16 @@ fn blend_uncut(
     // chamfer 1285M to 805M instructions, round 2938M to 1930M; the pin's chamfer op 1825M);
     // up+cove 1, which passes, still pays the plan
     if let Some(turns) = crate::past_ends::passes(body, asks, opts, cx)?
-        && let Some(made) = in_turns(body, asks, &turns, 0, Later::Carried, opts, earlier, cx)?
+        && let Some(made) = in_turns(
+            body,
+            asks,
+            &turns,
+            crossing,
+            Later::Carried,
+            opts,
+            earlier,
+            cx,
+        )?
     {
         return Ok(made);
     }
@@ -9081,7 +9110,7 @@ fn blend_uncut(
     // ([`crate::picked_wedge::passes`])
     // perf: PF12569: the ends of the asked edges of a chamfer of two edges or more, paid for; the routes
     // from here on have what it left
-    let before = cx.scratch.charged();
+    let before = cx.scratch.charged().saturating_sub(crossing);
     let turns = if opts.setbacks.is_empty() {
         crate::picked_wedge::passes(body, asks, cx)?
     } else {
@@ -10247,6 +10276,8 @@ pub(crate) fn project_cut(
 /// then built together). The turns are decided from the geometry before anything is built,
 /// so a refused turn is the answer, as the pin's `crossing_end_passes` returns it; it is
 /// not built again another way (PF1218).
+/// What the decision took is charged to `budget` and noted in the scratch; with `None` it is the caller's to
+/// count in the work of what it builds.
 ///
 /// # Errors
 ///
@@ -10257,15 +10288,15 @@ fn crossing_ends_in_turns(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     earlier: Earlier<'_>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     if !opts.setbacks.is_empty() {
         return Ok(None);
     }
-    let mut budget = cx.budget();
     let facet = opts.chamfer_corner == crate::ChamferCorner::Facet;
     let stops = (opts.ends.stops()).then_some(opts.old_ends.as_slice());
-    let turns = crate::crossing_ends::passes(body, asks, facet, stops, &mut budget, cx.stop);
+    let turns = crate::crossing_ends::passes(body, asks, facet, stops, budget, cx.stop);
     cx.scratch.note_charged(budget.used());
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
@@ -10279,7 +10310,7 @@ fn crossing_ends_in_turns(
             (!turns.meets.is_empty()).then_some(turns.meets.as_slice()),
             edge,
             opts,
-            &mut budget,
+            budget,
             cx,
         );
     }
@@ -52348,12 +52379,12 @@ mod fit_named {
                 assert_eq!(made, Ok(noted));
                 assert!(noted > look);
             } else {
-                // and the unit of the read for a step in the line of the edges
+                // and the units of the reads for a step in the line of the edges and for a meeting
                 assert!(
                     matches!(made, Err(InsertError::TooLarge { .. })),
                     "{made:?}"
                 );
-                assert_eq!(noted, look + 1);
+                assert_eq!(noted, look + 2);
             }
             let (short, made, noted) = run(Some(look / 2));
             assert!(matches!(made, Err(InsertError::Exhausted(_))), "{made:?}");
