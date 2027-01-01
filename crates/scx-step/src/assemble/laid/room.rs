@@ -6,9 +6,10 @@
 //! foot of its end is half a turn round. So it is laid only where
 //!
 //! - it is longer than twice the way it moves, and so is every edge that ends where it does;
-//! - every other edge of its faces is farther than that from the line as drawn, over the whole of both
-//!   (their boxes are, split where they are not: [`Room::apart`]);
-//! - an edge that shares its corner leaves that at 45 degrees or more, seen on the wall. As long as
+//! - every other edge of its faces, and of any other face of the same surface, is farther than that from
+//!   the line as drawn, over the whole of both (their boxes are, split where they are not:
+//!   [`Room::apart`]), but for one that shares its corner;
+//! - an edge of its faces that shares its corner leaves that at 45 degrees or more, seen on the wall. As long as
 //!   both turn by no more than 20 degrees from there, proved by their tangents' cones ([`Run`]), they
 //!   are proved to meet at most once and near the corner, or within the zone of it, or not at all
 //!   ([`parted`]). Their ends may lie apart: the line's end moves along the wall as well as onto it.
@@ -19,14 +20,16 @@
 //! - the wall is wider there than twice what the line may move to either side, or is at its pole
 //!   ([`narrow`]).
 //!
-//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. That
-//! says nothing of two that are both to be laid. Two that share no corner were farther apart than either
-//! moves twice, and stay apart. Two that share one may start at different places: the corner can lie off
+//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. Two
+//! that share no corner, both to be laid, were farther apart than either moves twice, and stay apart,
+//! whichever of them is laid. Two that share one may start at different places: the corner can lie off
 //! both, and each starts at the foot of its own end. Their new lines are compared with each other before
-//! any is laid ([`both_compatible`]), and both stay as drawn where they are not proved to go apart.
+//! any is laid ([`both_compatible`]), and both stay as drawn where they are not proved to go apart. An
+//! edge of another face of the surface that ends at the seam's corner is compared with the new line as
+//! drawn, too ([`compatible`]), for it may stay so.
 //!
-//! Nor does the above say anything of an edge of another face of the same surface. One that ends at the
-//! seam's corner is compared with the new line too, as drawn ([`compatible`]), for it may stay so.
+//! Edges of other faces count because a line can come down on one without crossing an edge of its own face
+//! first: it starts off the wall.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use core::ops::ControlFlow;
@@ -158,11 +161,15 @@ impl Room {
         })
     }
 
-    /// Whether edge `id` of `faces` may be put on `laid`, no point of it moving farther than `by`.
+    /// Whether edge `id` of `faces` may be put on `laid`, no point of it moving farther than `by`. An edge
+    /// of no face of `faces` that is on `surface` and ends at a corner of it is not asked about here:
+    /// [`Assembler::held_at_corners`] does.
     ///
-    /// perf: the edges whose boxes are near the seam's, and pieces of those near it.
+    /// perf: the edges whose boxes are near the seam's, the surfaces of their faces, and pieces of those on
+    /// its surface.
     pub(super) fn takes(
         &self,
+        asm: &Assembler<'_>,
         (id, faces): (EdgeId, &[usize]),
         surface: &Surface,
         laid: &Laid,
@@ -232,8 +239,13 @@ impl Room {
             },
             |work, k| {
                 let clear = self.edges.get(k).map_or(Ok(true), |other| {
-                    let beside = other.id != id && other.faces.iter().any(|f| faces.contains(f));
-                    if beside {
+                    if other.id == id {
+                        return Ok(true);
+                    }
+                    work.charge(other.faces.len())?;
+                    let own = other.faces.iter().any(|f| faces.contains(f));
+                    let corner = || other.ends.iter().any(|v| edge.ends.contains(v));
+                    if own || (!corner() && asm.any_on(&other.faces, surface, work)?) {
                         Self::clear_of(other, [old, new], &ends, [by, zone], work)
                     } else {
                         Ok(true)
@@ -251,7 +263,7 @@ impl Room {
         }
     }
 
-    /// Whether `other`, an edge of the seam's faces, leaves the seam the room to go from `old` to `new`.
+    /// Whether `other`, an edge of the seam's faces or its surface, leaves the seam the room to go from `old` to `new`.
     fn clear_of(
         other: &Drawn,
         [old, new]: [Piece<'_>; 2],

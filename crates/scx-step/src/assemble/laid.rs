@@ -415,7 +415,7 @@ impl Assembler<'_> {
             Some(room) => room,
             none => none.insert(Room::new(self, on, work)?),
         };
-        if !room.takes((id, faces), &surface, &laid, [within, zone], work)? {
+        if !room.takes(self, (id, faces), &surface, &laid, [within, zone], work)? {
             return Ok(None);
         }
         Ok(Some(Proposal {
@@ -868,7 +868,7 @@ mod tests {
 
     /// Two seams beside each other on a rod, or a seam with a neighbour that leaves its corner at a
     /// narrow angle, are laid where they have the room, and stay where the move could take one past the
-    /// other; whichever comes first and whichever way it runs.
+    /// other; whichever comes first and whichever way it runs, and the two seams on one face or on two.
     #[test]
     fn a_seam_too_near_a_neighbour_stays() {
         let doc = Document::default();
@@ -882,10 +882,15 @@ mod tests {
                 let [a, b] = [up(0.0), up(apart)];
                 for two in [[&a, &b], [&b, &a]] {
                     let both = two.map(|c| (c, [0.0, 10.0]));
-                    let mut asm = seamed(&doc, &wall, &both, same_sense);
-                    asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
-                        .unwrap();
-                    assert_eq!(asm.raised.len(), laid, "{apart} {same_sense}");
+                    for split in [false, true] {
+                        let mut asm = seamed(&doc, &wall, &both, same_sense);
+                        if split {
+                            on_two_faces(&mut asm, &wall);
+                        }
+                        asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
+                            .unwrap();
+                        assert_eq!(asm.raised.len(), laid, "{apart} {same_sense} {split}");
+                    }
                 }
             }
         }
@@ -1044,8 +1049,8 @@ mod tests {
         ))
     }
 
-    /// Gives the second of two edges made by [`seamed_at`] on [`flat`] a face of its own on that surface.
-    fn on_two_faces(asm: &mut Assembler<'_>) {
+    /// Gives the second of two edges made by [`seamed_at`] a face of its own on `surface`.
+    fn on_two_faces(asm: &mut Assembler<'_>, surface: &Surface) {
         let second = asm.edges[1].id;
         let all = core::mem::take(&mut asm.faces[0].loops[0]);
         let (uses, left) = all.into_iter().partition(|u| u.0 == second);
@@ -1053,7 +1058,7 @@ mod tests {
         asm.add_face(FaceSpec {
             entity: 91,
             shell: 0,
-            surface: flat(),
+            surface: surface.clone(),
             natural: true,
             bounds: vec![BoundSpec {
                 uses,
@@ -1066,12 +1071,21 @@ mod tests {
 
     /// The other line from the corner lies on the wall already, so nothing is proposed for it and it stays.
     /// The new line would run on it for ten resolutions, or two: it stays too, also where the two are on
-    /// two faces of the surface. From the corner's own foot it is laid, and it alone. Whichever is listed
-    /// first, each drawn to the corner or from it.
+    /// two faces of the surface. From the corner's own foot it is laid, and it alone. Where the two share
+    /// no vertex it stays there too: it would end on the other. Whichever is listed first, each drawn to
+    /// the corner or from it.
     #[test]
     fn a_seam_that_would_be_laid_on_one_that_stays_stays() {
         let doc = Document::default();
-        for (x, laid) in [(1e-4, 0), (2e-5, 0), (0.0, 1)] {
+        let corner = Some(Point3::ORIGIN);
+        for (x, corner, laid) in [
+            (1e-4, corner, 0),
+            (2e-5, corner, 0),
+            (0.0, corner, 1),
+            (1e-4, None, 0),
+            (2e-5, None, 0),
+            (0.0, None, 0),
+        ] {
             for turned in [[false, false], [true, false], [false, true], [true, true]] {
                 let [a, _] = opposite(x, turned);
                 let b = if turned[1] {
@@ -1082,13 +1096,15 @@ mod tests {
                 for two in [[&a, &b], [&b, &a]] {
                     for split in [false, true] {
                         let both = two.map(|c| (c, [0.0, 1.0]));
-                        let mut asm = seamed_at(&doc, &flat(), &both, true, Some(Point3::ORIGIN));
+                        let mut asm = seamed_at(&doc, &flat(), &both, true, corner);
+                        let [e, f] = [0, 1].map(|k| asm.edges[k].ends);
+                        assert_eq!(e.iter().any(|v| f.contains(v)), corner.is_some());
                         if split {
-                            on_two_faces(&mut asm);
+                            on_two_faces(&mut asm, &flat());
                         }
                         asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
                             .unwrap();
-                        let name = format!("{x} {turned:?} {split}");
+                        let name = format!("{x} {corner:?} {turned:?} {split}");
                         assert_eq!(asm.raised.len(), laid, "{name}");
                         for (e, was) in asm.edges.iter().zip(two) {
                             let stays = laid == 0 || *was == b;
@@ -1116,7 +1132,7 @@ mod tests {
                         let shared = |v| asm.edges.iter().all(|e| e.ends.contains(&v));
                         assert!(asm.edges.first().unwrap().ends.into_iter().any(shared));
                         if split {
-                            on_two_faces(&mut asm);
+                            on_two_faces(&mut asm, &flat());
                         }
                         let was: Vec<Curve> = asm.edges.iter().map(|e| e.curve.clone()).collect();
                         asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
@@ -1147,7 +1163,7 @@ mod tests {
             let lay = |units: u64, look: Option<usize>| {
                 let both = [(&a, [0.0, 1.0]), (&b, [0.0, 1.0])];
                 let mut asm = seamed_at(&doc, &flat(), &both, true, Some(Point3::ORIGIN));
-                on_two_faces(&mut asm);
+                on_two_faces(&mut asm, &flat());
                 let (mut budget, stop) = (Budget::new(units), Stop::new());
                 let mut work = Work::new(&mut budget, &stop);
                 work.looks.1 = look;
