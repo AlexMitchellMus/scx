@@ -155,7 +155,7 @@ pub(crate) fn short_of_tip(
         return Ok(None);
     };
     let cut = Surface::Nurbs(cut);
-    let Some(left) = clamped(over, &cut.domain()).filter(|left| *left != over) else {
+    let Some(left) = clamped(over, &cut).filter(|left| *left != over) else {
         return Ok(None);
     };
     let moved = offset_short_of_tip(&cut, own, along, left, budget, stop)?;
@@ -306,7 +306,7 @@ mod tests {
         let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
         let (grown, to, _) =
             scx_surface::extend_ruled_by_margin(&s, own.domain(), margin, budget, &stop);
-        let over = clamped(to, &grown.domain()).unwrap();
+        let over = clamped(to, &grown).unwrap();
         let along = Length::from_mm(along);
         let (net, left) = short_of_tip(&grown, own, along, over, budget, &stop).unwrap()?;
         let Surface::Nurbs(net) = net else {
@@ -404,7 +404,7 @@ mod tests {
         let (all, stop) = (&mut Budget::unlimited(), Stop::new());
         let (grown, to, _) =
             scx_surface::extend_ruled_by_margin(&s, own.domain(), 20.0, all, &stop);
-        let over = clamped(to, &grown.domain()).unwrap();
+        let over = clamped(to, &grown).unwrap();
         let ask = |budget: &mut Budget, stop: &Stop| {
             let past = past_tip(&grown, &own, over, budget, stop)?;
             assert!(past.is_some());
