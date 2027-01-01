@@ -256,8 +256,11 @@ pub(crate) fn split_points<P: Control>(points: &[P], u: f64) -> Option<Halves<P>
 ///   points are finite.
 /// - **Two parts that meet** have their common end from different cuts, which round apart.
 ///
-/// Errors when a parameter is not finite, when `to` is below `from` or the range lies outside
-/// `[0, 1]`, and when there are no points.
+/// Of homogeneous points, weights above 0 don't guarantee weights above 0 after the cuts: very
+/// small ones can round to 0, so the caller looks at them again.
+///
+/// Errors when a parameter is not finite, when `to` is below `from` or the range lies wholly
+/// outside `[0, 1]`, and when there are no points.
 pub fn part<const D: usize>(points: &[[f64; D]], [from, to]: [f64; 2]) -> Result<Vec<[f64; D]>> {
     for end in [from, to] {
         if !end.is_finite() {

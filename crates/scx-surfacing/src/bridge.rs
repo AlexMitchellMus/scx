@@ -2069,8 +2069,9 @@ pub struct BoundaryFace {
     /// tangent was shortened to because the surface folds at the natural one
     /// (`scx_make::HeldLoftFaces::shortened`). `None` where it wasn't.
     pub shortened: [Option<f64>; 2],
-    /// Whether the tangents of a surface through curves one way are shown not to fold it
-    /// (`scx_make::HeldLoftFaces::unfolded`); `None` where that isn't checked.
+    /// Whether a surface through curves one way is shown locally regular, without a fold in a small
+    /// neighbourhood of any of its points: not that it can't meet itself, nor that the full check
+    /// finds nothing (`scx_make::HeldLoftFaces::unfolded`); `None` where that isn't checked.
     pub unfolded: Option<bool>,
 }
 

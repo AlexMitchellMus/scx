@@ -163,12 +163,15 @@ pub struct HeldLoftFaces {
     pub basis: Option<Basis>,
     /// For the first and the last curve, the strength its tangent was shortened to, where none
     /// was given and the surface folds at the natural one. Where one is shortened, it is the
-    /// largest shown to fit: one larger by at most [`STRENGTH_STEP`] is not shown to. Where both
+    /// largest the search found to fit: one larger by at most [`STRENGTH_STEP`] is not shown to, but
+    /// a stretch of larger ones that fit can lie between its steps. Where both
     /// are, that holds for one strength at both ends; each is then let out further with the
     /// other at that strength, where the two found so fit together.
     pub shortened: [Option<f64>; 2],
-    /// Whether the surface is shown not to fold; `false` where the check could not decide, and
-    /// for a loft holding nothing, which isn't checked.
+    /// Whether the surface is shown locally regular: no fold in a small neighbourhood of any of its
+    /// points. It doesn't say that the surface can't meet itself farther on, nor that the full check
+    /// of the face finds nothing. `false` where the check could not decide, which a caller should
+    /// show, and for a loft holding nothing, which isn't checked.
     pub unfolded: bool,
 }
 

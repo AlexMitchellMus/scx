@@ -1654,10 +1654,11 @@ pub enum Note {
         /// The body's box diagonal, in millimetres.
         size: f64,
     },
-    /// A hollow of the solid touches the wall it lies in, over an area, in a line or in a point: it
-    /// is open to the outside there and the wall has no thickness. The faces were sewn
-    /// ([`Built::stitch`]) and the hollow kept as the file has it; the volume is right. A stitch or
-    /// a Boolean of the caller's makes no such body. One each such hollow; the import's report says
+    /// A hollow of the solid touches the wall it lies in, over an area, in a line or in a point,
+    /// within the contact tolerance, so a gap smaller than that counts too: it is open to the outside
+    /// there and the wall has no thickness. The faces were sewn ([`Built::stitch`]) and the hollow
+    /// kept as the file has it; the volume is right. A stitch or a Boolean of the caller's makes no
+    /// such body. One each such hollow; the import's report says
     /// it too ([`ImportWarning::HollowOnWall`]), as do the body's
     /// [`warnings`](scx_brep::op::Outcome::warnings) where [`Built::faces`] has both faces: not of
     /// a body the file makes of others, which may have lost the hollow again.
