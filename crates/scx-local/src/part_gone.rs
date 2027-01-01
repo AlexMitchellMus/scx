@@ -29,10 +29,11 @@
 //! distance are those of one edge of that face, the first to go.
 //!
 //! **Flat or bent.** A plane, a cylinder and its like, and a net that reads as one of them, are known. Of
-//! any other surface (an extrusion, an offset) nothing is taken for granted: it bends at an edge where the
-//! edge leaves the surface's own tangent plane at the crest by half the resolution or more ([`bends`]). An
-//! edge never leaves a flat face, however that is written. Where a face isn't shown to bend it joins
-//! nothing, and it is named only where the edge has no face that is.
+//! any other surface (an extrusion, an offset) nothing is taken for granted: it bends at an edge where its
+//! own points under the edge leave its tangent plane at the crest by half the resolution or more
+//! ([`bends`]). The points of a flat face never do, however it is written and however far within its
+//! accuracy the edge's curve strays from it. Where a face isn't shown to bend it joins nothing, and it is
+//! named only where the edge has no face that is.
 //!
 //! **How exact.** The distance and the crest's height are read to a 64th of the resolution ([`FINE`]). The
 //! place is about there: across the way the curve is level at its crest, so it may be off by far more. A
@@ -366,9 +367,10 @@ fn shape(
     Ok(is)
 }
 
-/// Whether the face `id` bends along `side` at the part `gone`: whether the edge leaves the face's tangent
-/// plane at the crest by half of `zone` or more, at the corner, at the place or at the end `to`. On a wall
-/// that is level at its crest it does so by the whole fall, and on a flat face it never does.
+/// Whether the face `id` bends along `side` at the part `gone`: whether its points under the edge leave its
+/// own tangent plane at the crest by half of `zone` or more, at the corner, at the place or at the end `to`.
+/// On a wall that is level at its crest they do so by the whole fall, and on a flat face they never do. All
+/// points are the face's own: the edge's curve may stray from the face within its accuracy.
 fn bends(
     side: &Side<'_>,
     id: FaceId,
@@ -377,15 +379,17 @@ fn bends(
     zone: f64,
     meter: &mut Meter<'_>,
 ) -> Result<bool, LocalError> {
-    meter.pay(4)?;
     let [top, low] = gone.on;
     for u in side.edge.uses_on(|f| f.id() == id) {
-        meter.step()?;
-        let above = [Approach::Above; 2];
-        let Some(n) = u.face().surface().normal(u.uv_at(low), above) else {
+        // the normal, and four points each with its place on the face
+        meter.pay(9)?;
+        let surface = u.face().surface();
+        let crest = u.uv_at(low);
+        let Some(n) = surface.normal(crest, [Approach::Above; 2]) else {
             continue;
         };
-        let off = |t: f64| (side.curve.point(t) - gone.at).dot(n.as_vec()).abs();
+        let crest = surface.point(crest);
+        let off = |t: f64| (surface.point(u.uv_at(t)) - crest).dot(n.as_vec()).abs();
         if [side.from, top, to]
             .into_iter()
             .any(|t| off(t) >= 0.5 * zone)

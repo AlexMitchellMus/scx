@@ -677,6 +677,35 @@ fn written(body: &Brep, faces: &[FaceId], how: Written) -> Brep {
     whole.map_err(|u| u.cause).unwrap().0
 }
 
+/// `body` with the spline edges of `faces` bowed along `along`, by 3/4 of `d` in the middle: the surfaces and
+/// trims stay, and the curves stray from the faces.
+fn bowed(body: &Brep, faces: &[FaceId], along: Vec3, d: f64) -> Brep {
+    let mut draft = body.clone().into_draft();
+    let mut edges = 0;
+    for u in faces.iter().flat_map(|&f| body.face(f).unwrap().uses()) {
+        let scx_brep::EdgeShape::Curve { curve, .. } =
+            &mut draft.edge_mut(u.edge().id()).unwrap().shape
+        else {
+            continue;
+        };
+        let scx_curve::Curve::Nurbs(old) = &*curve else {
+            continue;
+        };
+        let mut points = old.points().to_vec();
+        assert_eq!((old.degree(), points.len()), (3, 4));
+        for p in &mut points[1..3] {
+            *p = (Point3::from_array(*p) + along * d).to_array();
+        }
+        let knots = scx_nurbs::KnotVector::new(3, old.knots().to_vec()).unwrap();
+        let new = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        *curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(new));
+        edges += 1;
+    }
+    assert!(edges >= faces.len(), "{edges}");
+    let whole = draft.finish(&Document::default());
+    whole.map_err(|u| u.cause).unwrap().0
+}
+
 /// The flat ends of a drawn part, and its curved walls.
 fn caps_and_walls(part: &Part) -> [Vec<FaceId>; 2] {
     let along = part.up.cross(part.aside);
@@ -692,6 +721,7 @@ fn caps_and_walls(part: &Part) -> [Vec<FaceId>; 2] {
 
 /// What is told does not hang on how the faces are written: a flat cap joins nothing as an extrusion of a
 /// line, as a turned line, as an offset or as a net, and a wall still joins its own two edges as an extrusion.
+/// Nor on how far within the resolution an edge's curve strays from its cap: by 0, 4.5e-6 and 6.75e-6 here.
 #[test]
 fn the_same_is_told_however_the_caps_and_walls_are_written() {
     use Written::{Extrusion, Net, Offset, Turned};
@@ -717,7 +747,7 @@ fn the_same_is_told_however_the_caps_and_walls_are_written() {
             (&caps[..1], Net),
             (&caps, Net),
         ];
-        let flat = part.flat();
+        let (flat, along) = (part.flat(), part.up.cross(part.aside));
         let plain = CALLS.map(|call| told(&call.run(part, -0.5, Proofs::Sample).unwrap().1));
         let alike = |told: &[Told], plain: &[Told]| {
             let mut named: Vec<FaceId> = told.iter().map(|t| t.0).collect();
@@ -726,10 +756,14 @@ fn the_same_is_told_however_the_caps_and_walls_are_written() {
                 plain.iter().any(|p| {
                     let after = t.2.unwrap() - p.2.unwrap();
                     let high = (t.1 - p.1).dot(part.up);
+                    // the wall's two edges go together: the last digit says which of them is read
+                    let aside = (t.1 - p.1).dot(along);
+                    let ends = [0.0, 5.0].iter().any(|y| (aside.abs() - y).abs() < 1e-5);
                     (t.0, t.3) == (p.0, p.3)
                         && after.abs() < 4e-7
                         && high.abs() < 4e-7
-                        && (t.1 - p.1).length() < 4e-3
+                        && ends
+                        && (t.1 - p.1 - along * aside).length() < 4e-3
                 })
             });
             named == walls && same
@@ -748,14 +782,18 @@ fn the_same_is_told_however_the_caps_and_walls_are_written() {
                 wrong.push(format!("{name} {faces:?} Offset: {told:?}"));
             }
         }
-        for (faces, how) in forms {
-            let copy = Part {
-                body: written(&part.body, faces, how),
-                ..*part
-            };
+        let bows = [6e-6, 9e-6, -9e-6]
+            .into_iter()
+            .flat_map(|d| [(&caps[..1], Extrusion, d), (&caps, Extrusion, d)]);
+        for (faces, how, bow) in forms.map(|(f, h)| (f, h, 0.0)).into_iter().chain(bows) {
+            let mut body = written(&part.body, faces, how);
+            if bow != 0.0 {
+                body = bowed(&body, faces, along, bow);
+            }
+            let copy = Part { body, ..*part };
             for (call, plain) in CALLS.into_iter().zip(&plain) {
                 for proofs in [Proofs::Sample, Proofs::Prove] {
-                    let what = format!("{name} {faces:?} {how:?} {call:?} {proofs:?}");
+                    let what = format!("{name} {faces:?} {how:?} {bow} {call:?} {proofs:?}");
                     let told = match call.run(&copy, -0.5, proofs) {
                         Ok((_, warnings)) => told(&warnings),
                         Err(e) => {
