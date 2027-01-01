@@ -25835,6 +25835,7 @@ fn once_routed(
     // `boolean_post_process` at the fillet's finish)
     let (out, changes) =
         crate::made_merge::merged(body, out, changes, (&mut made, &mut corners), budget, cx)?;
+    folded_past_end(body, plan, &out, &made, budget, cx)?;
     let (out, changes) = creased(plan, out, changes, &mut made, budget, cx)?;
     // the retries the pass's corners, caps and spokes took (RD19, RD48, RD50, PF1216), noted on
     // the operation only for the pass that is made: the blend records them on its result
@@ -25899,6 +25900,116 @@ fn held_owed(out: &mut Brep, plan: &Plan, made: &[MadeFace], cx: &mut Cx<'_>) {
         cx.scratch.note_warning(w);
     }
 }
+
+/// Refuses a round whose ball folds over itself past an end of its edge, on the part its face keeps
+/// ([`crate::trace::folds_past_end`], row `PF13604`). Asked of the finished faces, which alone say how
+/// much of what was marched past an end is left.
+///
+/// Not asked: a law's ball, a face that is no net (a cylinder's or a torus' ball is the same at every
+/// section), a face joined with another run's round (its parameters are not this run's), a closed edge,
+/// and the sections past an end that the face holds only in part.
+///
+/// # Errors
+///
+/// [`crate::TraceError::BallFolds`] of the edge, and the budget's and the stop's.
+fn folded_past_end(
+    body: &Brep,
+    plan: &Plan,
+    out: &Brep,
+    made: &[MadeFace],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let steps = u64::try_from(made.len()).unwrap_or(u64::MAX);
+    cx.stop.check()?;
+    budget.charge(steps)?;
+    let mut faces: BTreeMap<EdgeId, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut edges: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+    for m in made {
+        faces.entry(m.edge).or_default().insert(m.face);
+        edges.entry(m.face).or_default().insert(m.edge);
+    }
+    for planned in plan.chains() {
+        let refused = |cause| {
+            InsertError::Plan(PlanError::Trace {
+                ask: planned.ask(),
+                cause,
+            })
+        };
+        for run in planned.trace().map_or(&[][..], crate::trace::Trace::runs) {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            let link = run.along(body).map_err(refused)?;
+            if link.is_closed(body).map_err(refused)? {
+                continue;
+            }
+            let (_, over) = link.curve(body).map_err(refused)?;
+            let of: BTreeSet<FaceId> = (run.pieces().iter())
+                .filter_map(|e| faces.get(&e))
+                .flatten()
+                .copied()
+                .collect();
+            for f in of {
+                let own = (edges.get(&f)).is_some_and(|all| all.iter().all(|&e| run.covers(e)));
+                let Some(face) = out.face(f).filter(|_| own) else {
+                    continue;
+                };
+                let Some(kept) = whole_sections(face, budget, cx.stop)? else {
+                    continue;
+                };
+                let folds = crate::trace::folds_past_end(run, over, kept, tol, budget, cx.stop)
+                    .map_err(refused)?;
+                if let Some(cause) = folds {
+                    return Err(refused(cause));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The stretch along its edge over which the round `face`, a blend's own net, is kept from rail to rail:
+/// where both its rails run. `None` for any other surface, and where a rail is not kept.
+fn whole_sections(
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, InsertError> {
+    let Surface::Procedural(p) = face.surface() else {
+        return Ok(None);
+    };
+    let Some(net) = p.exact_net() else {
+        return Ok(None);
+    };
+    let (least, most) = (net.domain().min().y, net.domain().max().y);
+    let mut rails = [None::<[f64; 2]>; 2];
+    for u in face.uses() {
+        stop.check()?;
+        budget.charge(1)?;
+        let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
+            continue;
+        };
+        let [a, b] = [u.uv_at(interval.min()), u.uv_at(interval.max())];
+        for (rail, at) in rails.iter_mut().zip([least, most]) {
+            // a rail's pcurve is the net's own side; a section crosses from one to the other
+            if [a, b]
+                .iter()
+                .all(|q| (q.y - at).abs() <= RAIL_SIDE * (most - least))
+            {
+                let [lo, hi] = rail.unwrap_or([f64::INFINITY, f64::NEG_INFINITY]);
+                *rail = Some([lo.min(a.x).min(b.x), hi.max(a.x).max(b.x)]);
+            }
+        }
+    }
+    let [Some([a0, b0]), Some([a1, b1])] = rails else {
+        return Ok(None);
+    };
+    Ok(Some([a0.max(a1), b0.min(b1)]))
+}
+
+/// How near a side of a round's net, of its width, both ends of an edge lie that is its rail.
+const RAIL_SIDE: f64 = 1e-6;
 
 /// `out` with each round whose ball folds over itself ([`crate::trace::Run::creased`]) cut
 /// along its crease ([`crate::ball_crease`], row `PF7108`), each half a made face; `out` as it
