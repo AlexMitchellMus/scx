@@ -164254,8 +164254,8 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
   walls, worked as a flux through the faces, gives 0.678027, 2.723695 and 10.991074 (row PF6945: an earlier integral read the
   wrong face beside the seam rounds and stood 4.2e-4 off). The half walls meet a few hundredths
   of a degree off smooth, and the envelope is cut at the plane between them (2.2e-4 at r 1). The pin lofts the split
-  sides otherwise (PF6127), so its volume is no measure here. On NURBS images both base rims are refused,
-  `trace_rail` (row PF7249).
+  sides otherwise (PF6127), so its volume is no measure here. On NURBS images both base rims were refused,
+  `trace_rail` (row PF7249); under Sample both build since join 1335, at 5044.942304 for 5044.942292.
 - Not built: the seams after the base or top rim (row PF7250); the top rim after the seams (the pin refuses that one).
 - Tests: `loft_seam_orders.rs` (`the_base_rim_after_the_seams_rounds_a_quarter`, `_a_half`, `_one`, `the_base_rim_of_the_loft_as_drawn_rounds_one`),
   `join_across_leaning_side_edge.rs` (`rounds_share_the_section_whichever_link_the_side_edge_leans_over`),
@@ -164330,7 +164330,8 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
   at the side's middle. Since PF7705 step 2 it does.
 - **On the loft that holds its angles** (`PF8131`, the default) both base rims build under Sample, 18 and 26 faces, none apart. The ball's own flux
   integral over the walls and seam rounds of scx's seamed bodies gives 11.099391 (sides whole) and 11.097942 (split) at r 1; scx takes 11.099370 and
-  11.097942. Prove refuses both, `trace_rail` (row PF8711), and Sample refuses their NURBS images (row PF7249).
+  11.097942. Prove refuses both, `trace_rail` (row PF8711), and Sample refused their NURBS images (row PF7249);
+  since join 1335 it builds them, at the same volume as the analytic bodies.
 - **A crossing station's foot is no nearer the line than its solve's rounding.** `rail_joint_sampled`'s secant asked the foot to `1e-12` of the
   line. On the hell rim's edge 134 at 13.88871, a chamfer's net, neighbouring parameters read it up to 9e-11 off either side, so which round fell
   within `1e-12` was down to the bits of the step's start, and new rates lost the body. Where the bracket closes to neighbouring parameters of the
