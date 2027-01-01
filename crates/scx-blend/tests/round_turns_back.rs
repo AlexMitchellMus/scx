@@ -195,7 +195,9 @@ fn a_round_whose_ball_turns_back_past_the_end_builds() {
     }
 }
 
-/// The slope at the other end of the edge, and the whole block mirrored.
+/// The slope at the other end of the edge, and the whole block mirrored. The ball of 1.1 takes up to
+/// 53,771 units here and in the next test. It took up to 30,001 before a march's steps were also read
+/// over shorter spans (#2399), and 267,000 as a stall.
 #[test]
 fn a_ball_turns_back_the_same_at_either_end_and_mirrored() {
     let (body, top) = sloped(1.5, 0.8, -1.0);
@@ -207,7 +209,7 @@ fn a_ball_turns_back_the_same_at_either_end_and_mirrored() {
         for r in [1.1, 1.25, 1.4] {
             let (fits, work) = named(body, top, r, Proofs::Prove);
             assert!((fits - fits_the_front(0.8)).abs() < 1e-6, "{r}: {fits}");
-            assert!(work < 40_000, "{r}: {work}");
+            assert!(work < 60_000, "{r}: {work}");
         }
         let b = rounded(body, vec![top], 1.0, Proofs::Prove).0.unwrap();
         assert!((vol(&b) - 2955.935862827).abs() < 1e-6);
@@ -232,7 +234,7 @@ fn a_ball_turns_back_the_same_turned_far_off_and_in_a_hollow() {
         for r in [1.1, 1.25, 1.4] {
             let (fits, work) = named(body, *top, r, Proofs::Prove);
             assert!((fits - fits_the_front(0.8)).abs() < 1e-6, "{r}: {fits}");
-            assert!(work < 40_000, "{r}: {work}");
+            assert!(work < 60_000, "{r}: {work}");
         }
         let b = rounded(body, vec![*top], 1.0, Proofs::Prove).0.unwrap();
         assert!(
