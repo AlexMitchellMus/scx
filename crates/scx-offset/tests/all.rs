@@ -206,6 +206,7 @@ mod open_cube_column;
 mod open_lens;
 mod overhang;
 mod pad_cut_by_hole;
+mod part_gone;
 mod passes_with_ball;
 mod past_a_hole_floor;
 mod past_a_hollow;

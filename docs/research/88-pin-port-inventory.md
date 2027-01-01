@@ -182443,3 +182443,21 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - A reserve that is negative stays `NotFinite`. An end that is NaN never gets that far: it is `ReadCause::NonFinite` at the number, as for every face.
 - **Changed refusal:** a caller that matches on `NotFinite` for these sees `Range`. No record is read that was refused, and none refused that was read.
 - Tests: `a_blend_faces_range_out_of_order_is_refused_as_any_faces`, `held::a_held_faces_range_out_of_order_is_refused_as_any_faces`.
+
+## PF13033 as built (2027-01-01): a crest that goes with a flat end is named (#3743)
+
+**Seen.** A bore's wall leaves a flat end through a groove 0.0048 deep and comes down to a crest 1.018 past the end's plane. The end moved in by 0.1 cuts the part off flat, crest and all: 23158.2947. That body is right (#1241: the edit is built, and a warning says what was used up and where). No warning said it.
+
+**Said now.** `WarningKind::PartOfFaceGone`, by `offset_faces` and both `move_faces`: the wall, the crest's top, how far the end had gone when it went (0.0048), and the moved face. Bodies are as before: the reading comes after the body is made and writes the report alone.
+
+**How it is known** (`scx_local::part_gone`). The place search doesn't know: with the near meetings gone it takes the one that is left. So the finished body is read. An edge at a corner of the moved face gives the stretch that the move took off it. Where the height along the way falls back by the resolution or more and then rises past the same place again, that piece went at once. It is the same for a hollow filled by an end moved out, and for a crest lower than the end was. How many times the plane meets the wall doesn't come into it: beside a crest that stays under the end, its plane meets the wall once before the move and once after.
+
+**One part or two.** Two edges show one part where both show that they bend with one face and the falls overlap. A flat end cap joins nothing, so a drawn part with a crest on either side of the end gets two warnings, each with the place and distance read on an edge of the wall it names. A plane, a quadric or torus and a net that reads as one are known to be flat or bent. Any other surface bends at an edge only where its own points under the edge leave its tangent plane at the crest by half the resolution (the edge's curve itself may stray from a flat face by more than that): so a flat cap written as an extrusion of a line or as an offset of a plane joins nothing either.
+
+**How exact.** Distance and crest height to a 64th of the resolution, the crest's place across only about there. A fall of the resolution or more counts always, one under 62/64 of it never.
+
+**Beside the others.** `FaceUsedUp` is a face with nothing left, `PieceGone` a separate piece of the body. This is a part of a face that stays. Place and distance are as in `FaceUsedUp` (`at`, `after`, the distance without a sign).
+
+**Not told.** A bump in the middle of a wall that no edge at a corner of the end shows; a closed edge; an end that turns. With a face of the edge moved as well, the distance is not given.
+
+Tests: scx-offset `part_gone`, volumes, turns and places by hand.

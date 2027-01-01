@@ -124,7 +124,8 @@ impl scx_brep::op::NoSkips for Offset {
 /// second stop passed, which is refused (row PF11267). A face
 /// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`), and so is a
 /// face a flat one went past and left where it was (`LeftStanding`, row `PF8520`), and one whose end
-/// it ran on past (`EndRunsOn`, row `PF10599`); the shells
+/// it ran on past (`EndRunsOn`, row `PF10599`), and a part of a face that went at once
+/// (`PartOfFaceGone`, row `PF13033`); the shells
 /// and thickens made of the same steps say nothing of either. The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so. An offset that leaves nothing is
 /// refused, read off the body it made whatever route made it (row `PF8394`), and so
@@ -204,6 +205,7 @@ pub fn offset_faces_with(
     let goes: Vec<_> = asks.iter().map(goes).collect();
     let done = scx_local::say_left_standing(done, body, &goes, cx);
     let done = ends.said(done);
+    let done = scx_local::say_part_gone(done, body, &goes, cx).map_err(OffsetError::of_read)?;
     let done = scx_local::say_runs_on(done, body, &goes, cx).map_err(OffsetError::of_read)?;
     // A result that touches itself at one point alone says so, as a Boolean's does (PF9027).
     Ok(done.say_pinched(&[body]))
