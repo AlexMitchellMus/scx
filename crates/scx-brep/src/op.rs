@@ -1407,7 +1407,8 @@ pub enum WarningKind {
     /// The blend of the entity, a picked edge of the body the operation was given, stops at the edge's
     /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
     /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
-    /// Said once each end.
+    /// Said once each end. Said too of a blend with no style asked that ends square to its edge at the bend of an
+    /// end wall, where going on up that wall is not built (#3610): what is past the bend stays.
     ///
     /// The plane may lean: at the foot of a wall that runs on past the end of its plate, over an underside that
     /// rises from there by more than 10 degrees, it is that of the plate's end face (row `PF13257`). `face` is the
