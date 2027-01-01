@@ -395,7 +395,7 @@ Duplicated tolerance constants (determinism audit, 11-26):
      is `num::value_cmp`, for points `Point2::value_cmp` and `Point3::value_cmp`: both zeros are
      level, and every NaN comes last. `total_cmp` alone is right where any fixed order will do.
    - **Angles.** `atan2(y, x)` is -π where `y` is -0 and `x` is negative. A function that
-     promises `(-π, π]` brings it to π.
+     promises `(-π, π]` brings it to π with `num::wrap_angle(a)`.
    - **Signs.** An exact zero is tested for before `signum`, `copysign` or `is_sign_negative`
      decides anything.
    - **"The same bit for bit"** doesn't include a zero's sign when two results are compared,

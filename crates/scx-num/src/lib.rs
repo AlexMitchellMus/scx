@@ -12,12 +12,13 @@
 //! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact
 //! rationals of bounded size that refuse past it ([`rational`]), and the binomial coefficients
 //! as doubles ([`binomial`]), and the free end of a round face as a frame ([`seat`]), and the bits
-//! of a number as a key ([`key_bits`]), and the order of numbers by value ([`value_cmp`]).
+//! of a number as a key ([`key_bits`]), and the order of numbers by value ([`value_cmp`]), and an
+//! angle brought into `(-π, π]` ([`wrap_angle`]).
 //! [`eft`] and [`fmath`] are `scx-fmath`'s, re-exported for the crates that still take them from
 //! here. Depends only on `scx-base` and `scx-fmath`.
 //!
-//! Every module but [`binomial`], [`budget`], [`cert`], [`consts`], [`de_casteljau`], [`dense`], [`eft`],
-//! [`exact_sum`], [`fmath`], [`interval_box`], [`invert`], [`jet`], [`key`], [`trig`], [`units`],
+//! Every module but [`angle`], [`binomial`], [`budget`], [`cert`], [`consts`], [`de_casteljau`], [`dense`],
+//! [`eft`], [`exact_sum`], [`fmath`], [`interval_box`], [`invert`], [`jet`], [`key`], [`trig`], [`units`],
 //! [`error`] and the
 //! crate's own `expansion` (exact sums and products) is moved from solidcore at commit
 //! `03e16c9ee766de5b9b1ced845e5149d62ff493b8` with its results unchanged bit for bit
@@ -36,6 +37,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod affine_fit;
+pub mod angle;
 pub mod banded;
 pub mod binomial;
 pub mod budget;
@@ -84,6 +86,7 @@ pub mod vector2d;
 pub mod vector3d;
 mod wide;
 
+pub use angle::wrap_angle;
 pub use cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Proofs, Reads, Recorded};
 pub use error::{NumError, NumFailure, Result};
 pub use key::{key_bits, value_cmp};
