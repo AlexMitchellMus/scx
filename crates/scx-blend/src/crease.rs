@@ -6199,12 +6199,21 @@ fn section(
                 },
             },
             // or a sphere or torus about the axis: a wall in every plane through it
-            Some(t) => match nets.surface(body, f) {
-                Some(s) if about_axis(&t, s, tol) => Some(s.clone()),
+            Some(t) => match turned_support(
+                body,
+                f,
+                (&t, ask.section),
+                chain,
+                tol,
+                (nets, flats),
+                budget,
+                cx,
+            )? {
+                Some(s) if about_axis(&t, &s, tol) => Some(s),
                 Some(s) if matches!(ask.section, Section::Circle | Section::Chord) => {
-                    meridian(&t, s, start, tol).and_then(|(centre, radius)| {
+                    meridian(&t, &s, start, tol).and_then(|(centre, radius)| {
                         *walls.get_mut(k)? = Some(Wall { k, centre, radius });
-                        Some(s.clone())
+                        Some(s)
                     })
                 }
                 _ => None,
@@ -7093,6 +7102,37 @@ fn fixed_ball(
         && on_ball(plane)
         && on_ball(wall))
     .then_some((k, exact))
+}
+
+/// The surface of `f` a turned round stands on: its reading or its own, and where that is a net, the plane
+/// ([`Flats::plane`]), cylinder or cone it is proved to be over the face ([`crate::flat::read_as`]), where
+/// the operation promotes geometry (row PF13352). Only for a round along an arc: a full circle's rim and a
+/// chamfer's have their own readings of the nets beside them, which come after this one's refusal.
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+///
+/// perf: at most two recognitions per net face beside a turned edge, each paid.
+fn turned_support(
+    body: &Brep,
+    f: FaceId,
+    (t, section): (&Turned, Section),
+    chain: usize,
+    tol: f64,
+    (nets, flats): (&Nets, &mut Flats),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Surface>, InsertError> {
+    let own = nets.surface(body, f);
+    let arc_round = matches!(section, Section::Circle) && !t.whole;
+    if !matches!(own, Some(Surface::Nurbs(_))) || !arc_round || !cx.promotes() {
+        return Ok(own.cloned());
+    }
+    if let Some(p) = flats.plane(body, f, chain, budget, cx)? {
+        return Ok(Some(Surface::Plane(p)));
+    }
+    Ok(crate::flat::read_as(body, f, tol, budget, cx.stop)?)
 }
 
 fn about_axis(t: &Turned, s: &Surface, tol: f64) -> bool {
@@ -10404,7 +10444,8 @@ fn on_end(
 
 /// The end face's plane (normal `n`) as the cap of the turned round `r` at `v` (module
 /// docs): a plane through the axis ends the region where the edge ends; a plane along the
-/// axis is taken where it leaves the whole section before it at the edge's other end and
+/// axis, or slanting across it (row PF13352: a corner cut off across a narrow arc), is taken
+/// where it leaves the whole section before it at the edge's other end and
 /// cuts each circle of the section once between there and the angle the region is run on
 /// to past `v` ([`run_past`]: none where the whole section is past the plane at `v`). A
 /// section that straddles the plane at `v` (a convex corner whose end face meets the edge
@@ -10429,9 +10470,6 @@ fn turned_cap(
     let other = t.sweep - angle;
     let tangent = t.turn(r.dir, angle);
     let through = n.cross(tangent).length() <= 1e-9;
-    if !through && n.dot(t.axis).abs() > 1e-9 {
-        return Err(RollWhy::Corner { vertex: v }.into());
-    }
     let w = r.start - t.centre;
     // a plane along the axis touching the edge at `v` (row PF3983: a concave rim arc running
     // on tangentially into a straight side wall, the wall's plane the end face): the edge's
@@ -10619,10 +10657,10 @@ fn section_kept(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64
 
 /// The parts of `spans` (turns from the edge's start, within the sweep) where the turned round
 /// `r`'s whole section lies on the kept side of the plane through `at` with unit normal `n`
-/// (towards the side kept, along the axis), to `tol`. Closed form, as [`run_past`]: turned by
+/// (towards the side kept), to `tol`. Closed form, as [`run_past`]: turned by
 /// `s`, a point `x` out from the axis is `x (p cos s + q sin s) + k` from the plane, so each of
-/// the section's least and greatest reach ([`section_reach`]) is kept over one arc of turns
-/// about `atan2(q, p)`, and the section is kept where both are.
+/// the points that decide for the section ([`plane_reach`]) is kept over one arc of turns
+/// about `atan2(q, p)`, and the section is kept where all are.
 fn kept_turns(
     r: &Round,
     t: &Turned,
@@ -10639,7 +10677,8 @@ fn kept_turns(
     let tau = core::f64::consts::TAU;
     let (p, q, k) = (x0.dot(n), y0.dot(n), (t.centre - at).dot(n));
     let mut spans = spans;
-    for x in section_reach(r, w, x0) {
+    for (x, up) in plane_reach(r, t, w, x0, n) {
+        let k = k + up;
         let amp = fmath::hypot(x * p, x * q);
         // kept where amp cos(s - phi) >= -k - tol
         let c = if amp > 0.0 {
@@ -10670,8 +10709,8 @@ fn kept_turns(
 }
 
 /// How far (radians) the turned round `r`'s region runs on past its end at `angle` (0 or
-/// the sweep) before the plane through `at` (unit normal `n`, towards the side kept, square
-/// to the axis: [`turned_cap`]) leaves its whole section behind: 0 where it already does at
+/// the sweep) before the plane through `at` (unit normal `n`, towards the side kept:
+/// [`turned_cap`]) leaves its whole section behind: 0 where it already does at
 /// `angle`, `None` where part of the section never crosses the plane before the region would
 /// close on itself. Both the section straddling the end face at `v` (a slanted end face,
 /// row `PF1886`, #19967's notched arc) and the section not yet reaching it (an end plane
@@ -10681,10 +10720,10 @@ fn kept_turns(
 ///
 /// Closed form: the section lies in a plane through the axis, so each of its points is a
 /// signed distance `x` out from the axis along the section's own direction `x0`, and turned
-/// by `a` its distance to the plane is `x (x0(a) . n) + k`: linear in `x`. The section is
-/// past the plane at a turn exactly when its least and greatest `x` are ([`section_reach`]),
-/// so the run is the later of those two circles' first crossings, each where
-/// `x (p cos a + q sin a) + k` changes sign.
+/// by `a` its distance to the plane is `x (x0(a) . n) + k`, `k` with its height's share where the
+/// plane slants: linear in the point. The section is past the plane at a turn when the points
+/// that decide for it are ([`plane_reach`]), so the run is the latest of those circles' first
+/// crossings, each where `x (p cos a + q sin a) + k` changes sign.
 fn run_past(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) -> Option<f64> {
     let w = r.start - t.centre;
     let x0 = unit(w - t.axis * w.dot(t.axis))?;
@@ -10694,7 +10733,8 @@ fn run_past(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) ->
     let room = tau - t.sweep;
     let (p, q, k) = (x0.dot(n), y0.dot(n), (t.centre - at).dot(n));
     let mut run: f64 = 0.0;
-    for x in section_reach(r, w, x0) {
+    for (x, up) in plane_reach(r, t, w, x0, n) {
+        let k = k + up;
         // distance at turn s from the start: a cos s + b sin s + k
         let (a, b) = (x * p, x * q);
         if a * fmath::cos(angle) + b * fmath::sin(angle) + k <= tol {
@@ -10716,6 +10756,28 @@ fn run_past(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) ->
         run = run.max(first);
     }
     (run < room).then_some(run)
+}
+
+/// The points of the turned round `r`'s section that decide on which side of a plane of unit normal `n`
+/// the whole section lies at any turn: how far out from the axis each is, and what its height along the
+/// axis adds to its distance from the plane. A plane along the axis asks the least and the greatest way
+/// out alone ([`section_reach`]). One that slants across the axis asks the section's corners, whose
+/// triangle holds it, or where a wall's arc bulges past that triangle the corners of the box about it.
+fn plane_reach(r: &Round, t: &Turned, w: Vec3, x0: Vec3, n: Vec3) -> Vec<(f64, f64)> {
+    let slant = n.dot(t.axis);
+    if slant.abs() <= 1e-9 {
+        return section_reach(r, w, x0).map(|x| (x, 0.0)).into();
+    }
+    if r.walled() {
+        let up = section_reach(r, w, t.axis);
+        return section_reach(r, w, x0)
+            .into_iter()
+            .flat_map(|x| up.map(|y| (x, y * slant)))
+            .collect();
+    }
+    [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]]
+        .map(|c| ((w + c).dot(x0), (w + c).dot(t.axis) * slant))
+        .into()
 }
 
 /// The least and greatest signed distance out from the axis (along `x0`, the section
