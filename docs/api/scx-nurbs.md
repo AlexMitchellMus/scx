@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 414 (414 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 415 (415 with a doc comment)
 
 ### Entry-point functions
 
@@ -18,6 +18,7 @@
 | `scx_nurbs::bezier::bezier_spans_paid` | `fn bezier_spans_paid<const D: usize, E>(c: &NurbsCurve<D>, pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>) -> core::result::Result<Option<Vec<HomogeneousSpan<D>>>, E>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | `bezier_spans`, asking `pay` first for the stored knots and control points, and then before each knot it raises for the `degree + 1` points about it. |
 | `scx_nurbs::bezier::binomial` | `fn binomial(n: usize, k: usize) -> Option<f64>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The binomial coefficient `C(n, k)`, exactly; `0` for `k > n`. `None` when it is above `2^53`, where not every integer is a double. |
 | `scx_nurbs::bezier::elevate` | `fn elevate<const D: usize>(points: &[[f64; D]], times: usize) -> Result<Vec<[f64; D]>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The control points of the Bezier curve `points` (degree `points.len() - 1`) with its degree raised by `times`. |
+| `scx_nurbs::bezier::part` | `fn part<const D: usize>(points: &[[f64; D]], [from, to]: [f64; 2]) -> Result<Vec<[f64; D]>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The part `[from, to]` of the Bezier curve `points`, reparametrised to `[0, 1]`: its control points, as many as the curve's. |
 | `scx_nurbs::bezier::product_matrix` | `fn product_matrix(p: usize, q: usize) -> Result<Vec<Vec<f64>>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The Bernstein product matrix of degrees `p` and `q` (the pin's `bezier::product_matrix`), rows `0..=p+q` of `p + 1` entries: `k = C(p, i) C(q, k - i) / C(p + q, k)`, so the product of the Bezier curves `a` (degree `p`) and `b` (degree `q`) has the points `c[k] = sum_i k a[i] b[k - i]`. |
 | `scx_nurbs::bezier::reduce` | `fn reduce<const D: usize>(points: &[[f64; D]]) -> Result<Vec<[f64; D]>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The control points of the Bezier curve `points` (degree `p = points.len() - 1`, at least 2) with its degree lowered by one, by the pin's `reduce_degree` (`N_BezReduceDegree`, Piegl and Tiller's (5.41)-(5.45)): the end points are kept, the points from the left are solved forward with `alpha_i = i / p` up to the middle, those from the right backward, and for an odd degree the middle point is the mean of the two formulas. |
 | `scx_nurbs::bezier::split` | `fn split<const D: usize>(points: &[[f64; D]], u: f64) -> Result<Halves<[f64; D]>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The two halves of the Bezier curve `points` at `u` by de Casteljau's algorithm: the control points of the pieces over `[0, u]` and `[u, 1]`, reparametrised to `[0, 1]`. |

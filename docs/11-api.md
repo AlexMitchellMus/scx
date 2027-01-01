@@ -256,7 +256,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1120 |
 | [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 706 |
 | [`scx-field`](api/scx-field.md) | 1 | Field graph v1 and scalar extensions v2. | 71 |
-| [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 414 |
+| [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 415 |
 | [`scx-p21`](api/scx-p21.md) | 1 | solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure. | 259 |
 | [`scx-profile`](api/scx-profile.md) | 1 | solidcorex layer 0b: loose profile data and loose sketch planes (docs/07 §11, PF1589). | 55 |
 | [`scx-threads`](api/scx-threads.md) | 1 | Screw threads: the standards' numbers for a thread, as data (row `PF97`, research 88). | 1140 |
