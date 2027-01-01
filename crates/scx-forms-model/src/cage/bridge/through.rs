@@ -15,6 +15,7 @@
 //! Triangles without area are passed over: their edges belong to others too.
 
 use core::cmp::Ordering;
+use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 
 use scx_algo::box_tree::BoxTree;
@@ -78,17 +79,22 @@ pub(super) fn runs_through_itself<E: From<CageError>>(
         }
     }
     ask(boxes.len())?;
-    let near = BoxTree::new(&boxes).self_pairs_until(0.0, || ask(1))?;
-    for (a, b) in near {
-        ask(1)?;
-        let (Some(a), Some(b)) = (fans.get(a), fans.get(b)) else {
-            continue;
-        };
-        if a.iter().any(|one| b.iter().any(|other| meet(one, other))) {
-            return Ok(true);
+    // Each two faces are held against each other as they are found, and none are kept.
+    let own: Vec<usize> = (0..boxes.len()).collect();
+    let ended = BoxTree::new(&boxes).visit_self_pairs_across(&own, 0.0, |pair| {
+        if let Err(why) = ask(1) {
+            return ControlFlow::Break(Err(why));
         }
+        let pair = pair.and_then(|(a, b)| fans.get(a).zip(fans.get(b)));
+        if pair.is_some_and(|(a, b)| a.iter().any(|one| b.iter().any(|other| meet(one, other)))) {
+            return ControlFlow::Break(Ok(true));
+        }
+        ControlFlow::Continue(())
+    });
+    match ended {
+        ControlFlow::Break(answer) => answer,
+        ControlFlow::Continue(()) => Ok(false),
     }
-    Ok(false)
 }
 
 /// Whether the way across a face turns by more than 60 degrees from `low` to `high`.

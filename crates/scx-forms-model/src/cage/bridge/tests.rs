@@ -801,3 +801,26 @@ fn strands_from_one_point_may_not_run_along_each_other() {
         }
     }
 }
+
+/// Sixteen rows of strands beside each other, a ten-thousandth apart: as much work far from the
+/// origin as at it, but for a few steps.
+#[test]
+fn a_moved_bridge_costs_the_same_work() {
+    for n in [16, 64] {
+        let told = |x: f64| {
+            let at = |z: f64| (0..n).map(move |i| p(x, 1e-4 * i as f64, z));
+            let points: Vec<Point3> = at(0.0).chain(at(0.01)).collect();
+            let strands: Vec<_> = (0..n).map(|i| [i, n + i]).collect();
+            let mut work = 0;
+            let made = bridge_rings_watched(&points, &[], &strands, 16, 0.0, |size| {
+                work += size;
+                Ok::<(), CageError>(())
+            });
+            assert!(made.is_ok(), "{n} {x}: {made:?}");
+            work
+        };
+        let (here, moved) = (told(0.0), told(10_000.0));
+        println!("{n} strands: work {here}, moved {moved}");
+        assert!(here.abs_diff(moved) * 50 <= here, "{here} and {moved}");
+    }
+}

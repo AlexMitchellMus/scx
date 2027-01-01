@@ -6,8 +6,14 @@
 //! other one that comes near it. Two meet where they come as near as rounding leaves two lines
 //! that cross: a millionth of the strands' distance on the opening where they are closer.
 //!
+//! Pieces that come near each other are looked for within a reach taken from the size of the
+//! openings, wherever the bridge lies. Each two are held against each other as they are found and
+//! none are kept, for strands that lie close together have very many.
+//!
 //! Two strands may end in one point of an opening. Their pieces there may meet in it, but not
 //! run on along each other. A strand given twice may run along itself.
+
+use core::ops::ControlFlow;
 
 use scx_algo::box_tree::BoxTree;
 use scx_num::extent3d::Extent3d;
@@ -24,49 +30,100 @@ struct Piece {
 }
 
 /// Whether any two of `strands` meet, each given by its corners from the first opening over the
-/// rings to the second. Names from `rings` on are those of points on rings. `ask` hears of the work before it is done, and its error ends the search.
+/// rings to the second. Names from `rings` on are those of points on rings. `ask` hears of the
+/// work before it is done, and its error ends the search.
 pub(super) fn meet_anywhere<E: From<CageError>>(
     strands: &[Vec<Corner>],
     rings: usize,
     mut ask: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
-    let mut pieces = Vec::new();
-    let mut boxes = Vec::new();
-    let mut widest = 0.0_f64;
-    for (strand, corners) in strands.iter().enumerate() {
-        ask(corners.len())?;
-        for (&from, &to) in corners.iter().zip(corners.iter().skip(1)) {
-            let (low, high) = (Extent3d::from_point(from.1), Extent3d::from_point(to.1));
-            // (every corner is finite, so every piece has a box)
-            if let (Some(low), Some(high)) = (low, high) {
-                boxes.push(low.union(high));
-                pieces.push(Piece {
-                    strand,
-                    ends: [from, to],
-                });
+    let search = Search::of(strands, &mut ask)?;
+    let meeting = |a: &Piece, b: &Piece| {
+        let pair = strands.get(a.strand).zip(strands.get(b.strand));
+        pair.and_then(|(one, other)| allowed(one, other))
+            .is_some_and(|near| a.meets(b, rings, near))
+    };
+    search.any_near(ask, meeting)
+}
+
+/// The straight pieces of all strands, and how near two have to be to be looked at.
+struct Search {
+    pieces: Vec<Piece>,
+    boxes: Vec<Extent3d>,
+    /// The strand of each piece.
+    strands: Vec<usize>,
+    /// No two strands that are farther apart than this meet: at least [`allowed`] of any two.
+    reach: f64,
+}
+
+impl Search {
+    fn of<E>(
+        strands: &[Vec<Corner>],
+        ask: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut search = Self {
+            pieces: Vec::new(),
+            boxes: Vec::new(),
+            strands: Vec::new(),
+            reach: 0.0,
+        };
+        let mut openings: [Option<Extent3d>; 2] = [None; 2];
+        let mut farthest = 0.0_f64;
+        for (strand, corners) in strands.iter().enumerate() {
+            ask(corners.len())?;
+            for (&from, &to) in corners.iter().zip(corners.iter().skip(1)) {
+                // (every corner is finite, so every piece has a box)
+                if let Some(bounds) = Extent3d::hull([from.1, to.1]) {
+                    search.boxes.push(bounds);
+                    search.strands.push(strand);
+                    search.pieces.push(Piece {
+                        strand,
+                        ends: [from, to],
+                    });
+                }
+            }
+            for (opening, end) in openings.iter_mut().zip([corners.first(), corners.last()]) {
+                let end = end.and_then(|corner| Extent3d::from_point(corner.1));
+                *opening = match (*opening, end) {
+                    (Some(before), Some(end)) => Some(before.union(end)),
+                    (before, end) => before.or(end),
+                };
+            }
+            for corner in corners {
+                farthest = farthest.max(corner.1.to_vec().length());
             }
         }
-        // No two strands are farther apart on an opening than twice what is farthest out.
-        for corner in corners {
-            widest = widest.max(corner.1.to_vec().length());
+        // Two strands are no farther apart on an opening than the corners of its box. Only the
+        // part for rounding knows how far away the origin is. Twice both, for the rounding here.
+        let across = openings.iter().flatten().map(|o| o.min().distance(o.max()));
+        let widest = across.fold(0.0, f64::max);
+        search.reach = 2.0 * (CROSSED * widest + ROUNDING * farthest);
+        Ok(search)
+    }
+
+    /// Whether `meeting` holds for any two pieces of different strands within reach of each other.
+    fn any_near<E>(
+        &self,
+        mut ask: impl FnMut(usize) -> Result<(), E>,
+        mut meeting: impl FnMut(&Piece, &Piece) -> bool,
+    ) -> Result<bool, E> {
+        ask(self.boxes.len())?;
+        let tree = BoxTree::new(&self.boxes);
+        let ended = tree.visit_self_pairs_across(&self.strands, self.reach, |pair| {
+            if let Err(why) = ask(1) {
+                return ControlFlow::Break(Err(why));
+            }
+            let pair = pair.and_then(|(a, b)| self.pieces.get(a).zip(self.pieces.get(b)));
+            if pair.is_some_and(|(a, b)| meeting(a, b)) {
+                return ControlFlow::Break(Ok(true));
+            }
+            ControlFlow::Continue(())
+        });
+        match ended {
+            ControlFlow::Break(answer) => answer,
+            ControlFlow::Continue(()) => Ok(false),
         }
     }
-    ask(boxes.len())?;
-    let reach = (2.0 * CROSSED + ROUNDING) * widest;
-    let near = BoxTree::new(&boxes).self_pairs_until(reach, || ask(1))?;
-    for (a, b) in near {
-        ask(1)?;
-        let (Some(a), Some(b)) = (pieces.get(a), pieces.get(b)) else {
-            continue;
-        };
-        let (Some(one), Some(other)) = (strands.get(a.strand), strands.get(b.strand)) else {
-            continue;
-        };
-        if a.strand != b.strand && allowed(one, other).is_some_and(|near| a.meets(b, rings, near)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// How near two strands may come to each other, or `None` where both their ends are the same.
