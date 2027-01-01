@@ -601,7 +601,8 @@ fn openings_that_face_away_from_each_other_are_joined_through_the_cage() {
 /// The caller hears of the work before it is done and can end the bridge at any of it with its
 /// own error: 16 points and 32 face corners, three rings of 4, then each strand with those after
 /// it, 4 rows for each two that are beside each other, none that a twist draws together,
-/// and the 16 faces, before each of the four rows and each face is looked at.
+/// and the 16 faces, before each of the four rows and each face is looked at. Between
+/// them come the pieces of the strands.
 #[test]
 fn the_work_is_told_before_it_is_done_and_a_stop_comes_out_as_itself() {
     #[derive(Debug, PartialEq)]
@@ -629,10 +630,16 @@ fn the_work_is_told_before_it_is_done_and_a_stop_comes_out_as_itself() {
     };
     let (work, done) = told(usize::MAX);
     assert!(done.is_ok());
+    // Then the 20 corners of the strands, 5 by 5, and their 16 pieces; last the 16 faces.
     let first = [
-        48, 4, 4, 4, 4, 4, 4, 3, 4, 2, 4, 1, 4, 3, 2, 1, 0, 16, 4, 4, 4, 4, 1,
+        48, 4, 4, 4, 4, 4, 4, 3, 4, 2, 4, 1, 4, 3, 2, 1, 0, 20, 5, 5, 5, 5, 16,
     ];
     assert!(work.starts_with(&first), "{work:?}");
+    let faces = [16, 4, 4, 4, 4, 1];
+    assert!(
+        work[first.len()..].windows(6).any(|w| w == faces),
+        "{work:?}"
+    );
     for stop in 0..work.len() {
         let (work, done) = told(stop);
         assert_eq!((work.len(), done), (stop, Err(Ended::Stopped(stop))));
@@ -743,4 +750,54 @@ fn no_uneven_bridge_that_runs_through_itself_is_built() {
     assert_eq!(built, 0, "{counts:?}");
     assert!(by_faces > 0 && good > 300, "{counts:?}");
     assert!(100 * (strands + faces) < good, "{counts:?}");
+}
+
+/// Straight strands on tilted openings. The first runs along (3t, 0, 3t), the second from (2, 0, 0)
+/// to (0, `aside`, `high`), at the part u of its way. Where `aside` is 0 they meet at
+/// u = 2/(2 + high) and t = high u/3: at (1, 0, 1) for a height of 2, a third of the way along the
+/// one and half along the other. That is in one row or in two. A little aside they pass each other.
+#[test]
+fn strands_that_meet_at_different_parts_of_their_ways_are_refused() {
+    let made = |high: f64, aside: f64, rows, back: bool| {
+        let points = [
+            p(0.0, 0.0, 0.0),
+            p(2.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(3.0, 0.0, 3.0),
+            p(0.0, aside, high),
+            p(1.0, -1.0, 4.0),
+        ];
+        let strands = [[0, 3], [1, 4], [2, 5]].map(|[a, b]| if back { [b, a] } else { [a, b] });
+        bridge_rings(&points, &[], &strands, rows, 0.0)
+    };
+    for rows in [1, 2, 3, 4, 7, 64] {
+        for back in [false, true] {
+            for high in [1.5, 2.0, 3.0] {
+                let why = made(high, 0.0, rows, back).unwrap_err().to_string();
+                assert!(why.contains("meet"), "{high} {rows}: {why}");
+            }
+            for high in [1.5, 2.0] {
+                for aside in [-0.01, 0.01] {
+                    let made = made(high, aside, rows, back);
+                    assert!(made.is_ok(), "{high} {aside} {rows}: {made:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Two strands from one point, or from two that lie on each other. To ends behind each other they
+/// run along each other; to ends beside each other they only share the point.
+#[test]
+fn strands_from_one_point_may_not_run_along_each_other() {
+    let made = |second: Point3, from: usize, rows| {
+        let points = [p(0.0, 0.0, 0.0), p(0.0, 0.0, 2.0), second, p(0.0, 0.0, 0.0)];
+        bridge_rings(&points, &[], &[[0, 1], [from, 2]], rows, 0.0)
+    };
+    for from in [0, 3] {
+        for rows in [1, 3] {
+            assert!(made(p(0.0, 0.0, 4.0), from, rows).is_err());
+            assert!(made(p(0.01, 0.0, 4.0), from, rows).is_ok());
+        }
+    }
 }

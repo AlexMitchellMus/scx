@@ -51,6 +51,10 @@
 //! and it has to be the same for all of them. That is a quick test of the strands. Now and then it
 //! refuses a bridge of nearly half a turn between uneven openings that would just miss itself.
 //!
+//! Between tilted openings two strands can also meet at different parts of their ways, and in
+//! different rows. So the straight pieces of every two strands are held against each other in
+//! space as well. They may have an end on an opening in common, and nothing else.
+//!
 //! **A bridge whose faces run through each other is refused**, whatever its strands do. When the
 //! rings stand, all faces between strands beside each other are held against each other, in
 //! triangles and with exact signs. Faces that touch away from
@@ -94,6 +98,7 @@ use super::{COORDINATE_LIMIT, MAX_FACES, MAX_POINTS, bad, unit};
 use crate::error::{CageError, Result};
 use crate::model::key;
 
+mod strands;
 mod through;
 
 /// The most rows of faces a bridge has.
@@ -151,7 +156,8 @@ pub fn bridge_rings(
 /// [`bridge_rings`], calling `ask` with the size of the work before it is done, and ending with
 /// its error: for the cage, with its points and face corners, for each ring, with its strands, for
 /// each strand, with the strands after it, for each two strands that are followed along the
-/// bridge, with its rows, and for the faces, with their number, then for each time they are cut
+/// bridge, with its rows, for the pieces of the strands and each step of the
+/// search for two that meet, and for the faces, with their number, then for each time they are cut
 /// and each step of the search for those that meet.
 ///
 /// # Errors
@@ -246,10 +252,6 @@ pub fn bridge_rings_watched<E: From<CageError>>(
     if turns.iter().any(|turn| turn.dot(all) <= 0.0) {
         return Err(crossed().into());
     }
-    if sides.len() * rows > MAX_STRANDS * MAX_ROWS {
-        return Err(bad("a bridge has too many faces").into());
-    }
-    ask(sides.len() * rows)?;
     let corner = |row: usize, strand: usize| -> Result<through::Corner> {
         let [from, to] = strands.get(strand).copied().unwrap_or_default();
         match row.checked_sub(1).and_then(|before| rings.get(before)) {
@@ -261,6 +263,17 @@ pub fn bridge_rings_watched<E: From<CageError>>(
             None => Ok((to, place(points, to)?)),
         }
     };
+    ask(strands.len() * (rows + 1))?;
+    let ways = (0..strands.len())
+        .map(|strand| (0..=rows).map(|row| corner(row, strand)).collect())
+        .collect::<Result<Vec<Vec<_>>>>()?;
+    if strands::meet_anywhere(&ways, points.len(), &mut ask)? {
+        return Err(crossed().into());
+    }
+    if sides.len() * rows > MAX_STRANDS * MAX_ROWS {
+        return Err(bad("a bridge has too many faces").into());
+    }
+    ask(sides.len() * rows)?;
     let levels = (0..=rows)
         .map(|row| {
             let across = |&[a, b]: &[usize; 2]| Ok([corner(row, a)?, corner(row, b)?]);
