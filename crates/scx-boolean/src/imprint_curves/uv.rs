@@ -72,10 +72,11 @@ use scx_surface::{
     Cone, Cylinder, PcurveAim, PcurveFit, PcurveFitError, Plane, Sphere, Surface, Torus, fit_pcurve,
 };
 
-use super::{Cut, CutRefusal, CutUnsupported, Imprinted, Piece, coincidence, imprint_kept};
+use super::{
+    Cut, CutRefusal, CutUnsupported, Imprinted, Piece, coincidence, imprint_kept, nearest_vertex,
+};
 use crate::contact::On;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::geom::recorded;
 use crate::points::Point;
 
 /// The most halvings of a pair of ranges before a singular pair is not answered.
@@ -2380,12 +2381,7 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
     verts.dedup();
     let mut out = Vec::with_capacity(marks.len());
     for m in marks {
-        let near = verts.iter().copied().find_map(|v| {
-            let vv = body.vertex(v)?;
-            let c = ops.coincidence(recorded(vv.record().accuracy.as_deref()), None);
-            (vv.point().distance(m.at) <= c).then_some((v, vv.point()))
-        });
-        if let Some((v, vp)) = near {
+        if let Some((v, vp)) = nearest_vertex(ops, &verts, m.at) {
             out.push(Point {
                 at: vp,
                 anchor: Some((crate::geom::Side::A, v)),

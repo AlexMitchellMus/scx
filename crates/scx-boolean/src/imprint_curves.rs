@@ -273,11 +273,6 @@ fn imprinted_on(
     let reach = reach_of(&boundary);
     let cuts = read(body, view, curves, &frame, reach, res, budget, stop)?;
     let coin = coincidence(body, res);
-    let uses = view.loops().flat_map(scx_brep::Loop::uses);
-    let corners: Vec<Point3> = uses
-        .flat_map(|u| u.edge().ends())
-        .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
-        .collect();
     let mut pts: Vec<Point2> = Vec::new();
     let mut marks: Vec<Vec<(usize, Point2)>> = vec![Vec::new(); cuts.len()];
     // Two circles touching meet at their touch, a closed form: each is parted there, as the
@@ -312,7 +307,11 @@ fn imprinted_on(
             let told = marks
                 .get(i)
                 .is_some_and(|m| m.iter().any(|(_, q)| dist(*q, at) <= coin));
-            if !c.closed && !told && corners.iter().any(|q| q.distance(end) <= coin) {
+            // one outside the face's box is at none: a whole line's ends are far off
+            let [lo, hi] = reach;
+            let near = (lo.x - at.x).max(at.x - hi.x) <= 2.0 * coin
+                && (lo.y - at.y).max(at.y - hi.y) <= 2.0 * coin;
+            if !c.closed && !told && near && at_corner(view, end, coin, budget, stop)? {
                 note(&mut marks, &mut pts, i, at, coin);
             }
         }
@@ -358,6 +357,29 @@ fn imprinted_on(
     // Merged points for stage 5: each with what of the face passes through it.
     let (points, feet) = merged(body, view, &pts, &frame, budget, stop)?;
     imprint_kept(body, face, (points, feet), &kept, cx, budget)
+}
+
+/// Whether `end` is within `coin` of a vertex of the boundary of `view`: a unit of `budget` and a
+/// look at `stop` for each use read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn at_corner(
+    view: scx_brep::Face<'_>,
+    end: Point3,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for u in view.uses() {
+        stop.check()?;
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        if u.start().point().distance(end) <= coin {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the boundary of `view` passes one of its vertices more than once.
@@ -885,8 +907,21 @@ fn pieces(
     Ok(out)
 }
 
-/// The merged points of stage 5: each of `pts` moved onto the face's vertex it is within
-/// coincidence of, else on the edges of the face through it, else inside the face; and the
+/// The nearest to `at` of the vertices `verts` of `ops.a` that `at` is within coincidence of, and
+/// its place: two may be, where an edge is under twice that long. The first of equally near ones.
+fn nearest_vertex(ops: Operands<'_>, verts: &[VertexId], at: Point3) -> Option<(VertexId, Point3)> {
+    let near = verts.iter().filter_map(|&v| {
+        let vv = ops.a.vertex(v)?;
+        let c = ops.coincidence(recorded(vv.record().accuracy.as_deref()), None);
+        let d = vv.point().distance(at);
+        (d <= c).then_some((d, v, vv.point()))
+    });
+    near.min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, v, p)| (v, p))
+}
+
+/// The merged points of stage 5: each of `pts` moved onto the nearest of the face's vertices it is
+/// within coincidence of, else on the edges of the face through it, else inside the face; and the
 /// curved NURBS edges a point was placed on through its foot (owing
 /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot), as the Boolean's feet do: the
 /// pin drops the point on the curve and builds on it, 80 `BO23k` as built; row `PF2351`).
@@ -917,12 +952,7 @@ fn merged(
     let mut feet = std::collections::BTreeSet::new();
     for &p in pts {
         let at = place(frame, p);
-        let near = verts.iter().copied().find_map(|v| {
-            let vv = ops.a.vertex(v)?;
-            let c = ops.coincidence(recorded(vv.record().accuracy.as_deref()), None);
-            (vv.point().distance(at) <= c).then_some((v, vv.point()))
-        });
-        if let Some((v, vp)) = near {
+        if let Some((v, vp)) = nearest_vertex(ops, &verts, at) {
             out.push(Point {
                 at: vp,
                 anchor: Some((Side::A, v)),
