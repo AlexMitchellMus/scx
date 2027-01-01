@@ -181823,3 +181823,20 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **The pin** drops the last piece whole wherever the change lies past the inner wall: 6.2e-4 mm3 too much wall at 28.55 in the
   plain case, and it refuses the change exactly on the inner wall and most laws with the least radius at the corner. Ours is the integral's.
 - Tests: scx-offset `shell_law_corner_in_wall.rs`, every volume an integral apart from the code tested.
+
+## PF12092, a round that grows to an even radius, as built (2027-01-01)
+
+- **Case.** A block 50 x 30 x 20, an edge 30 long rounded by 3 at one end, evenly to 3.5 at the middle and 3.5 from there on; wall 1.5:
+  `Local(Defect(Pcurves(Winds)))`, open at the floor, at the round's ends, or closed. So too with the radius falling again past the even
+  part, wherever the changes lie; and, once a round could be cut at a moved end, with a change in both end walls.
+- **Cause.** The one of PF7485. A cone and a cylinder that touch one ball meet in two ellipses (two cones in two conics), which cross where both walls touch the
+  ball at one place. In a round those places are the corner's two ends, on its rails, so both curves run through the edge's ends and
+  `Work::edge` took the first listed. PF7485's choice was asked of equal cylinders alone.
+- **Built** (`scx-local` `replace/one_ball.rs`). Where both walls keep their axes and slopes and touch one ball about one centre before and after, the figure after is
+  the one before scaled about that centre. The old edge's three stations are scaled, and the edge takes the conic nearer to them
+  (`nearer_ellipse`): its own, to rounding. Equal cylinders are asked as before, to the bit, and take the same rule. Where the two
+  readings are within the tolerance of each other neither is taken, and the edge has no curve.
+- **The pin** builds these (`mate_edges`, the middles compared): 6470.773168 with the change at 15 and the floor open, by hand 6470.773140.
+- **The balance.** The offset and the cut of a hollow run on what the deletion before them leaves. A walk over a face's uses is paid loop by loop, before it is made.
+- Tests: scx-offset `shell_law_corner_in_wall.rs`, scx-local `one_ball_tests.rs`. sampled: none. retries: none. slow-downs: none known; the two walls of each
+  edge with a crossing are read once.
