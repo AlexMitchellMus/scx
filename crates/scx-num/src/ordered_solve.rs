@@ -23,6 +23,7 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
+use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 
 /// The most scalar unknowns: three coordinates of 6000 free control points (the pin's).
@@ -543,29 +544,11 @@ fn cholesky(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Result<Vec<f64>> {
     if a.len() != n * n || b.len() != n {
         return Err(SolveError::InvalidShape);
     }
+    cholesky_factor(&mut a, n).map_err(|e| match e {
+        CholeskyError::Shape { .. } => SolveError::InvalidShape,
+        CholeskyError::NotDefinite { .. } => SolveError::PatchSingular,
+    })?;
     let at = |a: &[f64], r: usize, c: usize| a.get(r * n + c).copied().unwrap_or(0.0);
-    for c in 0..n {
-        let mut d = at(&a, c, c);
-        for k in 0..c {
-            d -= crate::fmath::powi(at(&a, c, k), 2);
-        }
-        if d.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) || !d.is_finite() {
-            return Err(SolveError::PatchSingular);
-        }
-        let d = d.sqrt();
-        if let Some(x) = a.get_mut(c * n + c) {
-            *x = d;
-        }
-        for r in c + 1..n {
-            let mut v = at(&a, r, c);
-            for k in 0..c {
-                v -= at(&a, r, k) * at(&a, c, k);
-            }
-            if let Some(x) = a.get_mut(r * n + c) {
-                *x = v / d;
-            }
-        }
-    }
     for r in 0..n {
         let mut v = b.get(r).copied().unwrap_or(0.0);
         for k in 0..r {
