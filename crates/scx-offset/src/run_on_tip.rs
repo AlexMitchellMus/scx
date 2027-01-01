@@ -73,7 +73,7 @@ pub(crate) fn short_of_tip(
     let clear = clear_of_tip(own.domain(), left, over);
     Ok(moved
         .zip(clear)
-        .and_then(|(moved, clear)| clamped(moved, &clear))
+        .and_then(|(moved, clear)| moved.intersect(clear))
         .map(|moved| (cut, moved)))
 }
 
