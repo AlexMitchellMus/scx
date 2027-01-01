@@ -133,6 +133,7 @@ mod three_spindles;
 mod together;
 mod touch_past_end;
 mod touch_place;
+mod touching;
 mod trim;
 mod trim_dropped;
 mod twin_faces;
