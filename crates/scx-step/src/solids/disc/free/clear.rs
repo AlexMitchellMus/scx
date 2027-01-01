@@ -219,17 +219,14 @@ pub(super) fn joined<E>(
     let (mut far, mut all) = (Ivl::from(0.0), Ivl::from(0.0));
     for joint in joints {
         let (at, [gap, lean]) = (joint.at, joint.most);
-        let before = at.checked_sub(1).unwrap_or(way.runs.len() - 1);
+        let before = before(way, at);
         let step = Ivl::from(gap) + Ivl::from(radius) * Ivl::from(lean);
         let need = (step * Ivl::from(5.0)).hi;
         for (run, last) in [(before, true), (at, false)] {
             if ahead_beside(cells, (run, last), zone, need, spend)? {
                 continue;
             }
-            let why = tightest_of(way, cells, [before, at], spend)?;
-            // A stop in the middle of that is no finding.
-            spend(0)?;
-            return Ok(Err(why));
+            return Ok(Err(undecided(way, cells, at, spend)?));
         }
         // An angle up to half a turn is no more than π / 2 of its chord.
         let turned = Ivl::from(lean) * Ivl::from(1.571);
@@ -273,15 +270,25 @@ fn ahead_beside<E>(
     Ok(false)
 }
 
-/// The one of two runs that bends most where its cells start and end, and that bend as what is undecided.
-fn tightest_of<E>(
+/// The run before the joint where the run `at` starts.
+fn before(way: &Way, at: usize) -> usize {
+    at.checked_sub(1).unwrap_or(way.runs.len() - 1)
+}
+
+/// What is told of the joint where the run `at` starts if it is not proved that the disc clears it: the one
+/// of the two runs there that bends most where its cells start and end, and that bend.
+///
+/// # Errors
+///
+/// Those of `spend`, which is asked once more at the end: a stop in the middle is no finding.
+pub(super) fn undecided<E>(
     way: &Way,
     cells: &Cells<'_>,
-    runs: [usize; 2],
+    at: usize,
     spend: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<(usize, DirectrixFault), E> {
-    let mut most = (runs[1], 0.0, 0.0);
-    for at in runs {
+    let mut most = (at, 0.0, 0.0);
+    for at in [before(way, at), at] {
         let Some(run) = way.runs.get(at) else {
             continue;
         };
@@ -302,6 +309,7 @@ fn tightest_of<E>(
     } else {
         DirectrixFault::Wall
     };
+    spend(0)?;
     Ok((run, why))
 }
 
@@ -639,11 +647,70 @@ mod tests {
                 let (way, _) = Way::along(all, sizes[0]).unwrap();
                 let spend = &mut |_| Ok::<_, ()>(());
                 let cells = regular(&way, sizes[0], sizes[1], spend).unwrap().unwrap();
-                let joints: Vec<_> = way.joints().collect();
+                let joints = way.joints().unwrap();
                 let jumps = joined(&way, &joints, &cells, sizes, spend);
                 let jumps = jumps.unwrap().unwrap();
                 let clear = keeps_clear(&cells, &jumps, false, sizes, spend).unwrap();
                 assert_eq!(clear.is_ok(), apart, "{angle}, {}: {clear:?}", parts.len());
+            }
+        }
+    }
+
+    /// A path is the same over a long span of its parameter as over a short one, also where it then hardly
+    /// moves for one of it: it has each of its joints, that of its end with its start too, and a disc that
+    /// goes back along it meets itself. So it is the other way along. Where it goes on it is clear.
+    #[test]
+    fn a_long_span_hides_no_joint() {
+        let sizes = [9e-7, 1e-5];
+        let spend = &mut |_| Ok::<_, ()>(());
+        let line = |from: [f64; 3], way: [f64; 3]| CurvePiece {
+            curve: Curve::Line(Line::new(from.into(), way.into()).unwrap()),
+            range: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let free = |points: [[f64; 3]; 3], long: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, long, long, long]).unwrap();
+            let n = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            CurvePiece {
+                curve: Curve::Nurbs(Arc::new(n)),
+                range: Extent1d::new(0.0, long).unwrap(),
+            }
+        };
+        let out = line([0.0; 3], [1.0, 0.0, 0.0]);
+        let back = line([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+        for long in [1.0, 1e11, 1e12, 1e13] {
+            let mut cases = vec![];
+            for y in [0.0, 1e-8] {
+                // Not all the way back, and all of it: closed.
+                for end in [0.1, 0.0] {
+                    let ways = [
+                        [1.0, 0.0, 0.0],
+                        [0.5 * (1.0 + end), y, 0.0],
+                        [end, 0.0, 0.0],
+                    ];
+                    let [a, b, c] = ways;
+                    let closed = end == 0.0;
+                    cases.push((vec![out.clone(), free([a, b, c], long)], closed, false));
+                    cases.push((vec![free([c, b, a], long), back.clone()], closed, false));
+                }
+            }
+            let on = [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.5, 0.0]];
+            cases.push((vec![out.clone(), free(on, long)], false, true));
+            let on = [[-2.0, 0.5, 0.0], [-1.0, 0.0, 0.0], [0.0; 3]];
+            cases.push((vec![free(on, long), out.clone()], false, true));
+            for (k, (parts, closed, apart)) in cases.iter().enumerate() {
+                let all = parts.iter().enumerate().map(|(k, part)| (part, 1, k));
+                let (mut way, _) = Way::along(all, sizes[0]).unwrap();
+                assert_eq!(way.opening().unwrap() < 1e-12, *closed, "{long}, {k}");
+                way.closed = *closed;
+                let cells = regular(&way, sizes[0], sizes[1], spend).unwrap().unwrap();
+                let joints = way.joints().unwrap();
+                let at: Vec<_> = joints.iter().map(|joint| joint.at).collect();
+                let all: &[usize] = if *closed { &[0, 1] } else { &[1] };
+                assert_eq!(at, all, "{long}, {k}");
+                let jumps = joined(&way, &joints, &cells, sizes, spend);
+                let jumps = jumps.unwrap().unwrap();
+                let clear = keeps_clear(&cells, &jumps, *closed, sizes, spend).unwrap();
+                assert_eq!(clear.is_ok(), *apart, "{long}, {k}: {clear:?}");
             }
         }
     }

@@ -53,7 +53,7 @@ pub(super) fn tube(
     // Each run is looked at all along before it is moved.
     let pieces = way.runs.iter().map(|run| run.pieces.len()).sum::<usize>();
     super::charge(pieces.saturating_mul(Piece::LOOKS.into()), stop, work)?;
-    way.closed |= way.ends().is_some_and(|joint| joint.gap <= allowed);
+    way.closed |= way.opening().is_some_and(|gap| gap <= allowed);
     let (way, ends) = match way.aligned(radius, allowed - ends) {
         Some((aligned, by)) => (aligned, ends + by),
         None => (way, ends),
@@ -76,7 +76,14 @@ pub(super) fn tube(
         let cells = cells.map_err(|(at, cause)| fault(at, cause))?;
         // Each looks at the path on both sides of it.
         spend(2 * way.runs.len())?;
-        let joints: Vec<Joint> = way.joints().collect();
+        let joints = match way.joints() {
+            Ok(joints) => joints,
+            // Where the way of a joint is not known, nothing there is.
+            Err(at) => {
+                let (at, cause) = clear::undecided(&way, &cells, at, &mut spend)?;
+                return Err(fault(at, cause));
+            }
+        };
         for &Joint { at, gap, ways, .. } in &joints {
             if gap > zone {
                 return Err(solid(FrameError::Gap { index: at, gap }.into()));

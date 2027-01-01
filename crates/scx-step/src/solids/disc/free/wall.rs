@@ -37,7 +37,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
 use scx_surface::{Flaw, nurbs_health};
 
 use super::clear::Cell;
-use crate::curves::directrix::way::{Exact, Piece, Run, Way, is_positive, over, unit};
+use crate::curves::directrix::way::{Exact, Piece, Run, Way, direction, is_positive, over, unit};
 use crate::import::DirectrixFault;
 
 /// The most stations of a wall, and the most for each that it begins with where that is more: a long path
@@ -271,7 +271,7 @@ fn exactly(
     let mut most = by;
     for (section, t) in [first, last].into_iter().zip(run.span()) {
         let [centre, v, _] = run.jet(t)?;
-        let faces = v.normalized()?.as_vec();
+        let faces = direction(v)?.as_vec();
         let off = (centre - section.centre).length() + (faces - section.faces).length() * radius;
         // The rounding of the numbers that it is made of.
         most = most.max(by + off + 8.0 * f64::EPSILON * (centre.length() + radius));
@@ -433,7 +433,7 @@ fn sections(way: &Way, stations: &[Vec<f64>], is_free: &[bool]) -> Option<Vec<Se
         out.extend(last);
         for &t in stations.get(out.len()..)? {
             let [centre, v, _] = run.jet(t)?;
-            let faces = v.normalized()?.as_vec();
+            let faces = direction(v)?.as_vec();
             let seam = match last {
                 None => faces.any_perp().as_vec(),
                 Some(before) => {

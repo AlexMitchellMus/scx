@@ -162,12 +162,17 @@ impl Way {
     }
 
     /// Where it has a joint: at the start of each run but the first, and where it is closed of that too.
-    /// How far (mm) the two ends are apart there, and the two ways.
-    pub(crate) fn joints(&self) -> impl Iterator<Item = Joint> + '_ {
+    /// How far (mm) the two ends are apart there, and the two ways. All of them, or else which run starts
+    /// at one where that is not known.
+    pub(crate) fn joints(&self) -> Result<Vec<Joint>, usize> {
         let round = if self.closed { self.runs.last() } else { None };
-        let before = round.into_iter().map(|run| (0, run));
-        let all = before.chain(self.runs.iter().enumerate().map(|(k, run)| (k + 1, run)));
-        all.filter_map(|(at, before)| Joint::between(before, self.runs.get(at)?, at))
+        let first = round.into_iter().zip(self.runs.first());
+        let all = first.chain(self.runs.iter().zip(self.runs.iter().skip(1)));
+        let from = usize::from(!self.closed);
+        let joint = |(k, (before, after)): (usize, (&Run, &Run))| {
+            Joint::between(before, after, k + from).ok_or(k + from)
+        };
+        all.enumerate().map(joint).collect()
     }
 
     /// It with each run moved to where the one before ends, and turned to go on that way: by what rounded
@@ -189,18 +194,21 @@ impl Way {
             };
             runs.push(moved);
         }
-        for joint in self.joints() {
+        for joint in self.joints().ok()? {
             apart = apart.max(joint.gap);
         }
         let closed = self.closed;
         let out = Self { runs, closed };
-        let ends = !closed || out.ends().is_some_and(|joint| joint.gap <= apart);
+        let ends = !closed || out.opening().is_some_and(|gap| gap <= apart);
         (by <= most && ends).then_some((out, by))
     }
 
-    /// The joint of its end with its start.
-    pub(crate) fn ends(&self) -> Option<Joint> {
-        Joint::between(self.runs.last()?, self.runs.first()?, 0)
+    /// How far (mm) its end is from its start, whichever way it goes there.
+    pub(crate) fn opening(&self) -> Option<f64> {
+        let (last, first) = (self.runs.last()?, self.runs.first()?);
+        let [end, ..] = last.jet(last.span()[1])?;
+        let [start, ..] = first.jet(first.span()[0])?;
+        Some((start - end).length())
     }
 }
 
@@ -228,6 +236,13 @@ pub(crate) struct Joint {
     pub(crate) most: [f64; 2],
 }
 
+/// The way that a path with the derivative `v` goes: also where it hardly moves for one of its parameter, as
+/// a curve over a very long span does. `None` where it stands still.
+pub(crate) fn direction(v: Vec3) -> Option<UnitVec3> {
+    let scaled = || v.length_and_unit().map(|(_, unit)| unit);
+    v.normalized().or_else(scaled)
+}
+
 impl Joint {
     /// `None` where either stands still.
     fn between(before: &Run, after: &Run, at: usize) -> Option<Self> {
@@ -243,7 +258,7 @@ impl Joint {
         Some(Self {
             at,
             gap: (q - p).length(),
-            ways: [v.normalized()?, w.normalized()?],
+            ways: [direction(v)?, direction(w)?],
             most: [(b - a).norm().hi, (one(y) - one(x)).norm().hi],
         })
     }
@@ -302,7 +317,7 @@ pub(crate) fn reach(n: &NurbsCurve<3>, at: f64, of: f64, radius: f64) -> Option<
         }
         let [start, end] = piece
             .span
-            .map(|t| piece.jet(t)[1].normalized().map(UnitVec3::as_vec));
+            .map(|t| direction(piece.jet(t)[1]).map(UnitVec3::as_vec));
         if let Some(before) = before {
             jumps += (start? - before).length() * radius;
         }
