@@ -8681,6 +8681,18 @@ pub enum CornerError {
         /// How far past the end face the curve runs, in mm.
         past: f64,
     },
+    /// Between `from` and `to`, two places on the round's edge, the round of `edge` has nothing
+    /// left at its middle: the curves it ends on there, at least one of them at a corner of the
+    /// radius law, meet or cross (row `PF13656`). The two pieces beside it meet each
+    /// other over the middle, a corner that is not built.
+    LawCornersCross {
+        /// The round's edge.
+        edge: EdgeId,
+        /// The law's corner, a place on the edge.
+        from: Point3,
+        /// The place on the edge where the piece ends the other way.
+        to: Point3,
+    },
     /// The ball's feet are not inside one open hemisphere.
     Wide,
     /// A rib or ball has no closed-form curve or surface.
@@ -8857,6 +8869,7 @@ impl CornerError {
         | Self::Trim { edge, .. }
         | Self::OffItsTurn { edge, .. }
         | Self::LawCornerPastEnd { edge, .. }
+        | Self::LawCornersCross { edge, .. }
         | Self::NotNet { edge, .. }
         | Self::Leaves { edge, .. }
         | Self::RibOffRound { edge, .. }
@@ -8901,6 +8914,12 @@ impl fmt::Display for CornerError {
                 f,
                 "the radius law has a corner so near the round's end that the ball there reaches \
                  {past} mm past the end face"
+            ),
+            Self::LawCornersCross { from, to, .. } => write!(
+                f,
+                "the radius changes its slope at ({}, {}, {}) so near ({}, {}, {}) that the \
+                 round between the two ends on curves that cross",
+                from.x, from.y, from.z, to.x, to.y, to.z
             ),
             Self::Wide => write!(f, "the ball's feet span a hemisphere"),
             Self::Shape => write!(f, "a rib or ball has no closed form"),
@@ -11839,6 +11858,7 @@ impl scx_brep::Located for CornerError {
             | Self::TurnsPassed { face }
             | Self::TurnsNotToldApart { face }
             | Self::ArcOffFloor { face } => face.loci(),
+            Self::LawCornersCross { from, to, .. } => [from.loci(), to.loci()].concat(),
             Self::Faces
             | Self::NoBall
             | Self::AxesApart { .. }

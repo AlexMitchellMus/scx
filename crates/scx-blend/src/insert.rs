@@ -2408,14 +2408,16 @@ impl InsertError {
             // the pin's section mitre refused where the rails graze: the pin's Join over the
             // gap, a route not built yet (row `PF1613`); a side-face turn's cut off the side
             // face, on its surface continued (row `PF1631`); a rail that ends before it reaches
-            // the other blend's at the corner (row `PF9477`)
+            // the other blend's at the corner (row `PF9477`);
+            // the corner of two rounds over a piece of a law with no middle left (row `PF13656`)
             | Self::CornerSolve {
                 cause:
                     CornerError::SectionMitre {
                         reason: crate::turn::SectionMiss::Grazes,
                     }
                     | CornerError::SideCutOffFace { .. }
-                    | CornerError::RailShort { .. },
+                    | CornerError::RailShort { .. }
+                    | CornerError::LawCornersCross { .. },
                 ..
             }
             // the mixed corner's unblended edge neither a line nor a conic between analytic
@@ -2710,6 +2712,10 @@ impl InsertError {
                 cause: CornerError::RailShort { .. },
                 ..
             } => Some("PF9477"),
+            Self::CornerSolve {
+                cause: CornerError::LawCornersCross { .. },
+                ..
+            } => Some("PF13656"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::CornerPick { .. } => Some("PF5508"),
             Self::EndPick { .. } => Some("PF9455"),
@@ -25773,6 +25779,8 @@ fn once_routed(
     let mut shapes: Vec<(VertexId, CornerShape)> = Vec::new();
     // what a corner's side face, extended, owes (row PF7352)
     let mut rests: Vec<Owed> = Vec::new();
+    // the law's corners solved (row PF13656)
+    let mut law_corners: BTreeSet<VertexId> = BTreeSet::new();
     for (v, route) in routes {
         let solve = |cause| match cause {
             CornerError::NearStraight { sine, drift } => InsertError::NearStraight {
@@ -25853,6 +25861,7 @@ fn once_routed(
                         body, plan, &mut all, *v, ends, reach, res, budget, cx.stop,
                     );
                     let made = made.map_err(solve)?;
+                    law_corners.insert(*v);
                     // a peak's pieces cross and leave no face: they run on into each other
                     if made.is_some() {
                         shapes.push((*v, CornerShape::RollingBall));
@@ -26004,6 +26013,18 @@ fn once_routed(
             _ => {}
         }
     }
+    // a piece between a law's corner and its other end with nothing left at its middle (row PF13656)
+    crate::law_corner::lapped(body, &all, &law_corners, res, budget, cx.stop, &mut rests).map_err(
+        |(vertex, cause)| match cause {
+            CornerError::Exhausted(x) => InsertError::Exhausted(x),
+            CornerError::Stopped => InsertError::Stopped,
+            cause => InsertError::CornerSolve {
+                vertex,
+                at: corner_point(body, vertex),
+                cause,
+            },
+        },
+    )?;
     // two turns that pass each other round a closed face leave no strip to trim (row PF1992)
     if let Some((face, vertex, lap)) =
         crate::turns_passed::passed(body, &all, reach, budget, cx.stop)?

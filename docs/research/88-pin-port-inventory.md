@@ -181960,3 +181960,26 @@ One resolution of the face must be left at its tightest place, so the size named
 - `perf:` only where the cut was refused: the step's changes, read once, and the edges of the faces along the outline. A pair of chamfers of which one runs off its other face is now built, in place of a refusal.
 - sampled: none. retries: none. splits: none.
 - Tests: `scx-blend/tests/chamfer_past_narrow.rs`, and in the crate `insert/narrow_pair.rs` and `crease/narrow_run/tests.rs`.
+
+## PF13656 as built (01-01): a round whose radius changes its slope twice within a short stretch
+Cause: at a change of slope the two rounds touch the ball there on circles that lean along the edge. Where the
+rounds stand apart the ball's zone ends the piece between on its own circle, where they cross it ends on the
+crossing; with the two changes close together the crossing passes the circle at the piece's middle, though both
+rails are in order. Each corner was solved alone, so the piece's loop crossed itself and nothing said so.
+- `law_corner::lapped` compares, once all corners are solved, the two end curves of each face beside a law corner
+  and refuses by name (`CornerError::LawCornersCross`, the edge and both places). The side is read where the curves come
+  within half the resolution of each other and between such places; ribs that are only near each other, by more than
+  a thousandth of the resolution, refuse nothing. A stretch that runs to a rail is read at its middle as any other.
+- On nets the crossing was refused before as a mitre that was not traced; `law_corner::unmarched` gives that refusal the same name
+  where the touch circles show it. Every corner, chain and run it looks at is paid for first.
+- `law_corner::within_end` reads a spline end face proved flat as its plane, so a crossing past the end is
+  refused there as on a plane (it came out as a body whose loop crosses itself).
+- Planes and spline copies differ where the change of radius is so small that the two rounds at the peak part from one touch
+  circle by less than half the resolution: on nets both end on that circle (row `PF6400`) and build, to the balls' volume, also
+  just past the limit at which planes refuse (seen at changes of 1e-6 and 1e-8 mm).
+- Not built: the right body, where the two outer pieces meet over the middle and the piece between is left as two
+  slivers at the rails. solidcore refuses these rounds too.
+- Tests: `law_short_piece`, `law_bend::two_changes_of_slope_on_a_bend_build_or_are_refused_by_name`; the volumes are
+  integrals of the highest ball. sampled: the side along a stretch within half the resolution (`Owed::MeetingOverlapSampled`), and a side read from a
+  search that is not proved to give every meeting (`Owed::SplitMeetingsUnproved`), as where 1.6e-7 of the piece is left.
+  retries: none. slow-downs: one comparison of two curves a face beside a law corner.
