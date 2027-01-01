@@ -182609,3 +182609,24 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   end can be left open on its speed far out (at 10^6 for the test's cubic), and is told as undecided.
 - sampled: no new site (`SampledCurveMinimum`, `SampledTrace`). retries: none. splits: none.
 - Tests: `shape_check.rs` (corner shifted and scaled, the limit, a stopped end), `property_truth.rs` (crossings in a span of few floats).
+
+## PF13971 as built (01-01): half a ball cut through its poles is moved (#4692)
+
+- **Was:** a piece of a ball moved beside the rest steps along the cut (`replace/step.rs`, PF2018 and PF2019). At a pole the
+  pieces' collapsed edges have to part with them. A mitre of three pieces did that for the first such edge; a plain corner
+  (two pieces, one cut from pole to pole) for none, so the face that stays ended at the moved pole and its loop was refused.
+  A ball whose seam still parts one half is three pieces and was built; with the seam taken out, or the cut along it, it was not.
+- **Now:** `End` holds every collapsed edge at the vertex and the faces that keep theirs there; the others' go to the new vertex.
+  The same at a cone's apex, where the line up the end is the axis, and a ruling that starts at the apex is read at its other end.
+- **More pieces:** `Work::ball_fan`: four pieces and more round a vertex of a ball, on a pole or off it, part in two runs, each on
+  one new sphere; the run that moves keeps the vertex. Where one step of an operation ends so, all its ends on balls are
+  read so (`ball_fans`), since each edge keeps one face at both ends. Such a body was refused whole before.
+- **One pole:** a circle through a pole that is not about the centre: the faces beside the step get fitted pcurves where no exact ones exist.
+- **Work:** a vertex may have any number of collapsed edges. `part_poles` parts their fins, and `hand_over_poles` then rewrites each face's loops
+  once, whatever the number. Both are charged, and ask the stop, before they read; so are the reads of a step's end vertex (`at_vertex`, `at_corner`, `ring_of`),
+  which were free.
+- Open: the step between two nets, so a spline copy of a cut ball and an ellipsoid are refused as before, off the poles too;
+  four pieces of a cone at its apex; pieces that touch only along the line between the poles (the walls between them would
+  be one edge with four faces).
+- sampled: none new. retries: none. slow-downs: one more read of each end of a changed edge between two pieces of a ball, charged; not measured.
+- Tests: `scx-offset/tests/half_ball_moves.rs`, volumes by hand, full check, both modes.

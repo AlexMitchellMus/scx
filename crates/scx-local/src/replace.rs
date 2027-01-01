@@ -2197,6 +2197,16 @@ fn replace_once(
             stepped.extend(c.beside());
         }
     }
+    // A circle through a ball's pole that is not about its centre is no exact image there.
+    for s in &plan.steps {
+        let ball = |f: &FaceId| {
+            let on = body.face(*f).map(Face::surface);
+            matches!(on, Some(Surface::Sphere(_)))
+        };
+        if s.faces.iter().all(ball) {
+            stepped.extend(s.faces);
+        }
+    }
     for s in &plan.splits {
         split::build(&mut draft, s)?;
         if let Some(step) = &s.step {
@@ -2205,7 +2215,8 @@ fn replace_once(
     }
     flip::build(&mut draft, &plan.reshape, budget, cx.stop)?;
     seam_end::build(&mut draft, &plan.seam_ends, budget, cx.stop)?;
-    capping.extend(step::build(&mut draft, &plan.steps)?);
+    let pay = |n: usize| crate::merge::pay(budget, cx.stop, n);
+    capping.extend(step::build(&mut draft, &plan.steps, pay)?);
     // A curved face whose one loop crosses itself (a band the move turns over, #25013)
     // bounds no region of its surface, whichever way the body is finished: the move changes
     // the topology there, which the offset's caller builds another way (a shell's regions,
