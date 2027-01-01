@@ -3673,6 +3673,10 @@ impl Beside<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(f64, bool)>, Missed> {
+        #[cfg(test)]
+        if !places.is_empty() && crate::end_unread::cut_short(stop) {
+            return Err(Missed::Unread);
+        }
         let sign = self.sign();
         let near = self.over(4.0 * self.tol, None);
         let first_of = |x: &Place| if sign > 0.0 { x.rail[0] } else { x.rail[1] };

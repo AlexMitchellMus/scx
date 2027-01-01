@@ -2518,6 +2518,22 @@ impl InsertError {
         matches!(self.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted)
     }
 
+    /// Whether where a rail ends was not told ([`GeomError::EndUnread`]), also within another refusal: the
+    /// blend is declined as it is, and no route is tried after it that carries the blend on past that end.
+    fn end_unread(&self) -> bool {
+        let mut root = self;
+        while let Self::EndFaces { cause, .. } = root {
+            root = cause;
+        }
+        matches!(
+            root,
+            Self::Geom {
+                cause: GeomError::EndUnread { .. },
+                ..
+            }
+        )
+    }
+
     /// A stable name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
@@ -9750,6 +9766,11 @@ fn blend_or_retried(
     let before = cx.scratch.charged();
     match blend_seams(body, asks, opts, earlier, cx) {
         Err(e) if e.halts() => Err(e),
+        // where a rail ends was not told: a route tried after it could run on past that end
+        Err(refused) if refused.end_unread() => {
+            drop(cx.scratch.take_owed(mark));
+            Err(refused)
+        }
         // beside an opening the blend is higher than, only the route that fills one with flat walls
         // answers: a body of any other ends on those walls too, and leaves out what goes on over it
         Err(refused) if !high.is_empty() => {
@@ -10209,7 +10230,8 @@ const fn corner_refusal(e: &InsertError) -> bool {
 /// the stop, an end no surface closes (the pin's `CornerUnsupported`, which it does not carry on
 /// after: carried on, the fill follows one side's end face and hangs past the other's, row
 /// PF6777, or one a short side edge's holding surface does not close, row PF6974), an end past which
-/// a face leans back over the blend (carried on, it cuts on under that face, row PF13001), or the
+/// a face leans back over the blend (carried on, it cuts on under that face, row PF13001), an end whose
+/// place was not told ([`GeomError::EndUnread`]: carried on, the blend could pass it), or the
 /// caller's own argument (the pin's `Argument`: a body of another document,
 /// no edges, an edge asked twice, a ring with no vertex, a sweep that is no round, a setback
 /// with no corner).
@@ -10241,7 +10263,11 @@ fn carries_on(e: &InsertError) -> bool {
             ..
         }
     );
-    !argument && !held && !leans && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+    !argument
+        && !held
+        && !leans
+        && !e.end_unread()
+        && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
@@ -20869,6 +20895,11 @@ fn passes(
         let tried = match &ran_out {
             Some((plan, routes)) => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
             None => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
+        };
+        // where a rail ends was not told: what is tried below would answer for that end unseen
+        let tried = match tried {
+            Err(e) if e.end_unread() => return Err(e),
+            tried => tried,
         };
         // a round that takes the whole wall beside an earlier round its ball does not fit in names the
         // size up to which the two trim each other, not the one its rail alone stays on the wall to
@@ -52112,6 +52143,14 @@ mod tests {
         }));
         for no in [
             super::InsertError::OtherDocument,
+            super::InsertError::Geom {
+                chain: 0,
+                cause: crate::GeomError::EndUnread {
+                    edge,
+                    face: scx_brep::FaceId::from_raw(4),
+                    end: VertexId::from_raw(3),
+                },
+            },
             super::InsertError::Plan(PlanError::NoEdges { ask: 0 }),
             super::InsertError::Trim {
                 edge,
