@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1126 (1126 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1127 (1127 with a doc comment)
 
 ### Entry-point functions
 
@@ -602,6 +602,7 @@
 | `Ivl::mul_ulp` | `fn mul_ulp(self, b: Self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `self * b` rounded one ulp outward. A product with an exact 0 or 1 is exact and is returned unwidened. Not finite: the whole line. |
 | `Ivl::div_ulp` | `fn div_ulp(self, b: Self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `self / b` rounded one ulp outward, for a divisor that excludes 0 (otherwise the whole line). |
 | `Ivl::sqrt_ulp` | `fn sqrt_ulp(self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | The square roots of its non-negative part, rounded one ulp outward and kept at or above 0 (cad-geom `Ivl::sqrt_ulp`). |
+| `Ivl::square_ulp` | `fn square_ulp(self) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | The squares of its numbers, none below 0 (`Ivl::square`), each end rounded one ulp outward. |
 | `Ivl::times_point` | `fn times_point(self, c: f64) -> Self` | [interval.rs](../../crates/scx-num/src/interval.rs) | `self * Ivl::from(c)`, bit for bit, for every `c`: a number takes the product's own point case, and a NaN `c` gives NaN end products and the whole line either way. |
 | `scx_num::invert::Foot` | `struct Foot<A = f64, Q = Point3>` | [invert.rs](../../crates/scx-num/src/invert.rs) | A point of a curve nearest a query: its parameter `at`, the point there, and the distance from the query. |
 | `Foot::is_on` | `fn is_on(&self, tol: Length) -> bool` | [invert.rs](../../crates/scx-num/src/invert.rs) | The query lies on the curve within `tol`: `distance <= tol`. A zero tolerance is zero; a NaN distance is never on. |

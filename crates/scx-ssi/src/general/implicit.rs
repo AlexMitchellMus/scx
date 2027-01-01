@@ -838,12 +838,7 @@ impl Implicit {
 
     /// `f0` over the box `y` in local coordinates, enclosed ([`Self::value`] in space).
     pub(crate) fn local_value(&self, [y1, y2, y3]: [Ivl; 3]) -> Ivl {
-        let sq = |a: Ivl| {
-            let m = a.mig();
-            let p = a * a;
-            Ivl::new(p.lo.max(m * m * (1.0 - gamma(2))), p.hi)
-        };
-        let radial = sq(y1) + sq(y2);
+        let radial = y1.square_ulp() + y2.square_ulp();
         match &self.shape {
             Shape::Plane => y3,
             &Shape::Cylinder { r } => radial - Ivl::from(r) * Ivl::from(r),
@@ -851,10 +846,10 @@ impl Implicit {
                 let rho = Ivl::from(r) + Ivl::from(k) * y3;
                 radial - rho * rho
             }
-            &Shape::Sphere { r } => radial + sq(y3) - Ivl::from(r) * Ivl::from(r),
+            &Shape::Sphere { r } => radial + y3.square_ulp() - Ivl::from(r) * Ivl::from(r),
             &Shape::Torus { big, small } => {
                 let (bi, si) = (Ivl::from(big), Ivl::from(small));
-                let s = radial + sq(y3) + bi * bi - si * si;
+                let s = radial + y3.square_ulp() + bi * bi - si * si;
                 s * s - Ivl::from(4.0) * bi * bi * radial
             }
             Shape::Fitted { form, .. } => form.interval([y1, y2, y3]),

@@ -426,8 +426,9 @@ mod tests {
             assert_eq!(cut.len(), pts.len());
             for s in [0.0, 0.2, 0.5, 1.0] {
                 let (a, b) = (at(&cut, s), at(&pts, from + s * (to - from)));
-                let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs());
-                assert!(off.fold(0.0, f64::max) < 1e-14, "{from} {to} {s}");
+                // each on its own: `f64::max` would pass over a NaN
+                let near = a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-14);
+                assert!(near, "{from} {to} {s}: {a:?}, {b:?}");
             }
         }
     }
