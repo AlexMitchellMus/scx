@@ -308,6 +308,25 @@ fn a_wall_on_the_outside_builds() {
     wrong.done();
 }
 
+/// An end that leans 8 under a thick wall outside: the flat side's edge stops 7e-7 past a line its face
+/// is creased on, and the edge has a knot of its own there. Its trim is cut at the corner that makes,
+/// where a fit across it bent the trim to a radius of 4e-8. Worked out outside the kernel as the walls
+/// above, by the tangent planes of the chamfer's ruled part, which is not developable: that is short by
+/// 3e-5 of the wall cubed by the lean squared, 0.11 here, and by as much at the leans and walls beside.
+#[test]
+fn a_trim_that_ends_just_past_a_crease_of_its_face_is_not_bent() {
+    let mut wrong = Wrong::default();
+    let k = Kit(Proofs::Sample);
+    let bar = Bar::leaning(8.0).chamfered(k);
+    let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+    for (wall, want) in [(3.9, 17088.8629), (4.0, 17664.0574)] {
+        let made = grown(k, &copy, wall);
+        let what = format!("spline copy, lean 8, {wall} outside");
+        wrong.solid((&what, k), made, (want, 0.12), Some(20));
+    }
+    wrong.done();
+}
+
 /// One curve through the corner of an end that leans 8 has a crossing that is not decided; the other
 /// curve places the corner.
 #[test]
