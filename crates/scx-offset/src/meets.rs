@@ -1338,7 +1338,9 @@ pub(crate) fn meet_surface(
         if let Err(e) = crate::surface::defined_past(&base, along, (over, regular), budget, stop) {
             // what is left is refused for the point it was cut short of
             return Err(match whole {
-                Some(whole) if e.halt().is_none() => whole,
+                Some(whole) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => {
+                    whole
+                }
                 _ => e,
             });
         }

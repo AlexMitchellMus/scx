@@ -18,9 +18,11 @@
 //! was turned.
 //!
 //! **Which run-ons.** Only one that goes past a point at which every leg of its end row comes to nothing
-//! ([`past_tip`]), read from the net before anything is asked of it. There the net has no normal, so its
-//! offset is refused over any box that holds the point, and nothing that could be built is cut. A run-on that ends
-//! at the point or before it, or of which only some lines come together, goes on as it is.
+//! ([`past_tip`]), read from the net before anything is asked of it. Where they do exactly, the net has no normal
+//! and its offset is refused over any box that holds the point, so nothing that could be built is cut. They are
+//! read to come to nothing within a billionth of their length ([`NOTHING`]), and that proves no such point: lines
+//! that pass each other that near are cut as well, though their net may have a normal all the way. A run-on that
+//! ends at the point or before it, or of which only some lines come together, goes on as it is.
 //!
 //! The places to stop at prove nothing: the offset is asked whether it is defined over what is left, and the
 //! join is made of that and gated as any other. Where it isn't built, the wall may need the run-on past the
@@ -52,7 +54,8 @@ const NOTHING: f64 = 1e-9;
 
 /// Where `grown`, the net `own` continued Ruled, goes past a tip strictly inside the box `over`: the part of
 /// `over` beyond `own`'s side that holds it. Every leg between neighbours of the end row is linear in how far
-/// it has gone, and at a tip they all come to nothing at once. `None` where no side has one.
+/// it has gone, and at a tip they all come to nothing at once, here within [`NOTHING`] of their length: a near
+/// miss is taken for a tip. `None` where no side has one.
 ///
 /// perf: on every face that goes on Ruled: a unit for each control point of `grown`, paid before its rows are
 /// read, the stop asked before each side.
@@ -100,7 +103,7 @@ pub(crate) fn past_tip(
 }
 
 /// The share of the way from the row of `grown` at `side` to the one at `end` at which all its legs come to
-/// nothing together, each turned right round past it.
+/// nothing together, within [`NOTHING`] of the longest, which has turned round past it.
 fn tip_at(grown: &NurbsSurface<3>, axis: ParamAxis, side: f64, end: f64) -> Option<f64> {
     let legs = |at: f64| -> Option<(Vec<Vec3>, f64)> {
         let row = grown.iso(axis, at).ok()?;
@@ -386,6 +389,10 @@ mod tests {
         };
         assert!(past(&moved(1e6, 0.0), 2.1).is_some());
         assert_eq!(past(&moved(0.0, 0.1), 2.1), None);
+        // lines that pass each other, by twice the lift where the tip was: taken for a tip within a billionth
+        // of the legs' length, 5, and no nearer one is told from it
+        assert!(past(&moved(0.0, 1e-9), 2.1).is_some());
+        assert_eq!(past(&moved(0.0, 1e-7), 2.1), None);
     }
 
     /// Every grant short of what the two places cost is spent, and a stop is heard; neither is taken for a net

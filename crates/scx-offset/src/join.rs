@@ -1788,7 +1788,8 @@ enum RunOn {
 }
 
 /// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one). Where a face's run-on was cut
-/// back for them ([`crate::run_on_tip`]) and they are refused, the refusal names what the whole run-on lacks.
+/// back for them ([`crate::run_on_tip`]) and they are refused, the refusal names what the whole run-on lacks
+/// ([`named`]).
 fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1798,12 +1799,16 @@ fn extended(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mut whole = None;
-    match (
-        extended_noting(body, asks, offsetting, run_on, &mut whole, budget, cx),
-        whole,
-    ) {
-        (Err(e), Some(refused)) if !e.out_of_work() => Err(refused),
-        (made, _) => made,
+    extended_noting(body, asks, offsetting, run_on, &mut whole, budget, cx)
+        .map_err(|e| named(e, whole))
+}
+
+/// `e`, or `whole` where a run-on was cut back and `e` says that the body can't be made with the shorter one.
+/// A stop, a spent budget and a defect are told as they are.
+fn named(e: OffsetError, whole: Option<OffsetError>) -> OffsetError {
+    match whole {
+        Some(whole) if e.declines() && !e.out_of_work() => whole,
+        _ => e,
     }
 }
 
@@ -4310,6 +4315,21 @@ pub(crate) fn plane_loops_reading(
 mod tests {
 
     use super::*;
+
+    /// Only what says that no wall comes of the shorter run-on is told as the whole run-on's refusal.
+    #[test]
+    fn a_defect_with_a_shorter_run_on_stays_a_defect() {
+        let whole = || Some(OffsetError::NoSolid);
+        assert_eq!(named(OffsetError::NotSolid, whole()), OffsetError::NoSolid);
+        assert_eq!(named(OffsetError::NotSolid, None), OffsetError::NotSolid);
+        for e in [
+            OffsetError::Defect(crate::error::OffsetDefect::Geometry),
+            OffsetError::Stopped,
+            OffsetError::Exhausted,
+        ] {
+            assert_eq!(named(e.clone(), whole()), e);
+        }
+    }
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
