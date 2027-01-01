@@ -746,7 +746,8 @@ fn ratio_hull(a: &[Ivl], d: &[Ivl]) -> Option<Ivl> {
 }
 
 /// `C(p, i) C(p, j) / C(2p, i + j)` for `i, j <= p`, enclosed: the binomials are exact up to
-/// `2p = 56`.
+/// `2p = 56`, and what they round by past it, up to the highest degree a curve has (31), is less
+/// than the quotient is widened by.
 fn weights(p: usize) -> Vec<Vec<Ivl>> {
     (0..=p)
         .map(|i| {
@@ -939,4 +940,23 @@ pub(super) fn placed_cylinder(
     stop.check().ok()?;
     let upper = (Ivl::from(norm) * Ivl::from(gap.upper) + Ivl::from(err)).hi;
     upper.is_finite().then_some(upper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The share of degree 31 whose interval has the least room, though its binomials are rounded.
+    #[test]
+    fn a_share_past_the_exact_binomials_is_enclosed() {
+        const SCALE: f64 = (1_u128 << 64) as f64;
+        // `C(31, 10) C(31, 17)` over `C(62, 27)`, in whole numbers
+        let (ways, all) = (
+            11_761_419_103_916_625_u128 << 64,
+            279_692_573_246_309_972_u128,
+        );
+        let Ivl { lo, hi } = weights(31)[10][17];
+        assert!((lo * SCALE) as u128 * all <= ways, "{lo:e}");
+        assert!((hi * SCALE) as u128 * all >= ways, "{hi:e}");
+    }
 }
