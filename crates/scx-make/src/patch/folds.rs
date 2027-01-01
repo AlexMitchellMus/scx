@@ -41,6 +41,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{CompatibleSurfaces, NurbsSurface, ParamAxis};
 
+use super::pace::pay;
 use super::{PatchError, PatchRefusal, PatchUnsupported};
 
 /// How many times a cell that is not decided is quartered: the last cells are 1/64 of a patch
@@ -406,7 +407,11 @@ fn cell_sign(d: &Derivs, orients: &[(bool, f64)], h: [f64; 2]) -> Result<Sign, P
 
 /// Where the surface `s` turns back on itself, its parameters there: about a cell 1/64 of a patch
 /// each way, on which the normal is not shown to keep to one side, two normals are more than a
-/// right angle apart. Each patch and each quarter of one is one unit of `budget` and polls `stop`.
+/// right angle apart. Each patch and each quarter of one is one unit of `budget` and polls `stop`; the
+/// control points and knots are paid by the number read.
+///
+/// It goes by cells, not by mm: a strip 0.0002 mm wide that is turned over is found where it is as wide
+/// as a cell there, and one narrower than the resolution may be found or may pass.
 ///
 /// `None` is no proof that the surface is sound. Not found are: a surface that runs through itself
 /// without turning back; one that turns exactly on a knot line where it may have a crease, or within
@@ -424,7 +429,12 @@ pub fn surface_turns_back(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, PatchError> {
+    let net = s.points().points();
+    let knots = s.knots(ParamAxis::U).len() + s.knots(ParamAxis::V).len();
+    // the net twice, its weights with it, and the knots
+    pay(budget, stop, 2 * net.len() + knots)?;
     let e0 = coefficient_error(s, 0.0)?;
+    let size = net.iter().flatten().fold(0.0_f64, |m, c| m.max(c.abs()));
     let spans = |axis: ParamAxis| -> Vec<(usize, f64, f64)> {
         let k = s.knots(axis);
         let pairs = k.iter().zip(k.iter().skip(1)).enumerate();
@@ -462,7 +472,9 @@ pub fn surface_turns_back(
             cells.extend(cell.quarters());
             continue;
         }
-        if normals_oppose(s, cell.rect)? {
+        // each knot is read up to five times
+        pay(budget, stop, 5 * knots)?;
+        if normals_oppose(s, cell.rect, size)? {
             let [u0, u1, v0, v1] = cell.rect;
             return Ok(Some([f64::midpoint(u0, u1), f64::midpoint(v0, v1)]));
         }
@@ -474,8 +486,13 @@ pub fn surface_turns_back(
 /// angle apart: beyond, since a surface often turns on the line between two cells, where the corners
 /// of both have no normal. Over a knot it is a cell of the patch there, which may be far narrower.
 /// They stay in the domain and on this side of a knot where the surface may have a crease. A normal
-/// that rounding could make (beside a side drawn to a point) tells nothing.
-fn normals_oppose(s: &NurbsSurface<3>, [u0, u1, v0, v1]: [f64; 4]) -> Result<bool, PatchError> {
+/// that rounding could make (beside a side drawn to a point) tells nothing. `size` is the net's largest
+/// coordinate.
+fn normals_oppose(
+    s: &NurbsSurface<3>,
+    [u0, u1, v0, v1]: [f64; 4],
+    size: f64,
+) -> Result<bool, PatchError> {
     // the two places along `axis`, and the narrowest span they are in
     let reach = |axis: ParamAxis, lo: f64, hi: f64| -> ([f64; 2], f64) {
         let (k, p) = (s.knots(axis), s.degree(axis));
@@ -514,7 +531,6 @@ fn normals_oppose(s: &NurbsSurface<3>, [u0, u1, v0, v1]: [f64; 4]) -> Result<boo
         ([a, b], span)
     };
     let ((us, span_u), (vs, span_v)) = (reach(ParamAxis::U, u0, u1), reach(ParamAxis::V, v0, v1));
-    let size = (s.points().points().iter().flatten()).fold(0.0_f64, |m, c| m.max(c.abs()));
     // a derivative is made of steps of points over the span it is in
     let noise = gamma(64) * size;
     let (nu, nv) = (noise / span_u, noise / span_v);
@@ -887,11 +903,11 @@ fn largest_fit(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
     use super::{
         FOLD_EXTRA_CELLS, FoldCheck, check_folds, steps_keep_to_one_side, surface_turns_back,
@@ -990,6 +1006,40 @@ mod tests {
         stop.set();
         let stopped = surface_turns_back(&loft(1.0), &mut Budget::new(1000), &stop);
         assert!(matches!(stopped, Err(PatchError::Stopped)), "{stopped:?}");
+    }
+
+    /// The grant that is used is enough and one unit less is not, whether the surface turns or runs on;
+    /// and a surface that turns does so with its parameters exchanged or run backwards.
+    #[test]
+    fn the_look_for_a_turn_is_paid_to_the_unit_and_has_no_direction() {
+        let stop = Stop::new();
+        for (sigma, turns) in [(1.0, false), (1.9, false), (2.5, true), (3.0, true)] {
+            let s = loft(sigma);
+            let (m, n) = (s.points().nrows(), s.points().ncols());
+            let at = |i: usize, j: usize| s.points().points()[i * n + j];
+            let backwards = (0..m).flat_map(|i| (0..n).map(move |j| (m - 1 - i, j)));
+            let exchanged = (0..n).flat_map(|j| (0..m).map(move |i| (i, j)));
+            let (ku, kv) = (s.knot_vector(ParamAxis::U), s.knot_vector(ParamAxis::V));
+            let back: Vec<_> = backwards.map(|(i, j)| at(i, j)).collect();
+            let other: Vec<_> = exchanged.map(|(i, j)| at(i, j)).collect();
+            let back = Net::new(m, n, back).unwrap();
+            let other = Net::new(n, m, other).unwrap();
+            let back = NurbsSurface::new(ku.clone(), kv.clone(), back, None).unwrap();
+            let other = NurbsSurface::new(kv.clone(), ku.clone(), other, None).unwrap();
+            for s in [s, back, other] {
+                let mut budget = Budget::new(1 << 30);
+                let found = surface_turns_back(&s, &mut budget, &stop).unwrap();
+                assert_eq!(found.is_some(), turns, "{sigma}: {found:?}");
+                let used = budget.used();
+                let exact = surface_turns_back(&s, &mut Budget::new(used), &stop).unwrap();
+                assert_eq!(exact, found, "{sigma}");
+                let short = surface_turns_back(&s, &mut Budget::new(used - 1), &stop);
+                assert!(
+                    matches!(short, Err(PatchError::Exhausted(_))),
+                    "{sigma}: {short:?}"
+                );
+            }
+        }
     }
 
     /// A cone from a point over a line that bends by 106 degrees in a patch 1/500 as wide as its
