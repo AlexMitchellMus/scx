@@ -17,8 +17,8 @@
 //! the smallest run of the curve's own spans holding the interval: no knot added. A radius below
 //! test 14's tolerance on such a span but past the edge's end is not the edge's: the part of the
 //! piece past that end is passed over, and the test reads on up to the end (row PF13658: two rounds
-//! at a degree to each other cross in a lobe 150 mm long that turns on 0.009 mm at its far
-//! tip; the crease is the first 40 mm of it). The tolerance stays the whole piece's. The repair
+//! at a degree to each other cross in a lobe about 140 mm long that turns on about 0.009 mm at its far
+//! tip; the crease is the first 22 mm of it). The tolerance stays the whole piece's. The repair
 //! reading ([`run_on`] without `sections`) lists it still.
 //!
 //! **Tangent ends.** The pin's `edge_ends` tells the check which ends of the curve are

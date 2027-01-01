@@ -625,6 +625,7 @@ mod round_past_opening;
 mod round_tangency;
 mod rounded_foot_volume;
 mod rounds_a_hair_apart;
+mod rounds_of_a_tapered_wall;
 mod rounds_off_a_seam_or_knot;
 mod run_on;
 mod run_on_image;
