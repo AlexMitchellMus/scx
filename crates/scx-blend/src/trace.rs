@@ -18547,9 +18547,10 @@ impl<'a> Tracer<'a> {
     }
 
     /// Where a certified leg inside the edge, come to `cur` along `dir`, creeps toward a point short
-    /// of `limit` at which the ball's path turns back ([`Self::turn_ahead`]), so that it can only end
-    /// as [`TraceError::Stalled`] at [`MAX_SPANS`]: the parameter there and the step refused. `None`
-    /// for any other leg, which goes on.
+    /// of `limit` at which the ball's path turns back ([`Self::turn_ahead`]), so that it would go on to
+    /// [`MAX_SPANS`] and end as [`TraceError::Stalled`]: the parameter there and the step refused. `None`
+    /// for any other leg, which goes on. The path is read at samples, so that the leg would end so is
+    /// not proved: what is refused here could at worst have been built, never the other way round.
     ///
     /// The path is read only where the spans the cap still allows, each as long as the next, fall
     /// short of the limit. That alone does not say the leg creeps: a leg that slows down beside such a

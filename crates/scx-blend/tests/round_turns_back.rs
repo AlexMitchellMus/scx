@@ -214,6 +214,35 @@ fn a_ball_turns_back_the_same_at_either_end_and_mirrored() {
     }
 }
 
+/// The block turned, and a million off as well, and the block as a hollow in a larger one, where the round
+/// fills its corner.
+#[test]
+fn a_ball_turns_back_the_same_turned_far_off_and_in_a_hollow() {
+    let (body, top) = sloped(1.5, 0.8, 1.0);
+    let mut parts: Vec<(Brep, EdgeId, f64)> = [relations::turned(), relations::far()]
+        .iter()
+        .map(|map| (relations::moved(&body, map).unwrap(), top, 2955.935862827))
+        .collect();
+    let around = block(Point3::new(-40.0, -40.0, -60.0), [80.0; 3]);
+    let hollow = less(&around, &body);
+    let x = -0.5 * (20.0 + 0.8);
+    let edge = edge_at(&hollow, Point3::new(x, -10.0, 0.0));
+    parts.push((hollow, edge, 80.0 * 80.0 * 80.0 - 2955.935862827));
+    for (body, top, by_hand) in &parts {
+        for r in [1.1, 1.25, 1.4] {
+            let (fits, work) = named(body, *top, r, Proofs::Prove);
+            assert!((fits - fits_the_front(0.8)).abs() < 1e-6, "{r}: {fits}");
+            assert!(work < 40_000, "{r}: {work}");
+        }
+        let b = rounded(body, vec![*top], 1.0, Proofs::Prove).0.unwrap();
+        assert!(
+            (vol(&b) - by_hand).abs() < 1e-5 + 1e-9 * by_hand,
+            "{} by hand {by_hand}",
+            vol(&b)
+        );
+    }
+}
+
 /// Which of the faces beside the top edge [`on_nets`] writes as nets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beside {
