@@ -180595,6 +180595,7 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
   and two rows with a cone that narrows upwards and is cut by the front, are not this case and keep the fin they had.
 - Tests: scx-blend `round_beside_tall_post`. sampled: `PartEnd` on these blends, as at every column whose places may be incomplete; no new site.
   retries: none; the route is not tried after a refusal. slow-downs: at each end of a straight pick the edges are read, and a net there is asked whether it is a cone.
+  A cone's own far edges are not read for it; a net's boundary is, each use paid for before it is read.
 
 ## PF13029 as built (12-31, issue #3759): a round beside a post whose front meets its round side at an angle
 

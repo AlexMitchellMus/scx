@@ -836,11 +836,25 @@ struct Carried {
     span: [f64; 2],
 }
 
+/// The axis of `cone`: its origin and unit direction of growing height.
+fn cone_axis(cone: &scx_surface::Cone) -> (Point3, Vec3) {
+    let f = cone.frame();
+    (f.origin(), *f.z() * cone.sense().sign())
+}
+
+/// Whether the material of a wall on `cone` is inside it, by its outward normal `n` at `p`; `None` where that does
+/// not tell.
+fn inside_cone(cone: &scx_surface::Cone, (p, n): (Point3, Vec3)) -> Option<bool> {
+    let (o, a) = cone_axis(cone);
+    let d = p - o;
+    let side = n.dot(d - a * d.dot(a));
+    (side != 0.0 && side.is_finite()).then_some(side > 0.0)
+}
+
 impl Carried {
-    /// The cone's axis: its origin and unit direction of growing height.
+    /// The cone's axis ([`cone_axis`]).
     fn axis(&self) -> (Point3, Vec3) {
-        let f = self.cone.frame();
-        (f.origin(), *f.z() * self.cone.sense().sign())
+        cone_axis(&self.cone)
     }
 
     /// The cone's radius at height `h` along [`Carried::axis`]; below zero past the apex.
@@ -986,31 +1000,13 @@ fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId, tol: f64) -> Option<Carrie
     let p = edge_point(body, foot, 0.5)?;
     let uv = cone.invert(p, None).foot().at;
     let n = scx_bodyq::outward_normal(body, w, uv).ok()??;
-    cone_carried(body, w, cone, (p, n), tol)
-}
-
-/// [`carried_wall`] of a face that is the cone `cone`, however it is stored: `n` is its outward normal at `p`.
-fn cone_carried(
-    body: &Brep,
-    w: FaceId,
-    cone: &scx_surface::Cone,
-    (p, n): (Point3, Vec3),
-    tol: f64,
-) -> Option<Carried> {
-    let face = body.face(w)?;
     let mut c = Carried {
         cone: *cone,
-        inside: true,
+        inside: inside_cone(cone, (p, n))?,
         span: [f64::INFINITY, f64::NEG_INFINITY],
     };
     let (o, a) = c.axis();
-    let d = p - o;
-    let radial = d - a * d.dot(a);
-    let side = n.dot(radial);
-    if side == 0.0 || !side.is_finite() {
-        return None;
-    }
-    c.inside = side > 0.0;
+    let face = body.face(w)?;
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
         let edge = u.edge();
         // each edge over its readings' span, each end refined to the extremum between its

@@ -618,7 +618,8 @@ fn places(
         for v in ends(body, p.edge).into_iter().flatten() {
             for (i, c) in columns.iter().enumerate() {
                 pay(budget, cx.stop)?;
-                let wall = (c.face, &c.feet[..], c.carried.as_ref());
+                let cone = c.carried.as_ref().map(|c| (c.axis().1, c.inside));
+                let wall = (c.face, &c.feet[..], cone);
                 out.extend(place(body, (i, wall), (p.edge, v, reach), budget, cx)?);
             }
         }
@@ -641,13 +642,14 @@ fn straight(
     Ok(line.is_some())
 }
 
-/// A wall as [`place`] reads it: the face it stands on, its feet there, and its own solid where it is a cone's.
-type Standing<'a> = (FaceId, &'a [EdgeId], Option<&'a super::Carried>);
+/// A wall as [`place`] reads it: the face it stands on, its feet there, and where it is a cone its axis and whether the
+/// material is inside it.
+type Standing<'a> = (FaceId, &'a [EdgeId], Option<(Vec3, bool)>);
 
 /// The end `v` of `pick` beside the wall of the `i`th column, where that is as the module says.
 fn place(
     body: &Brep,
-    (i, (over, feet, carried)): (usize, Standing<'_>),
+    (i, (over, feet, cone)): (usize, Standing<'_>),
     (pick, v, reach): (EdgeId, VertexId, f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -717,17 +719,17 @@ fn place(
         return Ok(None);
     }
     let ahead = far.dot(facing);
-    let stands = match (carried, line) {
+    let stands = match (cone, line) {
         (None, Some(_)) if ahead.abs() <= tol => Stands::Before,
         // flat walls that lean go on by the rules of [`super::Leaning`]
         (None, _) => return Ok(None),
-        (Some(c), _) => {
+        (Some((axis, inside)), _) => {
             let along = leaving(body, stood, v).and_then(Vec3::normalized);
             let (Some(along), Some(flat)) = (along, flat) else {
                 return Ok(None);
             };
-            let lean = [c.axis().1.cross(up).length(), flat.dot(up), facing.dot(up)];
-            if !c.inside || lean.iter().any(|l| l.abs() > SQUARE) {
+            let lean = [axis.cross(up).length(), flat.dot(up), facing.dot(up)];
+            if !inside || lean.iter().any(|l| l.abs() > SQUARE) {
                 return Ok(None);
             }
             beside_cone(flat, (Vec3::from(along), ahead))
@@ -820,17 +822,19 @@ pub(super) fn beside_widening(
                     Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
                     Ok(None) | Err(_) => continue,
                 };
-                let Some(c) = super::cone_carried(body, w, &cone, (p0, n), tol) else {
+                // (how far the cone's face goes along its axis is read once the route is chosen: a walk of its edges)
+                let Some(inside) = super::inside_cone(&cone, (p0, n)) else {
                     continue;
                 };
-                let wall = (over, &[g][..], Some(&c));
+                let axis = super::cone_axis(&cone).1;
+                let wall = (over, &[g][..], Some((axis, inside)));
                 let Some(at) = place(body, (0, wall), (p.edge, v, p.reach), budget, cx)? else {
                     continue;
                 };
                 if !straight(body, p.edge, tol, budget, cx)? {
                     continue;
                 }
-                let growth = cone.slope() * c.axis().1.dot(at.up) * p.reach;
+                let growth = cone.slope() * axis.dot(at.up) * p.reach;
                 let ends_it = matches!(at.stands, Stands::Over | Stands::Under(_));
                 if growth > tol
                     && ends_it
@@ -1291,6 +1295,173 @@ mod tests {
         (pick, v, column)
     }
 
+    /// A plate as [`post`]'s, joined with a cone of radius 8 at the plate's top, `growth` for each mm of height, and a flat
+    /// front before the plate's side; the rim of the cone at 36 in `n` pieces, every face a net where `net`. Answers
+    /// the pick too.
+    fn beside_a_cone(growth: f64, n: u32, net: bool) -> (Brep, EdgeId, FaceId) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mm = Length::from_mm;
+        let at = |x, y| Frame::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(
+            &at(-2.5, 0.0),
+            [mm(7.7), mm(12.0), mm(30.0)],
+            &mut plain.cx(&doc),
+        );
+        let radii = [mm(8.0 - growth * 30.0), mm(8.0 + growth * 6.0)];
+        let cone = scx_make::cone(&at(-2.5, 6.0), radii, mm(36.0), &mut plain.cx(&doc));
+        let corners = [
+            Point2::new(-2.311_018, -5.0),
+            V,
+            Point2::new(-12.0, 0.0),
+            Point2::new(-12.0, -5.0),
+        ];
+        let ring = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+        let front = Region::new(ring.collect(), Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(mm(0.0), mm(36.0));
+        let front = scx_make::extrude(&front, &Frame::WORLD, span, &mut plain.cx(&doc));
+        let mut join = |a: &Brep, b: &Brep| {
+            boolean(a, b, BooleanOp::Union, &mut plain.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let post = join(&cone.unwrap().body, &front.unwrap().body);
+        let body = join(&plate.unwrap().body, &post);
+        let is_cone = |f: &FaceId| matches!(body.face(*f).unwrap().surface(), Surface::Cone(_));
+        // the longest edge of the cone at the top
+        let point = |e: EdgeId, t| super::super::edge_point(&body, e, t).unwrap();
+        let on_top = |e: &EdgeId| {
+            (0..=4).all(|i| (point(*e, f64::from(i) / 4.0).z - 36.0).abs() < 1e-9)
+                && faces_of(&body, *e).iter().any(is_cone)
+        };
+        let long = |e: &EdgeId| -> f64 {
+            let at = |i: u32| point(*e, f64::from(i) / 8.0);
+            (0..8).map(|i| (at(i + 1) - at(i)).length()).sum()
+        };
+        let edges = || body.edges().map(scx_brep::Edge::id);
+        let rim = edges()
+            .filter(on_top)
+            .max_by(|a, b| long(a).total_cmp(&long(b)));
+        let rim = rim.unwrap();
+        let EdgeShape::Curve { interval, .. } = body.edge(rim).unwrap().shape() else {
+            panic!("no curve");
+        };
+        let (a, b) = (interval.min(), interval.max());
+        let cuts: Vec<f64> = (1..n)
+            .map(|i| a + (b - a) * f64::from(i) / f64::from(n))
+            .collect();
+        let mut draft = body.edit();
+        draft.split_edge_at(rim, &cuts).unwrap();
+        let mut body = draft.finish(&doc).unwrap().0;
+        if net {
+            body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        }
+        let near = |v: VertexId, x: f64, y: f64| {
+            let p = body.vertex(v).unwrap().point();
+            (p - Point3::new(x, y, 30.0)).length() < 1e-4
+        };
+        let pick = body.edges().map(scx_brep::Edge::id).find(|e| {
+            let [p, q] = ends(&body, *e).unwrap();
+            [(p, q), (q, p)]
+                .iter()
+                .any(|&(p, q)| near(p, V.x, V.y) && near(q, 5.2, 0.0))
+        });
+        let cone = body.faces().max_by_key(|f| f.uses().count()).unwrap().id();
+        let most = body.face(cone).unwrap().uses().count();
+        assert!(most >= n as usize, "{most} of {n}");
+        (body, pick.unwrap(), cone)
+    }
+
+    /// The round of 2 on `pick`.
+    fn a_round(pick: EdgeId) -> [BlendAsk; 1] {
+        [BlendAsk {
+            edges: vec![pick],
+            size: crate::Size::Radius(Length::from_mm(2.0)),
+            section: scx_surface::blend::Section::Circle,
+        }]
+    }
+
+    /// Whether a cone widens at a pick's end is told by its axis and its side alone: the pieces of its rim far from there
+    /// add no step, where it widens and where it does not, and every step is paid for.
+    #[test]
+    fn far_pieces_of_a_cones_rim_add_nothing_to_the_reading_of_an_end() {
+        for (growth, widens) in [(0.02, true), (-0.02, false)] {
+            let used = [1, 32, 128].map(|n| {
+                let (body, pick, _) = beside_a_cone(growth, n, false);
+                let asks = a_round(pick);
+                let (found, used) = paid(|budget, stop| {
+                    let (doc, settings, mut scratch) =
+                        (Document::default(), Settings::new(), Scratch::new());
+                    let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                    Ok(beside_widening(&body, &asks, budget, &cx)?.is_some())
+                });
+                assert_eq!(found, widens, "{growth} in {n}");
+                used
+            });
+            assert_eq!(used[0], used[1], "{growth}");
+            assert_eq!(used[1], used[2], "{growth}");
+        }
+    }
+
+    /// Of a cone stored as a net the whole boundary is read, and paid for by the use before it is: with less than
+    /// that, or stopped there, the reading ends as that.
+    #[test]
+    fn the_boundary_of_a_cone_stored_as_a_net_is_paid_for() {
+        for growth in [0.02, -0.02] {
+            let used = [32_u32, 128].map(|n| {
+                let run = |grant: Budget, stopped: bool| {
+                    // (made anew, so that nothing of the boundary is read yet)
+                    let (body, pick, _) = beside_a_cone(growth, n, true);
+                    let asks = a_round(pick);
+                    let (doc, settings, mut scratch, stop) = (
+                        Document::default(),
+                        Settings::new(),
+                        Scratch::new(),
+                        Stop::new(),
+                    );
+                    if stopped {
+                        stop.set();
+                    }
+                    let mut budget = grant;
+                    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let found = beside_widening(&body, &asks, &mut budget, &cx);
+                    (found.map(|f| f.map(|f| f.3)), budget.used())
+                };
+                let (found, used) = run(Budget::unlimited(), false);
+                assert_eq!(
+                    found.unwrap(),
+                    (growth > 0.0).then_some(true),
+                    "{growth} {n}"
+                );
+                assert_eq!(run(Budget::new(used), false).1, used);
+                for grant in [0, u64::from(n) / 2, u64::from(n), used / 2, used - 1] {
+                    let short = run(Budget::new(grant), false).0;
+                    assert!(
+                        matches!(short, Err(InsertError::Exhausted(_))),
+                        "{grant} of {used}: {short:?}"
+                    );
+                }
+                let stopped = run(Budget::unlimited(), true).0;
+                assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+                used
+            });
+            assert!(used[1] >= used[0] + 96, "{growth}: {used:?}");
+        }
+        // a stop that comes while the boundary is read is heard at the next step of it
+        let (body, _, cone) = beside_a_cone(0.02, 32, true);
+        let (stop, mut told) = (Stop::new(), 0);
+        let mut budget = Budget::unlimited();
+        let read = crate::flat::cover_paid(body.face(cone).unwrap(), |n| {
+            told += 1;
+            if told == 16 {
+                stop.set();
+            }
+            crate::flat::pay(n, &mut budget, &stop)
+        });
+        assert!(matches!(read, Err(crate::flat::Halt::Stopped)), "{read:?}");
+        assert_eq!(told, 16);
+    }
+
     /// What an end takes is paid whole from the one grant: it runs on with what it spends, noted once, and with less it
     /// is out of it, wherever the grant ends; a stop ends it too.
     #[test]
@@ -1513,7 +1684,7 @@ mod tests {
     }
 
     fn wall(c: &WallColumn) -> Standing<'_> {
-        (c.face, &c.feet[..], c.carried.as_ref())
+        (c.face, &c.feet[..], None)
     }
 
     /// The pick's end at the post is one, also where the front runs on smoothly into the round wall; its end at the
