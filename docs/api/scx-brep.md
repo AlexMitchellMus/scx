@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 877 (877 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 878 (878 with a doc comment)
 
 ### Entry-point functions
 
