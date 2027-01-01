@@ -22,8 +22,12 @@ use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
 
 fn proved<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    under(Proofs::Prove, f)
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let settings = Settings::new().with_proofs(Proofs::Prove);
+    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
@@ -43,11 +47,24 @@ fn rounded_at(
     big: f64,
     small: f64,
 ) -> Brep {
+    rounded_by(Proofs::Prove, at, ask, big, small)
+}
+
+/// The same with its rounds made under `proofs`.
+fn rounded_by(
+    proofs: Proofs,
+    at: [f64; 3],
+    ask: fn(Vec<scx_brep::EdgeId>, f64) -> BlendAsk,
+    big: f64,
+    small: f64,
+) -> Brep {
     let round = |b: &Brep, ask: BlendAsk| {
-        proved(|cx| blend_with(b, &[ask], &BlendOptions::default(), cx))
-            .unwrap()
-            .done
-            .body
+        under(proofs, |cx| {
+            blend_with(b, &[ask], &BlendOptions::default(), cx)
+        })
+        .unwrap()
+        .done
+        .body
     };
     let on = |q: [f64; 3]| {
         let [x, y, z] = moved(q, at);
@@ -69,9 +86,14 @@ fn stands_on_the_top(b: &Brep, lo: [f64; 3], hi: [f64; 3], what: &str) {
 
 /// What `ops` make of `b` and a part that stands on its top, in both orders.
 fn stands_there(b: &Brep, part: &Brep, ops: &[BooleanOp], what: &str) {
+    stands_there_by(Proofs::Prove, b, part, ops, what);
+}
+
+/// The same with the operations run under `proofs`.
+fn stands_there_by(proofs: Proofs, b: &Brep, part: &Brep, ops: &[BooleanOp], what: &str) {
     let (own, more) = (vol(b), vol(part));
     let run = |x: &Brep, y: &Brep, op: BooleanOp, want: f64| {
-        let made = proved(|cx| boolean(x, y, op, cx))
+        let made = under(proofs, |cx| boolean(x, y, op, cx))
             .unwrap_or_else(|e| panic!("{what}, {op:?}: {e}"))
             .body;
         if want == 0.0 {
@@ -185,5 +207,28 @@ fn a_part_over_the_corner_of_a_block_moved_and_turned() {
             (turned(b, by), turned(part, by))
         };
         stands_there(&b, &part, &[BooleanOp::Union], &what);
+    }
+}
+
+/// Rounds and join both sampled. The small round's net, a cubic over each span, stood up to 8e-7 over
+/// the plane of the top beside the corner, where its contact line leaves that plane downwards by the
+/// fourth power of the way: 5 and 2 was refused as a crossing that could not be traced, and 12 and 5
+/// built a body that touched itself at the corner (issue 3868).
+#[test]
+fn a_part_over_the_corner_of_sampled_rounds() {
+    for (big, small) in [(5.0, 2.0), (12.0, 5.0)] {
+        for (at, by) in [([0.0; 3], 0.0), ([0.0; 3], 17.0), ([0.0, 100.0, 0.0], 17.0)] {
+            let b = rounded_by(Proofs::Sample, at, g2_ask, big, small);
+            for [lo, hi] in [PAD, COVER] {
+                let part = block(moved(lo, at), moved(hi, at));
+                let what = format!("sampled, {big} and {small}, {hi:?} at {at:?}, turned {by}");
+                let (b, part) = if by == 0.0 {
+                    (b.clone(), part)
+                } else {
+                    (turned(b.clone(), by), turned(part, by))
+                };
+                stands_there_by(Proofs::Sample, &b, &part, &[BooleanOp::Union], &what);
+            }
+        }
     }
 }
