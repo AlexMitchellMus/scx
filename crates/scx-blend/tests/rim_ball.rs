@@ -14,13 +14,15 @@ use scx_blend::{
     BlendAsk, BlendOptions, Blended, InsertError, RimCorner, Size, TurnChoice, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -502,13 +504,121 @@ fn the_size_a_notice_names_is_the_largest_that_rolls() {
             assert!((named(s, &s.made(&[], 0.0), FRAC_PI_2) - rim).abs() < 1e-9);
         }
     }
-    // as nets
+}
+
+/// The same where the rim's rounds are spline faces.
+#[test]
+fn the_size_a_notice_names_rolls_between_spline_faces() {
     let s = Shape {
         rim: 1.25,
         ..square(Part::PocketRim)
     };
     let nets = scx_bodyq::nurbs_twin(&s.made(&[], 0.0), &[]).unwrap().body;
     named(s, &nets, FRAC_PI_2);
+}
+
+/// The full check of `m`, whose ball rolled at `corners`, each an upright and the seam at its end: how
+/// many of the balls' faces it lists for a pole inside, and at each corner the faces whose crossing with
+/// the ball's it leaves open.
+///
+/// Sampled proofs have no finding. Exact ones have at most that one a ball, in a corner sharper than a
+/// square one: the net of the ball's face has a knot line along its middle, which just below the limit is
+/// shorter over one span than the check's tolerance. It is a finding, and no such body counts as clean.
+/// Apart from that the check may leave open whether a ball's face and its own upright's cross. Where the
+/// rim's rounds in `b`, the part before, are spline faces, it may leave open instead whether the ball's
+/// face crosses the two it rolls between. No other pair.
+fn checked(
+    b: &Brep,
+    m: &Blended,
+    corners: &[Vec<EdgeId>],
+    plan: f64,
+    proofs: Proofs,
+    what: &str,
+) -> (usize, Vec<Vec<FaceId>>) {
+    let check = with_cx(|cx| scx_check::check(&m.done.body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(check.class == scx_check::Class::Solid, "{what}: {check:?}");
+    // by the edge each face was made for
+    let pairs: Vec<[FaceId; 2]> = corners
+        .iter()
+        .map(|on| {
+            let &[upright, seam] = on.as_slice() else {
+                panic!("{what}: {on:?}");
+            };
+            [seam, upright].map(|e| {
+                let of: Vec<_> = m.made.iter().filter(|f| f.edge() == e).collect();
+                let [one] = of.as_slice() else {
+                    panic!("{what}: {} faces for {e:?}", of.len());
+                };
+                one.face()
+            })
+        })
+        .collect();
+    let mut poles = Vec::new();
+    for found in &check.list {
+        let &scx_check::Finding::SurfaceFlaw {
+            face,
+            flaw:
+                scx_surface::Flaw::InternalPole {
+                    axis: ParamAxis::V,
+                    knot,
+                },
+            ..
+        } = found
+        else {
+            panic!("{what}: {found:?}");
+        };
+        assert!(proofs == Proofs::Prove && plan < 1.5, "{what}: {found:?}");
+        assert!(pairs.iter().any(|p| p[0] == face), "{what}: {found:?}");
+        let body = &m.done.body;
+        let Surface::Procedural(ball) = body.face(face).unwrap().surface() else {
+            panic!("{what}: {found:?}");
+        };
+        let knots = ball.net().knots(ParamAxis::V);
+        let middle = 0.5 * (knots[0] + knots[knots.len() - 1]);
+        assert!((knot - middle).abs() < 1e-12, "{what}: {knot}, {middle}");
+        assert!(!poles.contains(&face), "{what}: {check:?}");
+        poles.push(face);
+    }
+    // the two rounds at each seam, where they are spline faces
+    let rounds: Vec<[FaceId; 2]> = corners
+        .iter()
+        .map(|on| b.edge_face_pair(on[1]).unwrap())
+        .collect();
+    let net = |f: FaceId| matches!(m.done.body.face(f).unwrap().surface(), Surface::Nurbs(_));
+    let mut open = vec![Vec::new(); corners.len()];
+    for left in &check.undecided {
+        let scx_check::Undecided::SsiRefused { a, b, cause } = left else {
+            panic!("{what}: {left:?}");
+        };
+        let is = |p: FaceId, q: FaceId| [*a, *b] == [p.min(q), p.max(q)];
+        let known =
+            pairs
+                .iter()
+                .zip(&rounds)
+                .enumerate()
+                .find_map(|(i, (&[ball, upright], on))| {
+                    let (with, cause) = if on.iter().all(|&f| net(f)) {
+                        let given_up = matches!(
+                            cause,
+                            SsiError::Unresolved { .. } | SsiError::Untraced { .. }
+                        );
+                        (on.as_slice(), given_up)
+                    } else {
+                        (&[upright][..], matches!(cause, SsiError::Procedural { .. }))
+                    };
+                    let other = with.iter().find(|&&f| is(ball, f))?;
+                    cause.then_some((i, *other))
+                });
+        let Some((corner, other)) = known else {
+            panic!("{what}: {left:?}");
+        };
+        assert!(!open[corner].contains(&other), "{what}: {left:?}");
+        open[corner].push(other);
+    }
+    for o in &mut open {
+        o.sort();
+    }
+    (poles.len(), open)
 }
 
 /// What a notice says fits at the first corner of `b`, which is `s`: held against the same call by that
@@ -531,30 +641,35 @@ fn named(s: Shape, b: &Brep, plan: f64) -> f64 {
         for r in [most.next_down(), *most] {
             let m = by(r);
             assert!(fits(&m).is_empty(), "{s:?} by {r}, {proofs:?}");
-            // So near it the check may not decide whether the ball's face and the upright's cross. In a
-            // corner sharper than a square one the net of the ball's face has a line along its middle,
-            // where no more than the resolution is left of it: the check takes that line for a point.
-            let check =
-                with_cx(|cx| scx_check::check(&m.done.body, cx, scx_check::Scope::Full)).unwrap();
-            let thin = |found: &scx_check::Finding| {
-                matches!(
-                    found,
-                    scx_check::Finding::SurfaceFlaw {
-                        flaw: scx_surface::Flaw::InternalPole {
-                            axis: scx_nurbs_surface::ParamAxis::V,
-                            ..
-                        },
-                        ..
-                    }
-                )
-            };
-            assert!(
-                (check.list.is_empty() || (plan < 1.5 && check.list.iter().all(thin)))
-                    && check.class == scx_check::Class::Solid,
-                "{s:?} by {r}, {proofs:?}: {check:?}"
-            );
+            let what = format!("{s:?} by {r}, {proofs:?}");
+            let (poles, open) = checked(b, &m, core::slice::from_ref(&on), plan, proofs, &what);
+            let seam = b.edge_face_pair(on[1]).unwrap();
+            let nets = seam.map(|f| matches!(b.face(f).unwrap().surface(), Surface::Nurbs(_)));
+            if plan < 1.5 || nets == [true; 2] {
+                // the saved calls' construction, which rolls two corners: as many poles at each of
+                // them, and the same pairs left open
+                let two = PAIR.map(|c| s.picks(b, c));
+                let saved = run(b, two.concat(), r, RimCorner::AsBefore, proofs).unwrap();
+                let what = format!("{what}, saved");
+                let (all, left) = checked(b, &saved, &two, plan, proofs, &what);
+                assert_eq!(all, 2 * poles, "{what}");
+                assert_eq!(left[0], open[0], "{what}");
+                assert_eq!(left[1].len(), open[0].len(), "{what}");
+                let (one, each) = (vol(&m.done.body) - v, 0.5 * (vol(&saved.done.body) - v));
+                assert!(
+                    (one - each).abs() < 1e-6 * one.abs(),
+                    "{what}: {one}, {each}"
+                );
+            }
             let (got, want) = ((vol(&m.done.body) - v).abs(), s.ball(plan, r));
             assert!((got - want).abs() < 3e-6 * want, "{s:?}: {got} for {want}");
+        }
+        if plan < 1.5 {
+            // a little below the limit the check finds nothing
+            let m = by(most - 1e-3);
+            let what = format!("{s:?}, {proofs:?}, .001 below");
+            let (poles, _) = checked(b, &m, core::slice::from_ref(&on), plan, proofs, &what);
+            assert_eq!(poles, 0, "{what}");
         }
         let m = by(most.next_up());
         assert_eq!(fits(&m), [*most], "{s:?}, {proofs:?}");
