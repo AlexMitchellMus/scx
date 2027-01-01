@@ -802,6 +802,7 @@ fn stages_4_to_6(
     if found.pinch.is_some_and(crate::corner_strip::folds) {
         crate::corner_strip::fold(ops, &found.points, &mut ff, budget, stop)?;
     }
+    crate::shared_cuts::shared_cuts(ops, &mut found.points, &mut ff, budget, stop)?;
     given.judge_faces(&ff)?;
     let imprinted = imprint(
         ops,

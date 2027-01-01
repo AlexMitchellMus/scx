@@ -122,6 +122,7 @@ mod round_start;
 mod sampled;
 mod seam_strip;
 mod section;
+mod shared_cuts;
 mod split;
 mod split_faces;
 mod standing;

@@ -369,6 +369,10 @@ pub(crate) struct FaceFace {
     pub(crate) folded: bool,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
     pub(crate) lying: Vec<Lying>,
+    /// The faces beside an edge that was given a place of the edge it runs along, or that lost a piece to
+    /// another edge ([`crate::shared_cuts`], `PF13477`): only there are two pieces of one body made one edge, or
+    /// a corner between curved edges taken out.
+    pub(crate) helped: BTreeSet<(Side, FaceId)>,
     /// The coincident pairs.
     pub(crate) coincident: Vec<Coincidence>,
     /// The touch points.
@@ -3614,7 +3618,7 @@ impl HeldAt {
 }
 
 /// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
-fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
+pub(crate) fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
     let [a, b] = &q.on;
     let on = match side {
         Side::A => a,
