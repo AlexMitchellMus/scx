@@ -455,14 +455,11 @@ fn read(
                     outer: false,
                     into: end.way < 0.,
                 };
-                match sweep.passes_rims(body, &near.undecided, side, meter)? {
-                    Some(ledges) => {
-                        end.ledges(ledges, to, &near.undecided, &mut found, meter)?;
-                    }
-                    None => {
-                        found.undecided.append(&mut near.undecided);
-                        found.unread_at.append(&mut near.unread_at);
-                    }
+                if let Some(ledges) = sweep.passes_rims(body, &near.undecided, side, meter)? {
+                    end.ledges(ledges, to, &near.undecided, &mut found, meter)?;
+                } else {
+                    found.undecided.append(&mut near.undecided);
+                    found.unread_at.append(&mut near.unread_at);
                 }
                 continue;
             }
