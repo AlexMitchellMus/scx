@@ -106,6 +106,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Axis, Point3, Vec3};
@@ -1183,11 +1184,13 @@ fn ratios_apart(x: (f64, i64), y: (f64, i64)) -> f64 {
 /// difference with a length, so a leaning wall of small weights passes there). Every ruling of the
 /// surface is then that vector's line.
 ///
-/// What the net is off by is held to `zone` over the whole of it: with weights off the one ratio by
-/// a part `e` of it, a point of the second row's curve is a mean of its points by weights up to
-/// that part off the first's, so it is at most `2 e / (1 - e)` of the points' reach from where the
-/// moved first row has it. `e` is the part read and the roundings of reading it, which count where the
-/// net is very large. Anything else is no extrusion.
+/// What the net is off by is held to `zone` over the whole of it. Each point of the second row is
+/// some way beside the line along `up` through its point of the first, and a mean of them no
+/// further than the furthest: an upper bound of that, every rounding of it counted. With weights
+/// off the one ratio by a part `e` of it, a point of the second row's curve is a mean of its points by
+/// weights up to that part off the first's, so it is at most `2 e / (1 - e)` of the points' reach
+/// further off. `e` is the part read and the roundings of reading it. Both roundings count where the
+/// net is very large, and a net they leave uncertain is declined. Anything else is no extrusion.
 fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
     // 16 roundings of what is compared, the pin's
     const ROUNDINGS: f64 = 16.0 * 1e-12;
@@ -1208,8 +1211,16 @@ fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
         } else {
             return false;
         };
+    // the difference of two points, enclosed, and no less than the length of such a one
+    let between = |a: Vec3, b: Vec3| {
+        let of = Ivl::difference;
+        Vec3::new(of(b.x, a.x), of(b.y, a.y), of(b.z, a.z))
+    };
+    let longest = |v: Vec3<Ivl>| norm3_upper([v.x.mag(), v.y.mag(), v.z.mag()]);
+    let along = up.map(Ivl::from);
     let (mut size, mut first) = (1.0_f64, None);
-    let (mut reach, mut moved_off, mut ratio_off) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut reach, mut beside) = (0.0_f64, 0.0_f64);
+    let (mut moved_off, mut ratio_off) = (0.0_f64, 0.0_f64);
     for ((i0, j0), (i1, j1)) in pairs {
         let (Some(a), Some(b)) = (net.get(i0, j0), net.get(i1, j1)) else {
             return false;
@@ -1221,7 +1232,8 @@ fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
         let d = b - a;
         let (a0, d0, ratio0) = *first.get_or_insert((a, d, ratio));
         size = size.max(a.length()).max(b.length());
-        reach = reach.max((a - a0).length());
+        reach = reach.max(longest(between(a0, a)));
+        beside = beside.max(longest(between(a, b).cross(along)));
         moved_off = moved_off.max((d - d0).length());
         ratio_off = ratio_off.max(ratios_apart(ratio, ratio0));
     }
@@ -1233,9 +1245,14 @@ fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
     if !(ratio_off <= ROUNDINGS && moved_off <= tol && len > tol) {
         return false;
     }
-    let leans = d.cross(up).length();
-    let e = ratio_off + READING;
-    leans <= (SQUARE * len).max(tol) && leans + moved_off + 2.0 * e / (1.0 - e) * reach <= zone
+    if d.cross(up).length() > (SQUARE * len).max(tol) {
+        return false;
+    }
+    // (by the length `up` really has: it is 1 only to its rounding)
+    let beside = Ivl::from(beside) / along.dot(along).sqrt();
+    let e = Ivl::from(ratio_off + READING);
+    let off = beside + Ivl::from(2.0) * e / (Ivl::from(1.0) - e) * Ivl::from(reach);
+    off.hi <= zone
 }
 
 /// The point of edge `e` at the fraction `s` of its interval.
@@ -8300,6 +8317,72 @@ mod tests {
         // so far off that the points' rounding is over the resolution, a shift of that size is none
         let coarse = wall(1.0, [1.0, b, 1.0], 1e7, 5e-5, false);
         assert!(!read(&coarse));
+    }
+
+    /// Review 1441F: two rows so far apart that a plain difference of their points loses how far one
+    /// lies beside the other's ruling. Such a net is declined, whichever row is first, the net's
+    /// directions either way round, the weights equal or far apart; where the rulings are parallel
+    /// to within the resolution and the numbers show it, it is an extrusion.
+    #[test]
+    fn a_ruling_s_lean_is_read_with_the_roundings_of_a_large_net() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let (line, arc) = (
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        );
+        let two = |e: i32| f64::from_bits(u64::try_from(1023 + e).unwrap() << 52);
+        let all = |rows: [[[f64; 3]; 3]; 2], up: Vec3, extrusion: bool| {
+            for weights in [None, Some([two(540), two(-540)])] {
+                for [first, second] in [[0, 1], [1, 0]] {
+                    for turned in [false, true] {
+                        let [n, m] = if turned { [3, 2] } else { [2, 3] };
+                        let at = |i: usize, j: usize| {
+                            let (r, c) = if turned { (j, i) } else { (i, j) };
+                            ([first, second][r], c)
+                        };
+                        let each = || (0..n).flat_map(|i| (0..m).map(move |j| (i, j)));
+                        let points = each().map(|(i, j)| at(i, j)).map(|(r, c)| rows[r][c]);
+                        let points = Net::new(n, m, points.collect()).unwrap();
+                        let weights = weights.map(|w| {
+                            let w = each().map(|(i, j)| w[at(i, j).0]);
+                            Net::new(n, m, w.collect()).unwrap()
+                        });
+                        let (u, v) = if turned { (&arc, &line) } else { (&line, &arc) };
+                        let what = format!("{rows:?} {weights:?} {first} {turned}");
+                        let s = NurbsSurface::new(u.clone(), v.clone(), points, weights).unwrap();
+                        assert_eq!(super::net_is_extrusion(&s, up, 1e-5), extrusion, "{what}");
+                    }
+                }
+            }
+        };
+        let b = core::f64::consts::FRAC_1_SQRT_2;
+        let slanted = Vec3::new(b, b, 0.0);
+        // the lower row's points `beside` off the line along `slanted`, by sqrt(1/2) of it
+        let apart = |h: f64, beside: [f64; 3]| {
+            let z = [0.0, 5.0, 10.0];
+            [
+                [0, 1, 2].map(|c| [beside[c], 0.0, z[c]]),
+                z.map(|z| [h, h, z]),
+            ]
+        };
+        // 3.5e-5 off at one corner, which the difference of 2^40 and 5e-5 doesn't hold
+        all(apart(two(40), [0.0, 0.0, 0.00005]), slanted, false);
+        all(apart(two(20), [0.0, 0.0, 0.00005]), slanted, false);
+        // 1.00000031e-5 off all along, and 9.97e-6
+        all(apart(two(20), [0.00001414214; 3]), slanted, false);
+        all(apart(two(20), [0.0000141; 3]), slanted, true);
+        all(apart(two(20), [0.0; 3]), slanted, true);
+        // parallel, but `slanted` itself isn't known to 1e-5 over 2^40; along an axis it is
+        all(apart(two(40), [0.0; 3]), slanted, false);
+        let high = [0.0, two(40)].map(|z| [0.0, 5.0, 10.0].map(|x| [x, 0.0, z]));
+        all(high, Vec3::Z, true);
+        // a small net far off: what counts is its own reach, and one step of its points' numbers,
+        // 2^-17 at 2^35 and 2^-16 at 2^36
+        for (far, held) in [(two(35), true), (two(36), false)] {
+            let row = |z: f64, x: f64| [[far, far, z], [far + 5.0, far, z], [x, far + 5.0, z]];
+            all([row(0.0, far), row(10.0, far)], Vec3::Z, true);
+            all([row(0.0, far), row(10.0, far.next_up())], Vec3::Z, held);
+        }
     }
 
     /// Issue 3841: a walk round a disc's rim parted into arcs pays for each edge it reads: the exact
