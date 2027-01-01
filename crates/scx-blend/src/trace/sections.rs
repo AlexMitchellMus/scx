@@ -27,6 +27,7 @@
 //! supports, split where its rail rolls over a seam (`Recovery::split_rail`).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide};
@@ -64,6 +65,37 @@ struct Rolling<'a> {
     seams: Option<Vec<EdgeId>>,
     /// Whether the last swap was over a seam's line run on past its end ([`Over::RunOn`]).
     run_on: bool,
+    /// The feet already found on a neighbour.
+    known: &'a mut FeetFound,
+}
+
+/// The feet found on the faces across smooth seams ([`Rolling::swap`]), by the face and the point asked for,
+/// for one body. The search over a whole net is most of the work of a march that leaves its faces, and the
+/// same points are asked for again: over a seam and then past its end, and at the ends of a run each time it is
+/// marched. The search starts from nothing but the point, so a foot kept is the one it would find.
+#[derive(Debug, Default)]
+pub(crate) struct FeetFound(BTreeMap<(FaceId, [u64; 3]), Point2>);
+
+impl FeetFound {
+    /// Where `p`'s foot on the face `onto` of `body` is; `None` where there is no such face or the search
+    /// does not end. Only a search that did is kept.
+    fn foot(
+        &mut self,
+        body: &Brep,
+        onto: FaceId,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Point2> {
+        let key = (onto, p.to_array().map(f64::to_bits));
+        if let Some(&at) = self.0.get(&key) {
+            return Some(at);
+        }
+        let inv = (body.face(onto)?.surface()).invert(p, None, None, budget, stop);
+        let at = inv.ok()?.foot().at;
+        self.0.insert(key, at);
+        Some(at)
+    }
 }
 
 /// Where a foot off its face is taken by a neighbour across a smooth seam ([`Rolling::swap`]).
@@ -240,7 +272,10 @@ pub(crate) fn chords_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Chord>, TraceError> {
-    marched(body, run, ts, proved, tol, None, &mut 0, budget, stop)
+    let known = &mut FeetFound::default();
+    marched(
+        body, run, ts, proved, tol, None, &mut 0, known, budget, stop,
+    )
 }
 
 /// [`chords_at`] proved, with the seam sections between them: for each pair of neighbouring
@@ -259,7 +294,8 @@ pub(crate) fn chords_and_seams(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Chord>, Vec<SeamSection>), TraceError> {
-    chords_seams_lost(body, run, ts, tol, budget, stop).map(|(at, seams, _)| (at, seams))
+    let known = &mut FeetFound::default();
+    chords_seams_lost(body, run, ts, tol, known, budget, stop).map(|(at, seams, _)| (at, seams))
 }
 
 /// [`chords_and_seams`], and whether a crossing was left out.
@@ -273,6 +309,7 @@ pub(crate) fn chords_seams_lost(
     run: &Run,
     ts: &[f64],
     tol: f64,
+    known: &mut FeetFound,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Chord>, Vec<SeamSection>, bool), TraceError> {
@@ -286,6 +323,7 @@ pub(crate) fn chords_seams_lost(
         tol,
         Some(&mut swaps),
         &mut swapped,
+        known,
         budget,
         stop,
     )?;
@@ -305,12 +343,14 @@ pub(crate) fn chords_seams_lost(
 /// # Errors
 ///
 /// As [`chords_at`].
+#[allow(clippy::too_many_arguments)] // as `marched`
 pub(crate) fn pieces(
     body: &Brep,
     run: &Run,
     [lo, hi]: [f64; 2],
     ts: &[f64],
     tol: f64,
+    known: &mut FeetFound,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Piece>>, TraceError> {
@@ -324,6 +364,7 @@ pub(crate) fn pieces(
         tol,
         Some(&mut swaps),
         &mut swapped,
+        known,
         budget,
         stop,
     )?;
@@ -385,6 +426,7 @@ fn marched(
     tol: f64,
     mut seams: Option<&mut Vec<Swapped>>,
     swapped: &mut usize,
+    known: &mut FeetFound,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Chord>, TraceError> {
@@ -415,6 +457,7 @@ fn marched(
             blend: run.blend().clone(),
             seams: None,
             run_on: false,
+            known: &mut *known,
         };
         let mut seed = first.uv();
         let mut last = start;
@@ -741,10 +784,9 @@ impl Rolling<'_> {
                 continue;
             };
             budget.charge(1)?;
-            let Ok(inv) = f.surface().invert(foot, None, None, budget, stop) else {
+            let Some(at) = self.known.foot(self.body, onto, foot, budget, stop) else {
                 continue;
             };
-            let at = inv.foot().at;
             let [u0, u1] = s.uv();
             let seeds = if first { [at, u1] } else { [u0, at] };
             let (left, kept) = if first { (a, b) } else { (b, a) };
@@ -1108,6 +1150,36 @@ mod tests {
     use super::*;
 
     const TOL: f64 = 1e-6;
+
+    /// A foot asked for again is the same to the bit and searched for once; another point, another face
+    /// and a search that ran out of budget are searched for.
+    #[test]
+    fn a_foot_asked_for_again_is_not_searched_for() {
+        let doc = Document::default();
+        let size = [10.0; 3].map(Length::from_mm);
+        let block = scx_make::block(&Frame::WORLD, size, &mut PlainCx::new().cx(&doc));
+        let body = scx_bodyq::nurbs_twin(&block.unwrap().body, &[])
+            .unwrap()
+            .body;
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let stop = Stop::new();
+        let mut known = FeetFound::default();
+        let mut ask = |f: FaceId, p: Point3, grant: u64| {
+            let mut budget = Budget::new(grant);
+            let at = known.foot(&body, f, p, &mut budget, &stop);
+            (at.map(|q| [q.x.to_bits(), q.y.to_bits()]), budget.used())
+        };
+        let (p, q) = (Point3::new(3.1, 4.2, 5.3), Point3::new(3.1, 4.2, 5.4));
+        assert_eq!(ask(faces[0], p, 1).0, None);
+        let (first, paid) = ask(faces[0], p, u64::MAX);
+        assert!(first.is_some() && paid > 1, "{paid}");
+        assert_eq!(ask(faces[0], p, 0), (first, 0));
+        for (f, p) in [(faces[0], q), (faces[1], p)] {
+            let (at, paid) = ask(f, p, u64::MAX);
+            assert!(at.is_some() && paid > 0);
+            assert_eq!(ask(f, p, 0), (at, 0));
+        }
+    }
 
     /// The seam section between the spine's `between` of the round of radius 4 along the edge
     /// `x = 0, z = 10` of the block `[0, wide] x [0, 10] x [0, 10]`, whose foot on the top runs
