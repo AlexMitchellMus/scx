@@ -15,11 +15,12 @@ use crate::sc::b3::{block, chain, edges_at, faces, g2_ask, p3, round_ask, vol, w
 use scx_blend::{BlendAsk, BlendOptions, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::math::Affine;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 
 fn proved<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     under(Proofs::Prove, f)
@@ -229,6 +230,38 @@ fn a_part_over_the_corner_of_sampled_rounds() {
                 };
                 stands_there_by(Proofs::Sample, &b, &part, &[BooleanOp::Union], &what);
             }
+        }
+    }
+}
+
+/// The edge between the two rounds runs along a line of the first round, one piece from the corner to
+/// the foot, and is stored as that line whichever way the rounds are proved. Sampled it was the small
+/// round's own row, many pieces long, whose first are all rounding beside the top: 12 and 5 is 4.1e-6
+/// off the line, within the fit's 5e-6, and was not told to be.
+#[test]
+fn the_edge_between_sampled_rounds_is_the_first_rounds_own_line() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (big, small) in [(5.0, 2.0), (5.0, 3.0), (8.0, 3.0), (10.0, 5.0), (12.0, 5.0)] {
+            let b = rounded_by(proofs, [0.0; 3], g2_ask, big, small);
+            let corner = p3(small, 80.0 - big, 20.0);
+            let points: Vec<usize> = b
+                .edges()
+                .filter(|e| {
+                    let [p, q] = [e.start().point(), e.end().point()];
+                    // the edge that goes out to the block's side, not the small round's own end arc
+                    let out = |q: Point3| q.y > corner.y + 1.0 && q.z < 19.0;
+                    (p.distance(corner) < 1e-4 && out(q)) || (q.distance(corner) < 1e-4 && out(p))
+                })
+                .map(|e| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(n),
+                        ..
+                    } => n.points().len(),
+                    other => panic!("{proofs:?}, {big} and {small}: {other:?}"),
+                })
+                .collect();
+            // of degree 7 and one piece
+            assert_eq!(points, [8], "{proofs:?}, {big} and {small}");
         }
     }
 }
