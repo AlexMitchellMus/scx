@@ -4102,6 +4102,8 @@ impl<'a> Cornered<'a> {
                 }
                 let entry = p.start.cut.filter(|m| at.contains(&m.corner));
                 let exit = p.end.cut.filter(|m| at.contains(&m.corner));
+                // the arc the piece before is a part of: its other parts ask it, not the path again
+                let mut arc: Option<(Piece, (usize, usize))> = None;
                 for (k, piece) in p.given.iter().enumerate() {
                     let Some(&i) = p.pieces.get(k) else {
                         continue;
@@ -4113,8 +4115,12 @@ impl<'a> Cornered<'a> {
                     let (whole, (lo, hi)) = if let Piece::Line { .. } = piece {
                         (*piece, own_pieces(&p.given, k, self.zone))
                     } else {
-                        whole_arc(&p.given, k, self.zone)
-                            .ok_or(MakeError::Defect(Defect::Interval))?
+                        let whole = match arc.filter(|(_, (_, last))| k <= *last) {
+                            Some(whole) => whole,
+                            None => whole_arc(&p.given, k, self.zone)
+                                .ok_or(MakeError::Defect(Defect::Interval))?,
+                        };
+                        *arc.insert(whole)
                     };
                     let joint = |start: bool| {
                         joint_bound(&p.given, if start { lo } else { hi }, start)
