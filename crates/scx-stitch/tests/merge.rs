@@ -24,6 +24,7 @@ use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -34,7 +35,7 @@ use scx_stitch::{
     MergeLeft, Merged, NotOneLine, NotOneSurface, StitchError, join_lines, join_touching,
     merge_faces,
 };
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 /// A face by its corners, anticlockwise from outside, and its surface: the plane through its first two corners and its
 /// last where none is given.
@@ -161,8 +162,11 @@ fn block(tops: [Option<Surface>; 3], rise: f64) -> Built {
 }
 
 fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
-    let mut scratch = Scratch::new();
+    run_under(Settings::new(), f)
+}
+
+fn run_under<T>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
@@ -377,10 +381,8 @@ fn a_flat_net_stays_beside_a_plane_with_geometry_promotion_off() {
         level(0.0),
     ];
     let b = block(tops.map(Some), 0.0);
-    let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
     let settings = Settings::new().with_geometry_promotion_disabled(true);
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let m = merge_faces(&b.body, &b.faces, &mut cx).unwrap();
+    let m = run_under(settings, |cx| merge_faces(&b.body, &b.faces, cx)).unwrap();
     assert_eq!(m.done.body.faces().len(), 7);
     assert!((vol(&m.done.body) - 3.0).abs() < 1e-9);
     assert!(m.done.body.edge(b.edges[&(4, 5)]).is_some());
@@ -469,19 +471,30 @@ fn a_flat_net_with_a_seam_stays_beside_planes() {
 /// The quarter of the cylinder of radius 1 about z over a height of 3, its round wall in three pieces of a unit: faces
 /// 0 to 2, their cylinders' frames at the heights `places` and turned by `turn`.
 fn column(places: [f64; 3], turn: [f64; 3]) -> Built {
-    let about = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
     let one = Length::from_mm(1.0);
-    let [a, b, c] = [0, 1, 2].map(|i| {
-        let along = Vec3::new(fmath::cos(turn[i]), fmath::sin(turn[i]), 0.0);
-        let at = Frame::new(Point3::new(0.0, 0.0, places[i]), Vec3::Z, along).unwrap();
-        let wall = Cylinder::new(at, one, Sense::Forward).unwrap();
-        Some(Surface::Cylinder(wall))
+    let walls = [0, 1, 2].map(|i| {
+        let wall = Cylinder::new(upright(places[i], turn[i]), one, Sense::Forward).unwrap();
+        Surface::Cylinder(wall)
     });
+    quarter(walls, [0.0, 1.0, 2.0, 3.0].map(|z| [1.0, z]), None)
+}
+
+/// The frame on the z axis at the height `z`, its X turned by `turn` from the x axis.
+fn upright(z: f64, turn: f64) -> Frame {
+    let along = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+    Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, along).unwrap()
+}
+
+/// The quarter about z between the x and the y axis, its round wall in three pieces on `walls`: faces 0 to 2, between
+/// rims of the radii and heights `rims`. From rim to rim the wall is straight, or runs on circles of radius 1 whose
+/// centres are `tube` off the axis at z = 0.
+fn quarter(walls: [Surface; 3], rims: [[f64; 2]; 4], tube: Option<f64>) -> Built {
+    let [a, b, c] = walls.map(Some);
     let mut points: Vec<[f64; 3]> = Vec::new();
-    for z in [0.0, 1.0, 2.0, 3.0] {
-        points.extend([[1.0, 0.0, z], [0.0, 1.0, z]]);
+    for [r, z] in rims {
+        points.extend([[r, 0.0, z], [0.0, r, z]]);
     }
-    points.extend([[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]);
+    points.extend([[0.0, 0.0, rims[0][1]], [0.0, 0.0, rims[3][1]]]);
     let rings: [Ring<'_>; 7] = [
         (&[0, 1, 3, 2], a),
         (&[2, 3, 5, 4], b),
@@ -491,11 +504,21 @@ fn column(places: [f64; 3], turn: [f64; 3]) -> Built {
         (&[8, 1, 0], None),
         (&[9, 6, 7], None),
     ];
-    let heights = points.clone();
+    let circle = |at: Frame, r: f64, span: [f64; 2]| {
+        let circle = Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap();
+        Some((Curve::Circle(circle), span))
+    };
     solid(&points, &rings, |lo, hi| {
-        let arc = hi == lo + 1 && lo % 2 == 0 && hi < 8;
-        let circle = || Circle::new(about(heights[lo][2]), one, Sense::Forward).unwrap();
-        arc.then(|| (Curve::Circle(circle()), [0.0, core::f64::consts::FRAC_PI_2]))
+        if hi < 8 && hi == lo + 1 && lo % 2 == 0 {
+            let [r, z] = rims[lo / 2];
+            return circle(upright(z, 0.0), r, [0.0, core::f64::consts::FRAC_PI_2]);
+        }
+        let off = tube.filter(|_| hi < 8 && hi == lo + 2)?;
+        let out = if lo % 2 == 0 { Vec3::X } else { Vec3::Y };
+        let at = Frame::new(Point3::ORIGIN + out * off, out.cross(Vec3::Z), out).unwrap();
+        let [from, to] = [lo, hi].map(|k| rims[k / 2]);
+        let angle = |[r, z]: [f64; 2]| fmath::atan2(z, r - off);
+        circle(at, 1.0, [angle(from), angle(to)])
     })
 }
 
@@ -531,6 +554,142 @@ fn pieces_of_one_cylinder_are_one_face_wherever_their_frames_lie() {
         );
         assert!(m.report.covered.iter().all(|c| c.onto == b.faces[0]));
     }
+}
+
+/// A quarter as [`quarter`] makes it, on one surface of each kind about z: its frame's X turned by `turn`.
+fn cylinder_quarter(turn: f64) -> Built {
+    column([0.0; 3], [turn; 3])
+}
+
+fn cone_quarter(turn: f64) -> Built {
+    let (radius, lean) = (Length::from_mm(4.0), -core::f64::consts::FRAC_PI_4);
+    let wall = Cone::new(upright(0.0, turn), radius, lean, Sense::Forward).unwrap();
+    let rims = [0.0, 1.0, 2.0, 3.0].map(|z| [4.0 - z, z]);
+    quarter([(); 3].map(|()| Surface::Cone(wall)), rims, None)
+}
+
+/// The rims on a tube of radius 1 whose centre is `off` from the axis, all over its outer equator.
+fn on_tube(off: f64) -> [[f64; 2]; 4] {
+    [0.1, 0.3, 0.5, 0.7].map(|t| [off + fmath::cos(t), fmath::sin(t)])
+}
+
+fn sphere_quarter(turn: f64) -> Built {
+    let one = Length::from_mm(1.0);
+    let wall = Sphere::new(upright(0.0, turn), one, Sense::Forward).unwrap();
+    quarter(
+        [(); 3].map(|()| Surface::Sphere(wall)),
+        on_tube(0.0),
+        Some(0.0),
+    )
+}
+
+fn torus_quarter(turn: f64) -> Built {
+    let [major, minor] = [3.0, 1.0].map(Length::from_mm);
+    let wall = Torus::new(upright(0.0, turn), major, minor, Sense::Forward).unwrap();
+    quarter(
+        [(); 3].map(|()| Surface::Torus(wall)),
+        on_tube(3.0),
+        Some(3.0),
+    )
+}
+
+/// The body of `b` with its face `piece` on the exact net of its surface, over all of the wall and a little more.
+fn with_net(b: &Built, piece: usize) -> Brep {
+    let boxes = b.faces[..3]
+        .iter()
+        .map(|&f| b.body.face(f).unwrap().uv_box().unwrap());
+    let over = boxes.reduce(Extent2d::union).unwrap();
+    let wall = b.body.face(b.faces[piece]).unwrap().surface();
+    let net = wall
+        .to_nurbs(&over.expanded_relative(0.05).unwrap())
+        .unwrap();
+    let mut d = b.body.edit();
+    d.edit_face(b.faces[piece], |rec| {
+        rec.surface = Surface::Nurbs(Arc::new(net));
+    });
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The quarter `of` with each piece of its wall in turn on a net, its surface's seam beside the wall, along its side
+/// and down its middle, and merged with geometry promotion on or off. On, the wall is one face on the surface of the
+/// other two. Off, the net's piece stays, nothing is said of it, and two others side by side are one all the same.
+fn assert_net_beside(of: impl Fn(f64) -> Built, promotes: bool) {
+    let settings = Settings::new().with_geometry_promotion_disabled(!promotes);
+    for turn in [-0.6, 0.0, 0.7] {
+        let b = of(turn);
+        let wall = b.body.face(b.faces[0]).unwrap().surface();
+        let volume = vol(&b.body);
+        // Of three arcs in a row two are joined: a corner's edges are looked up as they were before the first join.
+        let edges = match wall {
+            Surface::Sphere(_) | Surface::Torus(_) => 11,
+            _ => 9,
+        };
+        // and so with no net at all
+        let stored = run_under(settings, |cx| merge_faces(&b.body, &b.faces, cx)).unwrap();
+        assert_counts(&stored, [5, edges], volume, "stored");
+        for piece in 0..3 {
+            let body = with_net(&b, piece);
+            let m = run_under(settings, |cx| merge_faces(&body, &b.faces, cx)).unwrap();
+            let what = format!("turned by {turn}, net {piece}: {:?}", m.report);
+            let (counts, moved, nets) = match (promotes, piece) {
+                (true, _) => ([5, edges], vec![b.faces[piece]], 0),
+                (false, 1) => ([7, 15], vec![], 1),
+                (false, _) => ([6, 12], vec![], 1),
+            };
+            assert_counts(&m, counts, volume, &what);
+            assert_clean(&m.done.body, &what);
+            assert!(m.report.left.is_empty(), "{what}");
+            assert_eq!(covered(&m), moved, "{what}");
+            let on = |is: &dyn Fn(&Surface) -> bool| {
+                m.done.body.faces().filter(|f| is(f.surface())).count()
+            };
+            assert_eq!(on(&|s| matches!(s, Surface::Nurbs(_))), nets, "{what}");
+            assert_eq!(on(&|s| s == wall), counts[0] - 4 - nets, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_net_beside_a_cylinder_is_one_face_with_it() {
+    assert_net_beside(cylinder_quarter, true);
+}
+
+#[test]
+fn a_net_beside_a_cone_is_one_face_with_it() {
+    assert_net_beside(cone_quarter, true);
+}
+
+#[test]
+fn a_net_beside_a_sphere_is_one_face_with_it() {
+    assert_net_beside(sphere_quarter, true);
+}
+
+#[test]
+fn a_net_beside_a_torus_is_one_face_with_it() {
+    assert_net_beside(torus_quarter, true);
+}
+
+#[test]
+fn a_net_stays_beside_a_cylinder_with_geometry_promotion_off() {
+    assert_net_beside(cylinder_quarter, false);
+}
+
+#[test]
+fn a_net_stays_beside_a_cone_with_geometry_promotion_off() {
+    assert_net_beside(cone_quarter, false);
+}
+
+#[test]
+fn a_net_stays_beside_a_sphere_with_geometry_promotion_off() {
+    assert_net_beside(sphere_quarter, false);
+}
+
+#[test]
+fn a_net_stays_beside_a_torus_with_geometry_promotion_off() {
+    assert_net_beside(torus_quarter, false);
 }
 
 /// A piece that leans by less than the resolution is one with the top, one that leans by more is left and named, and so

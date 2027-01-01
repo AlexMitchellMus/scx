@@ -29,8 +29,10 @@
 //!    [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover): the samples are proved, the
 //!    surface between them is not. A pair whose middle already misses (a crease) is not
 //!    reported, as for planes. A face whose drops land past the other's reach is left
-//!    ([`NotOneSurface::Outside`]). One plane and another kind are compared only where
-//!    geometry promotion is on ([`Settings::promotes`](scx_brep::op::Settings::promotes)).
+//!    ([`NotOneSurface::Outside`]). A plane and another kind, and another analytic surface and a
+//!    general one (a net or a procedural surface), are compared only where geometry promotion is
+//!    on ([`Settings::promotes`](scx_brep::op::Settings::promotes)); so with it off no group of
+//!    step 3 holds both.
 //! 3. **Groups.** Pairs that pass, and those that need no proof, are joined in a union-find.
 //!    From the face whose surface the group takes on, each member beside one that has it is
 //!    proved against that surface alone, so a chain of small differences never adds up. A
@@ -308,10 +310,9 @@ fn merged_on(
     for (&(a, b), &edge) in &pairs {
         budget.charge(UNIT)?;
         cx.stop.check()?;
-        let by_grid = match on_planes(body, [a, b]) {
-            0 => true,
-            1 => cx.promotes(),
-            _ => false,
+        let by_grid = match [a, b].map(|f| class(body, f)) {
+            [Some(Class::Plane), Some(Class::Plane)] => false,
+            [of_a, of_b] => of_a == of_b || cx.promotes(),
         };
         let proved = match plane_pair(body, a, b, approx, &mut boxes) {
             Err(NotOneSurface::Kind) if by_grid => {
@@ -488,12 +489,22 @@ fn plane_against(
     }
 }
 
-/// How many of the two faces lie on planes.
-fn on_planes(body: &Brep, pair: [FaceId; 2]) -> usize {
-    let surfaces = pair
-        .iter()
-        .filter_map(|&f| body.face(f).map(scx_brep::Face::surface));
-    surfaces.filter(|s| matches!(s, Surface::Plane(_))).count()
+/// What a face is stored on. Reading it as of another class is geometry promotion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    Plane,
+    /// A cylinder, cone, sphere or torus.
+    Analytic,
+    /// A net or a procedural surface.
+    General,
+}
+
+fn class(body: &Brep, f: FaceId) -> Option<Class> {
+    body.face(f).map(|f| match f.surface() {
+        Surface::Plane(_) => Class::Plane,
+        Surface::Nurbs(_) | Surface::Procedural(_) => Class::General,
+        _ => Class::Analytic,
+    })
 }
 
 /// Whether faces `a` and `b` lie on one surface by the drop grid, each against the other's
@@ -698,12 +709,9 @@ fn cover_group(
     report: &mut MergeReport,
 ) -> Result<(), StitchError> {
     let surface = |m: FaceId| body.face(m).map(|f| f.surface().clone());
-    let analytic = |m: &FaceId| {
-        surface(*m).is_some_and(|s| !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)))
-    };
     let Some(rep_id) = members
         .iter()
-        .find(|m| analytic(m))
+        .find(|&&m| class(body, m) == Some(Class::Analytic))
         .or_else(|| members.first())
         .copied()
     else {
