@@ -2639,7 +2639,7 @@ fn made_beside(
     let tol = cx.doc.resolution().approx().mm();
     let flat = meter.run(
         cx,
-        |cx| crate::flat::flatten(body, &with, tol, cx),
+        |cx| crate::flat::flatten_holding(body, &with, tol, cx),
         // it charges the scratch itself
         |_| 0,
     )?;
