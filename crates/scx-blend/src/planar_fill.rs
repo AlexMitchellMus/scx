@@ -111,9 +111,21 @@ pub enum PlanarFillRefusal {
     /// The graph fill, of degree 9, is not certified to bend one way.
     NotCertified,
     /// The minimum-variation fill the caller asked for
-    /// ([`Order2Fill::MinimumVariation`](crate::Order2Fill::MinimumVariation)) is not
-    /// certified to bend one way at a corner of one convexity.
+    /// ([`Order2Fill::MinimumVariation`](crate::Order2Fill::MinimumVariation)) has no interior map
+    /// of degree 6 to 9 that meets the setback patches' conditions.
+    ///
+    /// Of this and the next four, each a check in its order, a corner is refused with the last
+    /// that one of the degrees came to; the others fail at it or before.
+    MinimumVariationNoInteriorMap,
+    /// The minimum-variation fill may fold, as [`PlanarFillRefusal::MayFold`].
+    MinimumVariationMayFold,
+    /// The minimum-variation fill has a patch whose control net turns back.
+    MinimumVariationNetTurnsBack,
+    /// The minimum-variation fill is not certified to bend one way at a corner of one convexity.
     MinimumVariationNotCertified,
+    /// The minimum-variation fill is not proved clear of the faces, as
+    /// [`PlanarFillRefusal::ReachesFace`].
+    MinimumVariationReachesFace,
     /// A round's end section is off the faces it runs between (the pin's "a round does not
     /// meet its faces at its end").
     RoundOffFaces,
@@ -136,7 +148,11 @@ impl PlanarFillRefusal {
             Self::BasePointsCoincide => "setback_fill_base_points_coincide",
             Self::BaseSidesParallel => "setback_fill_base_sides_parallel",
             Self::NotCertified => "setback_fill_not_certified",
+            Self::MinimumVariationNoInteriorMap => "setback_fill_minimum_variation_no_interior_map",
+            Self::MinimumVariationMayFold => "setback_fill_minimum_variation_may_fold",
+            Self::MinimumVariationNetTurnsBack => "setback_fill_minimum_variation_net_turns_back",
             Self::MinimumVariationNotCertified => "setback_fill_minimum_variation_not_certified",
+            Self::MinimumVariationReachesFace => "setback_fill_minimum_variation_reaches_face",
             Self::RoundOffFaces => "setback_fill_round_off_faces",
         }
     }
@@ -165,8 +181,25 @@ impl core::fmt::Display for PlanarFillRefusal {
                 "two sides of the fill's base polygon run parallel at a corner"
             }
             Self::NotCertified => "the fill of the corner of degree 9 is not found to bend one way",
+            Self::MinimumVariationNoInteriorMap => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 meets the setback patches' \
+                 conditions"
+            }
+            Self::MinimumVariationMayFold => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best its \
+                 normal is not proved regular and to one side of its rounds'"
+            }
+            Self::MinimumVariationNetTurnsBack => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best a \
+                 patch's control net turns back"
+            }
             Self::MinimumVariationNotCertified => {
-                "the minimum-variation fill is not found to bend one way"
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best it is \
+                 not found to bend one way"
+            }
+            Self::MinimumVariationReachesFace => {
+                "no minimum-variation fill of degree 6, 7, 8 or 9 passes every check; at best it is \
+                 not proved off the faces it must keep clear of"
             }
             Self::RoundOffFaces => "a round's end section is off the faces it runs between",
         })
