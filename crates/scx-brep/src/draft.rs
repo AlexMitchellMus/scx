@@ -469,7 +469,8 @@ impl Draft {
     /// with the same first failure where neither ends them. Each step is paid for before it is taken:
     ///
     /// - the structure checks: a unit for each record they read, and one for each 16 of its uses, fins,
-    ///   wires and lone vertices, or of the entries of a pass over them all;
+    ///   wires and lone vertices, or of the entries of a pass over them all, where an id of a removed
+    ///   record counts as one that is there;
     /// - the radial order: a unit for each face read at a sample of an edge with more than two fins, and before
     ///   that the edges and the uses of their fins' faces, as the records above;
     /// - what follows the checks, the same way: the history of the edit, the boxes its faces keep, and the
@@ -649,7 +650,7 @@ impl Draft {
     #[cfg(test)]
     pub(crate) fn finish_paid(
         self,
-        doc: &Document,
+        doc: Document,
         purse: &mut Purse<'_>,
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
         self.finish_active(doc.resolution(), Sides::Checked, None, purse)

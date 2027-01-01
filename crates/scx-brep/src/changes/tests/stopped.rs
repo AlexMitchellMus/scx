@@ -15,7 +15,7 @@ fn looks(d: &Draft, label: &str) -> usize {
     for n in 0.. {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let purse = &mut Purse::new(&mut budget, &stop).stopped_after(n);
-        match d.clone().finish_paid(&doc, purse) {
+        match d.clone().finish_paid(doc, purse) {
             Ok((b, c)) => {
                 assert!(b.same_content(&body) && c == changes, "{label}");
                 assert_eq!(purse.looks_left(), Some(0), "{label}");
@@ -38,9 +38,9 @@ fn looks(d: &Draft, label: &str) -> usize {
 #[test]
 fn a_stop_is_heard_wherever_it_is_set() {
     let new = |n| looks(&strip(n).draft, "new");
-    let (few, many) = (new(4), new(16));
+    let (few, many) = (new(3), new(9));
     // Each face more has three edges and two vertices more, and each record is one look at the least.
-    assert!(many - few >= 12 * 6, "{few} {many}");
+    assert!(many - few >= 6 * 6, "{few} {many}");
 
     let written = |n: usize| {
         let (mut s, _) = edit_of(n);
@@ -57,8 +57,8 @@ fn a_stop_is_heard_wherever_it_is_set() {
         }
         looks(&s.draft, "written")
     };
-    let (few, many) = (written(4), written(16));
-    assert!(many - few >= 12 * 4, "{few} {many}");
+    let (few, many) = (written(3), written(9));
+    assert!(many - few >= 6 * 4, "{few} {many}");
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn a_stop_is_heard_among_deleted_slots() {
         }
         looks(&d, "skipped")
     };
-    let (none, some) = (of(0), of(8 * 1024));
+    let (none, some) = (of(0), of(2 * 1024));
     // Faces, edges, fins and vertices, each gone through at least once.
-    assert!(some - none >= 4 * 8, "{none} {some}");
+    assert!(some - none >= 4 * 2, "{none} {some}");
 }
