@@ -162,6 +162,9 @@ pub(crate) const LONG: f64 = 10.0;
 /// hundreds of turns are cut that many times finer than two short edges (row PF3298).
 const PIECES: u32 = 4096;
 
+/// How many stretches an edge that is no line or arc is proved apart from another loop's in ([`loop_contact`]).
+const STRETCHES: u32 = 32;
+
 /// The most times one piece is halved.
 const CUTS: u32 = 40;
 
@@ -2862,10 +2865,29 @@ fn loop_contact(
     };
     let told = plain(a.curve).zip(plain(b.curve));
     let apart = Length::from_mm(if told.is_some() { 0.5 * two } else { two });
-    match a
-        .curve
-        .proved_apart_within(x, b.curve, y, apart, budget, stop)
-    {
+    // One proof reads `MAX_PIECES` pairs of pieces at most, which two ellipses of radius 300 a thousandth apart
+    // all round are past: so a stretch at a time. A true touch ends the first proof that comes to it.
+    // perf: a stretch asks for the whole other edge again, a few pairs each.
+    let stretches = if told.is_some() { 1 } else { STRETCHES };
+    let at = |k: u32| x.min() + (x.max() - x.min()) * (f64::from(k) / f64::from(stretches));
+    let mut proof = Ok(true);
+    for k in 0..stretches {
+        let to = if k + 1 == stretches {
+            x.max()
+        } else {
+            at(k + 1)
+        };
+        proof = match Extent1d::new(at(k), to) {
+            Some(x) => a
+                .curve
+                .proved_apart_within(x, b.curve, y, apart, budget, stop),
+            None => Ok(false),
+        };
+        if !matches!(proof, Ok(true)) {
+            break;
+        }
+    }
+    match proof {
         Ok(true) if let Some((c, d)) = told => {
             let why = nearest_open([(a, &c, x), (b, &d, y)], limit, budget, stop)?;
             Ok(why.and_then(open))

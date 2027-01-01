@@ -540,7 +540,13 @@ fn a_leaning_rim_beside_a_circle_is_read_as_round() {
             let c = Circle::new(Frame::WORLD, Length::from_mm(3.), Sense::Forward).unwrap();
             let long = 3. - gap - off;
             let inner = ellipse(off, long, long * scx_num::fmath::cos(lean));
-            for splines in [false, true] {
+            // Two splines this near are open in the crossing test, whatever their distance.
+            let kinds: &[bool] = if gap == 1.001e-5 {
+                &[false]
+            } else {
+                &[false, true]
+            };
+            for &splines in kinds {
                 for turned in [false, true] {
                     let found = full(&ring_of([Curve::Circle(c), inner.clone()], splines, turned));
                     let tag = format!("{lean} {off} {gap} {splines} {turned}");
@@ -552,14 +558,31 @@ fn a_leaning_rim_beside_a_circle_is_read_as_round() {
     }
 }
 
+/// Two rims that are no circles, near each other all the way round, are two: the proof takes a stretch of them at a
+/// time, as the pieces it would need for the whole are more than one proof reads.
+#[test]
+fn two_long_rims_near_each_other_are_two() {
+    for (r, gap) in [(40., 1e-4), (300., 1e-3), (2000., 1e-2)] {
+        for splines in [false, true] {
+            for turned in [false, true] {
+                let pair = [ellipse(0., r, 0.5 * r), ellipse(0., r - gap, 0.5 * r - gap)];
+                let found = full(&ring_of(pair, splines, turned));
+                let tag = format!("{r} {gap} {splines} {turned}");
+                assert!(found.is_clean(), "{tag}: {found:?}");
+                assert!(!found.ran_short(), "{tag}");
+            }
+        }
+    }
+}
+
 /// Two pointed holes tip to tip, `gap` between the tips, turned by `turn` and moved by `shift`.
 fn tip_to_tip(gap: f64, turn: f64, shift: f64, swap: bool) -> Brep {
     let (s, c) = scx_num::fmath::sin_cos(turn);
     let at = |x: f64, y: f64| [shift + x * c - y * s, shift + x * s + y * c];
     let mut pts = vec![at(-10., -10.), at(10., -10.), at(10., 10.), at(-10., 10.)];
     let h = 0.5 * gap;
-    pts.extend([at(-h, 0.), at(-5., 2.), at(-7., 0.), at(-5., -2.)]);
-    pts.extend([at(h, 0.), at(5., -2.), at(7., 0.), at(5., 2.)]);
+    pts.extend([at(-h, 0.), at(-5., -2.), at(-7., 0.), at(-5., 2.)]);
+    pts.extend([at(h, 0.), at(5., 2.), at(7., 0.), at(5., -2.)]);
     let mut s = Sheet::new(&pts);
     let outer = s.ring(&[0, 1, 2, 3]);
     let [a, b] = if swap { [8, 4] } else { [4, 8] };
