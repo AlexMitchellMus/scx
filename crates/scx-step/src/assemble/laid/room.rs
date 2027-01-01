@@ -23,7 +23,10 @@
 //! says nothing of two that are both to be laid. Two that share no corner were farther apart than either
 //! moves twice, and stay apart. Two that share one may start at different places: the corner can lie off
 //! both, and each starts at the foot of its own end. Their new lines are compared with each other before
-//! any is laid ([`compatible`]), and both stay as drawn where they are not proved to go apart.
+//! any is laid ([`both_compatible`]), and both stay as drawn where they are not proved to go apart.
+//!
+//! Nor does the above say anything of an edge of another face of the same surface. One that ends at the
+//! seam's corner is compared with the new line too, as drawn ([`compatible`]), for it may stay so.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use core::ops::ControlFlow;
@@ -110,7 +113,7 @@ struct End {
 }
 
 /// A piece of a curve.
-type Piece<'a> = (&'a Curve, Extent1d);
+pub(super) type Piece<'a> = (&'a Curve, Extent1d);
 
 impl Room {
     /// The edges of `asm` that `on` names, each with the faces that use it.
@@ -337,14 +340,10 @@ impl Room {
     }
 }
 
-/// Whether the lines proposed for two seams that share a corner are proved to leave each other there and
-/// meet nowhere else: at each shared corner their first runs are [`parted`], from where each line
-/// starts, and all the rest of one is farther than the zone from all the rest of the other.
+/// [`compatible`] for the lines proposed for two seams.
 ///
 /// The two are taken in an order of their own places, so it does not matter which is given first.
-///
-/// perf: two runs for each shared corner, and pieces of the two lines where they are near.
-pub(super) fn compatible(
+pub(super) fn both_compatible(
     a: &Proposal,
     b: &Proposal,
     zone: f64,
@@ -368,10 +367,27 @@ pub(super) fn compatible(
     } else {
         [a, b]
     };
-    let [one, two]: [Piece<'_>; 2] = [a, b].map(|p| (&p.laid.curve, p.laid.over));
+    let second = ((&b.laid.curve, b.laid.over), b.ends);
+    compatible(a, second, zone, work)
+}
+
+/// Whether the line proposed for `a` and `two`, which ends at `ends` and shares a corner with it, are
+/// proved to leave each other there and meet nowhere else: at each shared corner their first runs are
+/// [`parted`], from where each line starts, and all the rest of one is farther than the zone from all the
+/// rest of the other.
+///
+/// perf: two runs for each shared corner, and pieces of the two lines where they are near.
+pub(super) fn compatible(
+    a: &Proposal,
+    (two, ends): (Piece<'_>, [VertexId; 2]),
+    zone: f64,
+    work: &mut Work<'_>,
+) -> Result<bool> {
+    work.charge(1)?;
+    let one: Piece<'_> = (&a.laid.curve, a.laid.over);
     let mut but = Vec::new();
     for (k, v) in a.ends.into_iter().enumerate() {
-        for (l, w) in b.ends.into_iter().enumerate() {
+        for (l, w) in ends.into_iter().enumerate() {
             if v != w {
                 continue;
             }
