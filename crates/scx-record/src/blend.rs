@@ -51,7 +51,7 @@ use scx_surface::blend::{
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface};
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
-use crate::geom::{Record, face_refused, no_record, surface_at};
+use crate::geom::{Record, face_range, face_refused, no_record, surface_at};
 use crate::offset::{put_place, take_place};
 use crate::tag::Tag;
 use crate::tags;
@@ -1343,18 +1343,17 @@ fn take_parts<R: Source>(
         reserve: None,
     };
     let (place, flip) = take_placing(r)?;
-    let not_finite = || face_refused(at)(ProceduralError::NotFinite);
     let across = match kind {
         Kind::Face(across) => across,
         Kind::Revolved => {
             let (lo, hi) = (r.f64()?, r.f64()?);
-            parts.revolved = Some(Extent1d::new(lo, hi).ok_or_else(not_finite)?);
+            parts.revolved = Some(face_range(lo, hi, at)?);
             r.bool()?
         }
         Kind::Coarse => {
             let reserve = r.f64()?;
             if !(reserve.is_finite() && reserve >= 0.0) {
-                return Err(not_finite());
+                return Err(face_refused(at)(ProceduralError::NotFinite));
             }
             parts.reserve = Some(reserve);
             r.bool()?
@@ -1367,7 +1366,7 @@ fn take_parts<R: Source>(
     parts.blend = sided(parts.blend, unsided, run);
     let across = if across {
         let (lo, hi) = (r.f64()?, r.f64()?);
-        Some(Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?)
+        Some(face_range(lo, hi, at)?)
     } else {
         None
     };
@@ -1417,7 +1416,7 @@ pub(crate) fn put_hold_line<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), 
 pub(crate) fn take_hold_line<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
     let run = |r: &mut R| -> Result<Extent1d, ReadError> {
         let (lo, hi) = (r.f64()?, r.f64()?);
-        Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))
+        face_range(lo, hi, at)
     };
     let at_blend = r.at();
     // (its supports have no leads, so none was read without its side)
@@ -1465,8 +1464,7 @@ pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, R
     let (code, bound) = (r.u8()?, r.f64()?);
     r.line();
     let (place, flip) = take_placing(r)?;
-    let along =
-        Extent1d::new(t0, t1).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?;
+    let along = face_range(t0, t1, at)?;
     let fit = match code {
         0 => NetFit::Exact,
         1 => NetFit::Reduce { bound },

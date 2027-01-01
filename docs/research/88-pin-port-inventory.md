@@ -182169,3 +182169,11 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
   - Spline copies with the seam under the boss are mostly refused, and so are most rounds under `Proofs::Prove` and sizes just past touching.
   - An oval rim that passes the foot twice is refused at some places of the foot's seam; solidcore builds it.
 - Tests: `rim_over_post_seam.rs`. sampled: no new kind. retries: none. slow-downs: not timed.
+
+## PF14021 as built (2027-01-01), after PR #4742 (donmahallem): a saved blend face's range out of order is refused as `Range`
+
+- PR #4742 gives the records of procedural faces one set of readers and writers (`scx_record`, `geom.rs`, `offset.rs`, `sweep.rs`): no byte, no refusal and no offset changes, format 42.
+- Left by it, ours: a blend face's range with its ends out of order was `ProceduralError::NotFinite`, every other face's `ProceduralError::Range { min, max }`. All go through `geom::face_range` now: the part of the section a face is over, a revolved one's run, the net's run and the part of a round held on an edge, and the run of a record without its net (format versions 1 and 2).
+- A reserve that is negative stays `NotFinite`. An end that is NaN never gets that far: it is `ReadCause::NonFinite` at the number, as for every face.
+- **Changed refusal:** a caller that matches on `NotFinite` for these sees `Range`. No record is read that was refused, and none refused that was read.
+- Tests: `a_blend_faces_range_out_of_order_is_refused_as_any_faces`, `held::a_held_faces_range_out_of_order_is_refused_as_any_faces`.
