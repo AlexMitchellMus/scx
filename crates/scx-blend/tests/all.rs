@@ -121,6 +121,7 @@ mod chamfer_split_edge_end;
 mod chamfer_split_floor_end;
 mod chamfer_third_edge_at_joint;
 mod chamfer_through_wall;
+mod chamfer_to_blade_tip;
 mod chamfer_turn;
 mod chamfer_turn_near_arc_end;
 mod chamfer_under_overhang;
