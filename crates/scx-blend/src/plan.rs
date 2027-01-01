@@ -10706,7 +10706,7 @@ fn lone_on_end_faces(
                     .is_some_and(|e| e.uses_on(|f| f.id() == wall).any(|u| u.lp().index() > 0))
         });
         if through
-            || face_holds(body, l.onto(), v)
+            || face_holds_paid(body, l.onto(), v, budget, stop)?
             || through_end_corner(body, run, l, v, budget, stop)?
         {
             continue;
@@ -10720,10 +10720,11 @@ fn lone_on_end_faces(
     Ok(true)
 }
 
-/// Whether leave `l` of `run` goes through a vertex ([`Leave::vertex`]) of a face, other than the two the
-/// round stands on, that holds `v`, the run's end there: an end face (row PF13352: the arc's round exactly as large as the arc leaves
-/// room for, its rail out through the corner of the slanted cut and the wall above the arc). Each edge at the
-/// vertex is paid before its faces are asked.
+/// Whether leave `l` of `run` goes through a vertex ([`Leave::vertex`]) at which an end face ends the round:
+/// a face, other than the two the round stands on, that meets the rail's face all the way from `v`, the run's
+/// end there, to that vertex ([`meets_along`]; row PF13352: the arc's round exactly as large as the arc
+/// leaves room for, its rail out through the corner of the slanted cut and the wall above the arc). A face
+/// that holds both somewhere else, on the rims of two of its holes, is none. Paid as it is read.
 fn through_end_corner(
     body: &Brep,
     run: &Run,
@@ -10732,20 +10733,16 @@ fn through_end_corner(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halt> {
-    let Some(at) = l.vertex().and_then(|w| body.vertex(w)) else {
+    let (Some(w), Some(&rail)) = (l.vertex(), run.faces().get(l.rail())) else {
         return Ok(false);
     };
-    for e in at.edges() {
-        crate::flat::pay(1, budget, stop)?;
+    for e in body.vertex(w).iter().flat_map(|w| w.edges()) {
+        pay_walk(1, budget, stop)?;
         for fin in e.fins() {
-            let Some(f) = body.face(fin.face) else {
-                continue;
-            };
-            if run.faces().contains(&fin.face) {
-                continue;
-            }
-            crate::flat::pay(f.uses().count() as u64, budget, stop)?;
-            if face_holds(body, fin.face, v) {
+            pay_walk(1, budget, stop)?;
+            if !run.faces().contains(&fin.face)
+                && meets_along(body, [fin.face, rail], [v, w], budget, stop)?
+            {
                 return Ok(true);
             }
         }
@@ -10753,8 +10750,89 @@ fn through_end_corner(
     Ok(false)
 }
 
+/// Whether a loop of face `end` runs from `v` to `w`, either way round, over edges of face `rail` alone.
+fn meets_along(
+    body: &Brep,
+    [end, rail]: [FaceId; 2],
+    [v, w]: [VertexId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    for lp in body.face(end).iter().flat_map(|f| f.loops()) {
+        // the one of the two the loop came through last, with edges of `rail` alone since
+        let mut from = None;
+        // twice round: the way between them may lead over the loop's start
+        let met = any_use(lp, 2, budget, stop, |u| {
+            let at = u.start().id();
+            if at == v || at == w {
+                if v == w || from.is_some_and(|f| f != at) {
+                    return true;
+                }
+                from = Some(at);
+            }
+            if !u.edge().fins().any(|x| x.face == rail) {
+                from = None;
+            }
+            false
+        })?;
+        if met {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`face_holds`], paid as it is read.
+fn face_holds_paid(
+    body: &Brep,
+    face: FaceId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    for lp in body.face(face).iter().flat_map(|f| f.loops()) {
+        if any_use(lp, 1, budget, stop, |u| u.start().id() == v)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// How many uses or edges are read between two looks at the stop.
+const READ_AT_ONCE: usize = 64;
+
+/// Whether `has` holds of a use of `lp`, gone over `rounds` times in loop order. A unit for the loop before its
+/// uses are counted, then one for each use, [`READ_AT_ONCE`] at a time, before they are read.
+fn any_use<'a>(
+    lp: scx_brep::Loop<'a>,
+    rounds: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut has: impl FnMut(scx_brep::Use<'a>) -> bool,
+) -> Result<bool, Halt> {
+    pay_walk(1, budget, stop)?;
+    let mut left = rounds * lp.len();
+    let mut uses = lp.uses().cycle();
+    while left > 0 {
+        let now = left.min(READ_AT_ONCE);
+        pay_walk(now, budget, stop)?;
+        if uses.by_ref().take(now).any(&mut has) {
+            return Ok(true);
+        }
+        left -= now;
+    }
+    Ok(false)
+}
+
+/// `n` units of a walk, the stop looked at first.
+fn pay_walk(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    #[cfg(test)]
+    crate::trace::sets_the_stop(stop, budget.used());
+    crate::flat::pay(n as u64, budget, stop)
+}
+
 /// Whether an edge asked in `asks` other than `e` ends at `v`, one of `e`'s ends. Each edge there is
-/// paid against every asked one before it is looked for.
+/// paid against every asked one before it is looked for, [`READ_AT_ONCE`] at a time.
 fn asked_beside(
     body: &Brep,
     asks: &[BlendAsk],
@@ -10764,14 +10842,17 @@ fn asked_beside(
     stop: &Stop,
 ) -> Result<bool, Halt> {
     for o in body.vertex(v).iter().flat_map(|v| v.edges()) {
-        crate::flat::pay(1, budget, stop)?;
+        pay_walk(1, budget, stop)?;
         if o.id() == e {
             continue;
         }
         for a in asks {
-            crate::flat::pay(1 + a.edges.len() as u64, budget, stop)?;
-            if a.edges.contains(&o.id()) {
-                return Ok(true);
+            pay_walk(1, budget, stop)?;
+            for some in a.edges.chunks(READ_AT_ONCE) {
+                pay_walk(some.len(), budget, stop)?;
+                if some.contains(&o.id()) {
+                    return Ok(true);
+                }
             }
         }
     }
@@ -11018,7 +11099,7 @@ mod closing_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, CLEAR_PIECES, EdgeId, EndPlane, HIGHEST_ORDER, PlanError, SectionWall,
+        BTreeMap, CLEAR_PIECES, EdgeId, EndPlane, HIGHEST_ORDER, Halt, PlanError, SectionWall,
         clear_over, decided, dropped, faces_round, height_series, lifted, one_between, turn_of_two,
     };
     use scx_brep::Document;
@@ -11031,6 +11112,131 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+    use scx_testkit::bodies::made::Hole;
+
+    /// A face and a vertex.
+    type On = (scx_brep::FaceId, scx_brep::VertexId);
+
+    /// A plate with `holes` round holes, its face above, that face's corners in loop order, and of each hole the
+    /// wall and the vertex on the rim above.
+    fn holed(
+        holes: u32,
+    ) -> (
+        scx_brep::Brep,
+        scx_brep::FaceId,
+        Vec<scx_brep::VertexId>,
+        Vec<On>,
+    ) {
+        let at = |k: u32| Hole {
+            centre: [1.0 + f64::from(k), 2.0],
+            radius: 0.25,
+        };
+        let all: Vec<Hole> = (0..holes).map(at).collect();
+        let size = [f64::from(holes) + 1.0, 4.0];
+        let (mm, doc) = (Length::from_mm, Document::default());
+        let body = made::plate(&Frame::WORLD, size, mm(3.0), &all, &doc)
+            .unwrap()
+            .body;
+        let above = body
+            .faces()
+            .find(|f| f.loops().len() > 1 && f.uses().all(|u| u.start().point().z > 2.0))
+            .unwrap();
+        let (mut corners, mut rims) = (Vec::new(), Vec::new());
+        for lp in above.loops() {
+            if lp.len() == 4 {
+                corners = lp.uses().map(|u| u.start().id()).collect();
+            } else {
+                let u = lp.uses().next().unwrap();
+                let wall = u.edge().fins().find(|x| x.face != above.id()).unwrap();
+                rims.push((wall.face, u.start().id()));
+            }
+        }
+        assert_eq!((corners.len(), rims.len()), (4, holes as usize));
+        let above = above.id();
+        (body, above, corners, rims)
+    }
+
+    /// Row PF13352: an end face ends a rail through a corner only where it meets the rail's face from the
+    /// edge's end to that corner. Rims of two holes of one face, a rim and a corner of its outline, and two
+    /// corners with another side between them are no such place, though the face holds both.
+    #[test]
+    fn a_face_that_holds_both_ends_elsewhere_ends_no_rail() {
+        let (body, above, corners, rims) = holed(3);
+        let side = |k: usize| {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            let on = body
+                .face(above)
+                .unwrap()
+                .uses()
+                .find(|u| u.start().id() == a && u.end().id() == b);
+            let fin = on.unwrap().edge().fins().find(|x| x.face != above);
+            (fin.unwrap().face, a, b)
+        };
+        let meets = |rail, v, w| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            super::meets_along(&body, [above, rail], [v, w], &mut budget, &stop).unwrap()
+        };
+        for k in 0..4 {
+            let (wall, a, b) = side(k);
+            let across = corners[(k + 2) % 4];
+            assert!(meets(wall, a, b) && meets(wall, b, a), "side {k}");
+            assert!(
+                !meets(wall, a, across) && !meets(wall, across, a),
+                "side {k}"
+            );
+            assert!(!meets(side((k + 1) % 4).0, a, b), "side {k}");
+        }
+        let [(wall, one), (_, other), _] = rims[..] else {
+            panic!("{rims:?}");
+        };
+        assert!(!meets(wall, one, other) && !meets(wall, other, one));
+        assert!(!meets(wall, one, corners[0]) && !meets(wall, corners[0], one));
+        let holds = |v| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            super::face_holds_paid(&body, above, v, &mut budget, &stop).unwrap()
+        };
+        assert!(holds(one) && holds(other) && holds(corners[0]));
+    }
+
+    /// A vertex the face does not hold is missed only after its last hole. Both walks pay a unit for each loop and
+    /// each use they read, so four times the holes cost four times as much; every shorter grant is spent, and a
+    /// stop set on the way is heard before the next loop.
+    #[test]
+    fn a_late_miss_on_a_face_of_many_holes_is_paid_and_stopped_on_the_way() {
+        for holes in [30, 120] {
+            let (body, above, corners, rims) = holed(holes);
+            let below = body
+                .vertices()
+                .map(|v| (v.id(), v.point().z))
+                .find(|&(_, z)| z < 1.0)
+                .unwrap()
+                .0;
+            let walks = |both: bool, budget: &mut Budget, stop: &Stop| {
+                if both {
+                    super::meets_along(&body, [above, rims[0].0], [corners[0], below], budget, stop)
+                } else {
+                    super::face_holds_paid(&body, above, below, budget, stop)
+                }
+            };
+            let (loops, uses) = (u64::from(holes) + 1, u64::from(holes) + 4);
+            for (both, work) in [(false, loops + uses), (true, loops + 2 * uses)] {
+                let mut all = Budget::unlimited();
+                assert!(!walks(both, &mut all, &Stop::new()).unwrap());
+                assert_eq!(all.used(), work, "{holes} {both}");
+                assert!(!walks(both, &mut Budget::new(work), &Stop::new()).unwrap());
+                for short in 0..work {
+                    let got = walks(both, &mut Budget::new(short), &Stop::new());
+                    assert!(matches!(got, Err(Halt::Exhausted(_))), "{short}: {got:?}");
+                }
+                let mut budget = Budget::unlimited();
+                let at = work / 2;
+                let got = crate::trace::stops_after(at, |stop| walks(both, &mut budget, stop));
+                assert!(matches!(got, Err(Halt::Stopped)), "{holes} {both}: {got:?}");
+                // no more than the payment that was under way: a loop's own uses, eight at the most
+                assert!(budget.used() < at + 9, "{holes} {both}: {}", budget.used());
+            }
+        }
+    }
 
     /// The two edges share one face. Reading the first edge spends
     /// one unit per side, even before comparing their heights.

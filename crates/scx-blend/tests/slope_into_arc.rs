@@ -15,12 +15,15 @@ use crate::sc::{arc, cut, edges_at, extrude_in, frame, line, mm, polygon, sound,
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, TurnChoice, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Edge, EdgeShape, Face, FaceId};
 use scx_check::{Class, Scope, Undecided};
+use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, atan2, cos, hypot, sin};
+use scx_num::vector3d::Vec3;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 /// The slope rises 14 over 40.
@@ -184,6 +187,47 @@ fn at_kink(r: f64, turn: TurnChoice) -> f64 {
     })
 }
 
+/// Whether the two faces are the ring the ball swings out about the edge between the slope and the arc, and the
+/// arc's round, and meet in the ball's section where the arc's round begins.
+fn ring_and_round(b: &Brep, pair: [FaceId; 2], r: f64) -> bool {
+    let [Some(one), Some(two)] = pair.map(|f| b.face(f)) else {
+        return false;
+    };
+    let is = |x: f64, y: f64| (x - y).abs() < 1e-9;
+    let is_ring = |f: Face<'_>| match f.surface() {
+        Surface::Torus(t) => {
+            let o = t.frame().origin();
+            is(t.major().mm(), r)
+                && is(t.minor().mm(), r)
+                && is(o.y, ENDS[0][0])
+                && is(o.z, ENDS[0][1])
+        }
+        _ => false,
+    };
+    let (swung, round) = if is_ring(one) { (one, two) } else { (two, one) };
+    // the arc's round begins in the plane through the arc's axis and its lower end
+    let (_, c) = ring();
+    let out = [ENDS[0][0] - c[0], ENDS[0][1] - c[1]];
+    let begins = |e: Edge<'_>| match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(s),
+            ..
+        } => {
+            let (o, n) = (s.frame().origin(), Vec3::from(s.frame().z()));
+            is(s.radius().mm(), r)
+                && is(o.x, 20.0 - r)
+                && is(n.x, 0.0)
+                && is(n.y * out[0] + n.z * out[1], 0.0)
+        }
+        _ => false,
+    };
+    is_ring(swung)
+        && matches!(round.surface(), Surface::Procedural(_))
+        && swung
+            .uses()
+            .any(|u| begins(u.edge()) && u.edge().fins().any(|x| x.face == round.id()))
+}
+
 /// `r` along both edges takes the volume by hand, on the part with the flat and the one without.
 #[track_caller]
 fn both(r: f64, turn: TurnChoice, proofs: Proofs) {
@@ -199,15 +243,16 @@ fn both(r: f64, turn: TurnChoice, proofs: Proofs) {
             // the full check cannot settle where the swung ball's ring and the arc's round, one tangent to
             // the other all along their edge, part from each other
             let f = with_cx(|cx| scx_check::check(&done, cx, Scope::Full).unwrap());
-            let open = |u: &Undecided| matches!(u, Undecided::SsiRefused { .. });
             assert!(
                 f.list.is_empty() && f.class == Class::Solid,
                 "{what}: {f:?}"
             );
-            assert!(
-                f.undecided.len() <= 1 && f.undecided.iter().all(open),
-                "{what}: {f:?}"
-            );
+            for u in &f.undecided {
+                let Undecided::SsiRefused { a, b, .. } = u else {
+                    panic!("{what}: {u:?}");
+                };
+                assert!(ring_and_round(&done, [*a, *b], r), "{what}: {u:?}");
+            }
         } else {
             sound(&what, &done);
         }
