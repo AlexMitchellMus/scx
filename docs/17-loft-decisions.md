@@ -47,7 +47,7 @@ as a whole can put the rail on the wall while moving the opposite side out of pl
 In rows 4 and 5, each leg is 10 long, the radius is 5, the bend is 60° and each chord spans
 67°. At fraction t the squared radius is 25 (1 − 2 t (1 − t) (1 − cos 67°)). Integrating gives
 1,251.784. With the seam at 35.13° the earlier curves give 1,258.330 and 1,258.470.
-Taking shorter steps alone leaves both too large. With the chords both give 1,251.778 at
+Taking shorter steps alone leaves both too large. With the chords both give 1,251.784 at
 tolerance 0.004. Outlines already pair the ends of each chord. Bisecting the pipe's legs
 at the mitre brings both from 1,251.710 to 1,251.784.
 
