@@ -7129,3 +7129,42 @@ fn a_hollow_on_the_wall_is_kept_and_told() {
         assert!(i.read.report.warnings.is_empty(), "{what}");
     }
 }
+
+/// #3746: of a copy of a solid whose hollow touches its wall, the note and the report tell. The copy
+/// lists no faces of the file, so its own warnings, which name faces of the body, don't.
+#[test]
+fn a_copy_of_a_solid_with_a_hollow_on_the_wall_is_told_of_too() {
+    let mut w = W::default();
+    let mut all = loose_box(&mut w, [0.0; 3], [10.0; 3]);
+    all.extend(loose_box(&mut w, [4.0, 2.0, 2.0], [10.0, 8.0, 8.0]));
+    let shell = closed_shell(&mut w, &all);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let to = w.add("CARTESIAN_POINT('',(20.,0.,0.))");
+    let by = w.add(format!(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{to},1.,$)"
+    ));
+    let copy = w.add(format!("SOLID_REPLICA('',#{solid},#{by})"));
+    let i = imported(&w.file(&[copy]), &ReadOptions::default().closing_gaps());
+    // the faces `loose_box` makes and leaves out are read as sheets beside it
+    let b = i.built.iter().find(|b| b.entity == copy).unwrap();
+    assert!((vol(b) - 784.0).abs() < 1e-6, "{}", vol(b));
+    let told: Vec<_> = (b.notes.iter())
+        .filter_map(|n| match *n {
+            Note::HollowOnWall { face, wall } => Some((face, wall)),
+            _ => None,
+        })
+        .collect();
+    let [(face, wall)] = told[..] else {
+        panic!("{:?}", b.notes);
+    };
+    assert!(face.is_some() && wall.is_some() && face != wall);
+    let said = ImportWarning::HollowOnWall {
+        body: b.entity,
+        face,
+        wall,
+    };
+    assert_eq!(i.read.report.warnings, [said]);
+    assert!(b.faces.is_empty());
+    let on_wall = |w: &Warning| matches!(w.kind, WarningKind::HollowOnWall { .. });
+    assert!(!b.warnings().iter().any(on_wall));
+}
