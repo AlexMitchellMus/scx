@@ -3025,8 +3025,12 @@ impl Read {
                         None => self.up(a, f)?,
                     };
                     let moved = start + if n.dot(up) < 0.0 { -n } else { n } * h;
+                    // A wall ruled between the rim and its image runs along both on the rim's own
+                    // interval, so an image on another is refused.
                     let (c, iv) = certified_image(surface, curve, *interval, moved)
-                        .map_err(|_| sheet(SheetWhy::Edge { edge: id }))?;
+                        .ok()
+                        .filter(|&(_, iv)| iv == *interval)
+                        .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
                     if end_at(&points, a, id).is_none() || end_at(&points, b, id).is_none() {
                         refit.push(id);
                     }
