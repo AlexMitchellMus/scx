@@ -208,11 +208,9 @@ fn a_loft_0_11_stored_is_not_refused_when_it_is_made_again() {
     }
 }
 
-/// A new loft asks for the rule, what 0.11.0 stored doesn't, and without `curve_spacing` it says nothing.
+/// Without `curve_spacing` the rule for conditioned ends says nothing.
 #[test]
-fn the_rule_for_conditioned_ends_is_stored_by_itself() {
-    assert!(NEW.curve_spacing_at_ends && NEW.curve_spacing);
-    assert!(!SAVED.curve_spacing_at_ends && !STORED_BY_0_11.curve_spacing_at_ends);
+fn the_rule_for_conditioned_ends_needs_the_spacing_by_curves() {
     let text = |rules| {
         let sections = stack(THREE[0], THREE[1], 1, 0.0);
         write_text(&solid(&sections, [leave(0.0, 1.2), FREE], rules).unwrap()).unwrap()

@@ -1184,7 +1184,7 @@ fn a_cylinder_cut_in_arcs_is_left_by_the_rule() {
     let rule = LoftRules::as_saved().with_own_walls(true);
     for (cut, arcs) in [(0.6131, 2), (1.226, 3), (1.9, 2)] {
         let at = |k: u32| {
-            let a = cut + core::f64::consts::TAU * f64::from(k % arcs) / f64::from(arcs);
+            let a = cut + TAU * f64::from(k % arcs) / f64::from(arcs);
             Point2::new(8.0 * fmath::cos(a), 8.0 * fmath::sin(a))
         };
         let sections = [0.0, HIGH].map(|z| {
