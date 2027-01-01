@@ -27,8 +27,8 @@ use crate::between_faces::moved;
 use crate::curved_setback::refined_twin;
 use crate::sc::b5::{chamfer_ask, g2_ask, round_ask};
 use crate::sc::{
-    block, cut, cylinder, edges_at, extrude_in, extrude_xy, frame, mm, polygon, sound, union, vol,
-    with_cx,
+    block, common, cut, cylinder, edges_at, extrude_in, extrude_xy, frame, mm, polygon, sound,
+    union, vol, with_cx,
 };
 
 const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
@@ -691,6 +691,36 @@ fn a_slot_across_a_disc_s_rim_is_crossed_past_a_post() {
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+/// An edge between a flat front and a top that is round about a line along it: across the slot past a post
+/// as with none, and on the slot's walls, 58 of the 60 long edge, before one in reach.
+#[test]
+fn a_slot_under_a_round_top_is_crossed_past_a_post() {
+    let bar = cylinder([-1.0, 15.0, 0.0], [1.0, 0.0, 0.0], 25.0, 62.0);
+    let whole = common(&block([0.0; 3], [60.0, 30.0, 26.0]), &bar);
+    let slotted = cut(&whole, &block([29.0, -1.0, 19.0], [2.0, 41.0, 19.0]));
+    for round in [false, true] {
+        let taken = |b: &Brep, at: &[[f64; 3]]| {
+            let done = blended(b, &[asked(b, at, round)], Proofs::Prove).unwrap();
+            vol(b) - vol(&done.done.body)
+        };
+        let across = taken(&slotted, &[LEFT, RIGHT]);
+        let walls = 58.0 / 60.0 * taken(&whole, &[[30.0, 0.0, 20.0]]);
+        assert!(across > walls + 1e-3, "{across} {walls}");
+        for (from, high, truth) in [
+            (4.0, 2.0, across),
+            (4.0, 7.0, across),
+            (0.3, 2.0, walls),
+            (0.3, 7.0, walls),
+        ] {
+            for post in [square(from, high), round_post(from, high)] {
+                let b = union(&slotted, &post);
+                let case = format!("round top, {from} behind, {high} high, {round}");
+                takes(&case, &b, &[asked(&b, &[LEFT, RIGHT], round)], truth);
             }
         }
     }
