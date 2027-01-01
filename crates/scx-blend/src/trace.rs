@@ -15798,19 +15798,23 @@ impl<'a> Tracer<'a> {
     /// whatever the spine's parameter measures, and over a seventh of an edge the test says nothing
     /// of a short step. The march crept there, in steps that fell to 1e-12, and stalled where the
     /// ball had only run past the edge's end. A step so found that is still too long is shortened
-    /// as any is ([`Tracer::knot_aimed`]).
-    fn step(&self, k: &RailKnot) -> f64 {
+    /// as any is ([`Tracer::knot_aimed`]). Each test is paid before it is made.
+    fn step(&self, k: &RailKnot, budget: &mut Budget, stop: &Stop) -> Result<f64, TraceError> {
         let own = self.own_step(k);
         let step = CONTRACTION / k.rate();
         let far = own.min((self.edge_t[1] - self.edge_t[0]).abs());
         // perf: up to sixteen box tests a knot, only where a march would take hundreds of steps
         // for one
         let step = if CONTRACTED * step < far {
-            CONTRACTION / self.blend.rate_shorter(k)
+            let pay = || -> Result<(), TraceError> {
+                stop.check()?;
+                Ok(budget.charge(1)?)
+            };
+            CONTRACTION / self.blend.rate_shorter(k, pay)?
         } else {
             step
         };
-        own.min(step)
+        Ok(own.min(step))
     }
 
     /// The step the rails' own shape asks at `k`: the Hermite remainder at [`AIM`] of the
@@ -15891,7 +15895,8 @@ impl<'a> Tracer<'a> {
         if self.blend.exact().is_some() {
             return false;
         }
-        let step = self.step(k0);
+        // where the box test holds this one far under the rails' own, the caller has answered
+        let step = self.own_step(k0).min(CONTRACTION / k0.rate());
         let (x, dx) = (k0.x(), k0.velocity());
         let at = |v: [f64; 4], i: usize| v.get(i).copied().unwrap_or(0.0);
         self.blend.supports().iter().enumerate().any(|(j, s)| {
@@ -16892,7 +16897,7 @@ impl<'a> Tracer<'a> {
         let own = Own::new(self.body, &self.edge, stop)?;
         let open = [true, true];
         let whole = (t_end - k0.t()).abs();
-        let mut s = self.step(k0).min(whole);
+        let mut s = self.step(k0, budget, stop)?.min(whole);
         for _ in 0..SAMPLED_HALVINGS {
             stop.check()?;
             let piece = if s >= whole {
@@ -17255,7 +17260,7 @@ impl<'a> Tracer<'a> {
                 }
             }
             let rem = (limit - cur.t()).abs();
-            let mut h = here.step(&cur);
+            let mut h = here.step(&cur, budget, stop)?;
             if let Some(last) = h_prev {
                 h = h.min(grow(AIM * here.tol, last));
             }
@@ -17740,7 +17745,8 @@ impl<'a> Tracer<'a> {
             if !here.inside_edge(knot.t())
                 && here.past.contains(&true)
                 && knot.rate_knot_line().is_none()
-                && here.step(&knot) * (MAX_SPANS.saturating_sub(leg.spans.len() + 1) as f64)
+                && here.step(&knot, budget, stop)?
+                    * (MAX_SPANS.saturating_sub(leg.spans.len() + 1) as f64)
                     < (limit - knot.t()).abs()
             {
                 creeps = true;

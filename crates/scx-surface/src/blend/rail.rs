@@ -3012,22 +3012,30 @@ impl Blend {
     /// The knot's own rate where the test passes over its span already, where no shorter one is
     /// found, for a sampled knot, and where the probe met a knot line
     /// ([`RailKnot::rate_knot_line`]): that refusal is the march's to read.
-    #[must_use]
-    pub fn rate_shorter(&self, k: &RailKnot) -> f64 {
+    ///
+    /// # Errors
+    ///
+    /// What `pay` answers; it is asked before each span is read.
+    pub fn rate_shorter<E>(
+        &self,
+        k: &RailKnot,
+        mut pay: impl FnMut() -> Result<(), E>,
+    ) -> Result<f64, E> {
         if k.sampled || k.probe_met_knot_line || k.rate * PROBE <= 1.0 {
-            return k.rate;
+            return Ok(k.rate);
         }
         let (t, x) = (k.t(), k.x());
         let mut length = PROBE;
         for _ in 0..SHORTER_PROBES {
             length *= 0.25;
+            pay()?;
             if let Ok([q, _]) = self.contraction_about(t, x, k.dx, k.held, length)
                 && q <= 1.0
             {
-                return (q / length).min(k.rate);
+                return Ok((q / length).min(k.rate));
             }
         }
-        k.rate
+        Ok(k.rate)
     }
 
     /// The same point solve with an optional fourth-order bound for an

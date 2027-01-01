@@ -3802,7 +3802,19 @@ fn a_rate_is_read_again_over_a_span_its_test_passes_on() {
         let seed = [Point2::new(1.227, 34.40), Point2::new(turn, 31.518)];
         for t in [0.005_9, 0.006_06, 0.006_2] {
             let k = knot(&b, t, seed, Approach::Above);
-            let (over, shorter) = (k.rate(), b.rate_shorter(&k));
+            let mut reads = 0_u32;
+            let shorter = b.rate_shorter(&k, || {
+                reads += 1;
+                Ok::<_, u32>(())
+            });
+            let (over, shorter) = (k.rate(), shorter.unwrap());
+            // paid before each read, and ended by the payment that is refused
+            let mut left = reads;
+            let cut = b.rate_shorter(&k, || {
+                left -= 1;
+                if left == 0 { Err(reads) } else { Ok(()) }
+            });
+            assert!(reads == 0 || cut == Err(reads), "{seam} {t}: {cut:?}");
             assert!(shorter <= over, "{seam} {t}: {shorter:e} {over:e}");
             // the march's aim, 0.15 of a contraction
             let step = 0.15 / shorter;
