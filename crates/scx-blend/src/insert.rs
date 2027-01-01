@@ -17849,6 +17849,13 @@ fn finish_plan(
 /// into the result ([`carry_swallowed`], row `PF2798`).
 /// `None` where no ask or every ask is Off: the asks go together, as before.
 ///
+/// A concave chain all round a boss, its foot, goes first beside convex chains apart from it also where
+/// its rail leaves the face it stands on across a sharp edge ([`Overflow::Leaves`], issue 3981). It is
+/// Off where its trace starts past that edge and leaves the face where it starts on it, and which of the
+/// two is a matter of where the boss's seam lies. The crease trim takes one bend only, so the convex
+/// edges wait, those of the foot's own ask too; where a convex chain is Off as well, it goes first and
+/// the foot waits. Feet alone go together, as before.
+///
 /// The pin's lead is each ask that overflows alone and in the call of every ask. An Off
 /// chain is read at its edge's middle from its own edge, faces and size (the trace's first
 /// station), so it is off alone exactly where it is off in `plan`: the two are one test
@@ -17914,22 +17921,56 @@ fn overflow_first(
             if !leave.smooth()
                 && plan.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Convex))
     });
+    // issue 3981: the feet all round a boss that run out over a sharp edge of the face it stands on.
+    // Whether such a foot is off the face from the start or leaves it on the way is a matter of the
+    // boss's seam
+    let mixed = !concave.is_empty() && !convex.is_empty() && apart();
+    let stop = cx.stop;
+    // perf: where both bends are asked, one look at each overflow and each chain
+    let look = |budget: &mut Budget| {
+        if mixed { spend(budget, stop) } else { Ok(()) }
+    };
+    let mut off = vec![false; plan.chains().len()];
+    let mut past = off.clone();
+    for o in plan.overflows() {
+        look(budget)?;
+        match o {
+            Overflow::Off { chain, .. } => {
+                for of in [&mut off, &mut past] {
+                    if let Some(of) = of.get_mut(*chain) {
+                        *of = true;
+                    }
+                }
+            }
+            Overflow::Leaves { chain, leave, .. } if !leave.smooth() => {
+                if let Some(past) = past.get_mut(*chain) {
+                    *past = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let is_off = |k: usize| off.get(k).copied().unwrap_or(false);
+    let foot_past = |k: usize, c: &crate::plan::Planned| {
+        mixed
+            && c.bend() == Bend::Concave
+            && c.chain().is_closed()
+            && past.get(k).copied().unwrap_or(false)
+    };
+    let chains = || plan.chains().iter().enumerate();
+    let (mut feet, mut convex_off) = (false, false);
+    for (k, c) in chains() {
+        look(budget)?;
+        feet |= foot_past(k, c);
+        convex_off |= c.bend() == Bend::Convex && is_off(k);
+    }
+    // (past their faces both, the convex ones go first, as where one leaves its face)
+    let both_past = feet && convex_off;
     // perf: PF8295: beside a concave chain, a read of the convex chains' run-out ends' topology,
     // and where an end face runs on past one, its section; where one is capped, two passes
-    let convex_first = !concave.is_empty()
-        && !convex.is_empty()
-        && apart()
-        && (leaves || crate::crease::narrow(body, plan, asks, budget, cx)?.is_some());
-    // the concave chains' edges, which wait for the second pass whichever ask holds them (row
-    // PF8295: one ask of both bends is one size, not one chain)
-    let waits: Vec<EdgeId> = if convex_first {
-        concave
-            .iter()
-            .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let convex_first = mixed
+        && (leaves || both_past || crate::crease::narrow(body, plan, asks, budget, cx)?.is_some());
+    let feet_first = feet && !convex_first;
     let holds = |c: &crate::plan::Planned, i: usize| {
         c.ask() == i
             || asks.get(i).is_some_and(|a| {
@@ -17938,6 +17979,21 @@ fn overflow_first(
                     .iter()
                     .any(|l| l.pieces().iter().any(|e| a.edges.contains(&e)))
             })
+    };
+    // the chains' edges that wait for the second pass whichever ask holds them (row PF8295: one ask of
+    // both bends is one size, not one chain): the concave ones', or the convex ones' in the ask of a foot
+    let waits = if convex_first {
+        Waits::read(edges_of(&concave), None, budget, stop)?
+    } else if feet_first {
+        // the asks that hold an edge of a foot, and of their edges the convex ones
+        let feet: Vec<&crate::plan::Planned> = chains()
+            .filter(|(k, c)| foot_past(*k, c))
+            .map(|(_, c)| c)
+            .collect();
+        let held = held_with(edges_of(&feet), asks, budget, stop)?;
+        Waits::read(edges_of(&convex), Some(&held), budget, stop)?
+    } else {
+        Waits::default()
     };
     // row PF3281 (rule B, 12-12): of two rounds whose parallel bands cross on a plane face
     // they share, the larger goes first and the smaller rounds what it leaves
@@ -17982,14 +18038,13 @@ fn overflow_first(
                 && ((convex_first && c.bend() != Bend::Concave)
                     || larger.contains(&k)
                     || tie_leads.contains(&k)
-                    || plan
-                        .overflows()
-                        .iter()
-                        .any(|o| matches!(*o, Overflow::Off { chain, .. } if chain == k)))
+                    || (feet_first && foot_past(k, c))
+                    || is_off(k))
         })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
-    if !first.contains(&true) || (!first.contains(&false) && carried.is_empty() && waits.is_empty())
+    if !first.contains(&true)
+        || (!first.contains(&false) && carried.is_empty() && waits.in_order.is_empty())
     {
         return Ok(None);
     }
@@ -18028,15 +18083,17 @@ fn overflow_first(
     let (lead, mut rest): (Vec<usize>, Vec<usize>) =
         (0..asks.len()).partition(|&i| first.get(i).copied().unwrap_or(false));
     // an ask of the lead that also holds edges that wait goes in both, each edge in one
-    let both: Vec<usize> = lead
-        .iter()
-        .copied()
-        .filter(|&i| {
-            asks.get(i)
-                .is_some_and(|a| a.edges.iter().any(|e| waits.contains(e)))
-        })
-        .collect();
-    rest.extend(&both);
+    let mut both: BTreeMap<usize, Parted> = BTreeMap::new();
+    if !waits.in_order.is_empty() {
+        for &i in &lead {
+            let Some(a) = asks.get(i) else { continue };
+            let parted = waits.parted(&a.edges, budget, stop)?;
+            if !parted.waiting.is_empty() {
+                both.insert(i, parted);
+            }
+        }
+    }
+    rest.extend(both.keys());
     rest.sort_unstable();
     if lead.is_empty() || (rest.is_empty() && carried.is_empty()) {
         return Ok(None);
@@ -18048,9 +18105,9 @@ fn overflow_first(
     let (mut lead_asks, mut lead_places) = (Vec::new(), Vec::new());
     for &i in &lead {
         let Some(a) = asks.get(i) else { continue };
-        let (gone, edges): (Vec<EdgeId>, Vec<EdgeId>) = (a.edges.iter())
-            .filter(|e| !waits.contains(e))
-            .partition(|e| carried.contains(e));
+        let now = both.get(&i).map_or(&a.edges, |parted| &parted.now);
+        let (gone, edges): (Vec<EdgeId>, Vec<EdgeId>) =
+            now.iter().partition(|e| carried.contains(e));
         swallowed.extend(gone.into_iter().map(|e| (i, e)));
         if !edges.is_empty() {
             lead_asks.push(BlendAsk {
@@ -18084,9 +18141,8 @@ fn overflow_first(
     let rest = rest
         .iter()
         .filter_map(|&i| {
-            let edges = asks.get(i)?.edges.iter().copied();
-            let left = |e: &EdgeId| !both.contains(&i) || waits.contains(e);
-            Some((i, edges.filter(left).collect()))
+            let waiting = both.get(&i).map(|parted| &parted.waiting);
+            Some((i, waiting.unwrap_or(&asks.get(i)?.edges).clone()))
         })
         .collect();
     let lead = Lead {
@@ -18094,11 +18150,211 @@ fn overflow_first(
         edges: lead_asks.iter().flat_map(|a| a.edges.clone()).collect(),
         rest,
         carried,
-        waits,
+        // (the pieces of a waiting concave edge that are bent the other way after the lead)
+        waits: if convex_first {
+            waits.in_order
+        } else {
+            Vec::new()
+        },
         swallowed,
         onward: Onward::Together,
     };
     after_lead(body, plan, asks, opts, lead, before, &as_main, budget, cx).map(Some)
+}
+
+/// The edges of `chains`, piece by piece.
+fn edges_of(chains: &[&crate::plan::Planned]) -> impl Iterator<Item = EdgeId> {
+    let links = chains.iter().flat_map(|c| c.chain().links());
+    links.flat_map(|l| l.pieces().iter())
+}
+
+/// The edges of every ask that holds one of `pieces`.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] or [`InsertError::Exhausted`]: each piece and each edge is asked and paid
+/// for before it is read.
+fn held_with(
+    pieces: impl Iterator<Item = EdgeId>,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, InsertError> {
+    let theirs = Waits::read(pieces, None, budget, stop)?.all;
+    let mut held = BTreeSet::new();
+    for a in asks {
+        let mut with = false;
+        for e in &a.edges {
+            spend(budget, stop)?;
+            with |= theirs.contains(e);
+        }
+        if with {
+            for &e in &a.edges {
+                spend(budget, stop)?;
+                held.insert(e);
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// The edges that wait for the second pass of [`overflow_first`].
+#[derive(Debug, Default)]
+struct Waits {
+    /// In the order of their chains.
+    in_order: Vec<EdgeId>,
+    /// To look one up in.
+    all: BTreeSet<EdgeId>,
+}
+
+/// The edges of one ask, each in the order asked.
+#[derive(Debug, PartialEq)]
+struct Parted {
+    /// Those that go with the lead.
+    now: Vec<EdgeId>,
+    /// Those that wait.
+    waiting: Vec<EdgeId>,
+}
+
+impl Waits {
+    /// Those of `pieces` that are `among` the edges given, or all.
+    ///
+    /// # Errors
+    ///
+    /// As [`held_with`].
+    fn read(
+        pieces: impl Iterator<Item = EdgeId>,
+        among: Option<&BTreeSet<EdgeId>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        let mut waits = Self::default();
+        for e in pieces {
+            spend(budget, stop)?;
+            if among.is_none_or(|among| among.contains(&e)) {
+                waits.in_order.push(e);
+                waits.all.insert(e);
+            }
+        }
+        Ok(waits)
+    }
+
+    /// `edges` by whether they wait.
+    ///
+    /// # Errors
+    ///
+    /// As [`held_with`].
+    fn parted(
+        &self,
+        edges: &[EdgeId],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Parted, InsertError> {
+        let (mut now, mut waiting) = (Vec::new(), Vec::new());
+        for &e in edges {
+            spend(budget, stop)?;
+            if self.all.contains(&e) {
+                waiting.push(e);
+            } else {
+                now.push(e);
+            }
+        }
+        Ok(Parted { now, waiting })
+    }
+}
+
+#[cfg(test)]
+mod waits_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::{Chamfer, Size};
+    use scx_surface::blend::Section;
+
+    /// A foot of one edge and `n` convex edges, in an ask of one size with the foot in the middle.
+    fn picked(n: u32) -> (EdgeId, Vec<EdgeId>, Vec<BlendAsk>) {
+        let foot = EdgeId::from_raw(0);
+        let convex: Vec<EdgeId> = (1..=n).map(EdgeId::from_raw).collect();
+        let (before, after) = convex.split_at(convex.len() / 2);
+        let edges = [before, &[foot], after].concat();
+        let ask = |edges| BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+            section: Section::Chord,
+        };
+        // (a second ask, without a foot: its edge does not wait)
+        let other = EdgeId::from_raw(n + 1);
+        (foot, convex, vec![ask(edges), ask(vec![other])])
+    }
+
+    /// The selection of [`overflow_first`] where a foot goes first. `stop_at`: the convex edge that
+    /// sets the stop as it is reached.
+    fn select(n: u32, limit: u64, stop_at: Option<u32>) -> (Result<Parted, InsertError>, u64) {
+        let (foot, convex, asks) = picked(n);
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        let other = EdgeId::from_raw(n + 1);
+        let reached = convex.iter().copied().chain([other]).inspect(|e| {
+            if stop_at.is_some_and(|at| *e == EdgeId::from_raw(at)) {
+                stop.set();
+            }
+        });
+        let made = held_with([foot].into_iter(), &asks, &mut budget, &stop)
+            .and_then(|held| Waits::read(reached, Some(&held), &mut budget, &stop))
+            .and_then(|waits| {
+                assert_eq!(waits.in_order, convex);
+                waits.parted(&asks.first().unwrap().edges, &mut budget, &stop)
+            });
+        (made, budget.charged())
+    }
+
+    /// The foot's piece, each asked edge, those beside the foot again, each convex piece, and each
+    /// edge of the foot's ask as it is parted: four units a pick and six, at any number.
+    #[test]
+    fn the_edges_that_wait_are_found_in_work_that_grows_with_the_picks() {
+        for n in [32, 128, 512] {
+            let (made, work) = select(n, u64::MAX, None);
+            let (foot, convex, _) = picked(n);
+            let parted = Parted {
+                now: vec![foot],
+                waiting: convex,
+            };
+            assert_eq!(made.unwrap(), parted);
+            assert_eq!(work, 4 * u64::from(n) + 6);
+            assert_eq!(select(n, work, None).0.unwrap(), parted);
+        }
+    }
+
+    #[test]
+    fn a_short_grant_and_a_stop_end_the_selection_as_themselves() {
+        let n = 32;
+        let (_, work) = select(n, u64::MAX, None);
+        for limit in 0..work {
+            let (made, charged) = select(n, limit, None);
+            assert!(matches!(made, Err(InsertError::Exhausted(_))), "{limit}");
+            assert_eq!(charged, limit + 1);
+        }
+        for at in 1..=n {
+            let (made, charged) = select(n, u64::MAX, Some(at));
+            assert!(matches!(made, Err(InsertError::Stopped)), "{at}");
+            // what was read before it: the foot's piece, the asked edges, and `at - 1` pieces
+            assert_eq!(charged, u64::from(1 + (n + 2) + (n + 1) + at - 1));
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_each_step_before_it_reads() {
+        let (foot, convex, asks) = picked(4);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let waits = Waits::read(convex.iter().copied(), None, &mut budget, &stop).unwrap();
+        let before = budget.charged();
+        stop.set();
+        let held = held_with([foot].into_iter(), &asks, &mut budget, &stop);
+        assert!(matches!(held, Err(InsertError::Stopped)));
+        let read = Waits::read(convex.iter().copied(), None, &mut budget, &stop);
+        assert!(matches!(read, Err(InsertError::Stopped)));
+        let parted = waits.parted(&convex, &mut budget, &stop);
+        assert!(matches!(parted, Err(InsertError::Stopped)));
+        assert_eq!(budget.charged(), before);
+    }
 }
 
 /// How the picks a lead pass left are blended ([`after_lead`]).
