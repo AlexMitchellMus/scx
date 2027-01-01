@@ -839,3 +839,71 @@ fn a_bore_s_rim_on_nets_is_blended_into_a_boss_wherever_its_seam_lies() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// t2's review 1439J: a boss whose wall is a net over a cylinder's own points, upright (`low` as `high`)
+/// or leaning, the middle weights of its lower row halved. How large the weights are changes nothing:
+/// all by 1e-14, the leaning wall was taken for an upright one and gave a body of 212 faces that the full
+/// check passed.
+#[test]
+fn a_leaning_boss_is_read_alike_whatever_its_weights_size() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let high = std::f64::consts::FRAC_1_SQRT_2;
+    let boss = |k: f64, low: f64| {
+        let square = [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 0.0],
+        ];
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (i, [x, y]) in square.into_iter().enumerate() {
+            for (z, mid) in [(21.0, low), (27.0, high)] {
+                points.push([-2.0 + 7.0 * x, 7.0 * y, z]);
+                weights.push(if i % 2 == 1 { k * mid } else { k });
+            }
+        }
+        let quarters = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let u = KnotVector::new(2, quarters).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = Net::new(9, 2, points).unwrap();
+        let weights = Net::new(9, 2, weights).unwrap();
+        let net = NurbsSurface::new(u, v, points, Some(weights)).unwrap();
+        let net = net.with_period(ParamAxis::U).unwrap();
+        let cap = |z: f64, up: Vec3| Frame::new(Point3::new(-2.0, 0.0, z), up, Vec3::X).unwrap();
+        let caps = [cap(21.0, -Vec3::Z), cap(27.0, Vec3::Z)];
+        let doc = Document::default();
+        let tube = scx_testkit::bodies::net_tube(&net, caps, &doc).unwrap();
+        tube.finish(&doc).unwrap().0
+    };
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let (want, _) = truth(2.0, 7.0, 5.0, true);
+    for k in [1.0, 1e-14] {
+        let made = |low: f64| {
+            let body = union(&bar, &boss(k, low));
+            let rim = edge_at(&body, [0.0, 12.0, 24.0]);
+            let foot = WallFoot::Stop;
+            both_blended(
+                (&body, [rim; 2]),
+                Asked::First,
+                (5.0, true),
+                foot,
+                Proofs::Prove,
+            )
+        };
+        let upright = made(high).unwrap();
+        assert!(
+            (vol(&upright) - want).abs() < 2e-3,
+            "{k}: {}",
+            vol(&upright)
+        );
+        let leaning = made(0.5 * high);
+        let refused = matches!(leaning, Err(InsertError::IntoMaterial { .. }));
+        assert!(refused, "{k}: {:?}", leaning.map(|b| b.faces().count()));
+    }
+}
