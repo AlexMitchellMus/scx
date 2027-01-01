@@ -762,6 +762,7 @@ mod side_shorter_than_chamfer;
 mod side_trim;
 mod six_edge_vertex;
 mod size;
+mod slant_beside_slope;
 mod slant_rim;
 mod slanted_cone_cut;
 mod slanted_cut_flat_top;

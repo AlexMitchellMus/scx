@@ -231,6 +231,9 @@ struct Leaning {
     /// beside them ([`crate::side_trim`], row PF8917): a point, the unit direction along the edge,
     /// and how far along it from the point the walls' feet run. Past that the walls keep nothing.
     until: Option<(Point3, Vec3, f64)>,
+    /// Whether this is one flat wall on one straight foot that ends several picks: its plane alone, whole,
+    /// bounds the blend of each of them (row PF13424).
+    holds_all: bool,
 }
 
 /// A cylinder about an axis along the face (an upright round hub, seen from the side of an arm that
@@ -808,6 +811,7 @@ impl EndWall {
             rounds: self.rounds.iter().filter(|_| past).cloned().collect(),
             convex: true,
             until: None,
+            holds_all: false,
         };
         let outline = if past {
             self.past_outline()
@@ -1556,13 +1560,13 @@ fn beside(
 fn picks_beside(
     body: &Brep,
     face: FaceId,
-    on: &[EdgeId],
+    on: impl IntoIterator<Item = EdgeId>,
     loops: &mut opening::Loops,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeMap<EdgeId, Vec<EdgeId>>, Halt> {
     let mut found: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
-    for &q in on {
+    for q in on {
         // (paid for by the asking)
         let Some([a, b]) = loops.of(body, face, budget, stop)?.beside(q) else {
             continue;
@@ -1743,11 +1747,25 @@ fn crossing([p, q]: [Point2; 2], [a, b]: [Point2; 2]) -> Option<Point2> {
     (s > 0.0 && s < 1.0 && t > 0.0 && t < 1.0).then(|| p + u * s)
 }
 
+/// Whether the blend of the pick `q`, one end of it on a wall's foot, goes on round its other end onto another
+/// pick of the same face: that pick stands next to `q` in the face's loop. `beside` holds the picks next to each
+/// edge ([`picks_beside`]), so neither a pick elsewhere nor one that only shares the corner's vertex is looked at.
+fn goes_round(beside: &BTreeMap<EdgeId, Vec<EdgeId>>, q: EdgeId) -> bool {
+    beside.get(&q).is_some_and(|by| by.iter().any(|&p| p != q))
+}
+
 /// The line in which a wall `w` turned out past the end of the edge `q`, its foot `g` across that end, stands
 /// `deep` under the face of outward normal `up` when carried on into the part; no farther along `q` than that is
-/// long. At a small angle with the face it is many sizes on from the foot (row PF9160). `None` for a wall that
-/// starts at neither end of `q`, or is not carried on under it.
-fn carried_under(body: &Brep, q: EdgeId, (g, w): Foot, up: Vec3, deep: f64) -> Option<[Point3; 2]> {
+/// long, or than the corners `part` of the part's box reach, where they are given: the blend goes on round the
+/// far end of `q` and past it ([`goes_round`], row PF13424). At a small angle with the face it is many sizes on
+/// from the foot (row PF9160). `None` for a wall that starts at neither end of `q`, or is not carried on under it.
+fn carried_under(
+    body: &Brep,
+    (q, part): (EdgeId, Option<&[Point3; 8]>),
+    (g, w): Foot,
+    up: Vec3,
+    deep: f64,
+) -> Option<[Point3; 2]> {
     let (mine, other) = (ends(body, q)?, ends(body, g)?);
     let v = mine.into_iter().find(|v| other.contains(v))?;
     let back = leaving(body, q, v)?;
@@ -1760,7 +1778,12 @@ fn carried_under(body: &Brep, q: EdgeId, (g, w): Foot, up: Vec3, deep: f64) -> O
         return None;
     }
     let [a, b] = mine.map(|v| body.vertex(v).map(scx_brep::Vertex::point));
-    let long = (b? - a?).length();
+    let mut long = (b? - a?).length();
+    if let Some(part) = part {
+        let (from, way) = (body.vertex(v)?.point(), Vec3::from(on.normalized()?));
+        let reach = part.iter().map(|&c| (c - from).dot(way));
+        long = reach.fold(long, f64::max);
+    }
     let on = if on.length() > long {
         on * (long / on.length())
     } else {
@@ -2572,6 +2595,7 @@ fn leaning_walls(
             rounds: Vec::new(),
             convex: !outside,
             until: None,
+            holds_all: false,
         },
         outline,
     )))
@@ -3419,7 +3443,14 @@ fn plan(
             let beside_feet = if slanted.is_empty() {
                 Ok(BTreeMap::new())
             } else {
-                picks_beside(body, f, &on_face, &mut loops, &mut budget, cx.stop)
+                picks_beside(
+                    body,
+                    f,
+                    on_face.iter().copied(),
+                    &mut loops,
+                    &mut budget,
+                    cx.stop,
+                )
             };
             cx.scratch.note_charged(budget.used());
             let beside_feet = beside_feet?;
@@ -3549,19 +3580,26 @@ fn plan(
                     continue;
                 };
                 outline.extend(arcs);
-                let mut spanned = outline.clone();
-                for &q in &on_face {
-                    let under = run
-                        .iter()
-                        .filter_map(|&at| carried_under(body, q, at, up, size));
-                    spanned.extend(
-                        under.map(|[a, z]| Segment::line(seen(&frame, a), seen(&frame, z))),
-                    );
-                }
                 let mut budget = cx.budget();
                 let read = feet_of_run(&feet, &beside_feet, &mut budget, cx.stop);
                 cx.scratch.note_charged(budget.used());
                 let (of_run, at_ends) = read?;
+                // one flat wall on one straight foot that ends several picks holds the blend of each on its
+                // whole plane, which it is then the only bound of (row PF13424)
+                let alone = feet.len() == 1 && walls.round.is_empty() && walls.until.is_none();
+                walls.holds_all = alone
+                    && matches!(at_ends.as_slice(), [(_, [_, p]), rest @ ..]
+                        if rest.iter().any(|(_, [_, q])| q != p));
+                let mut spanned = outline.clone();
+                for &q in &on_face {
+                    let part = (walls.holds_all && goes_round(&beside_feet, q)).then_some(&corners);
+                    let under = run
+                        .iter()
+                        .filter_map(|&at| carried_under(body, (q, part), at, up, size));
+                    spanned.extend(
+                        under.map(|[a, z]| Segment::line(seen(&frame, a), seen(&frame, z))),
+                    );
+                }
                 // a pick that ends on a round ends on no plane: on the run as a whole, or not here
                 let on_round = |i: usize| i >= run.len();
                 let ends_on_round = at_ends.iter().any(|&(i, _)| on_round(i));
@@ -5907,6 +5945,7 @@ fn past_ends_read(
                     rounds: Vec::new(),
                     convex: true,
                     until: None,
+                    holds_all: false,
                 });
             }
         }
@@ -6487,6 +6526,17 @@ fn all_into_walls(
                 returns.push((end.past_outline().to_vec(), past, Some(end.pick)));
             }
         }
+        // one flat wall on one straight foot holds all behind its plane for each of the picks it ends: what
+        // is given back behind it past the end of one of them is no other's to take (row PF13424). Past any
+        // other wall, and from any other pick, each band is cut out; a blend that runs on into the wall
+        // itself is not held by it
+        let held_all = column.leaning.as_ref().is_some_and(|l| l.holds_all);
+        let held_too: BTreeSet<EdgeId> = column
+            .ends
+            .iter()
+            .filter(|w| held_all && !end_vertex(body, w).is_some_and(|v| into.contains(&v)))
+            .map(|w| w.pick)
+            .collect();
         for (outline, solid, own) in returns {
             if solid.faces().len() == 0 {
                 continue;
@@ -6497,7 +6547,7 @@ fn all_into_walls(
             let split = own.map(|own| {
                 let of = |want: bool| -> Vec<Cut> {
                     let mine = cut_bands.iter().zip(&picked);
-                    mine.filter(|&(_, &e)| (e == own) == want)
+                    mine.filter(|&(_, &e)| (e == own) == want && (want || !held_too.contains(&e)))
                         .map(|(b, _)| b.clone())
                         .collect()
                 };
@@ -6879,9 +6929,9 @@ mod tests {
         BodyqError, Boxed, Carried, Covered, Cut, Foot, Gave, Hull, InsertError, Near, Over,
         PicksOn, Reached, Rim, Rounded, Segment, beyond_open_run, carried_run, closes_to_point,
         corner_beyond, covered_until, edge_point, faces_of, farthest, feet_of_run, given,
-        leaning_walls, less_others, lowest_over, lowest_pick, nearest_by, outline_rounds,
-        past_ends_read, picks_beside, proved_far, rounded_runs, runs, short_of_station,
-        straightened, within,
+        goes_round, leaning_walls, less_others, lowest_over, lowest_pick, nearest_by,
+        outline_rounds, past_ends_read, picks_beside, proved_far, rounded_runs, runs,
+        short_of_station, straightened, within,
     };
     use crate::flat::Halt;
     use crate::past_opening::prism;
@@ -6977,8 +7027,15 @@ mod tests {
             let read = |limit: u64, stop: &Stop| {
                 let mut budget = Budget::new(limit);
                 let mut loops = crate::opening::Loops::default();
-                let made = picks_beside(&body, top, &picks, &mut loops, &mut budget, stop)
-                    .and_then(|on| feet_of_run(&feet, &on, &mut budget, stop));
+                let made = picks_beside(
+                    &body,
+                    top,
+                    picks.iter().copied(),
+                    &mut loops,
+                    &mut budget,
+                    stop,
+                )
+                .and_then(|on| feet_of_run(&feet, &on, &mut budget, stop));
                 (made, budget.used())
             };
             let go = Stop::new();
@@ -7005,7 +7062,15 @@ mod tests {
         let picks = [edges[3], edges[1], edges[8]];
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut loops = crate::opening::Loops::default();
-        let on = picks_beside(&body, top, &picks, &mut loops, &mut budget, &stop).unwrap();
+        let on = picks_beside(
+            &body,
+            top,
+            picks.iter().copied(),
+            &mut loops,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
         let (_, ends) = feet_of_run(&[edges[0], edges[2]], &on, &mut budget, &stop).unwrap();
         let want = [
             (0, [edges[0], edges[1]]),
@@ -7013,6 +7078,55 @@ mod tests {
             (1, [edges[2], edges[1]]),
         ];
         assert_eq!(ends, want);
+    }
+
+    /// Whether a pick's blend goes on round its far end is read off the picks' own neighbours, listed once for a
+    /// face: with every other pick elsewhere it does not, with the one beside it given the last of all it does, and
+    /// the list costs a unit a use and a pick. On one unit less it runs out, and a stop in the middle of the list
+    /// is answered at the next pick. (row PF13424, review 1435D)
+    #[test]
+    fn a_blend_goes_round_onto_the_pick_beside_it_alone() {
+        let work = [8, 32].map(|n| {
+            let (body, top, edges) = dented(n);
+            let last = edges.len() - 1;
+            let apart: Vec<EdgeId> = (0..n).map(|k| edges[4 * k]).collect();
+            let mut met = apart.clone();
+            met.push(edges[last]);
+            let read = |picks: &[EdgeId], limit: u64, halt: Option<usize>| {
+                let (mut budget, stop) = (Budget::new(limit), Stop::new());
+                let mut loops = crate::opening::Loops::default();
+                let given = picks.iter().enumerate().map(|(i, &q)| {
+                    if halt == Some(i) {
+                        stop.set();
+                    }
+                    q
+                });
+                let made = picks_beside(&body, top, given, &mut loops, &mut budget, &stop);
+                (made, budget.used())
+            };
+            let (missed, used) = read(&apart, u64::MAX, None);
+            let missed = missed.unwrap();
+            assert!(apart.iter().all(|&q| !goes_round(&missed, q)));
+            assert_eq!(used, (edges.len() + apart.len()) as u64);
+            // the first edge and the last are neighbours
+            let (on, all) = read(&met, u64::MAX, None);
+            let on = on.unwrap();
+            assert!(goes_round(&on, edges[0]) && goes_round(&on, edges[last]));
+            assert!(!goes_round(&on, edges[4]));
+            assert_eq!(all, used + 1);
+            assert!(read(&met, all, None).0.is_ok());
+            let (short, _) = read(&met, all - 1, None);
+            assert!(matches!(short, Err(Halt::Exhausted(_))));
+            for at in [0, n / 2, n] {
+                let (stopped, spent) = read(&met, u64::MAX, Some(at));
+                assert!(matches!(stopped, Err(Halt::Stopped)));
+                // (the face's loops are walked at the first pick)
+                let walked = if at == 0 { 0 } else { edges.len() + at };
+                assert_eq!(spent, walked as u64);
+            }
+            used
+        });
+        assert!(work[1] <= 4 * work[0], "{work:?}");
     }
 
     /// t2's 1291F: a cut 1000 along an oblique way falls where it does with the frame 2^30 out. Made
