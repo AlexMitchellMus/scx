@@ -55615,8 +55615,8 @@ mod wall_band_tests {
         let whole = work(6);
         assert!(round_the_top(6, &mut Budget::new(whole), &Stop::new()).is_ok());
         for grant in 0..whole {
-            let short = round_the_top(6, &mut Budget::new(grant), &Stop::new());
-            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{grant}");
+            let short = round_the_top(6, &mut Budget::new(grant), &Stop::new()).unwrap_err();
+            assert_eq!(short.kind(), ErrorKind::Exhausted, "{grant}: {short:?}");
         }
         let stop = Stop::new();
         stop.set();
