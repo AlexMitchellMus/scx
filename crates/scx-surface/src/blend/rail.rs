@@ -74,6 +74,10 @@ const MARGIN: f64 = 1.0 / 1_048_576.0;
 /// [`RailKnot::rate`].
 const PROBE: f64 = 1.0 / 1024.0;
 
+/// How often [`Blend::rate_shorter`] reads the rate again, each time over a quarter of the span
+/// before: from [`PROBE`] down to 2e-13 of the parameter.
+const SHORTER_PROBES: u32 = 16;
+
 /// The step of the central difference a held chamfer's change along `t` is read by
 /// ([`station::drift`]), a share of the spine parameter's unit ([`super::Spine::unit`]) and `|t|`.
 pub(super) const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
@@ -2969,6 +2973,71 @@ impl Blend {
         self.knot_with_fourth(s, side, over, None)
     }
 
+    /// The contraction of the box test over a span of `length` about the point at `t`, on the box
+    /// its feet `x` sweep by their derivative `dx` ([`station::contraction_over`]).
+    fn contraction_about(
+        &self,
+        t: f64,
+        x: [f64; 4],
+        dx: [f64; 4],
+        held: station::Held,
+        length: f64,
+    ) -> Result<[f64; 2], station::Miss> {
+        // no station is read past an end with no speed, and over a box across one the spine's
+        // direction is no enclosure of its lead's: the rate read there went as `0.5 / |t - t0|`,
+        // and the march crept toward the end by the same share of the way each step, to a stall
+        // (row PF9545)
+        let mut span = Ivl::new(t - 0.5 * length, t + 0.5 * length);
+        if let Some(lead) = self.lead_at(t) {
+            if lead.sense() > 0.0 {
+                span.lo = span.lo.max(lead.t0());
+            } else {
+                span.hi = span.hi.min(lead.t0());
+            }
+        }
+        let radius = core::array::from_fn(|i| sweep(0.5 * length * at4(dx, i).abs(), at4(x, i)));
+        station::contraction_over(self, span, x, radius, held)
+    }
+
+    /// [`RailKnot::rate`] at `k`, read over a span short enough for its box test to pass (#2399).
+    ///
+    /// The knot's own rate is read over a span of one length ([`PROBE`]) whatever the spine's
+    /// parameter measures, and taken to grow with the length from there on. An edge between a flat
+    /// and a cone that lean toward each other is a hyperbola whose parameter runs over 0.0073
+    /// along the whole edge: that span is a seventh of the edge and the box its foot sweeps on the
+    /// cone 23 degrees wide, over which the cone's normal has no useful enclosure (its length
+    /// between 2 and 49, for 29). The contraction there is a thousand and more, and says nothing of
+    /// a short span. So the span is quartered until the contraction over it is at most 1.
+    ///
+    /// The knot's own rate where the test passes over its span already, where no shorter one is
+    /// found, for a sampled knot, and where the probe met a knot line
+    /// ([`RailKnot::rate_knot_line`]): that refusal is the march's to read.
+    ///
+    /// # Errors
+    ///
+    /// What `pay` answers; it is asked before each span is read.
+    pub fn rate_shorter<E>(
+        &self,
+        k: &RailKnot,
+        mut pay: impl FnMut() -> Result<(), E>,
+    ) -> Result<f64, E> {
+        if k.sampled || k.probe_met_knot_line || k.rate * PROBE <= 1.0 {
+            return Ok(k.rate);
+        }
+        let (t, x) = (k.t(), k.x());
+        let mut length = PROBE;
+        for _ in 0..SHORTER_PROBES {
+            length *= 0.25;
+            pay()?;
+            if let Ok([q, _]) = self.contraction_about(t, x, k.dx, k.held, length)
+                && q <= 1.0
+            {
+                return Ok((q / length).min(k.rate));
+            }
+        }
+        Ok(k.rate)
+    }
+
     /// The same point solve with an optional fourth-order bound for an
     /// entire family. Always enclose the tangent at the new point itself.
     pub(super) fn knot_with_fourth(
@@ -3009,21 +3078,7 @@ impl Blend {
             });
         }
         let dx = dxe.map(Ivl::mid);
-        // no station is read past an end with no speed, and over a box across one the spine's
-        // direction is no enclosure of its lead's: the rate read there went as `0.5 / |t - t0|`,
-        // and the march crept toward the end by the same share of the way each step, to a stall
-        // (row PF9545)
-        let mut probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
-        if let Some(lead) = self.lead_at(t) {
-            if lead.sense() > 0.0 {
-                probe.lo = probe.lo.max(lead.t0());
-            } else {
-                probe.hi = probe.hi.min(lead.t0());
-            }
-        }
-        let radius: [f64; 4] =
-            core::array::from_fn(|i| sweep(0.5 * PROBE * at4(dx, i).abs(), at4(x, i)));
-        let contraction = station::contraction_over(self, probe, x, radius, ov.held);
+        let contraction = self.contraction_about(t, x, dx, ov.held, PROBE);
         let [rate, row_rate] = contraction.map_or([f64::INFINITY; 2], |q| q.map(|q| q / PROBE));
         Ok(RailKnot {
             station: KnotAt::Proved(*s),

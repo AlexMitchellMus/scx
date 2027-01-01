@@ -212,9 +212,9 @@ pub struct CreaseSheet {
     ends: Vec<(EndBy, Cut)>,
     /// The curved end faces that bound the chain's ends, each once ([`CurvedEnd`]).
     curved: Vec<CurvedEnd>,
-    /// The end and the wall beyond a corner crossed by a rail, cut together
-    /// on their continued surfaces (#2399).
-    across: Option<corner::Across>,
+    /// The end and the wall beyond each corner crossed by a rail, one at each end of the
+    /// chain at most, cut together on their continued surfaces (#2399).
+    across: Vec<corner::Across>,
     /// A face of the sheet and the uv of a point inside it, in the chain's middle: what the
     /// curved ends leave of the sheet is what hangs together with it ([`CreaseSheet::cut_off`]).
     /// `None` for a closed chain, which has no ends.
@@ -507,7 +507,7 @@ impl CreaseSheet {
         // Where a rail crosses the edge at a corner it touches the free boundary
         // left by removing its support. Cut by the two surfaces through the corner
         // instead: the cuts meet one another on the sheet, clear of that boundary.
-        if let Some(c) = self.across {
+        for c in &self.across {
             held.extend([c.wall, c.plane]);
             // Both rail ends meet the free boundary of the opposite cylinder
             // too. Its continued surface is already among the end tools.
@@ -535,7 +535,7 @@ impl CreaseSheet {
         let Ok(walls) = walls else {
             return Ok(None);
         };
-        // The walls, then the wall across a corner if any, then the end
+        // The walls, then the wall across each corner if any, then the end
         // surfaces. Each tool's operand is its index plus one.
         let mut ends: Vec<Surface> = Vec::with_capacity(self.ends.len());
         for &(by, c) in &self.ends {
@@ -555,14 +555,14 @@ impl CreaseSheet {
             }
         }
         ends.extend(self.curved.iter().map(|c| c.surface.clone()));
-        let mut tools: Vec<Tool<'_>> = Vec::with_capacity(ends.len() + 1);
+        let mut tools: Vec<Tool<'_>> = Vec::with_capacity(ends.len() + self.across.len() + 1);
         if let Some(facing) = walls.faces().next() {
             tools.push(Tool::Sheet {
                 sheet: &walls,
                 facing: facing.id(),
             });
         }
-        if let Some(c) = self.across {
+        for c in &self.across {
             let Some(wall) = body.face(c.wall) else {
                 return Ok(None);
             };
@@ -786,9 +786,8 @@ impl CreaseSheet {
                 let Origin::Operand(op, Entity::Face(g)) = *o else {
                     continue;
                 };
-                if let Some(c) = self.across
-                    && op.raw() as usize == first_end - 1
-                {
+                let corner = (op.raw() as usize + self.across.len()).checked_sub(first_end);
+                if let Some(c) = corner.and_then(|k| self.across.get(k)) {
                     end = Some(EndBy::Face(c.wall));
                 } else if op == walls && first_end > 1 {
                     cut.push(g);
@@ -814,13 +813,13 @@ impl CreaseSheet {
                 (Some(EndBy::Face(g)), true) => {
                     // At a crossed corner each tool stands for the face only
                     // inside its trim. Outside, the cut is still past the face.
-                    let lies = if let Some(c) = self.across
-                        && c.holds(body, g, e, budget, cx.stop)?
-                    {
-                        Lies::On(vec![g])
-                    } else {
-                        Lies::Past(g)
-                    };
+                    let mut lies = Lies::Past(g);
+                    for c in &self.across {
+                        if c.holds(body, g, e, budget, cx.stop)? {
+                            lies = Lies::On(vec![g]);
+                            break;
+                        }
+                    }
                     on.push((e.id(), lies));
                     continue;
                 }
@@ -1199,7 +1198,7 @@ impl Inside {
             })
             .collect();
         let Some(imprint) =
-            self.imprinted(&cut, &chain, sheet.across, (share, &mut *budget), cx)?
+            self.imprinted(&cut, &chain, &sheet.across, (share, &mut *budget), cx)?
         else {
             return Ok(None);
         };
@@ -1289,7 +1288,7 @@ impl Inside {
         &self,
         cut: &Sectioned,
         chain: &[EdgeId],
-        across: Option<corner::Across>,
+        across: &[corner::Across],
         (share, budget): (Share, &mut Budget),
         cx: &mut Cx<'_>,
     ) -> Result<Option<Imprint>, InsertError> {
@@ -1354,14 +1353,19 @@ impl Inside {
         }
         // Imprint the rails before the groove. A cut coincident with the
         // rim then has an edge of its own to stop the take-off at.
-        let groove = across.filter(|c| {
-            matches!(
-                body.face(c.wall).map(scx_brep::Face::surface),
-                Some(Surface::Cylinder(_))
-            )
-        });
+        let grooves: Vec<corner::Across> = across
+            .iter()
+            .filter(|c| {
+                matches!(
+                    body.face(c.wall).map(scx_brep::Face::surface),
+                    Some(Surface::Cylinder(_))
+                )
+            })
+            .copied()
+            .collect();
+        let groove = |f: FaceId| grooves.iter().find(|c| c.wall == f).copied();
         let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = by_face.into_iter().collect();
-        by_face.sort_by_key(|(f, _)| (groove.is_some_and(|c| c.wall == *f), *f));
+        by_face.sort_by_key(|(f, _)| (groove(*f).is_some(), *f));
         let mut out = body.clone();
         let mut changes: Option<Changes> = Some(cut.changes.clone());
         let mut edges: Vec<EdgeId> = cut.edges.clone();
@@ -1378,8 +1382,7 @@ impl Inside {
         }
         for (f, cuts) in by_face {
             cx.stop.check()?;
-            if let Some(c) = groove
-                && f == c.wall
+            if let Some(c) = groove(f)
                 && let [one] = cuts.as_slice()
                 && let Some(ch) = &changes
                 && let Some(rim) = c.on_rim(&out, ch, one, budget, cx)?
@@ -2536,7 +2539,7 @@ pub(crate) fn sheet_of(
     }
     // each run's pieces, in chain order
     let mut placed: Vec<Placed> = Vec::new();
-    let mut across = None;
+    let mut across = Vec::new();
     for link in planned.chain().links() {
         let Some(run) = trace.runs().iter().find(|r| link.pieces().same(r.pieces())) else {
             return Ok(None);
@@ -2559,10 +2562,10 @@ pub(crate) fn sheet_of(
         };
         let extended = if let [piece] = pieces.as_mut_slice()
             && piece.own
-            && let Some((c, end, cut)) = corner::at_end(body, plan, run, budget, cx.stop)?
         {
-            across = Some(c);
-            corner::run_on(body, run, (c, end, cut), piece, tol, budget, cx.stop)?
+            let corners = corner::at_ends(body, plan, run, budget, cx.stop)?;
+            across.extend(corners.iter().map(|(c, ..)| *c));
+            corner::run_on(body, run, &corners, piece, tol, budget, cx.stop)?
         } else {
             None
         };
@@ -2711,11 +2714,14 @@ pub(crate) fn sheet_of(
             sheet.curved.push(end);
         }
     }
-    sheet.across = across.filter(|c| {
+    let bounds = |c: &corner::Across| {
         sheet.ends.iter().any(|(by, _)| *by == EndBy::Face(c.plane))
             && c.opposite
                 .is_none_or(|g| sheet.curved.iter().any(|end| end.face == g))
-    });
+    };
+    if across.iter().all(bounds) {
+        sheet.across = across;
+    }
     Ok(Some(sheet))
 }
 
@@ -3130,7 +3136,7 @@ fn written(
         faces,
         bend,
         ends: Vec::new(),
-        across: None,
+        across: Vec::new(),
         curved: Vec::new(),
         middle: None,
         blends,
@@ -3452,7 +3458,7 @@ mod tests {
             faces: edges.iter().enumerate().map(face).collect(),
             bend: Bend::Convex,
             ends: Vec::new(),
-            across: None,
+            across: Vec::new(),
             curved: Vec::new(),
             middle: None,
             blends: Vec::new(),
@@ -3611,7 +3617,7 @@ mod tests {
             faces: Vec::new(),
             bend: Bend::Convex,
             ends: Vec::new(),
-            across: None,
+            across: Vec::new(),
             curved: vec![CurvedEnd {
                 face: FaceId::from_raw(900),
                 surface: wall.clone(),

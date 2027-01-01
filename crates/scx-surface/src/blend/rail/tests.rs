@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+use scx_curve::{Circle, Curve, Curve2, Hyperbola, Line, Line2};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -3759,4 +3759,75 @@ fn a_kink_of_a_closed_support_turns_on_every_copy() {
         let foot = j.near_knot.x()[0];
         assert!((foot - 8.0 * lift).abs() <= 1e-12, "{lift}: {foot}");
     }
+}
+
+/// #2399: a round of 1.25 between a flat and a cone that lean toward each other. Their edge is a
+/// hyperbola with an axis of 98 m, whose parameter runs over 0.0073 along the whole of it. A knot's
+/// rate is read over 1/1024 of that parameter, a seventh of the edge, where the cone's normal has no
+/// useful enclosure: past the edge's middle it asked for steps that fell to 1e-12. Over a shorter
+/// span the test passes, and the step it gives is proved, wherever the cone's seam lies.
+#[test]
+fn a_rate_is_read_again_over_a_span_its_test_passes_on() {
+    let (s, c) = (0.400_793_842_001_741_5, 0.916_168_268_503_926_7);
+    let normal = Vec3::new(c, 0.0, s);
+    let flat = plane(
+        Point3::new(12.124_56, 0.0, 0.0),
+        normal,
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let axes = Frame::new(
+        Point3::new(-39_538.699_349_417, 0.0, 90_408.599_288_900),
+        normal,
+        Vec3::new(s, 0.0, -c),
+    );
+    let axis = [98_643.636_816_96, 481.927_781_743_4].map(mm);
+    let edge = Hyperbola::new(axes.unwrap(), axis[0], axis[1], Sense::Forward);
+    let edge = Curve::Hyperbola(edge.unwrap());
+    let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let mut crept = 0;
+    for seam in [-0.4_f64, 0.4, 1.4, 2.7298, 0.0] {
+        let x = Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0);
+        let cone = Cone::new(
+            Frame::new(Point3::ORIGIN, UP, x).unwrap(),
+            mm(18.0),
+            scx_num::fmath::atan(-14.0 / 32.0),
+            Sense::Forward,
+        );
+        let supports = [flat.clone(), Surface::Cone(cone.unwrap())]
+            .map(|s| Support::new(Arc::new(s), Side::Back, rail.clone()));
+        let size = Size::Constant(mm(1.25));
+        let b = Blend::new(supports, edge.clone(), size, Section::Circle).unwrap();
+        // the feet at 0.00606, where the march stalled
+        let turn = (2.7298 - seam) / core::f64::consts::TAU;
+        let seed = [Point2::new(1.227, 34.40), Point2::new(turn, 31.518)];
+        for t in [0.005_9, 0.006_06, 0.006_2] {
+            let k = knot(&b, t, seed, Approach::Above);
+            let mut reads = 0_u32;
+            let shorter = b.rate_shorter(&k, || {
+                reads += 1;
+                Ok::<_, u32>(())
+            });
+            let (over, shorter) = (k.rate(), shorter.unwrap());
+            // paid before each read, and ended by the payment that is refused
+            let mut left = reads;
+            let cut = b.rate_shorter(&k, || {
+                left -= 1;
+                if left == 0 { Err(reads) } else { Ok(()) }
+            });
+            assert!(reads == 0 || cut == Err(reads), "{seam} {t}: {cut:?}");
+            assert!(shorter <= over, "{seam} {t}: {shorter:e} {over:e}");
+            // the march's aim, 0.15 of a contraction
+            let step = 0.15 / shorter;
+            assert!(step > 1e-6, "{seam} {t}: {step:e} for {:e}", 0.15 / over);
+            let next = b.rail_knot(
+                &b.station_from(t + step, b.seed_toward(&k, t + step))
+                    .unwrap(),
+                Approach::Below,
+            );
+            let span = b.rail_span(&k, &next.unwrap());
+            assert!(span.is_ok(), "{seam} {t}: {span:?}");
+            crept += u32::from(0.15 / over < 1e-6);
+        }
+    }
+    assert!(crept > 0, "the knots' own rates ask for no such step");
 }
