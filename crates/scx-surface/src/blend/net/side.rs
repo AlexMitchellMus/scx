@@ -110,7 +110,10 @@ pub(super) fn dips(
             let Some((deep, s)) = dip(height(next), height(far)) else {
                 continue;
             };
-            if deep <= ROUNDING * size {
+            // One that ends no farther off the plane than it went past it has no side: it lies in the
+            // plane, and its heights are rounding. One that leaves by the fourth power ends 27 times as
+            // far off.
+            if deep <= ROUNDING * size || height(far).abs() <= deep {
                 continue;
             }
             // A support that bends there leaves the plane by more than this itself, and nothing that
