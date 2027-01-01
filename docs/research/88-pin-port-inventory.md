@@ -182382,6 +182382,9 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Now.** `leaving_beside_off` (`insert.rs`) puts two asks in one pass where their convex chamfers meet at a turn, one off its face and
   the other leaving its own. `heights` (`crease.rs`) bounds a gap piece by both prisms it lies in. `after_lead` follows `along` by
   `bounded_piece`, as `carried` does, with one ask for each face it is now.
+- **A split edge.** Two halves of one straight edge asked one by one are one chain, named by the first of its asks. Every ask that holds a
+  piece of either chain is joined to that one, so the chain is not torn over two passes: that brought the wedge back in three of six orders
+  and a refusal in the other three. `first_with_pairs` follows the pairs by a queue, each paid for before it is read.
 - **Right** is the plain slot's chamfers with the groove cut after.
 - **Measured** against the branch without it: 10,080 rows (14 sets of sizes, five sets of edges, 18 grooves through the block, slots 6 by 6 and 9 by 20,
   turned, both kinds of proof). Every chamfer is right, and no row that was right is lost.
