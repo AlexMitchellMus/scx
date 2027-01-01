@@ -1463,6 +1463,15 @@ pub enum InsertError {
         /// The face the ring is.
         face: FaceId,
     },
+    /// The rounds of two edges of a narrow flat overlap on it by more than the resolution's rounding share,
+    /// and by no more than the coordinates are known to there: whether they are two rounds side by side or
+    /// one across the flat is not told (row `PF13149`).
+    FlatTouch {
+        /// The flat.
+        face: FaceId,
+        /// The two edges.
+        edges: [EdgeId; 2],
+    },
     /// Whether the step face at a round's end, a net, stays on the end cap's plane is not decided,
     /// so neither is whether the cap would cover it (row `PF7720`).
     StepFace {
@@ -2440,6 +2449,7 @@ impl InsertError {
             | Self::SeamUndecided { .. }
             | Self::StepFace { .. }
             | Self::SeamFeet { .. }
+            | Self::FlatTouch { .. }
             | Self::RingBetween { .. }
             | Self::AtPole { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
@@ -2538,6 +2548,7 @@ impl InsertError {
             Self::StepFace { .. } => "blend_step_face",
             Self::SeamFeet { .. } => "blend_seam_feet",
             Self::RingBetween { .. } => "blend_ring_between",
+            Self::FlatTouch { .. } => "blend_flat_touch",
             Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
@@ -3073,6 +3084,10 @@ impl fmt::Display for InsertError {
             Self::RingBetween { .. } => write!(
                 f,
                 "the blend leaves a ring wider than the resolution, and two seams end on it nearer to each other than that (row PF11782)"
+            ),
+            Self::FlatTouch { .. } => write!(
+                f,
+                "whether two rounds on a narrow flat fit side by side or overlap is not told: so far from the origin the coordinates are not known well enough (row PF13149)"
             ),
             Self::SeamFeet { .. } => write!(
                 f,
@@ -6509,7 +6524,7 @@ fn corner_picks_checked(
 }
 
 /// [`blend_with`] on asks that pick each edge once.
-fn blend_picked_once(
+pub(crate) fn blend_picked_once(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -6534,22 +6549,31 @@ fn blend_picked_once(
     let low = crate::low_corner::plan(body, asks, opts, &mut left, cx.stop);
     let planned = left.used();
     cx.scratch.note_charged(planned);
+    // what was spent before the route that builds: the report's work beside that route's own, which
+    // counts itself. A route that finds nothing has no report, so what it read is part of this
+    let mut before = planned;
     let feet = if let Some(low) = low? {
         Some(cx.metered(&mut left, |cx| {
             // (a column of its own, whose edges no pass cut, then the picks left)
             crate::low_corner::build(body, asks, &low, opts, cx, blend_given)
         })?)
+    } else if let Some(made) = cx.metered(&mut left, |cx| far_edge_corner(body, asks, opts, cx))? {
+        // two picks that are one corner beside a face narrower than its round (row PF13149)
+        Some(made)
     } else {
         // the rounds that keep an outer far edge first (row PF7336), on the body as picked; with none,
         // the picks that keep a wall's foot
+        before = left.used();
         let outer = cx.metered(&mut left, |cx| {
             crate::kept_first::first(body, asks, opts, cut, cx, |budget, cx| {
                 feet_apart(body, asks, opts, budget, cx)
             })
         })?;
-        match outer {
-            Some(made) => Some(made),
-            None => cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cut, cx))?,
+        if outer.is_some() {
+            outer
+        } else {
+            before = left.used();
+            cx.metered(&mut left, |cx| feet_in_turns(body, asks, opts, cut, cx))?
         }
     };
     let decided;
@@ -6562,14 +6586,13 @@ fn blend_picked_once(
     } else {
         opts
     };
-    let (made, read) = if let Some(made) = feet {
-        (made, planned)
+    let made = if let Some(made) = feet {
+        made
     } else {
-        let read = left.used();
-        let made = cx.metered(&mut left, |cx| {
+        before = left.used();
+        cx.metered(&mut left, |cx| {
             picked_whole(body, asks, opts, Earlier::default().cutting(cut), cx)
-        })?;
-        (made, read)
+        })?
     };
     // a blend that stops at its edge's end takes no fin past it
     let mut made = if opts.ends.stops() {
@@ -6577,7 +6600,7 @@ fn blend_picked_once(
     } else {
         fins_noted(body, asks, made, cx)?
     };
-    made.done.report.work += read;
+    made.done.report.work += before;
     let noted = cx.scratch.take_warnings(warned);
     if !unhonoured.is_empty() || !noted.is_empty() {
         let warnings = &mut made.done.report.warnings;
@@ -6663,7 +6686,7 @@ pub(crate) fn past_touching_rims(
 /// # Errors
 ///
 /// A turn's refusal, a spent budget or a stop.
-fn feet_in_turns(
+pub(crate) fn feet_in_turns(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -6689,7 +6712,7 @@ fn feet_in_turns(
 ///
 /// A spent budget or a stop.
 // perf: [`crate::outline::foot_beside`] per asked edge; a plan of one edge for each found
-fn feet_apart(
+pub(crate) fn feet_apart(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -7637,6 +7660,89 @@ fn past_flat(
     ))
 }
 
+/// The blend of a request of several edges that is to keep far edges, two of them the edges of a narrow
+/// flat that are one corner beside a face narrower than its round (row `PF13149`,
+/// [`crate::flat_corner::over_far_edge`]): the corner's one round is picked in their place and keeps that
+/// face's far edge as any pick does. `None` where there is no such corner. Nets proved planes are read as
+/// the planes they are.
+// perf: PF13149: the picks' flats read once more ahead of the kept rounds; on nets their planes, read
+// again by the blend itself where nothing is found
+pub(crate) fn far_edge_corner(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if opts.edge_overflow != crate::EdgeOverflow::KeepGrooveRim {
+        return Ok(None);
+    }
+    let keeping = BlendOptions {
+        edge_overflow: crate::EdgeOverflow::KeepEdges,
+        ..opts.clone()
+    };
+    let resolution = cx.doc.resolution();
+    let mut own = cx.budget();
+    let found = crate::flat_corner::over_far_edge(body, asks, opts, resolution, &mut own, cx.stop);
+    cx.scratch.note_charged(own.used());
+    if let Some(found) = found? {
+        let spent = own.used();
+        let mut made = cx.metered(&mut own, |cx| {
+            flat_corner(body, asks, &found, cx, |healed, on, cx| {
+                ordinary(healed, on, &keeping, cx)
+            })
+        })?;
+        made.done.report.work += spent;
+        return Ok(Some(made));
+    }
+    let read = own.used();
+    let beside = crate::flat_corner::nets_beside(body, asks, &mut own, cx.stop);
+    cx.scratch.note_charged(own.used() - read);
+    if !beside? {
+        return Ok(None);
+    }
+    let read = own.used();
+    let nets = crate::flat_corner::nets(body, asks, &mut own, cx);
+    cx.scratch.note_charged(own.used() - read);
+    let planes = nets?.planes;
+    if planes.is_empty() {
+        return Ok(None);
+    }
+    let tol = resolution.approx().mm();
+    let put = cx.metered(&mut own, |cx| crate::flat::flatten(body, &planes, tol, cx));
+    let (flat, first) = match put {
+        Ok(made) => made,
+        Err(e) if crate::carry_on::stops(e.kind()) => {
+            return Err(crate::carry_on::stopped(e.kind(), cx));
+        }
+        Err(_) => return Ok(None),
+    };
+    let read = own.used();
+    let found = crate::flat_corner::over_far_edge(&flat, asks, opts, resolution, &mut own, cx.stop);
+    cx.scratch.note_charged(own.used() - read);
+    let Some(found) = found? else {
+        return Ok(None);
+    };
+    let spent = own.used();
+    let Blended {
+        mut done,
+        made,
+        corners,
+        ends: _,
+    } = cx.metered(&mut own, |cx| {
+        flat_corner(&flat, asks, &found, cx, |healed, on, cx| {
+            ordinary(healed, on, &keeping, cx)
+        })
+    })?;
+    done.report.work += spent;
+    let corners = made_corner::traced(corners, &first);
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok(Some(Blended::new(
+        Done::new(done.body, changes, done.report),
+        made,
+        corners,
+    )))
+}
+
 /// The blend of `asks` with the narrow flat `found` deleted and its corner rounded or
 /// chamfered in its two edges' place ([`crate::flat_corner`], rows `PF3962`, `PF4027`-`PF4029`):
 /// the flat reported gone with its record, a smaller round's pick named.
@@ -7645,10 +7751,9 @@ fn past_flat(
 fn flat_corner(
     body: &Brep,
     asks: &[BlendAsk],
-    opts: &BlendOptions,
     found: &crate::flat_corner::FlatCorner,
-    earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
+    blend: impl FnOnce(&Brep, &[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
 ) -> Result<Blended, InsertError> {
     let deleted = scx_local::delete_picks_alone(body, &[found.flat], cx)
         .map_err(|cause| crate::flat_corner::deleted(found.flat, cause))?;
@@ -7669,7 +7774,8 @@ fn flat_corner(
         mut made,
         corners,
         ends: _,
-    } = blend_asked(&healed, &on, opts, earlier, cx)?;
+    } = blend(&healed, &on, cx)
+        .map_err(|e| picked_named(e, &BTreeMap::from([(corner, found.edges[0])])))?;
     for m in &mut made {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
         // the blend in the two picks' place answers for the first, the larger round's
@@ -7904,21 +8010,44 @@ pub(crate) fn blend_asked(
     crate::law_split::ends_apart(body, asks)?;
     // where picked edges' bands overlap on nets that are planes, those are put on their planes
     // first (row PF7483); where they do not fit, the picks are read on the nets as given, but a blend
-    // not told from one as wide as its face there is refused (row PF8754)
+    // not told from one as wide as its face there is refused (row PF8754). What the reading took is the
+    // blend's, which has the rest of the budget
+    let mut own = cx.budget();
+    let found = crate::flat_corner::nets(body, asks, &mut own, cx);
+    let spent = own.used();
+    drop(own);
+    let found = found.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    after_spending(spent, cx, |cx| {
+        blend_on_nets(body, asks, opts, found, earlier, cx)
+    })
+}
+
+/// [`blend_asked`] with the nets to put on their planes first `found`.
+pub(crate) fn blend_on_nets(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    found: crate::flat_corner::OnNets,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let crate::flat_corner::OnNets {
         planes: nets,
         else_refused,
-    } = crate::flat_corner::nets(body, asks, &mut cx.budget(), cx)?;
+    } = found;
     if !nets.is_empty() {
         let tol = cx.doc.resolution().approx().mm();
-        match crate::flat::flatten(body, &nets, tol, cx) {
+        let mut left = cx.budget();
+        match cx.metered(&mut left, |cx| crate::flat::flatten(body, &nets, tol, cx)) {
             Ok((flat, first)) => {
+                let spent = left.used();
                 let Blended {
-                    done,
+                    mut done,
                     made,
                     corners,
                     ends: _,
-                } = blend_asked(&flat, asks, opts, earlier, cx)?;
+                } = cx.metered(&mut left, |cx| blend_asked(&flat, asks, opts, earlier, cx))?;
+                done.report.work += spent;
                 let corners = made_corner::traced(corners, &first);
                 let changes = first.then(done.changes, &done.body, |o| o);
                 return Ok(Blended::new(
@@ -8045,8 +8174,10 @@ fn blend_beside(
     }
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
     // `PF3962`), decided from closed forms before anything is read
-    if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
-        return flat_corner(body, asks, opts, &found, earlier, cx);
+    if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution())? {
+        return flat_corner(body, asks, &found, cx, |healed, on, cx| {
+            blend_asked(healed, on, opts, earlier, cx)
+        });
     }
     // a rim that bends tighter than its round is cut first (row `PF11513`), decided from its curve. What
     // that takes is of the blend's budget and work, whether or not one is
@@ -47378,6 +47509,7 @@ impl scx_brep::Located for InsertError {
                 [arc.loci(), across.loci(), at.loci()].concat()
             }
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
+            Self::FlatTouch { face, edges } => [face.loci(), edges.loci()].concat(),
             Self::RailsCross { vertex, edges, .. }
             | Self::MixedRounds { vertex, edges, .. }
             | Self::MixedOfFourEdges { vertex, edges, .. } => {
@@ -47622,6 +47754,7 @@ impl InsertError {
             | Self::RailEnd { vertex, .. }
             | Self::MixedSetback { vertex, .. } => vertex.loci(),
             Self::CliffTouch { vertex, cliff } => [vertex.loci(), cliff.loci()].concat(),
+            Self::FlatTouch { face, edges } => [face.loci(), edges.loci()].concat(),
             Self::RailsCross { vertex, edges, .. }
             | Self::MixedRounds { vertex, edges, .. }
             | Self::MixedOfFourEdges { vertex, edges, .. } => {

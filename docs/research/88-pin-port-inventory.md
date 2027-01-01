@@ -181088,6 +181088,57 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - Tests: `foot_rounds.rs` (ribs with leaning walls, by the profile's area) and `s_step_rounds.rs` (step, boss and pocket,
   five ways of storing them).
 
+## PF13149 as built (2026-12-31): two rounds beside a narrow flat and a narrower face
+
+Two rounds on the edges of a narrow flat were refused at one size between two that build, where a face beside the flat
+is narrower than the round. The kept round of one pick was cut first, and the other found no flat to stand on.
+
+- `flat_corner::over_far_edge` reads the two picks as one corner where their bands meet on the flat, the band of a round
+  that keeps a far edge being the kept round's. The one round of the larger radius is picked in their place and keeps the
+  far edge, as one picked on the corner drawn without the flat does. It is read before `kept_first`.
+- **Where the two become one:** bands that take the flat exactly are two rounds, on planes and on nets of them
+  (`flat_corner::Fit`, which allows for the rounding of what it reads and no more). Unlike radii change the volume
+  there, so nets and planes must not differ in it. An overlap past half the resolution that rounding may be the whole of
+  is neither: it is refused as `blend_flat_touch`. That needs coordinates known to no better than that, some thousands of
+  km out on the parts tried.
+- The lines are read where one plane square to the edges cuts them (`flat_corner::beside`), so neither the way an edge runs
+  nor the part's height counts. The way across a side is square to the edges by the directions alone, not read between two
+  points: over a long side that leaned.
+- The allowance (`flat_corner::rounding_in`) has three parts: the rounding of the sums, on the differences between the
+  part's own points; four roundings of the stored coordinates where they stand; and how far a line read past its ends
+  leans from the edges' direction. The place along the edges counts only by its share in the section, which is none where
+  the edges run along an axis. Before, all of it was the first part on absolute coordinates, times the way past a line's
+  end in its lengths: 5 m out, with the far edge split 0.00005 from its end and the pick beside it reversed, an overlap of
+  0.0000333 gave two rounds.
+- A far edge in pieces is read by the line from the first end of them all to the last.
+- The flat's normal is taken square to the way between its own edges in the section (`flat_corner::in_section`). The plane
+  read from a net leans off that, on a leaning flat 10 m long by enough to move the comparison by 1e-10.
+- Nets are read as planes, and that plane has to be the net's own to more than the tolerance. On a part 100 m high
+  leaning by 0.6131 the flat's plane was turned by 5.2e-8 rad about its length, the edges put on it moved, and the flat
+  read 3.6e-8 too wide: two rounds that take it exactly became one. At 1 km no plane was found at all. The fit
+  (`scx_surface::recognize`, `plane_normal`) read the normal beside the square of the length, where the square of the width
+  is a few roundings. It now reads the way across from what is left off the length.
+- The planes are then set on their faces' own corners (`flat_corner::set_on_vertices`), where those lie on one plane to the
+  rounding of the coordinates, so that a net that bulges within the tolerance does not move its edges either. The
+  comparison is off by 4e-13 on that part. Where the corners are looser than that the fitted plane stays, and the edges
+  move by what it stands off them.
+- The plane on a face's corners is read once per face per reading of the nets, however many picks lie on the face
+  (`flat_corner::Faces`); a blend may read its nets twice, and the width checks still visit vertices. Each pair of picks on
+  a face costs one unit. What the reading took is in the blend's report and out of its budget, also where the corner
+  is not found and a later route builds (`insert::blend_picked_once`).
+- Of two sizes the larger is built, however near they are, and the smaller pick is named.
+- The lines read for it are paid for by the pole, each spline once (`flat_corner::Lines`).
+- Under `EdgeOverflow::RollPast` nothing changes.
+- From the size where the two meet, bodies that 0.8.0 built with both rounds rolled past the far edge become the one round.
+- `own_splits::across_from_one`: a pick in pieces across the flat is made one edge first.
+- This changes the gate of row PF3962, which refused a round whose foot lies past a side face: where one ball rests on
+  that face's far edge and touches the other side, it is built. A ball that needs far edges on both sides is not.
+
+The pin (`blend::run_out::plan_past_swallowed_edges`, `ad0b97bd24`) cuts the one round from the same size, and refuses from
+a larger one on (`StripEdgeLeftSharp`). Tests: `round_narrow_flat.rs`, volumes from the outline.
+
+Not taken: a far edge on both sides of the flat for one ball, a far edge that is picked too, walls that lean.
+
 ## PF13178 as built (2026-12-31): a box whose foot round is wider than its upright rounds, shelled open at the foot
 
 **Seen.** A box 60 x 40 x 20, uprights rounded by 3 and the foot by 4, shelled inward with the foot open: refused, `Collapsed`. With the top open it built.
