@@ -182371,3 +182371,23 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Left.** With all the faces at the corner stored as splines, 2,127 of those 2,880 rows are refused, one distance and two alike, as on the base.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
 - Tests: `two_distances_at_a_slot.rs`.
+
+## PF13960 and PF13961 as built (01-01): a chamfer of two lengths over a slot, and a slot's floor that begins farther in (#4684, #4685)
+
+- **Was.** Two pieces of an edge parted by a slot the blend passes under are one blend with the slot cut through it (PF7443). Two kinds were not
+  read so, and each piece ended on the slot's wall without a word, so that a wedge of the part stayed under the floor: pieces with a chamfer of
+  two lengths, whose asks name their faces; and a slot that goes down farther in front than behind.
+- **Two lengths** (`BySide`). Which chamfers are one is told by what each takes on each side of the edge. In one call the pieces of one pick, and
+  picks made after an earlier blend, are told alike through what became of the faces they name.
+- **A floor farther in** (`slot.rs`, `Reader::step`). Where a bound of the blend's border reaches it, the filling goes down past the blend round all
+  that stands there. What hangs together with the floor is the part's own up to the floor's level; what rises over it, or stands apart, is a post and is kept.
+- **Refused by name** (`BesideWhy::HoleInFloor`): a slot with such a floor that is not read, as with a front narrower or wider than the slot.
+  Ends on the walls were silently wrong there. Not where both ends are run on (`EndStyle::RunOn`) and the pieces are built on over the floor after the
+  blend: those build as before. `BlendOptions::built_on` (hidden) tells the reader which ends these are.
+- **A strip thinner than the resolution in front of the step** (a nose that touches it, as a spline copy): flattening moved faces whose planes don't meet
+  again at its corners, and the body was refused. `flatten_holding` leaves the faces at such a corner on their surfaces, with their edges kept.
+- **Curvature rounds** over such a floor build too. Checked against what the same round takes of the block without a slot, less the slot's share.
+- **Left, as before.** A front of another width than the slot, a floor closed by the slot's end inside the blend's reach, and a post close to the step on some
+  floors are refused. A nose as wide as the slot, stored as a spline copy, is not shown sound by the full check before any blend. A round hole in the slot's mouth: #4736.
+- pin-shape: none. sampled: none new. retries: none. splits: none.
+- Tests: `slot_steps.rs`.

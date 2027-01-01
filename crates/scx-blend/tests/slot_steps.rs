@@ -12,13 +12,16 @@
 use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Chamfer, EndStyle, InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
+
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 use crate::curved_setback::refined_twin;
-use crate::sc::b5::{chamfer_ask, g2_ask, round_ask, with_cx};
+use crate::sc::b5::{chamfer_ask, g2_ask, mirror, moved, round_ask, with_cx};
 use crate::sc::{
     block, common, cut, cylinder, edges_at, extrude_xy, mm, polygon, sound, union, vol,
 };
@@ -403,6 +406,53 @@ fn a_sill_before_the_reach_is_kept() {
         &block([28.5, 1.0, 5.0], [3.0, 1.4, 14.0]),
     );
     takes("a sill", &b, equal, 181.25);
+}
+
+/// The same parts turned about a slanted axis and moved away, and mirrored, with the picks in either order.
+#[test]
+fn where_the_part_lies_and_the_order_of_the_picks_change_nothing() {
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let turned = Affine::translation(Vec3::new(400.0, -300.0, 200.0))
+        * Affine::rotation(Point3::ORIGIN, axis, 0.7).unwrap();
+    let nose = cylinder([30.0, 2.05, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
+    let post = block([29.5, 4.0, 18.0], [1.0, 1.0, 2.0]);
+    let parts = [
+        (
+            "two lengths",
+            slotted(&slab(), 1.0, 40.0),
+            [2.5, 1.5],
+            112.5 - 10.0 / 3.0,
+        ),
+        ("a step", stepped(10.0, 0.5), [2.5; 2], 182.25),
+        (
+            "a post on it",
+            union(&stepped(10.0, 0.5), &post),
+            [2.5; 2],
+            182.25,
+        ),
+        (
+            "a nose",
+            union(&stepped(10.0, 2.6), &nose),
+            [2.5; 2],
+            181.25 + cap(0.6, 0.05),
+        ),
+    ];
+    for (case, b, size, truth) in &parts {
+        // (the edges and faces keep their ids)
+        let mut asks = pieces(b).map(|e| two(b, e, *size, true));
+        for (at, to) in [("turned", &turned), ("mirrored", &mirror(0))] {
+            let b = moved(b, to);
+            for (kind, b) in [("as is", b.clone()), ("splines", refined_twin(&b, false))] {
+                for order in ["as picked", "the other way"] {
+                    asks.reverse();
+                    let case = format!("{case}, {at}, {kind}, {order}");
+                    let v = taken(&case, &b, &asks, (Proofs::Prove, EndStyle::AsBefore));
+                    let v = v.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    assert!((v - truth).abs() < 1e-6, "{case}: {v} and not {truth}");
+                }
+            }
+        }
+    }
 }
 
 /// A floor that comes to a point in front, before the step it belongs to.

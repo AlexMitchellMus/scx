@@ -2730,7 +2730,7 @@ pub(crate) fn flatten_beside_procedural(
                 .any(|u| u.edge().fins().any(|x| procedural(x.face)))
         })
     });
-    put_and_flattened(body, (&beside, &others), tol, cx)
+    put_and_flattened(body, [&beside, &others], tol, cx)
 }
 
 /// [`flatten`] where a vertex may lie off the plane of a face at it by more than `tol`, as it may within the
@@ -2766,7 +2766,7 @@ pub(crate) fn flatten_holding(
                 let far = [e.start(), e.end()]
                     .into_iter()
                     .filter(|v| (v.point() - o).dot(n).abs() > tol);
-                off.extend(far.map(|v| v.id()));
+                off.extend(far.map(scx_brep::Vertex::id));
             }
         }
         let (mut held, mut others) = (Vec::new(), Vec::new());
@@ -2783,7 +2783,7 @@ pub(crate) fn flatten_holding(
         }
         Ok::<_, LocalError>((held, others))
     })?;
-    put_and_flattened(body, (&held, &others), tol, cx)
+    put_and_flattened(body, [&held, &others], tol, cx)
 }
 
 /// `body` with the faces `beside` on their surfaces, every edge as it is ([`put_on`]), and then `others`
@@ -2795,7 +2795,7 @@ pub(crate) fn flatten_holding(
 /// Those of [`flatten`]; a budget spent or a stop in the composition.
 fn put_and_flattened(
     body: &Brep,
-    (beside, others): (&[(FaceId, Surface)], &[(FaceId, Surface)]),
+    [beside, others]: [&[(FaceId, Surface)]; 2],
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {

@@ -748,6 +748,18 @@ impl BySide {
     }
 }
 
+/// The face a chamfer's lengths are named by.
+const fn named(size: &Size) -> Option<FaceId> {
+    match size {
+        Size::Chamfer(
+            Chamfer::Distances { along, .. }
+            | Chamfer::Offsets { along, .. }
+            | Chamfer::DistanceAngle { along, .. },
+        ) => Some(*along),
+        _ => None,
+    }
+}
+
 /// Which of two `faces` one is; `None` where it is neither, or both.
 fn side_of(faces: [FaceId; 2], f: FaceId) -> Option<usize> {
     match faces.map(|g| g == f) {
@@ -812,7 +824,8 @@ fn joined_by_side(
     if !groups.iter().any(sided) {
         return Ok(groups);
     }
-    // perf: #4684: where a chamfer names a face, a map of the picks and one record of the history a pick
+    // perf: #4684: where a chamfer names a face, a map of the picks, and for each found edge after the first of
+    // its pick what became of the two faces named
     m.pay(groups.iter().map(|a| 1 + a.edges.len() as u64).sum(), cx)?;
     let mut group_of: BTreeMap<EdgeId, usize> = groups
         .iter()
@@ -836,13 +849,21 @@ fn joined_by_side(
         if to == g || a.section != b.section {
             continue;
         }
-        let side = |f: FaceId| {
-            let mut kept = faces.of(f).filter_map(|f| side_of([f0, f1], f));
-            let one = kept.next()?;
-            kept.all(|x| x == one).then_some(one)
+        let mut by_side = |size: &Size| -> Step<BySide> {
+            let (mut sides, mut kept) = ([false; 2], named(size).map(|f| faces.of(f)));
+            for f in kept.iter_mut().flatten() {
+                m.pay(1, cx)?;
+                let side = side_of([f0, f1], f);
+                sides = [sides[0] || side == Some(0), sides[1] || side == Some(1)];
+            }
+            Ok(BySide::of(size, |_| match sides {
+                [true, false] => Some(0),
+                [false, true] => Some(1),
+                _ => None,
+            }))
         };
-        let asked = BySide::of(&a.size, side);
-        if asked.is_none() || asked != BySide::of(&b.size, side) {
+        let asked = by_side(&a.size)?;
+        if asked.is_none() || asked != by_side(&b.size)? {
             continue;
         }
         if let Some(b) = groups.get_mut(g) {

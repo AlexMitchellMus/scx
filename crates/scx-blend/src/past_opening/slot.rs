@@ -937,8 +937,8 @@ pub(super) fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) ->
 /// Which ends of the picked edges are asked to stop there, and from which the blend is built on up after it is made.
 #[derive(Clone, Copy)]
 pub(crate) struct Styles<'a> {
-    pub(crate) stops_at: &'a dyn Fn(EdgeId, VertexId) -> bool,
-    pub(crate) built_on: &'a dyn Fn(EdgeId, VertexId) -> bool,
+    pub(crate) stops_at: AtEnd<'a>,
+    pub(crate) built_on: AtEnd<'a>,
 }
 
 /// The slots between picked pieces of one edge that their blend reaches past
@@ -1085,6 +1085,12 @@ fn pairs<'e, 'a>(
     Ok(out)
 }
 
+/// Two ends that face each other, and the way from one to the other.
+type Facing<'a> = (&'a End<'a>, &'a End<'a>, Way);
+
+/// What is asked of an end of an edge.
+type AtEnd<'a> = &'a dyn Fn(EdgeId, VertexId) -> bool;
+
 /// The slots of `pairs` that are read ([`Reader::slot`]).
 ///
 /// # Errors
@@ -1092,11 +1098,7 @@ fn pairs<'e, 'a>(
 /// As [`slots`].
 fn read_pairs(
     body: &Brep,
-    (pairs, picked, built_on): (
-        &[(&End<'_>, &End<'_>, Way)],
-        &BTreeSet<EdgeId>,
-        &dyn Fn(EdgeId, VertexId) -> bool,
-    ),
+    (pairs, picked, built_on): (&[Facing<'_>], &BTreeSet<EdgeId>, AtEnd<'_>),
     forms: &mut Forms,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -1167,7 +1169,7 @@ fn read_pairs(
 fn open_end(
     body: &Brep,
     (end, picked): (&End<'_>, &BTreeSet<EdgeId>),
-    stops_at: &dyn Fn(EdgeId, VertexId) -> bool,
+    stops_at: AtEnd<'_>,
     forms: &mut Forms,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -3251,10 +3253,11 @@ impl Reader<'_> {
                 .map(|c| flat(o + *c).y)
                 .fold(first.y.min(last.y), f64::min)
                 - past;
-            outline = vec![reaches(first, rise_a, low), reaches(last, rise_b, low)];
-            if outline[1].x - outline[0].x <= fine {
+            let (left, right) = (reaches(first, rise_a, low), reaches(last, rise_b, low));
+            if right.x - left.x <= fine {
                 return Ok(None);
             }
+            outline = vec![left, right];
         }
         outline.extend(tops);
         let area: f64 = outline
