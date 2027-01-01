@@ -7,6 +7,7 @@ mod algebra;
 mod apex_on_wall;
 mod apex_sectors;
 mod api_cases;
+mod arc_off_a_shoulder;
 mod ball_a_hair_past_its_pole;
 mod ball_and_post;
 mod ball_at_the_zone;
