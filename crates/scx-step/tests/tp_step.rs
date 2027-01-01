@@ -15536,7 +15536,8 @@ fn the_flats_of_a_ball_left_out_in_0_8_keep_their_numbers() {
                     scx_surface::Surface::Plane(_)
                 )
             };
-            let (flats, ball): (Vec<_>, Vec<_>) = old.faces.iter().partition(|f| is_flat(f));
+            let (flats, ball): (Vec<(u64, scx_brep::FaceId)>, Vec<_>) =
+                old.faces.iter().copied().partition(is_flat);
             assert_eq!((flats.len(), ball.len()), (2, 1), "{what}");
             for (n, flat) in flats.iter().enumerate() {
                 assert_eq!(old.face_of_0_8(n), Some(OldFace::Face(flat.1)), "{what}");
