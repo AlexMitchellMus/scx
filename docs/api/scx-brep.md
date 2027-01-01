@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 878 (878 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 884 (884 with a doc comment)
 
 ### Entry-point functions
 
@@ -285,6 +285,7 @@
 | `Draft::joined_record` | `fn joined_record(&self, stated: Arc<Recorded>, pieces: [EdgeId; 2], faces: &[FaceId], by: Length, (zone, proofs): (Length, Proofs)) -> Option<Arc<Recorded>>` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | `stated`, the larger of the records of `pieces`, two edges that run on into one, made true of both (row PF8402): raised to how far a piece that states no accuracy lies from the surfaces of `faces`, the faces they bound, as a healed pair's is, and then grown by `by`, how far the joined curve may lie from the piece it was not taken from. |
 | `Draft::joined_unstated` | `fn joined_unstated(&self, kept: Option<Arc<Recorded>>, (curve, interval): (&Curve, &Extent1d), faces: &[FaceId], by: Length, zone: Length) -> Option<Option<Arc<Recorded>>>` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | The record of an edge joined from two pieces that state no length, `kept` being what they owe if anything, where the joined `curve` over `interval` may lie `by` from the piece it was not taken from (row PF8466). |
 | `Draft::split_lumps` | `fn split_lumps(&mut self) -> Result<usize, TableFull>` | [lumps.rs](../../crates/scx-brep/src/draft/lumps.rs) | Gives each piece of a solid's material shell after the first its own solid region, material shell and void shell (the module's rules). Returns how many lumps were added. |
+| `Draft::split_lumps_by` | `fn split_lumps_by<E>(&mut self, mut charge: impl FnMut(u64) -> Result<(), E>, full: impl Fn(TableFull) -> E) -> Result<usize, E>` | [lumps.rs](../../crates/scx-brep/src/draft/lumps.rs) | `Draft::split_lumps` for a caller that pays for it or may stop it: `charge` is told before each step what it comes to, the face slots gone over, the uses read, the sort of their vertices and the faces written. |
 | `Draft::split_sheets` | `fn split_sheets(&mut self) -> Result<usize, TableFull>` | [lumps.rs](../../crates/scx-brep/src/draft/lumps.rs) | Gives each piece of an open shell after the first a shell of its own in the same region: a sheet's faces that share no vertex are several sheets, and a shell is connected (`crate::StructureCause::ShellNotConnected`). |
 | `Draft::remove_faces` | `fn remove_faces(&mut self, faces: &BTreeSet<FaceId>, keep: &BTreeSet<EdgeId>, changed: &BTreeSet<ShellId>, voids: Voids) -> Result<Vec<EdgeId>, OpenError>` | [open.rs](../../crates/scx-brep/src/draft/open.rs) | Takes the faces `faces` out and leaves the gap open, as the module says. |
 | `Draft::reshell` | `fn reshell(&mut self, regions: &JoinedRegions) -> Result<(), OpenError>` | [open.rs](../../crates/scx-brep/src/draft/open.rs) | Reads every shell again, the regions joined as `regions` says: for a draft whose edit removed the faces in its own way (steps 3 and 4 of `Draft::remove_faces`). |
@@ -508,6 +509,10 @@
 | `LoopRecord::is_outer` | `fn is_outer(&self, surface: &Surface) -> Option<bool>` | [query.rs](../../crates/scx-brep/src/query.rs) | Whether this loop alone bounds a region from outside on `surface`, proved: `FaceRecord::is_bounded_region` of a face of this one loop. |
 | `LoopRecord::is_outer_paid` | `fn is_outer_paid<E>(&self, surface: &Surface, mut each: impl FnMut(usize) -> Result<(), E>) -> Result<Option<bool>, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | `LoopRecord::is_outer`, with `each` asked before every enclosure of a part of a curved pcurve (its box, and its area at every refinement), for a caller that pays for the read, bounds it or may stop it: a thin loop is refined through more than a hundred parts for each piece. |
 | `LoopRecord::new` | `const fn new(uses: Vec<EdgeUse>) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A loop of `uses`. |
+| `scx_brep::LoopsRegion` | `struct LoopsRegion` | [query.rs](../../crates/scx-brep/src/query.rs) | Loops on a surface, read as a face's region that need not stand in a body: what `Face::cell_sides` asks of a face. |
+| `LoopsRegion::read_by` | `fn read_by<E>(surface: Surface, loops: Vec<LoopRecord>, charge: impl FnMut(u64) -> Result<(), E>) -> Result<Self, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | The region of `loops` on `surface`, `charge` asked before each step of the read (`Face::read_region_within`). |
+| `LoopsRegion::loops` | `fn loops(&self) -> &[LoopRecord]` | [query.rs](../../crates/scx-brep/src/query.rs) | The loops it was given. |
+| `LoopsRegion::cell_sides` | `fn cell_sides(&self) -> CellSides<'_>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::cell_sides` of the region. |
 | `scx_brep::MadeOver` | `struct MadeOver` | [record.rs](../../crates/scx-brep/src/record.rs) | The uv box a face was made over on an analytic surface, the surface with it: the pin's surface domain, the face its surface was created for (a block's side before its edges are rounded), which its extension grows from (`SmFeatureExecutive::ExtSurfaceRebuild`'s `extended_sides` over every side). |
 | `MadeOver::new` | `const fn new(surface: Surface, uv: Extent2d) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | The box `uv` on `surface`. |
 | `scx_brep::MeetingOff` | `struct MeetingOff` | [meeting.rs](../../crates/scx-brep/src/meeting.rs) | How far an edge's meeting was measured from its faces' own, the most of what was read. |
@@ -995,6 +1000,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_brep::Locus` | `Locus` | [locus.rs](../../crates/scx-brep/src/locus.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Loop` | `Loop` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::LoopRecord` | `LoopRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::LoopsRegion` | `LoopsRegion` | [query.rs](../../crates/scx-brep/src/query.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::MadeOver` | `MadeOver` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::MeetingOff` | `MeetingOff` | [meeting.rs](../../crates/scx-brep/src/meeting.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Merge` | `Merge` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
