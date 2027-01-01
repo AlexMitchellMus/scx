@@ -246,6 +246,20 @@ fn units(d: &Draft) -> u64 {
     used
 }
 
+/// What an earlier finish left in the records' caches changes no count: a body finished for the first
+/// time takes the units it takes again.
+#[test]
+fn a_second_finish_takes_as_many_units() {
+    for kind in Kind::ALL {
+        let new = || generate(kind, 1, 3).unwrap().draft;
+        let edit = || written(&body(kind, 3));
+        for d in [new(), edit()] {
+            let [cold, warm] = [0, 1].map(|_| within(&WAYS[0], &d, u64::MAX).1);
+            assert_eq!(cold, warm, "{}", kind.name());
+        }
+    }
+}
+
 /// Ids left unused are gone through, and paid for, like records.
 #[test]
 fn deleted_slots_are_paid_for() {
