@@ -52,10 +52,11 @@
 // `!(x <= reach)` refuses a NaN too
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, VertexId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -70,6 +71,7 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Sphere, Surface, SurfaceError, pcurve_of};
 
 use crate::corner::{At, CornerError, CornerFace, SidesFrom, arc, rib_on, short_arc};
+use crate::flat::Halt;
 use crate::plan::Plan;
 use crate::rib_march::Miss;
 use crate::turn::face_box;
@@ -196,7 +198,7 @@ pub(crate) fn solve(
         }
         Kind::Dip => {
             for s in [&one, &two] {
-                within_end(body, face(all, s.at)?, v, mid(s), res)?;
+                within_end(body, face(all, s.at)?, v, mid(s), res, budget, stop)?;
             }
             let (centre, radius) = one.ball;
             // the seam opposite the arcs, the poles along the edge, far from them
@@ -233,7 +235,15 @@ pub(crate) fn solve(
             {
                 let (curve, over) = crossing(all, [a, b], feet, vertex, reach, res)?;
                 for at in [a, b] {
-                    within_end(body, face(all, at)?, v, curve.point(over.mid()), res)?;
+                    within_end(
+                        body,
+                        face(all, at)?,
+                        v,
+                        curve.point(over.mid()),
+                        res,
+                        budget,
+                        stop,
+                    )?;
                 }
                 for at in [a, b] {
                     rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
@@ -277,9 +287,10 @@ pub(crate) fn solve(
             }
             // a net's (row `PF1177`): marched, sampled as the pin's
             let seed = mid(&one) + (mid(&two) - mid(&one)) * 0.5;
-            let x = net_crossing([fa, fb], feet, seed, reach, res, budget, stop)?;
+            let x = net_crossing([fa, fb], feet, seed, reach, res, budget, stop)
+                .map_err(|e| unmarched(body, plan, v, res, e))?;
             for f in [fa, fb] {
-                within_end(body, f, v, x.curve.point(x.over.mid()), res)?;
+                within_end(body, f, v, x.curve.point(x.over.mid()), res, budget, stop)?;
             }
             let acc = Accuracy::new(Length::from_mm(x.gap)).unwrap_or(Accuracy::ZERO);
             let sampled = Arc::new(Recorded {
@@ -399,13 +410,17 @@ fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
 /// the edge by the law's slope times the radius; where that face is square to the edge the middle
 /// is the farthest, and past the face the curve crosses the round's own end there, so the round's
 /// face would cross itself (row `PF8951`). A middle past the face refuses at any end; one short of
-/// a slanted face does not show that the whole curve is.
+/// a slanted face does not show that the whole curve is. A spline face proved flat is read as its
+/// plane (row `PF13656`).
+#[allow(clippy::too_many_arguments)]
 fn within_end(
     body: &Brep,
     f: &BlendFace,
     v: VertexId,
     mid: Point3,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), CornerError> {
     let Some(edge) = body.edge(f.lead()) else {
         return Err(CornerError::Faces);
@@ -423,15 +438,17 @@ fn within_end(
     let [end] = ends[..] else {
         return Ok(());
     };
-    if !matches!(
-        body.face(end).map(scx_brep::Face::surface),
-        Some(Surface::Plane(_))
-    ) {
-        return Ok(());
-    }
-    let Some(out) = crate::cliff::outward_at(body, end, far.point()) else {
+    let plane = crate::flat::proved_plane(body, end, res.zone_accuracy(), budget, stop).map_err(
+        |h| match h {
+            Halt::Exhausted(x) => CornerError::Exhausted(x),
+            Halt::Stopped => CornerError::Stopped,
+        },
+    )?;
+    let Some(plane) = plane else {
         return Ok(());
     };
+    // either way: turned out of the edge below
+    let out = plane.frame().z().as_vec();
     // the end face may face the round (a wall it runs into): out of the edge, not of the part
     let Some(vertex) = body.vertex(v).map(scx_brep::Vertex::point) else {
         return Err(CornerError::Faces);
@@ -449,6 +466,218 @@ fn within_end(
         });
     }
     Ok(())
+}
+
+/// `cause`, or for a crossing of two nets at the law corner `v` that was not marched, that one of
+/// the pieces has nothing left at its middle, where its two ends show it (row `PF13656`): the
+/// crossing then lies past the piece's other end, where its net does not reach. It only names the
+/// refusal: each end's middle is read on the touch circles alone ([`middles`]), exact for a linear
+/// law between planes and near it elsewhere.
+fn unmarched(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    res: Resolution,
+    cause: CornerError,
+) -> CornerError {
+    if !matches!(cause, CornerError::Trace(_)) {
+        return cause;
+    }
+    let (Some(here), Some(corner)) = (middles(body, plan, v, res), plan.corner(v)) else {
+        return cause;
+    };
+    for (m, &e) in here.into_iter().zip(corner.blended()) {
+        let Some((near, far)) = ends_from(body, e, v) else {
+            continue;
+        };
+        let (Some(there), Some(c)) = (middles(body, plan, far.0, res), plan.corner(far.0)) else {
+            continue;
+        };
+        let along = far.1 - near;
+        let past = there
+            .into_iter()
+            .zip(c.blended())
+            .any(|(w, &o)| o == e && !((w - m).dot(along) > 0.0));
+        if past {
+            return CornerError::LawCornersCross {
+                edge: e,
+                from: near,
+                to: far.1,
+            };
+        }
+    }
+    cause
+}
+
+/// Where the middle of each piece's end at the law corner `v` lies, in the order the corner's
+/// edges were asked: its touch circle's middle, or at a peak the place where the two pieces'
+/// tangents there meet. `None` where `v` is no law corner.
+fn middles(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -> Option<[Point3; 2]> {
+    let kind = net_kind(body, plan, v, res)?;
+    let &[a, b] = plan.corner(v)?.blended() else {
+        return None;
+    };
+    let (one, two) = (touch(body, plan, a, v)?, touch(body, plan, b, v)?);
+    if kind != Kind::Peak {
+        return Some([one.mid, two.mid]);
+    }
+    // the tangent lines at the two middles of the ball's circle through them
+    let (centre, r) = one.ball;
+    let (p, q) = (
+        (one.mid - centre) * (1.0 / r),
+        (two.mid - centre) * (1.0 / r),
+    );
+    let x = centre + (p + q) * (r / (1.0 + p.dot(q)));
+    Some([x, x])
+}
+
+/// The edge `e` from its end `v`: that end's place, then the other end and its place.
+fn ends_from(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Point3, (VertexId, Point3))> {
+    let edge = body.edge(e)?;
+    let (a, b) = (edge.start(), edge.end());
+    let (near, far) = if a.id() == v { (a, b) } else { (b, a) };
+    Some((near.point(), (far.id(), far.point())))
+}
+
+/// The first face with nothing left at its middle beside a law corner: one of its ends is the rib
+/// of a law corner in `corners`, and that rib
+/// runs past the rib at its other end (row `PF13656`, [`passes`]). Both ribs run from one rail
+/// to the other and lie on the face's surface, in order along both rails, so apart they bound the
+/// face, and where one passes the other the face's loop would cross itself.
+///
+/// The ribs of a short piece meet though its rails are long enough: each leans along the edge by
+/// about the law's slope times the radius, one way at a dip and less at a peak, so between a peak
+/// and a dip the two lean over each other. Ribs that end together (rails that close
+/// to a point) do not pass each other by that. A kind of curve the search does not take leaves the
+/// face to the body's own checks, as before this test.
+///
+/// # Errors
+///
+/// [`CornerError::LawCornersCross`] with the law corner's vertex; [`CornerError::Exhausted`] and
+/// [`CornerError::Stopped`] from the walk or the search.
+// perf: PF13656, two ribs compared for each face beside a law corner that has a rib at its other
+// end too; a blend with no law corner pays nothing
+pub(crate) fn lapped(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    corners: &BTreeSet<VertexId>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+    rests: &mut Vec<Owed>,
+) -> Result<(), (VertexId, CornerError)> {
+    let Some(&first) = corners.first() else {
+        return Ok(());
+    };
+    for f in all.iter().flatten() {
+        if stop.is_set() {
+            return Err((first, CornerError::Stopped));
+        }
+        budget
+            .charge(1)
+            .map_err(|x| (first, CornerError::Exhausted(x)))?;
+        let [one, two] = &f.ends;
+        // a law corner's end, and what the face ends on the other way
+        let (v, k, rib, other) = match (one, two) {
+            (FaceEnd::Rounded { vertex, rib, .. }, other) if corners.contains(vertex) => {
+                (*vertex, 0, rib, other)
+            }
+            (other, FaceEnd::Rounded { vertex, rib, .. }) if corners.contains(vertex) => {
+                (*vertex, 1, rib, other)
+            }
+            _ => continue,
+        };
+        let far = match other {
+            FaceEnd::Join { rib, .. } => vec![rib],
+            _ => other.last_ribs(),
+        };
+        let [r0, r1] = &f.rails;
+        let into = leaving(r0, k) + leaving(r1, k);
+        for r in far {
+            if passes(rib, r, into, res, rests, budget, stop).map_err(|e| (v, e))? {
+                return Err((v, crossed(body, f, v)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How near two ribs may come, as a share of the resolution, and still be told apart from two that
+/// meet ([`passes`]): past the gap a fitted rib keeps from the other where they do meet (4e-9 mm
+/// seen).
+const TOLD_APART: f64 = 1e-3;
+
+/// Whether rib `b`, at the other end of `a`'s face, meets `a` or lies before it somewhere: `into`
+/// runs from `a` into the face. Where the two come within half the resolution of each other is
+/// searched for ([`Curve::meetings`]). Between one such place and the next they are further apart,
+/// on one side all the way, so the side is read at the middle. Two crossings nearer each other than
+/// that are one place, given where the ribs meet, so at a place itself the ribs pass unless `b` lies
+/// past `a` by [`TOLD_APART`]. Along a stretch this is read at the stretch's middle alone: the
+/// answer then owes [`Owed::MeetingOverlapSampled`] in `rests`. Ribs that only come near each
+/// other leave the face whole.
+fn passes(
+    a: &Rib,
+    b: &Rib,
+    into: Vec3,
+    res: Resolution,
+    rests: &mut Vec<Owed>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    let met = match (a.curve).meetings(a.over, &b.curve, b.over, res.approx().mm(), budget, stop) {
+        Ok(met) => met,
+        Err(CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(CornerError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    let Some(into) = into.normalized().map(scx_num::math::UnitVec3::as_vec) else {
+        return Ok(false);
+    };
+    let apart = res.zone().mm() * TOLD_APART;
+    // the meetings' stretches on `a`, in its order
+    let mut sampled = false;
+    let mut last: Option<f64> = None;
+    for m in &met.meets {
+        let [from, to] = match m {
+            Meeting::Point { t: [t, _], .. } => [*t, *t],
+            Meeting::Overlap { over: [o, _], .. } => [o.min(), o.max()],
+        };
+        let between = last.map(|l| l + (from - l) * 0.5);
+        last = Some(to);
+        // a stretch that runs to an end of `a` closes on the rail, where the ribs are in order
+        let own = (from > a.over.min() && to < a.over.max()).then_some(from + (to - from) * 0.5);
+        sampled |= own.is_some() && to > from;
+        for (t, least) in [(between, 0.0), (own, apart)] {
+            let Some(t) = t else { continue };
+            if stop.is_set() {
+                return Err(CornerError::Stopped);
+            }
+            budget.charge(1).map_err(CornerError::Exhausted)?;
+            let p = a.curve.point(t);
+            let inv = match b.curve.invert_within(p, Some(&b.over), budget, stop) {
+                Ok(inv) => inv,
+                Err(CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(CornerError::Stopped),
+                // a curve the meetings' search does not take either
+                Err(_) => return Ok(false),
+            };
+            if (b.curve.point(inv.foot().at) - p).dot(into) <= least {
+                return Ok(true);
+            }
+        }
+    }
+    if sampled {
+        rests.push(Owed::MeetingOverlapSampled);
+    }
+    Ok(false)
+}
+
+/// The refusal of the face `f` whose ends pass each other, the law's corner at `v` one of them.
+fn crossed(body: &Brep, f: &BlendFace, v: VertexId) -> CornerError {
+    let edge = f.at_vertex(body, v);
+    ends_from(body, edge, v).map_or(CornerError::Faces, |(from, (_, to))| {
+        CornerError::LawCornersCross { edge, from, to }
+    })
 }
 
 /// `rail`'s unit tangent at its face's end `k` ([`crate::FaceRail::end_point`]), pointing

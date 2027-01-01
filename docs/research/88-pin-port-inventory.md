@@ -181761,3 +181761,22 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Not taken:** the strip deleted before the offset, wall and round run on to each other. It lost falling tunnels that were right, as the round has to run on far past its own arc where the cavity never needs it.
 - **Left.** 3 of the 138 rows are still refused (slope 0.05, round 2.5, wall 1, exact proofs), and 8 have the right volume with one pair of faces undecided by the full check beside the touch of the two rounds (slope 0.25, round 2.9, wall 0.2, which is the issue's own example; slope 1, round 2.5, wall 0.5). Both kinds were there for other rows before. A tunnel in three pieces that climbs and falls again, round 2.9, wall 0.2, is refused.
 - Tests: `tunnel_kink_shell` (climbing and falling, the strip gone exactly and by more, other sides open or none, turned, spline copies), `features` `a_round_on_a_net_is_hollow_on_the_open_side_of_its_flat` (hollow and convex, the exact grant, one short, a stop).
+
+## PF13656 as built (01-01): a round whose radius changes its slope twice within a short stretch
+Cause: at a change of slope the two rounds touch the ball there on circles that lean along the edge. Where the
+rounds stand apart the ball's zone ends the piece between on its own circle, where they cross it ends on the
+crossing; with the two changes close together the crossing passes the circle at the piece's middle, though both
+rails are in order. Each corner was solved alone, so the piece's loop crossed itself and nothing said so.
+- `law_corner::lapped` compares, once all corners are solved, the two end curves of each face beside a law corner
+  and refuses by name (`CornerError::LawCornersCross`, the edge and both places). The side is read where the curves come
+  within half the resolution of each other and between such places; ribs that are only near each other, by more than
+  a thousandth of the resolution, refuse nothing.
+- On nets the crossing was refused before as a mitre that was not traced; `law_corner::unmarched` gives that refusal the same name
+  where the touch circles show it.
+- `law_corner::within_end` reads a spline end face proved flat as its plane, so a crossing past the end is
+  refused there as on a plane (it came out as a body whose loop crosses itself).
+- Not built: the right body, where the two outer pieces meet over the middle and the piece between is left as two
+  slivers at the rails. solidcore refuses these rounds too.
+- Tests: `law_short_piece`, `law_bend::two_changes_of_slope_on_a_bend_build_or_are_refused_by_name`; the volumes are
+  integrals of the highest ball. sampled: the side along a stretch within half the resolution (`Owed::MeetingOverlapSampled`).
+  retries: none. slow-downs: one comparison of two curves a face beside a law corner.
