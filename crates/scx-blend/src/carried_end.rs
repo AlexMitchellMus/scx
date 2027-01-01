@@ -47,6 +47,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Changes, Document, Edge, EdgeId, EdgeShape, Face, FaceId, Stage};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Recorded};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -55,9 +56,10 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{About, NurbsSurface};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Surface};
 
+use crate::InsertError;
 use crate::on_edge::EndCut;
 
 /// The pieces each direction of a surface's box, and a curve's span, is enclosed in: the pin
@@ -149,17 +151,69 @@ impl Swath {
     /// Each piece is read along the swath's own axes, never in a box on the world's (row
     /// `PF9155`): a side 4 long that leans from the world's axes fills a box as wide as it is
     /// long, and the region then seemed to reach the end sheet where it does not.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop, in the reading of the faces' leans ([`tilts`]).
     // perf: per end net, 64 enclosures of each edge of the region and of its derivative, 64 of each
     // curved face and its partials, and its normal over parts quartered until none leans more than
     // the rails do
-    pub(crate) fn of(&self, w: &Brep, caps: &[FaceId], near: f64, end: &Surface) -> Option<Self> {
+    pub(crate) fn of(
+        &self,
+        w: &Brep,
+        caps: &[FaceId],
+        near: f64,
+        end: &Surface,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        let Some(mut lean) = self.rails_lean(w, caps) else {
+            return Ok(None);
+        };
+        let mut pay = |units: u64| -> Result<(), InsertError> {
+            stop.check()?;
+            budget.charge(units).map_err(InsertError::from)
+        };
+        for f in w.faces().filter(|f| !caps.contains(&f.id())) {
+            let Some(uv) = f.uv_cover() else {
+                return Ok(None);
+            };
+            let Some(t) = tilts(f.surface(), uv, &self.axes, lean, &mut pay)? else {
+                return Ok(None);
+            };
+            lean = lean.max(t);
+        }
+        Ok(self.reaching(w, caps, near, end, lean))
+    }
+
+    /// The most an edge of `w` leans off the edge, but those that bound its `caps`; `None` where one may
+    /// run back or across.
+    fn rails_lean(&self, w: &Brep, caps: &[FaceId]) -> Option<f64> {
         let capped: Vec<EdgeId> = caps
             .iter()
             .filter_map(|c| w.face(*c))
             .flat_map(|c| c.uses().map(|u| u.record().edge).collect::<Vec<_>>())
             .collect();
-        let mut reach: Vec<(f64, [f64; 16])> = Vec::new();
         let mut lean: f64 = 0.0;
+        for e in w.edges().filter(|e| !capped.contains(&e.id())) {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            lean = lean.max(leans(curve, *interval, &self.axes)?);
+        }
+        Some(lean)
+    }
+
+    /// [`Swath::of`] once the most its sides lean, `lean`, is read: how far the region reaches.
+    fn reaching(
+        &self,
+        w: &Brep,
+        caps: &[FaceId],
+        near: f64,
+        end: &Surface,
+        lean: f64,
+    ) -> Option<Self> {
+        let mut reach: Vec<(f64, [f64; 16])> = Vec::new();
         let mut slack: f64 = 0.0;
         let mut far: f64 = 0.0;
         let mut held = |[x, y, z]: [Ivl; 3], bound_radius: bool| {
@@ -178,13 +232,9 @@ impl Swath {
             for (a, b) in fine(*interval) {
                 held(self.run(curve, a, b), true)?;
             }
-            if !capped.contains(&e.id()) {
-                lean = lean.max(leans(curve, *interval, &self.axes)?);
-            }
         }
         for f in w.faces().filter(|f| !caps.contains(&f.id())) {
             let (s, uv) = (f.surface(), f.uv_cover()?);
-            lean = lean.max(tilts(s, uv, &self.axes, lean)?);
             // a plane goes farthest on its edges
             if matches!(s, Surface::Plane(_)) {
                 continue;
@@ -370,30 +420,142 @@ fn leans(c: &Curve, o: Extent1d, axes: &[Vec3; 3]) -> Option<f64> {
     Some(most)
 }
 
+/// What a walk over a net's knot rectangles asks before each: it pays that many units and hears a stop.
+type Pay<'a> = dyn FnMut(u64) -> Result<(), InsertError> + 'a;
+
 /// The most the nearest direction in `s` over `uv` leans off the edge: that of the edge's own
 /// projection onto the tangent plane, `|n . a| / |n x a|`.
-fn tilt(s: &Surface, uv: Extent2d, axes: &[Vec3; 3]) -> Option<f64> {
-    let n = s.normal_direction_over(uv)?;
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each knot rectangle of a net, before it is read, and as many again
+/// where the net's own reading has no answer and its normals are enclosed instead.
+fn tilt(
+    s: &Surface,
+    uv: Extent2d,
+    axes: &[Vec3; 3],
+    pay: &mut Pay<'_>,
+) -> Result<Option<f64>, InsertError> {
+    // (a round's is the net its points are, held as the blend it is)
+    if let Some(n) = s.exact_net() {
+        if let Some(t) = net_tilt(n, uv, axes, pay)? {
+            return Ok(Some(t));
+        }
+        let along = |axis, over| spans(n, axis, over).count() as u64;
+        let all = along(ParamAxis::U, uv.x_interval()) * along(ParamAxis::V, uv.y_interval());
+        pay(all)?;
+    }
+    let Some(n) = s.normal_direction_over(uv) else {
+        return Ok(None);
+    };
     let [x, y, z] = axes.map(|a| dot([n.x, n.y, n.z], a));
     let across = (x.square() + y.square()).sqrt().lo;
-    (across > 0.0 && z.is_finite()).then(|| z.mag() / across * (1.0 + ROOM))
+    Ok((across > 0.0 && z.is_finite()).then(|| z.mag() / across * (1.0 + ROOM)))
 }
+
+/// The knot spans of `n` along `axis` that `over` has a part of, each by its knot's index with that part.
+fn spans(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    over: Extent1d,
+) -> impl Iterator<Item = (usize, Ivl)> + '_ {
+    let knots = n.knots(axis);
+    let (min, max) = (over.min(), over.max());
+    let first = knots.partition_point(|k| *k <= min).saturating_sub(1);
+    (first..)
+        .map_while(|k| Some((k, *knots.get(k)?, *knots.get(k + 1)?)))
+        .take_while(move |(_, a, _)| *a < max)
+        .filter_map(move |(k, a, b)| {
+            let (lo, hi) = (a.max(min), b.min(max));
+            (lo < hi).then(|| (k, Ivl::new(lo, hi)))
+        })
+}
+
+/// [`tilt`] of a net, its points taken along `axes` before any box is put about them: a rounded side
+/// that runs along the edge keeps its narrow lean whichever way the part lies, where boxes on the
+/// world's axes read a tenth and more on a tilted one (row PF13414). `None` where a piece has no such
+/// form or `uv` runs past the net.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each knot rectangle, before it is read.
+// perf: a few times a box on the world's axes, for far fewer of them
+fn net_tilt(
+    n: &NurbsSurface<3>,
+    uv: Extent2d,
+    axes: &[Vec3; 3],
+    pay: &mut Pay<'_>,
+) -> Result<Option<f64>, InsertError> {
+    let rows = axes.map(|a| [a.x, a.y, a.z]);
+    let (us, vs) = (uv.x_interval(), uv.y_interval());
+    let on = |axis, over: Extent1d| {
+        let d = n.knot_vector(axis).domain();
+        d.min() <= over.min() && over.max() <= d.max()
+    };
+    if !(on(ParamAxis::U, us) && on(ParamAxis::V, vs)) {
+        return Ok(None);
+    }
+    let mut most = None;
+    for (ku, u) in spans(n, ParamAxis::U, us) {
+        for (kv, v) in spans(n, ParamAxis::V, vs) {
+            pay(1)?;
+            let Some(t) = piece_tilt(n, [ku, kv], [u, v], &rows) else {
+                return Ok(None);
+            };
+            most = Some(t.max(most.unwrap_or(0.0)));
+        }
+    }
+    Ok(most)
+}
+
+/// [`net_tilt`] over the part `uv` of one knot rectangle, `at`.
+fn piece_tilt(
+    n: &NurbsSurface<3>,
+    at: [usize; 2],
+    uv: [Ivl; 2],
+    rows: &[[f64; 3]; 3],
+) -> Option<f64> {
+    let jet = n.partials_over_piece_mapped::<1>(at, uv, rows)?;
+    let ([ax, ay, az], [bx, by, bz]) = (jet.get(1, 0)?, jet.get(0, 1)?);
+    let (x, y, z) = (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+    let across = (x.square() + y.square()).sqrt().lo;
+    (across > 0.0 && z.is_finite()).then(|| z.mag() / across * (1.0 + ROOM) + ROOM)
+}
+
+/// A part that reads no more than this over the most so far is taken as it reads: parting it further
+/// would lessen the bound by less than a 64th, or by less than 1e-9 where nothing leans.
+const NEAR: f64 = 1.0 + 1.0 / 64.0;
+const UPRIGHT: f64 = 1e-9;
 
 /// The most [`tilt`] is over `uv`, where that is more than `least`, else `least`: a part that is
 /// not proved below it is quartered, [`DEEP`] times at most, and then taken as it reads.
-fn tilts(s: &Surface, uv: Extent2d, axes: &[Vec3; 3], least: f64) -> Option<f64> {
+///
+/// # Errors
+///
+/// [`tilt`]'s, for each part again.
+fn tilts(
+    s: &Surface,
+    uv: Extent2d,
+    axes: &[Vec3; 3],
+    least: f64,
+    pay: &mut Pay<'_>,
+) -> Result<Option<f64>, InsertError> {
     let mut most = least;
     let mut open = vec![(uv, 0)];
     while let Some((c, deep)) = open.pop() {
-        match tilt(s, c, axes) {
-            Some(t) if t <= most => {}
-            read if deep == DEEP => most = most.max(read?),
+        match tilt(s, c, axes, pay)? {
+            Some(t) if t <= most * NEAR + UPRIGHT => most = most.max(t),
+            Some(t) if deep == DEEP => most = most.max(t),
+            None if deep == DEEP => return Ok(None),
             _ => {
-                open.extend(quarters(c)?.map(|c| (c, deep + 1)));
+                let Some(four) = quarters(c) else {
+                    return Ok(None);
+                };
+                open.extend(four.map(|c| (c, deep + 1)));
             }
         }
     }
-    Some(most)
+    Ok(Some(most))
 }
 
 /// A cylindrical bore crossed on the way out along `out`. In the plane square
@@ -1024,6 +1186,107 @@ mod tests {
         let flat = swept([[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
         let s = swath(Point3::ORIGIN, 1.0, 0.0);
         assert!(end_sheet(&cut(flat), &s, 5e-6).is_none());
+    }
+
+    /// A quarter cylinder 28 long along the edge does not lean off it, whichever way the two lie, and one
+    /// that runs `b` off the edge leans by `tan b` where its normal stands in their plane.
+    #[test]
+    fn a_rounds_lean_is_its_own_whichever_way_it_lies() {
+        let knots = |p: usize| {
+            let ends = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            KnotVector::new(p, ends).unwrap()
+        };
+        let lies = [
+            (Vec3::Z, Vec3::X),
+            (Vec3::new(1.0, -2.0, 3.0), Vec3::X),
+            (Vec3::new(-5.0, 1.0, 0.3), Vec3::Y),
+        ];
+        for (z, x) in lies {
+            let at = Frame::new(Point3::new(7.0, -3.0, 2.0), z, x).unwrap();
+            let [x, y, z]: [Vec3; 3] = [at.x().into(), at.y().into(), at.z().into()];
+            let corners = [[0.9, 0.0], [0.9, 0.9], [0.0, 0.9]];
+            let points = [0.0, 28.0].into_iter().flat_map(|h| {
+                corners.map(|[a, b]| {
+                    let p = at.origin() + x * a + y * b + z * h;
+                    [p.x, p.y, p.z]
+                })
+            });
+            let half = core::f64::consts::FRAC_1_SQRT_2;
+            let n = NurbsSurface::new(
+                knots(1),
+                knots(2),
+                Net::new(2, 3, points.collect()).unwrap(),
+                Some(Net::new(2, 3, [1.0, half, 1.0].repeat(2)).unwrap()),
+            )
+            .unwrap();
+            let uv = n.domain();
+            let s = Surface::Nurbs(Arc::new(n));
+            let lean =
+                |axes: &[Vec3; 3]| tilts(&s, uv, axes, 0.0, &mut |_| Ok(())).unwrap().unwrap();
+            let own = lean(&[x, y, z]);
+            assert!(own <= UPRIGHT, "{own}");
+            let (sin, cos) = (scx_num::fmath::sin(0.1), scx_num::fmath::cos(0.1));
+            let off = [x * cos - z * sin, y, z * cos + x * sin];
+            let got = lean(&off);
+            let want = sin / cos;
+            assert!((want..1.05 * want).contains(&got), "{got}, not {want}");
+        }
+    }
+
+    /// Every knot rectangle of a net is paid for before it is read, in each part a face is quartered in
+    /// again: as many units as rectangles on a side that stands along the edge, a budget one short of that
+    /// spent at the last, and a stop heard at the next.
+    #[test]
+    fn a_net_sides_lean_is_paid_by_the_rectangle() {
+        let net = |spans: u32| {
+            let inner = (0..=spans).map(|k| f64::from(k) / f64::from(spans));
+            let knots: Vec<f64> = [0.0].into_iter().chain(inner).chain([1.0]).collect();
+            let k = KnotVector::new(1, knots).unwrap();
+            let count = spans as usize + 1;
+            let part = |k: u32| f64::from(k) / f64::from(spans);
+            let points =
+                (0..=spans).flat_map(|i| (0..=spans).map(move |j| [0.0, part(i), part(j)]));
+            let points = Net::new(count, count, points.collect()).unwrap();
+            NurbsSurface::new(k.clone(), k, points, None).unwrap()
+        };
+        let upright = [Vec3::X, Vec3::Y, Vec3::Z];
+        let (sin, cos) = (scx_num::fmath::sin(0.1), scx_num::fmath::cos(0.1));
+        let leaning = [Vec3::new(cos, 0.0, -sin), Vec3::Y, Vec3::new(sin, 0.0, cos)];
+        for spans in [4_u32, 64] {
+            let n = net(spans);
+            let (uv, s) = (n.domain(), Surface::Nurbs(Arc::new(n)));
+            let all = u64::from(spans * spans);
+            // what it read, and the units paid: a grant, and a stop set once `halt` are paid
+            let read = |axes: &[Vec3; 3], grant: u64, halt: u64| {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut pay = |units: u64| -> Result<(), InsertError> {
+                    stop.check()?;
+                    budget.charge(units)?;
+                    if budget.charged() >= halt {
+                        stop.set();
+                    }
+                    Ok(())
+                };
+                let got = tilts(&s, uv, axes, 0.0, &mut pay);
+                (got, budget.charged())
+            };
+            let (got, paid) = read(&upright, all, u64::MAX);
+            assert!(got.unwrap().unwrap() <= UPRIGHT);
+            assert_eq!(paid, all, "{spans}");
+            let (got, _) = read(&upright, all - 1, u64::MAX);
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+            let (got, paid) = read(&upright, all, all / 2);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+            assert_eq!(paid, all / 2, "{spans}");
+            // on a part that leans the whole is read, then its quarters
+            let (got, more) = read(&leaning, u64::MAX, u64::MAX);
+            assert!(got.unwrap().unwrap() >= 0.99 * sin / cos);
+            assert!(more >= 2 * all, "{spans}: {more}");
+            let (got, _) = read(&leaning, more - 1, u64::MAX);
+            assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+            let (got, _) = read(&leaning, u64::MAX, all + 1);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+        }
     }
 
     /// A rail's lean is its steepest, read from its derivative; one that turns back has none.
