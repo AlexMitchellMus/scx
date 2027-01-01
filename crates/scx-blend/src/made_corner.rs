@@ -408,6 +408,11 @@ impl Passes {
         self.changes.as_ref()
     }
 
+    /// The faces made so far, as the last pass left them.
+    pub(crate) fn made(&self) -> &[MadeFace] {
+        &self.made
+    }
+
     /// Takes in a pass that ended at `out`: what it changed, its faces, its `corners` by the
     /// vertices of the body it was given, and `rounds`, faces of `out` it made at corners told by
     /// the first pass's body. Done as each pass ends: a corner's face that a pass replaces is

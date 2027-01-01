@@ -4316,7 +4316,7 @@ fn all_standing(
 /// The asks and options of the picks `on`, or of the others (`want` false): each ask with its
 /// edges among them, none left empty; the setbacks along those edges, the corner styles at
 /// their ends. `None` where a law's own edges are parted.
-fn asks_of(
+pub(crate) fn asks_of(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -7077,7 +7077,7 @@ fn all_into_walls(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         BodyqError, Boxed, Carried, Covered, Cut, Foot, Gave, Hull, InsertError, Near, Over,
         PicksOn, Reached, Rim, Rounded, Segment, beyond_open_run, carried_run, closes_to_point,
@@ -7124,7 +7124,7 @@ mod tests {
 
     /// A plate whose outline has a dent of three sides in each of `n` lengths of its front, its top face, and that
     /// face's edges in the outline's order.
-    pub(super) fn dented(n: usize) -> (Brep, FaceId, Vec<EdgeId>) {
+    pub(crate) fn dented(n: usize) -> (Brep, FaceId, Vec<EdgeId>) {
         let ten = |k: usize| 10.0 * f64::from(u32::try_from(k).unwrap());
         let long = ten(n);
         let mut ring = Vec::new();

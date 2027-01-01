@@ -9702,7 +9702,7 @@ fn rest_since(
 }
 
 /// Whether the blend of `opts` stops at the end `at` ([`crate::plan::Plan::stops_at`]).
-fn stops_at(opts: &BlendOptions, at: (EdgeId, VertexId)) -> bool {
+pub(crate) fn stops_at(opts: &BlendOptions, at: (EdgeId, VertexId)) -> bool {
     let own = crate::ends::own_style(&opts.end_at, at);
     opts.ends.stops() && own.is_none_or(|x| x == crate::EndStyle::Square)
 }
@@ -9841,10 +9841,24 @@ fn blend_ends_read(
     // the reading is on what that left of the allowance
     let mut left = cx.budget();
     let end = crate::round_into_wall::widening(body, asks, opts, &mut left, cx)?;
+    // a slight slope that ends one of two picks that meet, its plane near under their corner (row PF13923)
+    let before = left.used();
+    let walls = if end.is_none() {
+        crate::held_corner::held(body, asks, opts, &mut left, cx)
+    } else {
+        Ok(Vec::new())
+    };
     let read = left.used();
-    on_the_rest(left, read, cx, |cx| match end {
-        Some(end) => crate::round_into_wall::past_widening(body, asks, opts, end, cx),
-        None => blend_or_retried(body, asks, opts, earlier, high, charged + read, cx),
+    cx.scratch.note_charged(read.saturating_sub(before));
+    let walls = walls?;
+    on_the_rest(left, read, cx, |cx| {
+        let all =
+            |cx: &mut Cx<'_>| blend_or_retried(body, asks, opts, earlier, high, charged + read, cx);
+        match end {
+            Some(end) => crate::round_into_wall::past_widening(body, asks, opts, end, cx),
+            None if walls.is_empty() => all(cx),
+            None => crate::held_corner::blend(body, asks, opts, &walls, cx, all),
+        }
     })
 }
 
