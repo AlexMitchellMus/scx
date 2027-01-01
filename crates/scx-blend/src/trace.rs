@@ -15023,7 +15023,7 @@ fn seam_at_joint(
 ) -> Option<(FaceId, ParamAxis)> {
     faces.into_iter().zip(closes).find_map(|(f, closes)| {
         let face = body.face(f)?;
-        let Surface::Nurbs(n) = face.surface() else {
+        let Some(n) = face.surface().exact_net() else {
             return None;
         };
         face.loops()
@@ -15081,7 +15081,7 @@ fn seam_beside(
         let Some(face) = body.face(f) else {
             continue;
         };
-        let Surface::Nurbs(n) = face.surface() else {
+        let Some(n) = face.surface().exact_net() else {
             continue;
         };
         let d = face.surface().domain();

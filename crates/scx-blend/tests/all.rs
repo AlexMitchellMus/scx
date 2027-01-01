@@ -625,6 +625,7 @@ mod round_into_wall;
 mod round_lands_beside_its_end;
 mod round_narrow_flat;
 mod round_on_bevel;
+mod round_on_chamfer_seam;
 mod round_on_earlier_round;
 mod round_on_spring_line_wall;
 mod round_on_turned_seam;
