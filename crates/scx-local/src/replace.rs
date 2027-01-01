@@ -1087,25 +1087,10 @@ pub fn replace_faces_given(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let known = Known {
-        carry: None,
         given,
-        records: BTreeMap::new(),
-        fits: BTreeMap::new(),
-        images: BTreeMap::new(),
-        moves: Moves::default(),
-        finish: Finish::Oriented,
-        open: BTreeSet::new(),
-        inverts: false,
         passing: true,
-        stage: Stage::Final,
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        pinches: Pinches::Part,
-        definitions: Vec::new(),
         keep_pieces: true,
-        spent: 0,
-        untold: 0,
-        cut: SeamsCut::new(),
+        ..Known::default()
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -1248,24 +1233,8 @@ pub(crate) fn replace_carrying(
 ) -> Result<Done<Replaced>, LocalError> {
     let mut known = Known {
         carry,
-        given: BTreeMap::new(),
-        records: BTreeMap::new(),
-        fits: BTreeMap::new(),
-        images: BTreeMap::new(),
-        moves: Moves::default(),
-        finish: Finish::Oriented,
-        open: BTreeSet::new(),
-        inverts: false,
         passing: true,
-        stage: Stage::Final,
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        pinches: Pinches::Part,
-        definitions: Vec::new(),
-        keep_pieces: false,
-        spent: 0,
-        untold: 0,
-        cut: SeamsCut::new(),
+        ..Known::default()
     };
     known.moves.passed = Some(BTreeSet::new());
     let (done, mut met) = replace_open(body, with, known, cx)?;

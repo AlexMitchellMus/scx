@@ -112,8 +112,8 @@ use std::sync::Arc;
 use scx_base::union_find::{self, Sets};
 use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, FirstUses,
-    Given, LoopRecord, ShellId, Start, UseGeom, VertexId, VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, Given,
+    LoopRecord, ShellId, Start, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::plane_of::PlaneError;
 use scx_curve::proximity::Overlap;
@@ -1066,50 +1066,9 @@ fn planning<'a, 'b>(
     distances: Distances,
 ) -> Work<'a, 'b> {
     Work {
-        body,
-        new: BTreeMap::new(),
-        res,
         tol,
-        budget,
-        stop,
-        calls: 0,
-        off_trims: BTreeMap::new(),
-        balls: BTreeMap::new(),
-        largest: None,
-        carry: None,
-        given: BTreeMap::new(),
-        images: BTreeMap::new(),
-        touching: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
-        wide: BTreeMap::new(),
-        no_wide: false,
-        owed: Vec::new(),
-        traced: Vec::new(),
-        feet: crate::feet::Feet::default(),
-        first: FirstUses::default(),
-        sampled: None,
-        fits: BTreeMap::new(),
-        definitions: Vec::new(),
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        proposed: None,
-        grown: None,
-        riding: BTreeMap::new(),
-        rounds: BTreeMap::new(),
-        noded: Vec::new(),
-        unplaced: None,
-        doubted: BTreeSet::new(),
-        barred: crate::replace::same_sense::Barred::default(),
-        turns: BTreeMap::new(),
-        node_runs: Vec::new(),
-        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
-        held: Held::WORLD,
-        open: BTreeSet::new(),
-        inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
-        cut: BTreeSet::new(),
         distances,
+        ..Work::new(body, res, budget, stop)
     }
 }
 
@@ -6382,14 +6341,8 @@ fn ring_added(
     if let Some(mut parts) = ring_pieces(work, faces, curve, ivl)? {
         parts.extend(grown);
         return Ok(Reach {
-            parts,
-            split: true,
-            fine: true,
-            core: None,
-            pieces: Vec::new(),
             band,
-            tips: Vec::new(),
-            drawn: Vec::new(),
+            ..Reach::fine(parts)
         });
     }
     let mut patch = work.held.curve(curve, ivl.min(), ivl.max())?;
