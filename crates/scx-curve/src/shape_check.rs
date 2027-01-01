@@ -199,6 +199,9 @@ pub const BOUNDED_SCALE_PARTS: f64 = 10_000.0;
 /// parameter length `len`: the box over at most one parameter unit, over
 /// [`BOUNDED_SCALE_PARTS`] (the pin's `bounded_radius_tol`, row PF4510). A radius is a length,
 /// so a parameter length below 1 does not raise it as it raises test 12's speed tolerance.
+///
+/// It is not free of the parameter, on purpose: past a length of 1 it shrinks as the length grows,
+/// so the same shape with its knots scaled up is held to a smaller radius.
 #[must_use]
 pub fn bounded_radius_tol(size: f64, len: f64) -> f64 {
     (size / len.max(1.0)) / BOUNDED_SCALE_PARTS
@@ -1553,8 +1556,23 @@ pub fn zero_speed_stretch<const D: usize>(
     if stretch.partial_cmp(&d.length()) != Some(core::cmp::Ordering::Less) {
         return None;
     }
-    let at = if end == 0 { t + stretch } else { t - stretch };
-    let [_, a1, a2] = local.derivs::<3>(at, Approach::Above).ok()?;
+    // Read from the start of the span it lies in, found by its distance from the end: far from the
+    // parameter 0 a short stretch rounds off the stored parameter, and the reading there is the
+    // stop's (row PF14038).
+    let knots = local.knots();
+    let next = if end == 0 {
+        knots.partition_point(|&k| k - t <= stretch)
+    } else {
+        knots.partition_point(|&k| t - k >= stretch)
+    };
+    let (&a, &b) = (knots.get(next.checked_sub(1)?)?, knots.get(next)?);
+    let past = if end == 0 {
+        stretch - (a - t)
+    } else {
+        (t - a) - stretch
+    };
+    let piece = local.piece_from(a, b)?;
+    let [_, a1, a2] = piece.derivs::<3>(past, Approach::Above).ok()?;
     let speed = length(a1);
     let at_wedge = wedge(a1, a2)?;
     if at_wedge.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {

@@ -9,12 +9,13 @@
 use std::sync::Arc;
 
 use scx_curve::{
-    CubicCheck, CubicTest, Curve, EndSupport, ShapeCheck, ShapeTest, ShapeVerdict, check_cubic,
-    unsmooth_corners,
+    CubicCheck, CubicTest, Curve, EndSupport, Pass, ShapeCheck, ShapeTest, ShapeVerdict,
+    check_cubic, unsmooth_corners,
 };
 use scx_num::Resolution;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath::powi;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
@@ -818,6 +819,117 @@ fn a_least_speed_past_a_knot_where_the_rate_jumps_is_read() {
                     if f64::abs(at - place) < 1e-6),
                 "{place}, {proofs:?}: {v:?}"
             );
+        }
+    }
+}
+
+/// Two straight legs of 10 joined by a parabola with legs `a` at a right angle, over knots `0`,
+/// `1`, `1 + 2^-12` and `2` moved by `knot`. The parabola's radius is `2 a` at its two ends and
+/// `a / sqrt(2)` in its middle.
+fn round_corner(a: f64, knot: impl Fn(f64) -> f64) -> Arc<NurbsCurve<3>> {
+    let b = 1.0 + powi(2.0, -12);
+    let knots = [0., 0., 0., 1., 1., b, b, 2., 2., 2.].map(knot);
+    let legs = [
+        [-10., 0., 0.],
+        [-5., 0., 0.],
+        [0., 0., 0.],
+        [a, 0., 0.],
+        [a, a, 0.],
+        [a, 5., 0.],
+        [a, 10., 0.],
+    ];
+    curve(2, &knots, &legs)
+}
+
+fn sampled(c: &Arc<NurbsCurve<3>>) -> ShapeVerdict {
+    sampled_on(c, [EndSupport::Free; 2])
+}
+
+fn sampled_on(c: &Arc<NurbsCurve<3>>, ends: [EndSupport; 2]) -> ShapeVerdict {
+    let check = ShapeCheck {
+        curve: Arc::clone(c),
+        ends,
+        res: Resolution::DEFAULT,
+    };
+    let (mut budget, stop) = (Budget::new(1 << 22), Stop::new());
+    let scanned = check.run_passing_in(
+        Proofs::Sample,
+        &mut |_, _, _| Ok(Pass::No),
+        &mut budget,
+        &stop,
+    );
+    scanned.settle_with(|_| {}).unwrap().0
+}
+
+/// Row PF14038 (#4768): the sampled search reads a corner by its shape, wherever its knots lie and
+/// however long they make it. The tolerance is the box over 2 over 10^4, 7.07e-4: the corner of
+/// legs 6e-4 is below it in its middle (4.2e-4) and above it at its two ends (1.2e-3), the only
+/// stored parameters it has at 2^40. Scaled, it is 1.41e-3 over a length of 1 or less. The corner of
+/// legs 3e-3 clears both (2.1e-3).
+#[test]
+fn a_sampled_corner_reads_the_same_with_its_knots_shifted_or_scaled() {
+    let shifts = [0.0, 1e3, -1e3, 1e6, 1e9]
+        .into_iter()
+        .chain([20, 30, 35, 38, 39, 40].map(|e| powi(2.0, e)))
+        .map(|by| (1.0, by));
+    let scales = [1, 10, 20, 30, 40].map(|e| (powi(2.0, -e), 0.0));
+    for (scale, shift) in shifts.chain(scales) {
+        for (legs, want) in [(6e-4, Some(ShapeTest::Radius)), (3e-3, None)] {
+            let c = round_corner(legs, |k| k * scale + shift);
+            let (from, to) = (c.knots()[3], c.knots()[5]);
+            let got = sampled(&c);
+            assert_eq!(fails(got), want, "{legs} at k * {scale} + {shift}: {got:?}");
+            // the place is one the callers read as the corner's own span
+            if let ShapeVerdict::Fails { at, .. } = got {
+                assert!(from <= at && at < to, "{at} at k * {scale} + {shift}");
+            } else {
+                assert_eq!(got, ShapeVerdict::Passes);
+            }
+            let back = sampled(&Arc::new(c.reversed()));
+            assert_eq!(
+                fails(back),
+                want,
+                "{legs} back at k * {scale} + {shift}: {back:?}"
+            );
+        }
+    }
+}
+
+/// Test 14's tolerance is not free of the parameter (row PF4510, kept on purpose): past a
+/// parameter length of 1 it is the box over that length. The corner above, over a length of 2, is
+/// held to 7.07e-4; the same shape over a length of 8 is held to 1.77e-4 and passes.
+#[test]
+fn a_longer_parameter_holds_the_same_corner_to_a_smaller_radius() {
+    let at = |scale: f64| fails(sampled(&round_corner(6e-4, |k| k * scale)));
+    assert_eq!(at(0.5), Some(ShapeTest::Radius));
+    assert_eq!(at(1.0), Some(ShapeTest::Radius));
+    assert_eq!(at(4.0), None);
+}
+
+/// Row PF14038: a smooth end that stops (its two end points coincide) passes wherever its knots
+/// lie. The radius grows from 0 at the stop, at the rate `2 |C''|^3 / |C'' x C'''|` = 60 a unit,
+/// so it is below the tolerance (1.1e-3) over 1.9e-5 only, under one spacing of the stored
+/// parameter at 2^40 (2.4e-4): read there, the radius would be the stop's.
+#[test]
+fn a_stopped_end_passes_with_its_knots_shifted() {
+    let points = [[0., 0., 0.], [0., 0., 0.], [5., 0., 0.], [10., 5., 0.]];
+    for shift in [0.0, 1e6, powi(2.0, 34), powi(2.0, 40)] {
+        let knots = [0., 0., 0., 0., 1., 1., 1., 1.].map(|k| k + shift);
+        let c = curve(3, &knots, &points);
+        for (c, ends) in [
+            (Arc::clone(&c), [EndSupport::FacesTangent, EndSupport::Free]),
+            (
+                Arc::new(c.reversed()),
+                [EndSupport::Free, EndSupport::FacesTangent],
+            ),
+        ] {
+            assert_eq!(sampled_on(&c, ends), ShapeVerdict::Passes, "{shift}");
+            // the exact search may leave the speed at the stop open there, and says so
+            let proved = run_on(c, ends);
+            assert_eq!(fails(proved), None, "{shift}: {proved:?}");
+            if shift == 0.0 {
+                assert_eq!(proved, ShapeVerdict::Passes);
+            }
         }
     }
 }
