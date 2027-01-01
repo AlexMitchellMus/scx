@@ -596,10 +596,10 @@ impl KeepError {
             Self::SidesDoNotClose { why: Some(e), .. } => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::MouthNotTold { why, .. } => why.kind(),
             Self::OtherRound { .. }
             | Self::BoreNotCarried { .. }
             | Self::SidesNotTold { .. }
-            | Self::MouthNotTold { .. }
             | Self::Planes { .. }
             | Self::Beside { .. }
             | Self::GapUnder { .. }
@@ -10568,6 +10568,26 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// A mouth that is not told keeps the kind of the plane Boolean's cause: only pieces that do not
+    /// close are a defect.
+    #[test]
+    fn a_mouth_not_told_has_the_kind_of_its_cause() {
+        let [support, other] = [1, 2].map(FaceId::from_raw);
+        for (why, kind) in [
+            (RegionBooleanError::Undecided, ErrorKind::Unsupported),
+            (RegionBooleanError::GeneralCurve, ErrorKind::Unsupported),
+            (RegionBooleanError::Pinched, ErrorKind::Unsupported),
+            (RegionBooleanError::Defect, ErrorKind::Defect),
+        ] {
+            let cause = KeepError::MouthNotTold {
+                support,
+                other,
+                why,
+            };
+            assert_eq!(cause.kind(), kind, "{why:?}");
+        }
+    }
 
     /// #2064: an edge of the mouth runs on the cylinder, between the two heights.
     /// Its whole arc has to clear both end rulings, even when both vertices do.
