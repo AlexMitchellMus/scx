@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1117 (1117 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1120 (1120 with a doc comment)
 
 ### Entry-point functions
 
@@ -160,6 +160,7 @@
 | `scx_num::tol::within_contact_tol` | `fn within_contact_tol(distance: f64, contact: Length, size: f64) -> bool` | [tol.rs](../../crates/scx-num/src/tol.rs) | Whether `distance`, a length that decides a contact (how far two circles, or a circle and a line in its plane, overlap past touching; how far a plane dips into a cylinder or stands off a cone's generator; how far apart such curves lie all round), is within the contact tolerance `contact`: not proved past it. |
 | `scx_num::tol::zone_for_size` | `fn zone_for_size(size: f64) -> Length` | [tol.rs](../../crates/scx-num/src/tol.rs) | Maps a model size estimate to a default zone tolerance (`SmTol::SizeEstimateToZoneTol3d`): |
 | `scx_num::tol::zone_reach_3d` | `fn zone_reach_3d(zone: Length, size: f64) -> Length` | [tol.rs](../../crates/scx-num/src/tol.rs) | The largest distance at which two places held to tolerance `zone` are one place: that tolerance and the rounding of the copies past it, `size` the largest coordinate of either place. |
+| `scx_num::value_cmp` | `fn value_cmp(a: f64, b: f64) -> Ordering` | [key.rs](../../crates/scx-num/src/key.rs) | `a` against `b` by value: the order of `f64::total_cmp`, but with `-0.0` and `0.0` level, and every NaN level with the others and after all numbers. |
 | `scx_num::vector3d::acos` | `fn acos(x: f64) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | `sm_acos` (`smos_ArcCosine`): arc cosine clamped to `0` / `PI` for arguments outside `(-1, 1)` (upstream also flags an error beyond `1 + SM_EFF_ZERO`). |
 | `scx_num::vector3d::asin` | `fn asin(x: f64) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | `sm_asin` (`smos_ArcSine`): arc sine clamped to `±PI/2` for arguments outside `(-1, 1)` (upstream also flags an error beyond `1 + SM_EFF_ZERO`). |
 | `scx_num::vector3d::cbrt` | `fn cbrt(x: f64) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | `sm_cbrt` (`smos_CubeRoot`): cube root. |
@@ -673,6 +674,7 @@
 | `Point2::midpoint` | `fn midpoint(self, q: Self) -> Self` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The point halfway between `self` and `q`: `(self + q) / 2`, coordinate by coordinate. |
 | `Point2::lerp` | `fn lerp(self, q: Self, t: f64) -> Self` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The point `t` of the way from `self` to `q`: `self + (q - self) t`, exactly `self` at 0, as `Point3::lerp`. |
 | `Point2::is_finite` | `fn is_finite(self) -> bool` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | Whether both coordinates are finite. |
+| `Point2::value_cmp` | `fn value_cmp(self, o: Self) -> core::cmp::Ordering` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The order of places: by `x`, then by `y`, each by `value_cmp`, so equal points are level whatever the signs of their zeros. Not upstream. |
 | `Point2::approx_eq` | `fn approx_eq(self, o: Self) -> bool` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | Upstream's tolerant equality (`operator==`) on points, as `Vec2::approx_eq`. |
 | `Point2::approx_ne` | `fn approx_ne(self, o: Self) -> bool` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | Upstream's tolerant inequality (`operator!=`) on points, as `Vec2::approx_ne`. |
 | `scx_num::math::Point3` | `struct Point3<T = f64>` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | A 3D position (`SmPoint3d`, one class with `SmVector3d` upstream), over the scalar `T`. |
@@ -689,6 +691,7 @@
 | `Point3::distance` | `fn distance(self, o: Self) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | Distance between two points (`DistanceBetween`). |
 | `Point3::distance_squared` | `fn distance_squared(self, o: Self) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | Squared distance between two points (`DistanceBetweenSquared`). |
 | `Point3::closer_than` | `fn closer_than(self, max: f64, o: Self) -> bool` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | True when the distance to `o` is at most `max` (`CloserThan`). |
+| `Point3::value_cmp` | `fn value_cmp(self, o: Self) -> core::cmp::Ordering` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | The order of places: by `x`, then `y`, then `z`, each by `value_cmp`, so equal points are level whatever the signs of their zeros. Not upstream. |
 | `Point3::approx_eq` | `fn approx_eq(self, o: Self) -> bool` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | Upstream's tolerant equality (`operator==`) on points: the L1 distance is below `EFF_ZERO * (1 + self.max_dimension())`. Not symmetric in general. |
 | `Point3::lerp` | `fn lerp(self, q: Self, t: f64) -> Self` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | The point `t` of the way from `self` to `q`: `self + (q - self) t`, exactly `self` at 0. |
 | `Point3::midpoint` | `fn midpoint(self, q: Self) -> Self` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | The point halfway between `self` and `q`: `(self + q) / 2`, coordinate by coordinate. |
@@ -1174,7 +1177,7 @@
 | `scx_num::interval_box` | [interval_box.rs](../../crates/scx-num/src/interval_box.rs) | Boxes of intervals, `[Ivl; N]`, as a search for the roots of a system in `N` unknowns takes them: whether one lies in another, whether two meet, and a box with room about it. |
 | `scx_num::invert` | [invert.rs](../../crates/scx-num/src/invert.rs) | The nearest point of a curve or surface to a query, as a value: a `Foot`, and an `Inversion` that says whether its parameter lies in the domain asked about (57 F6, without `Failed`; 63 D7). |
 | `scx_num::jet` | [jet.rs](../../crates/scx-num/src/jet.rs) | Fixed-order jets: a value and its derivatives to a compile-time order (research 63 X10, ruling D3), shared by every curve and surface kind; and `Jet2`, a value and its first two derivatives in one variable enclosed over an interval, with the chord bound built on it (`vector_bound`: SU6's gap and FT3's refit). |
-| `scx_num::key` | [key.rs](../../crates/scx-num/src/key.rs) | A number as a key: equal numbers have equal bits. |
+| `scx_num::key` | [key.rs](../../crates/scx-num/src/key.rs) | Numbers by value: as a key, where equal numbers have equal bits, and in order, where equal numbers are level. |
 | `scx_num::limits` | [limits.rs](../../crates/scx-num/src/limits.rs) | A documented ceiling on allocations whose size comes from caller input, so an absurd count fails with an error on every machine instead of depending on how much memory the operating system is willing to promise. |
 | `scx_num::line` | [line.rs](../../crates/scx-num/src/line.rs) | Points against lines and segments: closest parameters, distances, the angle off square. |
 | `scx_num::math` | [math.rs](../../crates/scx-num/src/math.rs) | Small `f64` linear-algebra types: `Vec3`/`Point3`, `Vec2`/`Point2`, `Affine`, and the numeric constants of `SmMath.h`. |
@@ -1254,6 +1257,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_num::math::UnitVec3` | `UnitVec3` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
 | `scx_num::math::Vec2` | `Vec2` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
 | `scx_num::math::Vec3` | `Vec3` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
+| `scx_num::value_cmp` | `value_cmp` | [key.rs](../../crates/scx-num/src/key.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
 
 <!-- api:end -->
 
