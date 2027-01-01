@@ -182393,3 +182393,22 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Left.** A groove that ends blind in the front, one distance and two alike: refused, as before.
 - pin-shape: none. sampled: none. retries: none. slow-downs: not measured.
 - Tests: `two_distances_at_a_slot.rs`; `groove_beside_a_slot.rs` without its exception for two distances.
+
+## PF14020 as built (01-01): chamfers that end on a slot's floor (#4746)
+
+- **Was.** A slot as deep as its top chamfer reaches down, or up to 2e-5 deeper. That chamfer takes the slot's wall whole, so it goes first
+  alone and nothing is left of the upright front edge. The upright was blended alone on the part, where it ends on the floor; the floor's
+  front edge was blended on the first cut's body, where it ends on that cut's slant. What both take past the corner stayed, without a word:
+  32 mm³ by 4 and 4.
+- **Now** (`insert.rs`). `Mitres` joins the edges that are mitred at a face's concave corner (`mitred_edges`, which `mitred_asks` reads too).
+  Where one of a group is carried, `after_lead` takes the others out of the second pass, and `carry_swallowed` blends the group together on the
+  part and intersects once. `ends_taken` finds an edge whose neighbour at such a corner nobody asked for and the lead took away: it is
+  carried as well, and with it what it is mitred to at its other end.
+- **Measured** against the branch without it, chamfers on plane faces: 12 sets of sizes less the round ones, nine sets of edges, 23 depths, as it stands and
+  turned. 1040 wrong rows are right, 235 refused rows are right, 28 wrong rows are refused by name, and no right row is lost.
+- **Left.** 1.1e-5 deeper with unlike distances the volume and the corner are right, but the full check finds the strip's two long sides on
+  each other. From 1.1e-5 to 2e-5 some sets are refused. Rounds of the top, the upright and the floor are refused by name up to 2e-5; solidcore
+  refuses them at 4, 4.000011 and 4.00002 too. With spline faces the corner of the upright and the floor is refused.
+- **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
+- sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
+- Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
