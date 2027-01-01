@@ -34,7 +34,18 @@ use scx_record::write_text;
 const NEW: LoftRules = LoftRules::for_new_loft();
 const SAVED: LoftRules = LoftRules::as_saved();
 /// What a loft made by solidcore is made again by.
-const PINS: LoftRules = SAVED.with_curve_spacing(true).with_cubic_ends(true);
+const PINS: LoftRules = SAVED
+    .with_curve_spacing(true)
+    .with_cubic_ends(true)
+    .with_curve_spacing_at_ends(true);
+/// What version 0.11.0 stored with a new loft, each rule by its name: `curve_spacing` was for free ends
+/// alone there.
+const STORED_BY_0_11: LoftRules = SAVED
+    .with_steady_halves(true)
+    .with_curve_spacing(true)
+    .with_cubic_ends(true)
+    .with_whole_curves(true)
+    .with_own_walls(true);
 
 type Ends = [LoftEnd; 2];
 
@@ -163,22 +174,56 @@ fn a_new_loft_with_conditioned_ends_is_spaced_by_its_circles() {
     }
 }
 
-/// A loft made before keeps the spacing by the control points.
+/// A loft made before keeps the spacing by the control points, also one that 0.11.0 stored with
+/// `curve_spacing`; with free ends that one is spaced by its curves, as it was.
 #[test]
 fn a_saved_loft_with_conditioned_ends_keeps_its_spacing() {
-    for (end, expected) in [
-        (leave(0.0, 1.2), 19_031.916_025),
-        (leave(10.0, 1.0), 18_100.977_872),
-    ] {
-        let sections = stack(THREE[0], THREE[1], 1, 0.0);
-        let got = volume_of(&solid(&sections, [end, FREE], SAVED).unwrap());
-        is(got, expected, "saved");
+    let sections = stack(THREE[0], THREE[1], 1, 0.0);
+    for rules in [SAVED, STORED_BY_0_11] {
+        for (end, expected) in [
+            (leave(0.0, 1.2), 19_031.916_025),
+            (leave(10.0, 1.0), 18_100.977_872),
+        ] {
+            let got = volume_of(&solid(&sections, [end, FREE], rules).unwrap());
+            is(got, expected, "saved");
+        }
     }
+    let got = volume_of(&solid(&sections, [FREE; 2], STORED_BY_0_11).unwrap());
+    is(got, 16_624.367_010, "free");
+}
+
+/// The middle circle 3 off the axis and both ends square of order 2: 0.11.0 built it, so its stored
+/// rules build it again. By its curves the wall runs through itself, and a new loft is refused.
+#[test]
+fn a_loft_0_11_stored_is_not_refused_when_it_is_made_again() {
+    let ends = [square(1.0, 2); 2];
+    for arcs in [1, 2, 3] {
+        let mut sections = stack(THREE[0], THREE[1], arcs, 0.0);
+        let aside = Frame::new(Point3::new(3.0, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+        sections[1] = circle(aside, 10.0, arcs, 0.0);
+        let got = volume_of(&solid(&sections, ends, STORED_BY_0_11).unwrap());
+        is(got, 28_286.148_512, "stored by 0.11.0");
+        let new = refusal(solid(&sections, ends, NEW));
+        assert!(matches!(new, LoftRefusal::WallsCross { .. }), "{new:?}");
+    }
+}
+
+/// A new loft asks for the rule, what 0.11.0 stored doesn't, and without `curve_spacing` it says nothing.
+#[test]
+fn the_rule_for_conditioned_ends_is_stored_by_itself() {
+    assert!(NEW.curve_spacing_at_ends && NEW.curve_spacing);
+    assert!(!SAVED.curve_spacing_at_ends && !STORED_BY_0_11.curve_spacing_at_ends);
+    let text = |rules| {
+        let sections = stack(THREE[0], THREE[1], 1, 0.0);
+        write_text(&solid(&sections, [leave(0.0, 1.2), FREE], rules).unwrap()).unwrap()
+    };
+    assert_eq!(text(SAVED.with_curve_spacing_at_ends(true)), text(SAVED));
 }
 
 /// A square of side 20 whose sides bow in by arcs of radius 26, to circles of 5 and 8 in quarters, 15
 /// and 30 degrees at the ends held at the control points: the loft solidcore saves, by hand with the
-/// middle section at 0.577617825 (by the curves) and at 0.577618784 (by the control points).
+/// middle section at 0.577617825 (by the curves) and at 0.577618784 (by the control points, as 0.11.0
+/// made it whatever it stored).
 #[test]
 fn a_bowed_square_to_circles_is_the_loft_solidcore_saves() {
     let corner = |r: f64, k: usize| {
@@ -200,7 +245,12 @@ fn a_bowed_square_to_circles_is_the_loft_solidcore_saves() {
         ring(5.0 * FRAC_1_SQRT_2, 20.0, &round),
         ring(8.0 * FRAC_1_SQRT_2, 35.0, &round),
     ];
-    for (rules, expected) in [(PINS, 5_513.323_552), (SAVED, 5_513.317_887)] {
+    for (rules, expected) in [
+        (PINS, 5_513.323_552),
+        (NEW, 5_513.323_552),
+        (SAVED, 5_513.317_887),
+        (STORED_BY_0_11, 5_513.317_887),
+    ] {
         let how = Loft::new(rules)
             .with_ends(leave(15.0, 1.0), leave(30.0, 1.0))
             .with_leave_rule(LeaveRule::ControlNormals);

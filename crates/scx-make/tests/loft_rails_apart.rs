@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use core::f64::consts::TAU;
+
 use scx_brep::op::{Outcome, PlainCx, Scratch, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
@@ -1133,6 +1135,45 @@ fn a_rail_that_misses_a_section_is_refused_at_once() {
     let (without, with) = (ask(LoftRules::as_saved()), ask(LoftRules::for_new_loft()));
     // (tried three times it was 5.8 times as much)
     assert!(with < 4 * without, "{with} {without}");
+}
+
+/// A rail a millionth inside the reach (the tolerance, 0.001) of circles cut in parts, and one a
+/// millionth past it, get the same answer with the rule as without, wherever the cuts and the rails stand.
+#[test]
+fn a_rail_near_the_reach_of_a_split_section_is_taken_or_refused_the_same_with_the_rule() {
+    for cut in [0.0, 0.6131, 1.226, 1.9] {
+        for arcs in [1, 2, 3] {
+            let from = |k: u32| cut + TAU * f64::from(k % arcs) / f64::from(arcs);
+            let at = |k: u32| Point2::new(8.0 * fmath::cos(from(k)), 8.0 * fmath::sin(from(k)));
+            let sections = [0.0, HIGH].map(|z| {
+                let sides = (0..arcs).map(|k| match arcs {
+                    1 => Segment::circle_seamed_at(Point2::ORIGIN, 8.0, at(0), Sense::Forward)
+                        .unwrap(),
+                    _ => Segment::arc(Point2::ORIGIN, at(k), at(k + 1), Sense::Forward),
+                });
+                Section::new(level(z), sides.collect())
+            });
+            for turn in [0.0, 0.3, 1.226, 2.5] {
+                for (miss, refused) in [(1e-3 * (1.0 - 1e-6), false), (1e-3 * (1.0 + 1e-6), true)] {
+                    let ray = |r: f64, turn: f64| [r * fmath::cos(turn), r * fmath::sin(turn)];
+                    let off = line(ray(8.0 + miss, turn), ray(8.0, turn));
+                    let on = ray(8.0, turn + 3.0);
+                    let rails = [line(on, on), off];
+                    for rules in [LoftRules::as_saved(), LoftRules::for_new_loft()] {
+                        let got = built_by(rules, &sections, &rails, RailFit::Scale).map(drop);
+                        let what = format!("{cut} {arcs} {turn} {miss}: {got:?}");
+                        if refused {
+                            let (rail, section) = (1, 0);
+                            let missed = LoftRefusal::OffSection { rail, section };
+                            assert_eq!(got.unwrap_err(), LoftError::Refused(missed), "{what}");
+                        } else {
+                            assert!(got.is_ok(), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The same cylinder drawn in two or three arcs, cut at places a drilled hole's seam may stand at:

@@ -521,7 +521,7 @@ pub enum LoftRefusal {
         end: End,
     },
     /// The wall of a loft that leaves an end at an angle, with a strength, square or drafted, and is
-    /// spaced by its curves ([`LoftRules::curve_spacing`](super::LoftRules::curve_spacing)), turns on
+    /// spaced by its curves ([`LoftRules::curve_spacing_at_ends`](super::LoftRules::curve_spacing_at_ends)), turns on
     /// a radius too small for an edge: the check of a body refuses such an edge. Seen at a place of it.
     HeldTooSharp {
         /// The end to change: of those that ask for something the nearer one.

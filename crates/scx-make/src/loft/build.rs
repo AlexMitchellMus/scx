@@ -354,7 +354,11 @@ impl Loft {
     /// kept their skin where another was asked for, and are to come out so again ([`LoftRules`] says so).
     fn is_plain(&self) -> bool {
         let rules = self.rules;
-        (rules.with_mitre_chords(false) == LoftRules::as_saved()
+        // (the last two rules say nothing of it)
+        let older = rules
+            .with_mitre_chords(false)
+            .with_curve_spacing_at_ends(false);
+        (older == LoftRules::as_saved()
             || rules.curve_spacing
             || rules.cubic_ends
             || rules.whole_curves)
@@ -1697,8 +1701,14 @@ impl Plan {
             None => (walls_of(&sources), None),
         };
         // A loft along rails, one that may cross itself, and one with corners, motions or an apex
-        // keep the spacing by the control points.
-        let curved = to.again && to.motions.is_empty() && to.corners.is_empty() && apex.is_none();
+        // keep the spacing by the control points, and so does one with conditioned ends unless its own
+        // rule is asked for: 0.11.0 stored `curve_spacing` with such lofts and did not use it.
+        let free = ends.iter().all(LoftEnd::is_free);
+        let curved = to.again
+            && to.motions.is_empty()
+            && to.corners.is_empty()
+            && apex.is_none()
+            && (free || to.rules.curve_spacing_at_ends);
         let spaced = to
             .rules
             .with_curve_spacing(to.rules.curve_spacing && curved);
@@ -1706,8 +1716,7 @@ impl Plan {
         if let Some(even) = even(&curves, Some(&planes), true, spaced)? {
             curves = even;
         }
-        let held_by_curves =
-            !ends.iter().all(LoftEnd::is_free) && by_curves(&curves, Some(&planes), true, spaced);
+        let held_by_curves = !free && by_curves(&curves, Some(&planes), true, spaced);
         let ((v, plain, by_height), doubt) = if to.motions.is_empty() {
             plain_loft(
                 &curves, &placed, apex, ends, &drafts, to.corners, across, to.again, spaced, res,
