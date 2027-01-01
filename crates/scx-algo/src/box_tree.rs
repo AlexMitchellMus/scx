@@ -843,7 +843,14 @@ impl<B: Bounds> BoxTree<B> {
 
     /// [`self_pairs_across_until`](Self::self_pairs_across_until)'s pairs, each given to `step`
     /// as it is found and none kept, until `step` breaks; returns its break. `step` is called
-    /// with `None` before each step of the join, which tests no more pairs than two leaves hold.
+    /// with `None` before each step of the join. Between boxes the tree has placed, a step tests
+    /// no more pairs than two leaves hold.
+    ///
+    /// Two parts are not bounded so. The items' groups are gone through once, in time linear in
+    /// their number, before the first call of `step`. And an item whose box could not be placed
+    /// (one with a bound that is not a number) is a step of its own, which tests it against
+    /// every placed item and every unplaced one after it; a pair that is apart or in one group gives
+    /// no call.
     ///
     /// The pairs come in an order that depends only on the boxes the tree was built over: for a
     /// question whose answer does not depend on the order, where the boxes may lie so close that
