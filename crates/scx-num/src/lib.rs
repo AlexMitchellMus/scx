@@ -12,7 +12,7 @@
 //! predicates ([`predicates`]), and an exact sum of triple products ([`exact_sum`]), and exact
 //! rationals of bounded size that refuse past it ([`rational`]), and the binomial coefficients
 //! as doubles ([`binomial`]), and the free end of a round face as a frame ([`seat`]), and the bits
-//! of a number as a key ([`key_bits`]).
+//! of a number as a key ([`key_bits`]), and the order of numbers by value ([`value_cmp`]).
 //! [`eft`] and [`fmath`] are `scx-fmath`'s, re-exported for the crates that still take them from
 //! here. Depends only on `scx-base` and `scx-fmath`.
 //!
@@ -86,7 +86,7 @@ mod wide;
 
 pub use cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Proofs, Reads, Recorded};
 pub use error::{NumError, NumFailure, Result};
-pub use key::key_bits;
+pub use key::{key_bits, value_cmp};
 /// `scx-fmath`'s modules, here until every crate names `scx_fmath` itself (issue 2335).
 pub use scx_fmath::{eft, fmath};
 pub use units::{Accuracy, Length, ParamTol, Resolution, coincident};
