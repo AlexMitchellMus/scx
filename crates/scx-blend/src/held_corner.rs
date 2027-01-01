@@ -565,9 +565,9 @@ pub(crate) fn blend(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use scx_boolean::{BooleanOp, boolean};
+    use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, BooleanRefusal, boolean};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    use scx_brep::{Brep, Document, EdgeId};
+    use scx_brep::{Brep, Document, EdgeId, Operand};
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::Proofs;
     use scx_num::frame::Frame;
@@ -700,34 +700,77 @@ mod tests {
         (made, scratch.charged())
     }
 
+    /// A defect of any step after the two blends is the call's answer, named by the held pick; a step that only gives
+    /// nothing refuses the wall.
+    #[test]
+    fn a_defect_of_a_step_is_passed_on() {
+        let (body, [top, back]) = slanted(57.3);
+        let operand = Operand::from_raw(0);
+        let face = body.faces().next().unwrap().id();
+        let defect = BooleanError::Defect(BooleanDefect::NoFaceBox { operand, face });
+        let refused = BooleanError::Refused(BooleanRefusal::OtherDocument { operand });
+        for picks in [[top, back], [back, top]] {
+            let asks = rounds(&picks, 2.0);
+            // the block behind the plane, what the others leave of it, and the union
+            for at in 0..3 {
+                for why in [&defect, &refused] {
+                    let stop = Stop::new();
+                    let key = std::ptr::from_ref(&stop) as usize;
+                    let put = (key, at, RunOutWhy::Boolean(why.clone()));
+                    INJECT.lock().unwrap().push(put);
+                    let (made, _) = whole((&body, &asks), u64::MAX, &stop);
+                    let left = INJECT.lock().unwrap().iter().any(|(k, ..)| *k == key);
+                    assert!(!left, "{at}: not reached");
+                    let got = made.map(|_| ()).unwrap_err();
+                    if why == &defect {
+                        assert!(
+                            matches!(&got, InsertError::RunOutDefect { edge, .. } if *edge == top),
+                            "{at}: {got:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(&got, InsertError::IntoMaterial { edge, .. } if *edge == top),
+                            "{at}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn zz_look() {
         let (body, [top, back]) = slanted(57.3);
-        let asks = rounds(&[top, back], 2.0);
-        let (made, used) = whole((&body, &asks), u64::MAX, &Stop::new());
-        let made = made.unwrap();
-        println!("ZZ whole {used} report {}", made.done.report.work);
-        for m in &made.made {
+        for picks in [vec![top], vec![back], vec![top, back]] {
+            let asks = rounds(&picks, 2.0);
+            let (made, used) = whole((&body, &asks), u64::MAX, &Stop::new());
             println!(
-                "ZZ made {:?} {:?} ask {} chain {}",
-                m.face, m.edge, m.ask, m.chain
+                "ZZ {} picks, whole {used} report {}",
+                picks.len(),
+                made.unwrap().done.report.work
             );
-        }
-        for e in &made.ends {
-            println!("ZZ end {:?} {:?} {:?}", e.edge, e.vertex, e.made);
-        }
-        let mut last = (String::new(), 0);
-        for grant in (0..used + 2).step_by(5) {
-            let (made, spent) = whole((&body, &asks), grant, &Stop::new());
-            let what = match &made {
-                Ok(m) => format!("ok {}", m.done.report.work),
-                Err(e) => e.name().to_string(),
-            };
-            let over = spent.saturating_sub(grant);
-            if last.0 != what || over.abs_diff(last.1) > 40 {
-                println!("ZZ {grant} {spent} over {over} {what}");
+            let mut over = (0, 0, 0);
+            for grant in (0..used).step_by(23) {
+                let (made, spent) = whole((&body, &asks), grant, &Stop::new());
+                if let Ok(m) = &made {
+                    println!("ZZ early {grant} {spent} ok {}", m.done.report.work);
+                }
+                let by = spent.saturating_sub(grant);
+                if by > 60 {
+                    println!("ZZ over {grant} {spent} by {by}");
+                }
+                if by > over.0 {
+                    over = (by, grant, spent);
+                }
             }
-            last = (what, over);
+            println!("ZZ most over {over:?}");
+            for grant in used.saturating_sub(30)..=used {
+                let (made, spent) = whole((&body, &asks), grant, &Stop::new());
+                println!(
+                    "ZZ near {grant} {spent} {:?}",
+                    made.map(|m| m.done.report.work).map_err(|e| e.name())
+                );
+            }
         }
     }
 
