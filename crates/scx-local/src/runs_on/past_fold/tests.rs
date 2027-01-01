@@ -207,15 +207,104 @@ fn a_curve_a_hair_off_an_arc_is_no_arc() {
             for turn in ["on", "back"] {
                 let found = sweep::circle(&hull);
                 assert_eq!(found.is_some(), arc, "{r}, {w}, {turn}");
-                if let Some((middle, own)) = found {
+                if let Some(round) = found {
+                    let (middle, own) = (round.middle, round.radius);
                     assert!(
                         (middle - Point3::ORIGIN).length() <= 1e-13 * r,
                         "{middle:?}"
                     );
                     assert!((own - r).abs() <= 1e-13 * r, "{own}");
+                    assert!(round.off <= 1e-11 * r, "{}", round.off);
                 }
                 hull.reverse();
             }
         }
     }
+}
+
+/// What a side that is the arc `hull`, in the plane z = 0, leaves clear along x, beside one at x = -1 and under the plane y = `at`; `None` where the
+/// side tells nothing.
+fn beside_arc(hull: &[[f64; 4]], at: f64) -> Option<sweep::Beside> {
+    let flat = |o: Point3, n: Vec3| {
+        let side = if n == Vec3::X { Vec3::Y } else { Vec3::X };
+        scx_surface::Plane::new(Frame::new(o, n, side).unwrap())
+    };
+    let plane = sweep::Height::of(&Surface::Plane(flat(Point3::ORIGIN, Vec3::Y))).unwrap();
+    let mut beside = sweep::Beside::along(Vec3::X);
+    beside.add(Point3::new(-1., hull[0][1].min(hull[2][1]), 0.));
+    for h in [hull[0], hull[2]] {
+        beside.add(Point3::new(h[0], h[1], h[2]));
+    }
+    (beside.add_arc(&hull.to_vec(), (plane, at), Vec3::Z, 1e-5)).then_some(beside)
+}
+
+/// A piece across y = 0 at `x`.
+fn post(x: f64) -> Vec<[f64; 4]> {
+    vec![[x, -0.1, 0., 1.], [x, 0.1, 0., 1.]]
+}
+
+/// A side so shallow that its circle can't be told from its corners leaves nothing clear: half way along it reaches half as far as its middle corner, and
+/// what stands short of that is in what is swept.
+#[test]
+fn a_shallow_side_clears_nothing_within_its_bulge() {
+    for (half, high) in [(1e5, 2e-4), (1e4, 6e-5), (1e4, 1e-4), (1e3, 1e-4)] {
+        for side in [1., -1.] {
+            let mut hull = vec![
+                [0., -half, 0., 1.],
+                [side * high, 0., 0., 1.],
+                [0., half, 0., 1.],
+            ];
+            for turn in ["on", "back"] {
+                let told = beside_arc(&hull, 1.);
+                let clear = told.is_some_and(|b| b.clears(&post(side * high / 4.), 1e-5));
+                assert!(!clear, "{half}, {high}, {side}, {turn}: {told:?}");
+                hull.reverse();
+            }
+        }
+    }
+}
+
+/// An arc of 10 about (0, 0) from -`a` to `a` counts with its whole circle, turned by `a` as short as it may be told, and no farther than its corners tell.
+#[test]
+fn an_arc_side_counts_with_its_whole_circle() {
+    let r = 10.;
+    for (a, loose) in [(1_f64, 1e-9), (0.1, 1e-7), (0.01, 1e-4), (1e-3, 1e-1)] {
+        let (s, c) = (a.sin(), a.cos());
+        let mut hull = vec![
+            [r * c, -r * s, 0., 1.],
+            [r, 0., 0., c],
+            [r * c, r * s, 0., 1.],
+        ];
+        for turn in ["on", "back"] {
+            let b = beside_arc(&hull, 1.).unwrap();
+            assert!(!b.clears(&post(r), 1e-5), "{a}, {turn}: {b:?}");
+            assert!(!b.clears(&post(-r), 1e-5), "{a}, {turn}: {b:?}");
+            assert!(
+                b.clears(&post(r + 2e-5 + loose), 1e-5),
+                "{a}, {turn}: {b:?}"
+            );
+            assert!(
+                b.clears(&post(-r - 2e-5 - loose), 1e-5),
+                "{a}, {turn}: {b:?}"
+            );
+            // A plane past it has no corner with it.
+            assert!(beside_arc(&hull, r + 1e-3).is_none(), "{a}, {turn}");
+            hull.reverse();
+        }
+    }
+}
+
+/// How far a point stands off a large cylinder is the rest of two long lengths: the bounds of it hold what their rounding takes.
+#[test]
+fn heights_off_a_large_cylinder_hold_their_rounding() {
+    let r = 5e13;
+    let at = Frame::new(Point3::new(-r, 0., 0.), Vec3::Z, Vec3::X).unwrap();
+    let round =
+        scx_surface::Cylinder::new(at, Length::from_mm(r), scx_num::frame::Sense::Forward).unwrap();
+    let height = sweep::Height::of(&Surface::Cylinder(round)).unwrap();
+    // At y = 1e5 the cylinder lies 1e-4 back from x = 0.
+    let [least, most] = height
+        .over(&vec![[0., 1e5, 0., 1.], [0., 1e5, 1., 1.]])
+        .unwrap();
+    assert!(least <= 1e-4 && 1e-4 <= most, "{least}, {most}");
 }

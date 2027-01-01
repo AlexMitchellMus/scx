@@ -45,7 +45,7 @@ use super::{
     Cx, Done, Edge, End, FaceId, Goes, LocalError, Meter, Point3, Vec3, Went, straight,
     with_warnings,
 };
-use crate::{Motion, MoveRefusal, PastEnd};
+use crate::{LocalDefect, Motion, MoveRefusal, PastEnd};
 use scx_bodyq::BodyqError;
 use scx_brep::op::{LeftAtEnd, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity};
@@ -1621,16 +1621,14 @@ impl<'a> End<'a> {
         if ledges.is_empty() {
             return Ok(());
         }
+        meter.spend(beside.len())?;
         found.held.extend(beside);
         let mut all: BTreeMap<FaceId, Passed> = BTreeMap::new();
         for l in ledges {
             meter.spend(1)?;
             found.held.insert(l.wall);
             if let Some(p) = all.get_mut(&l.past) {
-                if !p.end.edges.contains(&l.edge) {
-                    meter.spend(p.end.edges.len())?;
-                    p.end.edges.push(l.edge);
-                }
+                p.end.edges.push(l.edge);
                 let least = (p.end.from.mm() * self.way).min(l.depth);
                 p.end.from = Length::from_mm(self.way * least);
                 continue;
@@ -1675,7 +1673,9 @@ impl<'a> End<'a> {
             );
         }
         for mut p in all.into_values() {
+            meter.spend(p.end.edges.len())?;
             p.end.edges.sort_unstable();
+            p.end.edges.dedup();
             found.places.push(p);
         }
         Ok(())
@@ -1880,7 +1880,7 @@ pub struct EndsPassed {
 
 impl Passed {
     /// The refusal of the way chosen here.
-    fn refused(&self, way: PastEnd) -> Option<LocalError> {
+    fn refused(&self, way: PastEnd, cause: Option<Box<LocalDefect>>) -> Option<LocalError> {
         let &edge = self.end.edges.first()?;
         let refusal = MoveRefusal::PastFold {
             face: self.end.face,
@@ -1888,6 +1888,7 @@ impl Passed {
             beside: self.end.beside,
             past: self.end.past,
             way,
+            cause,
         };
         Some(refusal.into())
     }
@@ -2298,6 +2299,7 @@ impl EndsPassed {
             }
         };
         let own = self.places.iter().any(|p| p.takes == Takes::Own);
+        let mut cause = None;
         if self.past == PastEnd::Stop && own && !self.apart {
             let since = (cx.scratch.charged(), cx.scratch.unreported());
             let stopped =
@@ -2336,6 +2338,9 @@ impl EndsPassed {
                     if !other {
                         return Err(e);
                     }
+                    if let LocalError::Defect(d) = e {
+                        cause = Some(Box::new(d));
+                    }
                 }
             }
         }
@@ -2347,7 +2352,8 @@ impl EndsPassed {
             }
             None => None,
         };
-        at.and_then(|p| p.refused(self.past)).map_or(Ok(made), Err)
+        at.and_then(|p| p.refused(self.past, cause))
+            .map_or(Ok(made), Err)
     }
 
     /// `done`, the move made, with what stays said where it stops, and the faces not read noted. Its work has that of the

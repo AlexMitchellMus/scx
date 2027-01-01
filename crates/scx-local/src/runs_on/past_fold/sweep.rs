@@ -13,7 +13,8 @@
 //! **Sideways.** Over a flat neighbour a flat face sweeps what lies between its edge there and the line it gets to, and between the sides,
 //! the edges that begin at the ends of that edge. No other edge of the neighbour crosses one of these, for its outlines cross nowhere. So
 //! one that lies beside all of them, along the first edge, is not in what is swept ([`Beside`]). A straight side counts with the
-//! line it is on as far as both planes, and an arc with its circle, as the new edge may end on what continues them. What is swept is
+//! line it is on as far as both planes, and an arc with its circle, as the new edge may end on what continues them. The circle counts
+//! with all that the rounding of the arc's corners leaves open ([`Round::off`]): for a shallow arc that is far more than its bulge. What is swept is
 //! bounded by the two edges and the sides, so it reaches no farther along than these do. A circle that the new plane misses bounds
 //! nothing there, and then nothing is told sideways.
 
@@ -36,7 +37,7 @@ use scx_surface::{RecognizeKinds, Surface};
 const PIECES: usize = 1 << 10;
 
 /// The control points of a piece, weighted, with the weight.
-type Hull = Vec<[f64; 4]>;
+pub(super) type Hull = Vec<[f64; 4]>;
 
 /// A surface to stand off from.
 #[derive(Debug, Clone, Copy)]
@@ -63,7 +64,7 @@ pub(super) struct Height {
 }
 
 impl Height {
-    fn of(surface: &Surface) -> Option<Self> {
+    pub(super) fn of(surface: &Surface) -> Option<Self> {
         let of = |kind, frame: &scx_num::frame::Frame, base| Self {
             kind,
             at: frame.origin(),
@@ -175,7 +176,7 @@ impl Height {
     }
 
     /// Bounds of it over the curve with the control points `hull`; `None` where one has no place.
-    fn over(&self, hull: &Hull) -> Option<[f64; 2]> {
+    pub(super) fn over(&self, hull: &Hull) -> Option<[f64; 2]> {
         let mut points = Vec::with_capacity(hull.len());
         for &[x, y, z, w] in hull {
             let p = Point3::new(x / w, y / w, z / w);
@@ -185,17 +186,21 @@ impl Height {
             points.push(p);
         }
         let (&p, &q) = (points.first()?, points.last()?);
-        if let Kind::Tube(_) = self.kind {
+        if let Kind::Tube(major) = self.kind {
             let mid = p + (q - p) * 0.5;
             let far = points.iter().map(|&x| (x - mid).length());
             let (far, at) = (far.fold(0., f64::max), self.value(mid));
-            return Some([at - far, at + far]);
+            let grain = ROUND * (major + self.base.abs() + (mid - self.at).length());
+            return Some([at - far - grain, at + far + grain]);
         }
         let most = (points.iter()).fold(f64::NEG_INFINITY, |m, &x| m.max(self.value(x)));
         if let Kind::Flat = self.kind {
             let least = (points.iter()).fold(f64::INFINITY, |m, &x| m.min(self.value(x)));
             return Some([least, most]);
         }
+        // Off a round surface a height is what is left of two lengths, each of them rounded.
+        let far = (points.iter()).fold(self.base.abs(), |m, &x| m.max((x - self.at).length()));
+        let grain = ROUND * far;
         let d = q - p;
         let off = |x: Point3| {
             let long = d.dot(d);
@@ -207,7 +212,7 @@ impl Height {
             (x - (p + d * t)).length()
         };
         let bulge = points.iter().fold(0_f64, |m, &x| m.max(off(x)));
-        Some([self.least(p, q) - bulge, most])
+        Some([self.least(p, q) - bulge - grain, most + grain])
     }
 }
 
@@ -228,14 +233,50 @@ pub(super) enum Way {
 }
 
 impl Beside {
-    fn add(&mut self, p: Point3) {
+    /// Nothing yet, along `along`.
+    pub(super) fn along(along: Vec3) -> Self {
+        Self {
+            along,
+            from: f64::INFINITY,
+            to: f64::NEG_INFINITY,
+        }
+    }
+
+    pub(super) fn add(&mut self, p: Point3) {
         let at = p.to_vec().dot(self.along);
         self.from = self.from.min(at);
         self.to = self.to.max(at);
     }
 
+    /// Adds the whole circle of which `hull` is an arc, in a flat neighbour that looks along `own`. False, and nothing added, where no
+    /// circle is told, or the plane at the height `at` may miss it: then it has no corner with it, and the new edge ends elsewhere.
+    pub(super) fn add_arc(
+        &mut self,
+        hull: &Hull,
+        (height, at): (Height, f64),
+        own: Vec3,
+        zone: f64,
+    ) -> bool {
+        let Some(Round {
+            middle,
+            radius,
+            off,
+        }) = circle(hull)
+        else {
+            return false;
+        };
+        // Over the neighbour a height changes by `slope` at most.
+        let slope = own.cross(height.axis).length();
+        if (height.value(middle) - at).abs() > (radius - off - zone) * slope {
+            return false;
+        }
+        self.add(middle + self.along * (radius + off));
+        self.add(middle - self.along * (radius + off));
+        true
+    }
+
     /// Whether the curve with the control points `hull` lies beside it by more than `off`, all on one side.
-    fn clears(&self, hull: &Hull, off: f64) -> bool {
+    pub(super) fn clears(&self, hull: &Hull, off: f64) -> bool {
         let at = |h: &[f64; 4]| {
             Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3])
                 .to_vec()
@@ -314,16 +355,26 @@ pub(super) fn told<'g>(
 
 /// How far what is swept of a flat neighbour reaches along the moved edge.
 #[derive(Debug, Clone, Copy)]
-struct Beside {
+pub(super) struct Beside {
     along: Vec3,
     from: f64,
     to: f64,
 }
 
-/// The middle and radius of the circle of which `hull` is an arc; `None` for another curve. The arc of a circle over twice the angle `a` is the
+/// A circle told by an arc of it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Round {
+    pub(super) middle: Point3,
+    pub(super) radius: f64,
+    /// How far off both may be together: every circle whose arc has its corners and weight to the rounding of those
+    /// given, and every conic of such an arc run on, reaches in any direction to `radius` from `middle`, give or take this.
+    pub(super) off: f64,
+}
+
+/// The circle of which `hull` is an arc; `None` for another curve, and for an arc too shallow to tell its circle. The arc of a circle over twice the angle `a` is the
 /// rational curve of degree 2 whose two legs are alike, at `a` to the chord, with the middle weight `cos a`. Taken for one only where both hold to
 /// the rounding of its corners: a weight a hair off bends it out past the circle, by a part of its radius that no resolution knows.
-pub(super) fn circle(hull: &Hull) -> Option<(Point3, f64)> {
+pub(super) fn circle(hull: &Hull) -> Option<Round> {
     let &[[ax, ay, az, u], [bx, by, bz, v], [cx, cy, cz, w]] = hull.as_slice() else {
         return None;
     };
@@ -340,17 +391,44 @@ pub(super) fn circle(hull: &Hull) -> Option<(Point3, f64)> {
     let far = [p, top, q]
         .iter()
         .fold(0.0_f64, |far, c| far.max((*c - Point3::ORIGIN).length()));
-    let (least, round) = (1e-9, ROUND * far);
+    let round = ROUND * far;
     // Off by `d` in the weight, no point of it lies farther from the circle than a quarter of a leg by `d / cos`.
     let arc =
         (first - second).abs() <= round && (v / (u * w).sqrt() - cos).abs() * first <= round * cos;
     // From the corner of the legs the middle of the circle is as far as a leg over the sine.
     let sin = high / first;
-    (arc && sin > least).then(|| {
-        (
-            top + (middle - top) * (first / sin / high),
-            first * cos / sin,
-        )
+    if !arc || sin <= 1e-9 {
+        return None;
+    }
+    let radius = first * cos / sin;
+    // Each corner may be off by `round`, so half the chord by that and the height of the corner over the chord by twice
+    // that. The conic over the half chord `c` with its corner at the height `h` and the middle weight `w` has its middle
+    // `h w^2 / (1 - w^2)` under the chord, and half axes `c / sqrt(1 - w^2)` and `h w / (1 - w^2)`. Both grow with all three.
+    let weight = v / (u * w).sqrt();
+    let turn = 4. * round / first;
+    let (low, top_weight) = (weight.min(cos) - turn, weight.max(cos) + turn);
+    let (flat, steep) = (1. - top_weight * top_weight, 1. - low * low);
+    if flat <= 0. || low <= 0. || high <= 2. * round {
+        return None;
+    }
+    let chord = first * cos;
+    let (short, tall) = (high - 2. * round, high + 2. * round);
+    let under = [
+        short * low * low / steep,
+        tall * top_weight * top_weight / flat,
+    ];
+    let least = (((chord - round).max(0.)) / steep.sqrt()).min(short * low / steep);
+    let most = ((chord + round) / flat.sqrt()).max(tall * top_weight / flat);
+    // The way from the chord to the middle turns by twice what its ends are off over its length.
+    let off = round
+        + (under[1] - under[0])
+        + under[1] * (4. * round / high)
+        + (most - least)
+        + ROUND * (far + under[1] + most);
+    off.is_finite().then(|| Round {
+        middle: top + (middle - top) * (first / sin / high),
+        radius,
+        off,
     })
 }
 
@@ -575,12 +653,7 @@ impl<'a> Sweep<'a> {
         let Some(along) = own.cross(planes[0].0.axis).normalized() else {
             return Ok(None);
         };
-        let along = along.as_vec();
-        let mut reach = Beside {
-            along,
-            from: f64::INFINITY,
-            to: f64::NEG_INFINITY,
-        };
+        let mut reach = Beside::along(along.as_vec());
         for u in face.uses() {
             meter.spend(1)?;
             let e = u.edge();
@@ -615,22 +688,15 @@ impl<'a> Sweep<'a> {
                 return Ok(None);
             };
             for hull in &hulls {
-                let Some((middle, r)) = circle(hull) else {
-                    return Ok(None);
-                };
-                // A circle that the new plane misses has no corner with it, so the new edge ends elsewhere. Its plane is the
-                // neighbour's, over which a height changes by `slope` at most. The first plane holds the edge that is there.
+                // The first plane holds the edge that is there.
                 let [_, last] = planes;
                 let (height, at) = match self.way {
                     Way::Heights { from, to, .. } if to <= -from => planes[0],
                     _ => last,
                 };
-                let slope = own.cross(height.axis).length();
-                if (height.value(middle) - at).abs() > (r - self.zone) * slope {
+                if !reach.add_arc(hull, (height, at), own, self.zone) {
                     return Ok(None);
                 }
-                reach.add(middle + along * r);
-                reach.add(middle - along * r);
             }
         }
         Ok((reach.from <= reach.to).then_some(reach))
