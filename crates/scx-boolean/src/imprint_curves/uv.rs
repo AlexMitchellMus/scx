@@ -74,6 +74,7 @@ use scx_surface::{
 
 use super::{
     Cut, CutRefusal, CutUnsupported, Imprinted, Piece, coincidence, imprint_kept, nearest_vertex,
+    one_more,
 };
 use crate::contact::On;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
@@ -216,7 +217,7 @@ pub(super) fn imprint_uv(
             return Err(refuse(CutRefusal::Misses(i)));
         }
     }
-    let points = merged(body, view, &marks);
+    let points = merged(body, view, &marks, budget, stop)?;
     imprint_kept(body, face, (points, BTreeSet::new()), &kept, cx, budget)
 }
 
@@ -2384,7 +2385,13 @@ fn pieces(
 
 /// The merged points of stage 5: each mark on the face's vertex within coincidence of it,
 /// else on the edges it was met on (at the edge's parameter), else inside the face.
-fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
+fn merged(
+    body: &Brep,
+    view: Face<'_>,
+    marks: &[Mark],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point>, BooleanError> {
     let ops = crate::geom::Operands { a: body, b: body };
     let mut verts: Vec<VertexId> = view
         .loops()
@@ -2394,7 +2401,7 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
     verts.dedup();
     let mut out = Vec::with_capacity(marks.len());
     for m in marks {
-        if let Some((v, vp)) = nearest_vertex(ops, &verts, m.at) {
+        if let Some((v, vp)) = nearest_vertex(ops, &verts, m.at, &mut || one_more(budget, stop))? {
             out.push(Point {
                 at: vp,
                 anchor: Some((crate::geom::Side::A, v)),
@@ -2433,7 +2440,7 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
             inside: Vec::new(),
         });
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

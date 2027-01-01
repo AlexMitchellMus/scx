@@ -1901,3 +1901,59 @@ fn the_look_for_a_corner_is_paid_for() {
     // both ends are held against each corner
     assert!(work(24) >= work(12) + 24);
 }
+
+/// On a face with many corners every point of a cut is held against all of them, on the plane and on
+/// its spline copy, and each of the 40 budgets below the one it needs comes out as spent. The face is
+/// the unit square round a hole of `n` sides, cut along its diagonal through the hole's middle.
+#[test]
+fn a_face_with_many_corners_is_cut_within_its_budget_only() {
+    let doc = Document::default();
+    let (cube, top) = cube();
+    let at = |x: f64, y: f64| Point3::new(x, y, 1.0);
+    for n in [8_u32, 96] {
+        let round = |i: u32| {
+            let a = TAU * f64::from(i % n) / f64::from(n);
+            at(0.5 + 0.08 * fmath::cos(a), 0.5 + 0.08 * fmath::sin(a))
+        };
+        let sides: Vec<Cut> = (0..n).map(|i| stretch(round(i), round(i + 1))).collect();
+        let parted = run(&cube, top, &sides).unwrap();
+        let body = &parted.done.body;
+        let mut faces = parted.regions.iter().map(|g| g.face);
+        let face = faces
+            .find(|f| body.face(*f).unwrap().loops().len() == 2)
+            .unwrap();
+        let half = 0.5 * area(body, face);
+        let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+        let cut = [stretch(at(0.0, 0.0), at(1.0, 1.0))];
+        for (name, body) in [("plane", body), ("spline surface", &twin)] {
+            let under = |limit: u64| {
+                let settings = Settings::new().with_budget(limit);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                imprint_curves(body, face, &cut, &mut cx).map(|r| areas(&r))
+            };
+            let (mut less, mut enough) = (0, 1 << 24);
+            let got = under(enough).unwrap();
+            assert_eq!(got.len(), 2, "{name}, {n}: {got:?}");
+            assert!(
+                got.iter().all(|a| (a - half).abs() <= 1e-9),
+                "{name}, {n}: {got:?}"
+            );
+            while enough - less > 1 {
+                let mid = less.midpoint(enough);
+                if under(mid).is_ok() {
+                    enough = mid;
+                } else {
+                    less = mid;
+                }
+            }
+            for limit in enough.saturating_sub(40)..enough {
+                let got = under(limit);
+                assert!(
+                    matches!(got, Err(BooleanError::Exhausted { .. })),
+                    "{name}, {n}, {limit} of {enough}: {got:?}"
+                );
+            }
+        }
+    }
+}
