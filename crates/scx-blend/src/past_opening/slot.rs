@@ -1240,8 +1240,14 @@ enum Amid {
 }
 
 impl Stop {
+    /// Whether the filling can stop before what begins `by` past the blend: halfway there, it is to end
+    /// more than `fine` from the blend and from what stands there.
+    fn fits(by: f64, fine: f64) -> bool {
+        by > 2.0 * fine
+    }
+
     /// Has the filling stop, below or above, before what begins `by` past the blend there; `false` where
-    /// it begins no farther than the blend goes.
+    /// it begins too near for that ([`Self::fits`]).
     fn before([low, high]: [&mut Self; 2], by: [f64; 2], fine: f64) -> bool {
         let [below, above] = by;
         let (end, by) = if above > below {
@@ -1249,10 +1255,11 @@ impl Stop {
         } else {
             (low, below)
         };
-        if by > fine {
+        let fits = Self::fits(by, fine);
+        if fits {
             end.stands = Some(end.stands.map_or(by, |d| d.min(by)));
         }
-        by > fine
+        fits
     }
 }
 
@@ -2616,7 +2623,13 @@ impl Reader<'_> {
                 let by = above.max(below_it);
                 let Some(q) = q else {
                     if !met.contains(&g) {
-                        match self.amid((e, middle), [g, f], by > fine, (near, fine), cx)? {
+                        match self.amid(
+                            (e, middle),
+                            [g, f],
+                            Stop::fits(by, fine),
+                            (near, fine),
+                            cx,
+                        )? {
                             Amid::Stands => met.insert(g),
                             Amid::Under => continue,
                             Amid::Unread => return Ok(None),
@@ -2685,7 +2698,13 @@ impl Reader<'_> {
                 } else {
                     // the opening goes on on both sides of it, or round it
                     if !met.contains(&g) {
-                        match self.amid((e, middle), [g, f], by > fine, (near, fine), cx)? {
+                        match self.amid(
+                            (e, middle),
+                            [g, f],
+                            Stop::fits(by, fine),
+                            (near, fine),
+                            cx,
+                        )? {
                             Amid::Stands => met.insert(g),
                             Amid::Under => continue,
                             Amid::Unread => return Ok(None),
