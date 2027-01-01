@@ -17,7 +17,7 @@ use scx_num::error::ErrorKind;
 use scx_offset::{Join, direct, offset_faces_with};
 
 use crate::sc_b12::{
-    block, cut, extrude_in, face_at, frame, mm, polygon, sound, union, vol, with_cx,
+    block, cut, extrude_in, face_at, fillet, frame, mm, polygon, sound, union, vol, with_cx,
 };
 
 const STYLES: [PastEnd; 3] = [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore];
@@ -226,6 +226,41 @@ fn parts() -> Vec<Part> {
     ]
 }
 
+/// The parts whose moved face is the outer one of a flat plate, with the upright corner at the origin rounded by 10: one
+/// round face sends the move by another route.
+fn rounded() -> Vec<Part> {
+    let names = [
+        ("outer up", "rounded, outer up"),
+        ("outer down", "rounded, outer down"),
+        ("outer up round two", "rounded, outer up round two"),
+        (
+            "a boss beside the middle is passed",
+            "rounded, a boss beside the middle is passed",
+        ),
+        (
+            "a boss beside the middle is not passed",
+            "rounded, a boss beside the middle is not passed",
+        ),
+        (
+            "a boss elsewhere is passed",
+            "rounded, a boss elsewhere is passed",
+        ),
+    ];
+    let corner = 100.0 - 25.0 * core::f64::consts::PI;
+    let of = |p: Part| {
+        let &(_, name) = names.iter().find(|n| n.0 == p.name)?;
+        let body = fillet(&p.body, &[[0.0, 0.0, 5.0]], 10.0);
+        let adds = p.adds - corner * p.asks[0].1;
+        Some(Part {
+            name,
+            body,
+            adds,
+            ..p
+        })
+    };
+    parts().into_iter().filter_map(of).collect()
+}
+
 /// The part as it is, and as a spline copy of itself, with the faces at the points given.
 fn forms(p: &Part) -> [(&'static str, Brep); 2] {
     let nets = scx_bodyq::nurbs_twin(&p.body, &[]).unwrap().body;
@@ -273,7 +308,7 @@ fn made(
 #[test]
 fn a_face_level_with_the_moved_one_stays() {
     let mut wrong = Vec::new();
-    for p in &parts() {
+    for p in parts().iter().chain(&rounded()) {
         sound(p.name, &p.body);
         for (form, b) in &forms(p) {
             let asks: Vec<_> = p.asks.iter().map(|&(at, d)| (there(p, b, at), d)).collect();
