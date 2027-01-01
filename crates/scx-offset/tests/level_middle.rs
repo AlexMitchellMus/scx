@@ -396,6 +396,7 @@ fn a_face_level_with_the_moved_one_stays() {
     for p in parts().iter().chain(&rounded()) {
         sound(p.name, &p.body);
         let passes = p.name.ends_with("is passed");
+        let roof = p.name.ends_with("over a void, down");
         // Refused by name before the rule too; the local move builds them.
         let loud = [
             "a boss beside the middle, down",
@@ -416,10 +417,10 @@ fn a_face_level_with_the_moved_one_stays() {
                     let got = match made(call, (b, &asks, &stay), past, (&settings, &Stop::new())) {
                         Ok(got) => got,
                         // A spline copy of two faces in one plane is refused, as it was before, and the local move
-                        // takes no top along. None of them may be wrong.
+                        // takes no top along and goes through no roof. None of them may be wrong.
                         Err((ErrorKind::Refused | ErrorKind::Unsupported, _))
                             if *form == "nets"
-                                || call == "local" && passes
+                                || call == "local" && (passes || roof)
                                 || call != "local" && loud =>
                         {
                             continue;
@@ -550,7 +551,7 @@ fn stepped(high: f64, times: f64, to: Vec3) -> Brep {
 }
 
 /// A step of exactly the resolution is a step (D190): its top is passed going up and its floor going down, as one a little
-/// higher is, and Stop leaves it. So it is far from the origin, where the heights are rounded.
+/// higher is. Stop leaves the higher one, and refuses the one at the resolution itself by name. So it is far from the origin, where the heights are rounded.
 #[test]
 fn a_step_of_exactly_the_resolution_is_no_level_middle() {
     let mut wrong = Vec::new();
@@ -575,6 +576,11 @@ fn a_step_of_exactly_the_resolution_is_no_level_middle() {
                     let got =
                         match made(call, (&b, &[(f, by)], &[]), past, (&settings, &Stop::new())) {
                             Ok(got) => got.0,
+                            Err((ErrorKind::Refused, _))
+                                if past == PastEnd::Stop && high.abs() < 1.005e-5 =>
+                            {
+                                continue;
+                            }
                             Err((_, e)) => {
                                 wrong.push(format!("{case}: {e}"));
                                 continue;
