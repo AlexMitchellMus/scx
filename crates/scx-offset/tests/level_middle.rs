@@ -20,6 +20,7 @@ use crate::sc_b12::{
     block, cut, extrude_in, face_at, fillet, frame, mm, polygon, sound, union, vol, with_cx,
 };
 
+const CALLS: [&str; 3] = ["offset", "direct", "local"];
 const STYLES: [PastEnd; 3] = [PastEnd::Stop, PastEnd::CutThrough, PastEnd::AsBefore];
 
 /// A body, its moved faces each by a point on it and how far it goes, what that adds, and a point on each face that stays.
@@ -274,7 +275,7 @@ fn there(p: &Part, b: &Brep, at: [f64; 3]) -> FaceId {
     b.faces().nth(i).unwrap().id()
 }
 
-/// The move by the face offset or, for one face, by the direct move: the body, where the faces `stay` went, and the work.
+/// The move by the face offset or, for one face, by the direct move or the local one: the body, where the faces `stay` went, and the work.
 fn made(
     call: &str,
     (b, asks, stay): (&Brep, &[(FaceId, f64)], &[FaceId]),
@@ -293,8 +294,17 @@ fn made(
             .collect();
         return Ok((d.body, kept, d.report.work));
     }
-    let by = Motion::Offset(mm(asks[0].1));
-    let d = direct::move_faces_with(b, &[asks[0].0], by, past, cx)
+    let (picks, by) = ([asks[0].0], Motion::Offset(mm(asks[0].1)));
+    if call == "direct" {
+        let d = direct::move_faces_with(b, &picks, by, past, cx)
+            .map_err(|e| (e.kind(), format!("{e:?}")))?;
+        let kept = stay
+            .iter()
+            .map(|&f| d.changes.faces.kept(f).to_vec())
+            .collect();
+        return Ok((d.body, kept, d.report.work));
+    }
+    let d = scx_local::move_faces_with(b, &picks, by, past, cx)
         .map_err(|e| (e.kind(), format!("{e:?}")))?;
     let kept = stay
         .iter()
@@ -303,7 +313,7 @@ fn made(
     Ok((d.body, kept, d.report.work))
 }
 
-/// Every part in every style, by both calls, as planes and as nets, under both proof modes: the volume, a clean check, and
+/// Every part in every style, by each call, as planes and as nets, under both proof modes: the volume, a clean check, and
 /// each face that was not asked for still there under its own name.
 #[test]
 fn a_face_level_with_the_moved_one_stays() {
@@ -313,11 +323,8 @@ fn a_face_level_with_the_moved_one_stays() {
         for (form, b) in &forms(p) {
             let asks: Vec<_> = p.asks.iter().map(|&(at, d)| (there(p, b, at), d)).collect();
             let stay: Vec<_> = p.stay.iter().map(|&at| there(p, b, at)).collect();
-            for (call, past) in ["offset", "direct"]
-                .into_iter()
-                .flat_map(|c| STYLES.map(|s| (c, s)))
-            {
-                if call == "direct" && asks.len() > 1 {
+            for (call, past) in CALLS.into_iter().flat_map(|c| STYLES.map(|s| (c, s))) {
+                if call != "offset" && asks.len() > 1 {
                     continue;
                 }
                 for proofs in [Proofs::Prove, Proofs::Sample] {
