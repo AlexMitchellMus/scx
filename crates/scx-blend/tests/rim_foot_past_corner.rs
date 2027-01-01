@@ -305,10 +305,60 @@ fn a_rims_blend_that_only_the_sheet_builds_close_to_the_side() {
     }
 }
 
+/// A grant that ends while the corners of such a blend are looked at is a spent budget, not a crossing:
+/// about what the whole blend told, and a unit less, it is built or out of budget. So is a round cut with a split of
+/// its supports, whose trim is on the blend's budget.
+#[test]
+fn a_rims_blend_on_what_it_told_is_built_or_out_of_budget() {
+    for (of, (big, r, a, h), seam, size, truth) in [
+        (
+            Of::Boss,
+            (4.5, 2.5, 2.9, -1.75),
+            270.0,
+            0.897_108,
+            0.806_549,
+        ),
+        (Of::Hole, (3.0, 2.5, 4.0, -1.75), 90.0, 2.4, 7.218_775),
+    ] {
+        let rim = Rim { of, big, r, a, h };
+        let (body, ring) = part(rim, seam);
+        let asks = [BlendAsk {
+            edges: ring,
+            size: Size::Radius(mm(size)),
+            section: Section::Circle,
+        }];
+        let on = |limit: Option<u64>| {
+            let mut settings = Settings::new().with_proofs(Proofs::Prove);
+            if let Some(limit) = limit {
+                settings = settings.with_budget(limit);
+            }
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend(&body, &asks, &mut cx)
+        };
+        let whole = on(None).unwrap_or_else(|e| panic!("{rim:?}: {e:?}"));
+        let told = whole.done.report.work;
+        let right = |b: &Brep| (moved(rim.of, &body, b) - truth).abs() < 3e-5;
+        assert!(right(&whole.done.body));
+        // the looks at the new body take a share of what is left, so the least that is enough is above it
+        let near = (48..=54).map(|k| told * k / 50);
+        for limit in near.chain([told - 1, told / 2]) {
+            match on(Some(limit)) {
+                Ok(b) => assert!(right(&b.done.body), "{rim:?} on {limit}"),
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{rim:?} on {limit}: {e:?}"),
+            }
+        }
+        assert!(
+            on(Some(told * 5 / 4)).is_ok(),
+            "{rim:?} on {told} and a quarter"
+        );
+    }
+}
+
 /// Rounds past the size from which the piece on the corner's round has sections over 113 degrees wide before
 /// the side, so that its net writes them in two halves and the piece on the flat in one arc. Both
-/// pieces share the section at the change. The widest is .006 under the size whose ball is
-/// stuck at the side, `45.8125 / 19`; from there up the change is too close to it, and is refused.
+/// pieces share the section at the change. The widest is the last size tried on this part that builds; those
+/// tried above it, up to the size whose ball is stuck at the side (`45.8125 / 19`), are refused (#4170).
 #[test]
 fn a_rims_round_that_widens_past_its_foots_change_is_sewn() {
     let rim = Rim {
@@ -1147,8 +1197,8 @@ impl Trace for StopAt<'_> {
 }
 
 /// The rim with the far top edge, whose sheet is refused for the two together and whose chains are then built
-/// in turns: both tries are on one grant. No answer took more than it was given; one unit less than the
-/// whole is a spent budget, as is a grant that the first try leaves too little of; and a stop set as either
+/// in turns: both tries are on one grant. The least that is enough is what the whole told, within a fiftieth,
+/// and one unit less is a spent budget, as is a grant that the first try leaves too little of; a stop set as either
 /// turn begins ends the blend there.
 #[test]
 fn a_rim_built_in_turns_is_on_what_the_refused_blend_left() {
@@ -1179,24 +1229,40 @@ fn a_rim_built_in_turns_is_on_what_the_refused_blend_left() {
         };
         let made = {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
-            blend(&body, &asks, &mut cx).map(|b| b.done.report.work)
+            blend(&body, &asks, &mut cx).map(|b| (b.done.report.work, vol(&b.done.body).to_bits()))
         };
         (made, scratch.charged(), trace.seen.into_inner())
     };
     let (made, all, turns) = run(None, 0);
-    assert_eq!((made.unwrap(), turns), (all, 2));
-    for grant in [all / 4, all / 2, all - all / 4, all - 1] {
-        let (made, _, _) = run(Some(grant), 0);
-        let e = made.unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {all}: {e:?}");
+    let (told, whole) = made.unwrap();
+    assert_eq!((told, turns), (all, 2));
+    // whether `grant` is enough: the whole blend, else a spent budget
+    let enough = |grant: u64| match run(Some(grant), 0).0 {
+        Ok((work, body)) => {
+            assert!(work <= all && body == whole, "on {grant}: {work} of {all}");
+            true
+        }
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {all}: {e:?}");
+            false
+        }
+    };
+    let mut short = all - all / 4;
+    for grant in [all / 4, all / 2, short] {
+        assert!(!enough(grant), "{grant} of {all}");
     }
-    let mut enough = all;
-    while let (Err(e), _, _) = run(Some(enough), 0) {
-        assert_eq!(e.kind(), ErrorKind::Exhausted, "{enough}: {e:?}");
-        enough *= 2;
-        assert!(enough <= 64 * all, "{enough}");
+    let mut full = 2 * all;
+    assert!(enough(full));
+    while full - short > 1 {
+        let mid = short + (full - short) / 2;
+        if enough(mid) {
+            full = mid;
+        } else {
+            short = mid;
+        }
     }
-    assert_eq!(run(Some(enough), 0).0.unwrap(), all);
+    // the readings before a route is chosen are told, and each has the whole grant
+    assert!(all.abs_diff(full) < all / 50, "{full} of {all}");
     for at in [1, 2] {
         let (made, used, turns) = run(None, at);
         assert_eq!(made.unwrap_err().kind(), ErrorKind::Cancelled);

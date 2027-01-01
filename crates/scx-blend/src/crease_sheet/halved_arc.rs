@@ -24,25 +24,35 @@ use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 /// How many control points a section has as one arc, and as its two halves.
 const FORMS: [usize; 2] = [3, 5];
 
+/// The degree of `net`'s sections across it, at a fixed `u`, and how many control points each has: read off
+/// its `v` knots, no section made.
+pub(super) fn form(net: &NurbsSurface<3>) -> [usize; 2] {
+    let degree = net.degree(ParamAxis::V);
+    let knots = net.knots(ParamAxis::V).len();
+    [degree, knots.saturating_sub(degree + 1)]
+}
+
 /// The pcurve at `u` of the circle section `edge` over the whole `over` on a net whose own section there is
-/// `own`, from `v[0]` to `v[1]`, where one of the two is one arc and the other its two halves. `None` where
+/// of the [`form`] `own`, from `v[0]` to `v[1]`, where one of the two is one arc and the other its two halves. `None` where
 /// they are of one form, or of any other.
 pub(super) fn pcurve(
     (edge, over): (&NurbsCurve<3>, Extent1d),
-    own: &NurbsCurve<3>,
+    own: [usize; 2],
     u: f64,
     v: [f64; 2],
 ) -> Option<Curve2> {
-    if edge.degree() != 2 || own.degree() != 2 {
+    let [degree, count] = own;
+    if edge.degree() != 2 || degree != 2 {
         return None;
     }
     let [one, two] = FORMS;
     // whether the edge is the one arc
-    let whole = match (edge.points().len(), own.points().len()) {
+    let whole = match (edge.points().len(), count) {
         (a, b) if (a, b) == (one, two) => true,
         (a, b) if (a, b) == (two, one) => false,
         _ => return None,
@@ -121,13 +131,14 @@ mod tests {
     #[test]
     fn the_two_forms_of_an_arc_meet_at_each_parameter() {
         let over = Extent1d::new(0.0, 1.0).unwrap();
+        let of = |c: &NurbsCurve<3>| [c.degree(), c.points().len()];
         // from a shallow arc to the widest a net has as one
         for a in [0.05, 0.4, 0.8, 0.98] {
             for halves in [false, true] {
                 let (edge, own) = (arc(a, halves), arc(a, !halves));
                 for turned in [false, true] {
                     let v = if turned { [1.0, 0.0] } else { [0.0, 1.0] };
-                    let pc = pcurve((&edge, over), &own, 7.0, v).unwrap();
+                    let pc = pcurve((&edge, over), of(&own), 7.0, v).unwrap();
                     let mut uneven = 0.0_f64;
                     for i in 0..=20 {
                         let t = f64::from(i) / 20.0;
@@ -155,7 +166,7 @@ mod tests {
                 }
             }
             let (edge, own) = (arc(a, false), arc(a, false));
-            assert!(pcurve((&edge, over), &own, 0.0, [0.0, 1.0]).is_none());
+            assert!(pcurve((&edge, over), of(&own), 0.0, [0.0, 1.0]).is_none());
         }
     }
 }

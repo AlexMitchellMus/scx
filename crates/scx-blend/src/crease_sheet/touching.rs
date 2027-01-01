@@ -29,6 +29,7 @@
 //!
 //! The lamina is then sewn into the body as any crease sheet is ([`super::trimmed_in`]).
 
+use scx_boolean::BooleanError;
 use scx_brep::{Face, UseGeom, UvSide};
 use scx_curve::CurveError;
 use scx_num::budget::Stop;
@@ -37,14 +38,13 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
 use scx_nurbs_surface::ParamAxis;
-use scx_stitch::{Seam, stitch_along};
+use scx_stitch::{Seam, StitchError, stitch_along};
 use scx_surface::{PcurveAim, PcurveFitError, spline_pcurve};
 
 use super::{
-    Bend, BlendAsk, BooleanError, Brep, Budget, CreaseSheet, Creased, Curve, Cut, Cx, EdgeId,
-    EdgeShape, Entity, Exhausted, Extent1d, FaceId, GeomError, InsertError, Origin, Placed, Point3,
-    Recorded, START, SheetFace, StitchError, Surface, Tool, Want, place, section_plane,
-    split_faces, trimmed_in, written,
+    Bend, BlendAsk, Brep, Budget, CreaseSheet, Creased, Curve, Cut, Cx, EdgeId, EdgeShape, Entity,
+    Exhausted, Extent1d, FaceId, GeomError, InsertError, Origin, Placed, Point3, Recorded, START,
+    SheetFace, Surface, Tool, Want, place, section_plane, split_faces, trimmed_in, written,
 };
 use crate::balance::on_balance;
 use crate::{Trace, TraceError};

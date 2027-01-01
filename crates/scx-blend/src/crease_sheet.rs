@@ -82,7 +82,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::PointClass;
-use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
+use scx_boolean::{Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, UvSide,
@@ -91,6 +91,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Inversion, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper};
@@ -99,7 +100,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_stitch::{StitchError, Want};
+use scx_stitch::Want;
 use scx_surface::blend::{Blend, NetFit};
 use scx_surface::extend_by_margin;
 use scx_surface::{Definition, Procedural};
@@ -109,7 +110,7 @@ use crate::balance::{noted, on_balance};
 use crate::crease_trim::{Creased, Cut};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
 use crate::trace::Piece;
-use crate::{Bend, BlendAsk, GeomError, InsertError, MadeBlend, MadeFace, PlanError};
+use crate::{Bend, BlendAsk, GeomError, InsertError, MadeBlend, MadeFace, RunOutWhy};
 
 mod corner;
 mod cut_seam;
@@ -296,9 +297,7 @@ impl CurvedEnd {
     ) -> Result<bool, InsertError> {
         match self.surface.invert(p, None, None, budget, cx.stop) {
             Ok(inv) => Ok((self.surface.point(inv.foot().at) - p).length() <= reach),
-            Err(SurfaceError::Exhausted(x)) => Err(x.into()),
-            Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
-            Err(_) => Ok(false),
+            Err(e) => no_foot(e).map(|()| false),
         }
     }
 }
@@ -400,11 +399,9 @@ impl CreaseSheet {
                 |cx| split_faces(body, &split, &tools, cx),
                 |r| r.as_ref().map_or(0, |d| d.report.work),
             )?;
-            match done {
-                Ok(d) => (d.body, d.changes),
-                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-                Err(_) => return Ok(None),
+            match self.step(done, cx)? {
+                Some(d) => (d.body, d.changes),
+                None => return Ok(None),
             }
         };
         // the section of the supports: their edges on one of the planes, made by the cut or
@@ -441,6 +438,35 @@ impl CreaseSheet {
     #[must_use]
     pub const fn body(&self) -> &Brep {
         &self.body
+    }
+
+    /// What a step of the sheet's own operations (a split, an imprint, a sewing) made; `None` where the
+    /// geometry is refused.
+    ///
+    /// # Errors
+    ///
+    /// A defect by the sheet's first edge, a spent budget or a stop.
+    fn step<T>(
+        &self,
+        made: Result<T, impl Into<RunOutWhy>>,
+        cx: &Cx<'_>,
+    ) -> Result<Option<T>, InsertError> {
+        let made = made.map_err(Into::into);
+        // a failure put in one of this call's steps (the tests)
+        #[cfg(test)]
+        let made = crate::carry_on::tests::injected(made, cx.stop);
+        match made {
+            Ok(made) => Ok(Some(made)),
+            // a sheet has a face
+            Err(e) => (self.faces.first())
+                .map_or(Ok(()), |f| crate::carry_on::failed(e, f.edge, cx))
+                .map(|()| None),
+        }
+    }
+
+    /// [`unbuilt`] by the sheet's first edge.
+    fn given_up(&self, why: impl Into<RunOutWhy>) -> Result<(), InsertError> {
+        self.faces.first().map_or(Ok(()), |f| unbuilt(why, f.edge))
     }
 
     /// Its faces of a round: all but a ring's steps.
@@ -592,13 +618,9 @@ impl CreaseSheet {
                 |cx| split_faces(&self.body, &asked, &tools, cx),
                 |r| r.as_ref().map_or(0, |d| d.report.work),
             )?;
-            match split {
-                Ok(done) => (done.body, done.changes),
-                Err(BooleanError::Exhausted { limit }) => {
-                    return Err(Exhausted { limit }.into());
-                }
-                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-                Err(_) => return Ok(None),
+            match self.step(split, cx)? {
+                Some(done) => (done.body, done.changes),
+                None => return Ok(None),
             }
         };
         // each piece kept where its inner point is in the body's material (a concave chain's,
@@ -635,7 +657,10 @@ impl CreaseSheet {
                         return Err(Exhausted { limit }.into());
                     }
                     Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(None),
+                    Err(e) => {
+                        self.given_up(e)?;
+                        return Ok(None);
+                    }
                 };
             match class {
                 PointClass::In(r) => {
@@ -788,12 +813,12 @@ impl CreaseSheet {
                 budget.charge(1)?;
                 cx.stop.check()?;
                 held = held
-                    && f.surface()
-                        .invert(p, None, None, budget, cx.stop)
-                        .is_ok_and(|inv| {
-                            f.contains_uv(inv.foot().at)
-                                .is_some_and(|s| s != UvSide::Outside)
-                        });
+                    && match f.surface().invert(p, None, None, budget, cx.stop) {
+                        Ok(inv) => {
+                            (f.contains_uv(inv.foot().at)).is_some_and(|s| s != UvSide::Outside)
+                        }
+                        Err(e) => no_foot(e).map(|()| false)?,
+                    };
             }
             if held {
                 return Ok(Some(g));
@@ -932,9 +957,10 @@ impl CreaseSheet {
                 };
                 let inv = match surface.invert(mid, None, None, budget, cx.stop) {
                     Ok(inv) => inv,
-                    Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
-                    Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
-                    Err(_) => continue,
+                    Err(e) => {
+                        no_foot(e)?;
+                        continue;
+                    }
                 };
                 if (surface.point(inv.foot().at) - mid).length() <= sf.bound + tol {
                     held.push(s);
@@ -1306,7 +1332,8 @@ impl Inside {
         // the pieces the end faces grow by, each with the end face it is merged into
         let mut grown: Vec<(usize, FaceId)> = Vec::new();
         if fills {
-            let Some(pieces) = cut_seam::grown(self, &open, &kept, &mut *budget, cx)? else {
+            let Some(pieces) = cut_seam::grown((sheet, self), &open, &kept, &mut *budget, cx)?
+            else {
                 return Ok(None);
             };
             for (piece, g) in pieces {
@@ -1322,11 +1349,8 @@ impl Inside {
             |cx| scx_stitch::stitch(&parts, Want::Solid, cx),
             |r| r.as_ref().map_or(0, |s| s.done.report.work),
         )?;
-        let done = match sewn {
-            Ok(s) => s.done,
-            Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-            Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
+        let Some(done) = sheet.step(sewn.map(|s| s.done), cx)? else {
+            return Ok(None);
         };
         // the stitch as an edit of the imprinted body: the lamina's pieces (operand 1) made
         // along their links' edges, the rest of it new; what the take-off removed, removed
@@ -1506,11 +1530,8 @@ impl Inside {
                 |cx| imprint_curves(&out, f, &cuts, cx),
                 |r| r.as_ref().map_or(0, |d| d.done.report.work),
             )?;
-            let done = match imprinted {
-                Ok(d) => d.done,
-                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-                Err(_) => return Ok(None),
+            let Some(done) = sheet.step(imprinted.map(|d| d.done), cx)? else {
+                return Ok(None);
             };
             let ch = &done.changes;
             let pieces = |es: Vec<EdgeId>| -> Vec<EdgeId> {
@@ -1901,7 +1922,10 @@ pub(crate) fn wall_taken_whole(
                 Ok(s) => s.is_some(),
                 Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
                 Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
-                Err(_) => false,
+                Err(e) => {
+                    unbuilt(e, r.lead())?;
+                    false
+                }
             };
     }
     if turned {
@@ -2077,11 +2101,8 @@ fn steps_merged(
         |cx| scx_stitch::merge_faces(&body, &faces, cx),
         |r| r.as_ref().map_or(0, |m| m.done.report.work),
     )?;
-    let merged = match merged {
-        Ok(m) => m.done,
-        Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-        Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
-        Err(_) => return Ok(None),
+    let Some(merged) = sheet.step(merged.map(|m| m.done), cx)? else {
+        return Ok(None);
     };
     if !with_their_walls(&steps, &merged.changes.faces.merged) {
         return Ok(None);
@@ -2148,9 +2169,8 @@ fn rails_joined(
                 let bound =
                     match crate::geom::on_surfaces(&on, curve, *interval, tol, budget, cx.stop) {
                         Ok(Some(b)) => b,
-                        Err(GeomError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-                        Err(GeomError::Stopped) => return Err(InsertError::Stopped),
-                        Ok(None) | Err(_) => return Ok(None),
+                        Ok(None) => return Ok(None),
+                        Err(e) => return no_geometry(e).map(|()| None),
                     };
                 let to = draft
                     .face_mut(f)
@@ -2350,9 +2370,56 @@ fn planned_past(
     };
     match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop, reads, cx.promotes()) {
         Ok(p) => Ok(Some(p)),
-        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
-        Err(_) => Ok(None),
+        Err(e) if crate::opposite::refuses(e.kind()) => Ok(None),
+        Err(e) => Err(InsertError::Plan(e)),
     }
+}
+
+/// That an inversion failed with `e`: no foot, unless it was stopped, had no budget left or went wrong.
+///
+/// # Errors
+///
+/// Those three, as they are.
+fn no_foot(e: SurfaceError) -> Result<(), InsertError> {
+    match e {
+        SurfaceError::Exhausted(x) => Err(x.into()),
+        SurfaceError::Stopped => Err(InsertError::Stopped),
+        e if e.kind() == ErrorKind::Defect => Err(InsertError::Foot(crate::Unread::Surface(e))),
+        _ => Ok(()),
+    }
+}
+
+/// That a reading of the sheet's own geometry, of a plan's one chain, failed with `cause`: none, as
+/// [`no_foot`].
+///
+/// # Errors
+///
+/// A stop, a spent budget and a defect, as they are.
+fn no_geometry(cause: GeomError) -> Result<(), InsertError> {
+    match cause {
+        GeomError::Exhausted(x) => Err(x.into()),
+        GeomError::Stopped => Err(InsertError::Stopped),
+        cause if cause.kind() == ErrorKind::Defect => Err(InsertError::Geom { chain: 0, cause }),
+        _ => Ok(()),
+    }
+}
+
+/// That a reading or a making of a piece along `edge` failed with `why`, no stop and no spent budget of the
+/// caller's, which the match at hand has answered: not built, unless it went wrong. A search that came
+/// to the end of its own steps is geometry not built.
+///
+/// # Errors
+///
+/// A defect ([`InsertError::RunOutDefect`]).
+fn unbuilt(why: impl Into<RunOutWhy>, edge: EdgeId) -> Result<(), InsertError> {
+    let cause: RunOutWhy = why.into();
+    if cause.kind() != ErrorKind::Defect {
+        return Ok(());
+    }
+    Err(InsertError::RunOutDefect {
+        edge,
+        cause: Box::new(cause),
+    })
 }
 
 /// One piece placed: its net as a surface, the net's parameters at its ends, its record.
@@ -2552,7 +2619,10 @@ fn may_leave_smoothly(
                     Ok(_) => {}
                     Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
                     Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(true),
+                    Err(why) => {
+                        unbuilt(why, e)?;
+                        return Ok(true);
+                    }
                 }
             }
         }
@@ -2596,7 +2666,10 @@ fn reach_of_feet(
                         return Err(InsertError::Exhausted(Exhausted { limit }));
                     }
                     Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(None),
+                    Err(e) => {
+                        unbuilt(e, rim)?;
+                        return Ok(None);
+                    }
                 }
                 for b in points.iter().skip(i + 1).take(row.degree()) {
                     wide = wide.max(a.distance(*b));
@@ -2655,7 +2728,10 @@ pub(crate) fn sheet_of(
             Ok(over) => over,
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
+            Err(e) => {
+                unbuilt(e, run.lead())?;
+                return Ok(None);
+            }
         };
         let [start, end] = [
             past[0].filter(|_| k == 0),
@@ -2677,7 +2753,11 @@ pub(crate) fn sheet_of(
             Ok(Some(p)) => p,
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
-            Ok(None) | Err(_) => return Ok(None),
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                unbuilt(e, run.lead())?;
+                return Ok(None);
+            }
         };
         let extended = if let [piece] = pieces.as_mut_slice()
             && piece.own
@@ -2991,8 +3071,12 @@ fn place(
     };
     let net = match built {
         Ok(n) => n,
+        Err(scx_surface::blend::NetError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(scx_surface::blend::NetError::Stopped) => return Err(InsertError::Stopped),
-        Err(_) => return Ok(None),
+        Err(e) => {
+            unbuilt(e, run.lead())?;
+            return Ok(None);
+        }
     };
     budget.charge(1)?;
     let bound = match owed {
@@ -3017,8 +3101,10 @@ fn place(
     let Some(want) = s0.surface().normal(uv0, ABOVE) else {
         return Ok(None);
     };
-    let Ok(p) = crate::geom::facing(net, leader.u(mid), want.into()) else {
-        return Ok(None);
+    let p = match crate::geom::facing(net, leader.u(mid), want.into()) {
+        Ok(p) => p,
+        Err(Some(e)) => return no_foot(SurfaceError::Procedural(e)).map(|()| None),
+        Err(None) => return Ok(None),
     };
     let d = p.net().domain();
     let v = [d.y_interval().min(), d.y_interval().max()];
@@ -3144,14 +3230,11 @@ fn written(
             // not on a foot at the floor, where the section is a part of the net's
             let halved = (p.across(end) == p.v && q.across(0) == q.v)
                 .then(|| {
-                    let Some(Curve::Nurbs(own)) = section(q, 0) else {
-                        return None;
-                    };
-                    let Curve::Nurbs(c) = &curve else {
+                    let (Surface::Procedural(own), Curve::Nurbs(c)) = (&q.surface, &curve) else {
                         return None;
                     };
                     let v = if same { [q0, q1] } else { [q1, q0] };
-                    halved_arc::pcurve((c, over), &own, uq, v)
+                    halved_arc::pcurve((c, over), halved_arc::form(own.net()), uq, v)
                 })
                 .flatten();
             let Some(pcurve) = halved.or_else(|| line(Point2::new(uq, from), Vec2::new(0.0, dir)))
@@ -3168,9 +3251,8 @@ fn written(
                 cx.stop,
             ) {
                 Ok(Some(b)) => Some(b),
-                Err(GeomError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
-                Err(GeomError::Stopped) => return Err(InsertError::Stopped),
-                Ok(None) | Err(_) => return Ok(None),
+                Ok(None) => return Ok(None),
+                Err(e) => return no_geometry(e).map(|()| None),
             };
             let pcurve = Some(pcurve);
             if let Some(uses) = uses_of.get_mut(user) {

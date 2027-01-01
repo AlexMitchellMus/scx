@@ -1902,7 +1902,7 @@ pub enum InsertError {
         cause: Box<BooleanError>,
     },
     /// A step of a chamfer or round carried on past its edge's ends ([`crate::carry_on`],
-    /// rows `PF1205` and `PF4912`) failed with a defect: the blend's answer, never the route
+    /// rows `PF1205` and `PF4912`), or of one cut and sewn as a sheet, failed with a defect: the blend's answer, never the route
     /// not taken.
     RunOutDefect {
         /// The edge the step's run-out is of.
@@ -3415,6 +3415,12 @@ pub enum RunOutWhy {
     Trace(crate::TraceError),
     /// The blend on the part without a wall's solid (row PF6819): what it names are that part's.
     Blend(Box<InsertError>),
+    /// The blend's sheet was not sewn in, or two faces it left were not merged.
+    Stitch(scx_stitch::StitchError),
+    /// The net of a piece of the blend's sheet.
+    Net(scx_surface::blend::NetError),
+    /// The pcurve of an edge of a face beside the blend's sheet.
+    Pcurve(PcurveFitError),
 }
 
 impl RunOutWhy {
@@ -3430,6 +3436,9 @@ impl RunOutWhy {
             Self::Curve(cause) => cause.kind(),
             Self::Trace(cause) => cause.kind(),
             Self::Blend(cause) => cause.kind(),
+            Self::Stitch(cause) => cause.kind(),
+            Self::Net(cause) => cause.kind(),
+            Self::Pcurve(cause) => cause.kind(),
         }
     }
 }
@@ -3447,7 +3456,28 @@ impl fmt::Display for RunOutWhy {
                 write!(f, "the blend on the part without the wall failed: {cause}")
             }
             Self::Trace(cause) => write!(f, "the blend was not traced: {cause}"),
+            Self::Stitch(cause) => write!(f, "the blend's sheet was not sewn in: {cause}"),
+            Self::Net(cause) => write!(f, "the blend's sheet was not made: {cause}"),
+            Self::Pcurve(cause) => write!(f, "an edge was not placed on its face: {cause}"),
         }
+    }
+}
+
+impl From<scx_stitch::StitchError> for RunOutWhy {
+    fn from(e: scx_stitch::StitchError) -> Self {
+        Self::Stitch(e)
+    }
+}
+
+impl From<scx_surface::blend::NetError> for RunOutWhy {
+    fn from(e: scx_surface::blend::NetError) -> Self {
+        Self::Net(e)
+    }
+}
+
+impl From<PcurveFitError> for RunOutWhy {
+    fn from(e: PcurveFitError) -> Self {
+        Self::Pcurve(e)
     }
 }
 
@@ -20789,9 +20819,12 @@ fn passes(
         // whether the blend was planned again with its leaves run out, whose chains `plan`
         // does not hold
         let replanned = ran_out.is_some();
-        let tried = match &ran_out {
-            Some((plan, routes)) => once(body, plan, asks, routes, opts, budget, cx),
-            None => once(body, plan, asks, routes, opts, budget, cx),
+        let (on, by) = (ran_out.as_ref()).map_or((plan, routes), |(plan, routes)| (plan, routes));
+        // the end at which the attempt kept one of two supports that were not told apart, where that
+        // is what was refused: the one case for a second try, below
+        let (tried, close) = match once_told(body, on, asks, by, opts, budget, cx) {
+            Ok(made) => (Ok(made), None),
+            Err(OnceRefused { cause, close }) => (Err(*cause), close),
         };
         // a round that takes the whole wall beside an earlier round its ball does not fit in names the
         // size up to which the two trim each other, not the one its rail alone stays on the wall to
@@ -20936,35 +20969,28 @@ fn passes(
                 // the change that the supports are not told apart (#2724), which one of them
                 // alone did not build: the sheet of both, else the refusal.
                 // Retry, declared (row PF11877; scx's own, [`Owed::ScxRetry`]): at such an end either
-                // route may be the one that builds, and nothing read before tells which
-                // perf: #2724: on a refusal only, the end's reading, and where it is one the sheet
-                if crate::opposite::refuses(e.kind())
-                    && crate::crease_sheet::cut_seam_refused(&e).is_none()
-                    && let ends = crate::crease_sheet::parted_end(body, plan, asks, budget, cx)?
-                    && ends.close.is_some()
-                    && crate::crease_sheet::sheet_asked(plan, &ends.told)
-                {
-                    let sheet = match crate::crease_sheet::cut_seam(body, plan, asks, budget, cx) {
-                        Err(e) if crate::opposite::refuses(e.kind()) => None,
-                        sheet => sheet?,
-                    };
-                    if let Some((out, changes, made, corners)) = sheet {
-                        crate::room::room(&out, &made, &corners, budget, cx)?;
-                        cx.scratch.owe(Owed::ScxRetry, None);
-                        let report = reported(&out, budget.used());
-                        let done = Done::new(out, changes, report);
-                        return Ok(settled(Blended::new(done, made, corners), cx, mark));
-                    }
+                // route may be the one that builds, and nothing read before tells which. Only for the
+                // plan that was refused on one support, and at the end it was kept at
+                // perf: #2724: on such a refusal only, the sheet
+                let sheet = match close.filter(|_| crate::opposite::refuses(e.kind())) {
+                    Some(at) => second_sheet(body, on, asks, at, budget, cx)?,
+                    None => None,
+                };
+                if let Some(made) = sheet {
+                    made
+                } else {
+                    // the pin's `end_passing_over_end_face` (#19454), once nothing else built the
+                    // chain: refused as too large where one of its Ends passes over its end face
+                    return Err(match e {
+                        InsertError::Geom { chain, cause } if !replanned => InsertError::Geom {
+                            chain,
+                            cause: crate::geom::passes_over(
+                                body, plan, chain, cause, budget, cx.stop,
+                            ),
+                        },
+                        e => e,
+                    });
                 }
-                // the pin's `end_passing_over_end_face` (#19454), once nothing else built the
-                // chain: refused as too large where one of its Ends passes over its end face
-                return Err(match e {
-                    InsertError::Geom { chain, cause } if !replanned => InsertError::Geom {
-                        chain,
-                        cause: crate::geom::passes_over(body, plan, chain, cause, budget, cx.stop),
-                    },
-                    e => e,
-                });
             }
             Ok(made) => made,
         };
@@ -24149,9 +24175,66 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Made, InsertError> {
+    once_told(body, plan, asks, routes, opts, budget, cx).map_err(|refused| *refused.cause)
+}
+
+/// Why [`once_told`] did not build a pass.
+struct OnceRefused {
+    cause: Box<InsertError>,
+    /// Where the pass kept one of the two supports its foot changes between, as they are not told apart at
+    /// an end face there ([`crate::crease_sheet::PartedEnds::close`]), and that is what was refused: the
+    /// end. `None` for anything refused before that choice, and for what is no refusal of the geometry.
+    close: Option<crate::crease_sheet::Parted>,
+}
+
+impl From<InsertError> for OnceRefused {
+    fn from(cause: InsertError) -> Self {
+        let cause = Box::new(cause);
+        Self { cause, close: None }
+    }
+}
+
+/// [`once`], a refusal told with the end a second try may be made at.
+#[allow(clippy::too_many_arguments)] // as `once`
+fn once_told(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Made, OnceRefused> {
     let mut made = once_made(body, plan, asks, routes, opts, budget, cx)?;
     places_owed(&mut made.0, plan, &made.2, budget, cx)?;
     Ok(made)
+}
+
+/// The second try of a pass of `plan` refused on one support at the end `close` ([`OnceRefused::close`]):
+/// the sheet of both, finished as [`once`] finishes a pass. `None` where that is refused too.
+///
+/// # Errors
+///
+/// A defect, a spent budget or a stop.
+fn second_sheet(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    close: crate::crease_sheet::Parted,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Made>, InsertError> {
+    let sheet = match crate::crease_sheet::cut_seam(body, plan, asks, &[close], budget, cx) {
+        Err(e) if crate::opposite::refuses(e.kind()) => None,
+        sheet => sheet?,
+    };
+    let Some(mut made) = sheet else {
+        return Ok(None);
+    };
+    crate::room::room(&made.0, &made.2, &made.3, budget, cx)?;
+    places_owed(&mut made.0, plan, &made.2, budget, cx)?;
+    cx.scratch.owe(Owed::ScxRetry, None);
+    Ok(Some(made))
 }
 
 /// Notes at each face made what it owes for a stretch of a rail read at places alone
@@ -24230,10 +24313,10 @@ fn once_made(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
+) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), OnceRefused> {
     // a chain on nets read off its face, though its width is read short of that face's end (row PF9280)
     if let Some(refused) = crate::flat_corner::off_untold(body, plan, asks, budget, cx)? {
-        return Err(refused);
+        return Err(refused.into());
     }
     // a lone convex blend wider than a face beside it whose far edge is a foot keeps that foot
     // (row PF7858, the pin's `EdgeOverflow::KeepEdges`): cut there, built whole; before the rail
@@ -24254,7 +24337,7 @@ fn once_made(
                 ..
             },
         ) => {
-            return past_the_mouth(body, plan, asks, opts, budget, cx)?.ok_or(e);
+            return Ok(past_the_mouth(body, plan, asks, opts, budget, cx)?.ok_or(e)?);
         }
         read => read?,
     };
@@ -24264,7 +24347,7 @@ fn once_made(
     // a blend whose end cut, the plane of a wall carried on over the edge, runs past the end's own piece of an
     // edge in several (row PF8942): refused naming the size that stays in it, whatever route would cut it
     if let Some(refused) = crate::crease::past_its_piece(body, plan, asks, budget, cx)? {
-        return Err(refused);
+        return Err(refused.into());
     }
     // a chamfer that fills the whole of a floor its body's outer wall closes round (row PF5114,
     // the pin's `concave_blend_rims_of_face`), decided from its section before anything is
@@ -24290,9 +24373,15 @@ fn once_made(
         once_on_one(body, plan, asks, by, opts, budget, cx)
     };
     if ends.told.is_empty() {
-        return on_one(budget, cx);
+        let close = (ends.close).filter(|at| crate::crease_sheet::sheet_asked(plan, &[*at]));
+        return on_one(budget, cx).map_err(|cause| OnceRefused {
+            close: close.filter(|_| crate::opposite::refuses(cause.kind())),
+            cause: Box::new(cause),
+        });
     }
-    parted_made(body, plan, asks, &ends.told, on_one, budget, cx)
+    Ok(parted_made(
+        body, plan, asks, &ends.told, on_one, budget, cx,
+    )?)
 }
 
 /// The blend of `plan`, whose chains have the ends `told`, each on an end face that cuts the section
@@ -24323,7 +24412,7 @@ fn parted_made(
         return on_one(budget, cx);
     };
     if crate::crease_sheet::sheet_asked(plan, told) {
-        let sheet = crate::crease_sheet::cut_seam(body, plan, asks, budget, cx)?;
+        let sheet = crate::crease_sheet::cut_seam(body, plan, asks, told, budget, cx)?;
         let made = sheet.ok_or(refused)?;
         crate::room::room(&made.0, &made.2, &made.3, budget, cx)?;
         return Ok(made);
@@ -58174,7 +58263,7 @@ mod parted_chains {
         };
         assert!(crate::crease_sheet::sheet_asked(&plan, &[end]));
         let sheet =
-            crate::crease_sheet::cut_seam(&body, &plan, &asks, (&mut budget, &mut 0), &mut cx)
+            crate::crease_sheet::cut_seam(&body, &plan, &asks, &ends.told, &mut budget, &mut cx)
                 .unwrap()
                 .unwrap();
         // told a hair from the change, so that no sheet is asked
@@ -58205,9 +58294,8 @@ mod parted_chains {
             ),
         ] {
             let mark = cx.scratch.owed_mark();
-            let on_one = |_: &mut Budget, _: &mut u64, _: &mut Cx<'_>| other;
-            let accounts = (&mut budget, &mut 0);
-            let got = parted_made(&body, &plan, &asks, &[told], on_one, accounts, &mut cx);
+            let on_one = |_: &mut Budget, _: &mut Cx<'_>| other;
+            let got = parted_made(&body, &plan, &asks, &[told], on_one, &mut budget, &mut cx);
             let owed = format!("{:?}", cx.scratch.take_owed(mark));
             match (got, want) {
                 (Ok(_), None) => assert!(owed.contains("SupportKept"), "{owed}"),
@@ -58218,6 +58306,81 @@ mod parted_chains {
                     assert!(geometry || e.kind() == kind, "{e:?}");
                 }
                 (got, want) => panic!("{want:?}: {:?}", got.map(|_| ())),
+            }
+        }
+    }
+
+    /// What the sheet's own operations (its splits, its imprint, its sewing) fail with: a defect, a spent
+    /// budget and a stop of any of them are the blend's answer, and only a refusal is no sheet, which leaves the
+    /// first refusal standing. Without one the second try builds the sheet, and owes that it was one;
+    /// for an end the sheet is not cut at it builds none.
+    #[test]
+    fn a_defect_of_the_sheets_own_steps_is_the_answer() {
+        use crate::carry_on::tests::failing;
+        use scx_boolean::{BooleanDefect, BooleanRefusal};
+        use scx_stitch::{StitchError, StitchUnsupported};
+        let (body, ring) = rim();
+        let asks = [BlendAsk {
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(2.6))),
+            ..ask(ring)
+        }];
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let mut budget = Budget::unlimited();
+        let tol = body.resolution().approx();
+        let plan = crate::plan::plan(&body, &asks, tol, &mut budget, cx.stop).unwrap();
+        let ends = crate::crease_sheet::parted_end(&body, &plan, &asks, &mut budget, &cx).unwrap();
+        let end = ends.told[0];
+        let mark = cx.scratch.owed_mark();
+        let made = second_sheet(&body, &plan, &asks, end, &mut budget, &mut cx).unwrap();
+        assert!(made.is_some());
+        let owed = format!("{:?}", cx.scratch.take_owed(mark));
+        assert!(owed.contains("ScxRetry"), "{owed}");
+        let off = crate::crease_sheet::Parted {
+            top: !end.top,
+            ..end
+        };
+        let none = second_sheet(&body, &plan, &asks, off, &mut budget, &mut cx).unwrap();
+        assert!(none.is_none());
+
+        let face = body.faces().next().unwrap().id();
+        let operand = scx_brep::Operand::from_raw(0);
+        let defect = || BooleanError::Defect(BooleanDefect::NoFaceBox { operand, face });
+        // the split of the supports, that of the sheet, two imprints at least, the sewing
+        for at in 0..5 {
+            for (why, want) in [
+                (RunOutWhy::Boolean(defect()), Some(ErrorKind::Defect)),
+                (
+                    RunOutWhy::Boolean(BooleanError::Exhausted { limit: 7 }),
+                    Some(ErrorKind::Exhausted),
+                ),
+                (
+                    RunOutWhy::Stitch(StitchError::Exhausted { limit: 7 }),
+                    Some(ErrorKind::Exhausted),
+                ),
+                (
+                    RunOutWhy::Boolean(BooleanError::Cancelled),
+                    Some(ErrorKind::Cancelled),
+                ),
+                (
+                    RunOutWhy::Boolean(BooleanError::Refused(BooleanRefusal::NoOperands)),
+                    None,
+                ),
+                (
+                    RunOutWhy::Stitch(StitchError::Unsupported(StitchUnsupported::TooLarge)),
+                    None,
+                ),
+            ] {
+                let what = format!("step {at}: {why:?}");
+                let (got, _) = failing(at, why, |cx| {
+                    second_sheet(&body, &plan, &asks, end, &mut Budget::unlimited(), cx)
+                });
+                match (got, want) {
+                    (Ok(None), None) => {}
+                    (Err(e), Some(kind)) => assert_eq!(e.kind(), kind, "{what}: {e:?}"),
+                    (got, _) => panic!("{what}: {:?}", got.map(|m| m.is_some())),
+                }
             }
         }
     }

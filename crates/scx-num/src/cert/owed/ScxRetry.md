@@ -13,7 +13,7 @@ left undecided keeps stage 2's reading (PF1223), recorded on the edge's pieces b
 scx-mass's integration retry chain (PF1222), on the measure's `owed`;
 scx-blend `fill.rs`, a setback corner beside a sharp edge whose fill that bends one way is not
 certified takes the next (PF8521), on the blend's result;
-scx-blend `insert.rs` `passes`, a blend whose foot changes support so close to an end face that the supports
-are not told apart (PF11877): the sheet of both after the general route refuses, on the blend's result. (scx-blend's BL23
+scx-blend `insert.rs` `second_sheet`, a blend whose foot changes support so close to an end face that the
+supports are not told apart (PF11877): the sheet of both after the route of one refuses, on the blend's result. (scx-blend's BL23
 run-out re-plan, PF1204/RD2, is decided up front since blend-exec11: `insert.rs`
 `runs_out_first`.)

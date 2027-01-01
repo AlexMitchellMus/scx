@@ -35,18 +35,18 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::Section;
-use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, SurfaceError, fit_pcurve};
+use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, fit_pcurve};
 
-use super::{Inside, Lies, START, sheet_of, trimmed_in};
+use super::{
+    CreaseSheet, Inside, Lies, START, no_foot, no_geometry, sheet_of, trimmed_in, unbuilt,
+};
 use crate::chain::Link;
 use crate::crease_trim::{Creased, Cut, end_face, plane_cut, turned};
 use crate::flat::pay;
-use crate::geom::{GeomError, on_surfaces};
+use crate::geom::on_surfaces;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_face};
 use crate::trace::{Chord, Run, SeamSection};
-use crate::{
-    BlendAsk, Corner, CornerKind, EndKind, InsertError, Plan, PlanError, Trace, TraceError,
-};
+use crate::{BlendAsk, Corner, CornerKind, EndKind, InsertError, Plan, Trace, TraceError};
 
 /// How many times an end run is marched farther before its sections are taken not to pass the end
 /// face.
@@ -152,9 +152,7 @@ fn foot_on(
 ) -> Result<Option<Foot<Point2>>, InsertError> {
     match s.invert(q, None, None, budget, stop) {
         Ok(on) => Ok(Some(*on.foot())),
-        Err(SurfaceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
-        Err(SurfaceError::Stopped) => Err(InsertError::Stopped),
-        Err(_) => Ok(None),
+        Err(e) => no_foot(e).map(|()| None),
     }
 }
 
@@ -342,7 +340,8 @@ fn reached<'a>(
             continue;
         };
         // perf: the end is marched only beside such an edge
-        let across = if flat_chamfer(body, run) || on.is_none() && !flat(body, face) {
+        let across = if on.is_none() && !flat(body, face) || flat_chamfer(body, run, budget, stop)?
+        {
             BTreeSet::new()
         } else {
             across_seams(body, (run, vertex, face), planned, budget, stop)?
@@ -405,17 +404,34 @@ fn one_support(body: &Brep, f: FaceId, g: FaceId) -> bool {
 /// Whether `run` is a chamfer along one straight edge between two planes. Beside an earlier round
 /// that the end face parts its section over, it is held to the two planes (row `PF11635`), so its
 /// support is not changed here.
-fn flat_chamfer(body: &Brep, run: &Run) -> bool {
-    let line = body.edge(run.lead()).is_some_and(|e| {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return false;
-        };
-        let tol = body.resolution().approx().mm();
-        curve.line_within(*interval, tol).is_some()
-    });
-    run.blend().section() == Section::Chord
-        && line
-        && run.pieces().faces(body).all(|f| flat(body, f))
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: #2724: nothing of a round; of a chamfer its faces, and between planes a spline edge's poles
+fn flat_chamfer(
+    body: &Brep,
+    run: &Run,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    if run.blend().section() != Section::Chord {
+        return Ok(false);
+    }
+    for f in run.pieces().faces(body) {
+        pay(1, budget, stop)?;
+        if !flat(body, f) {
+            return Ok(false);
+        }
+    }
+    let Some(EdgeShape::Curve { curve, interval }) =
+        body.edge(run.lead()).map(scx_brep::Edge::shape)
+    else {
+        return Ok(false);
+    };
+    let tol = body.resolution().approx().mm();
+    let line = curve.line_within_paid(*interval, tol, || pay(1, budget, stop))?;
+    Ok(line.is_some())
 }
 
 /// Whether the edge `e` ends on `face` within `near` of `at`.
@@ -934,9 +950,8 @@ pub(super) fn to_corners(
         let on = [(surface, &image)];
         let bound = match on_surfaces(&on, &curve, over, tol, budget, cx.stop) {
             Ok(Some(b)) => b,
-            Err(GeomError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(GeomError::Stopped) => return Err(InsertError::Stopped),
-            Ok(None) | Err(_) => return Ok(open),
+            Ok(None) => return Ok(open),
+            Err(e) => return no_geometry(e).map(|()| open),
         };
         let written = draft.edit_face(face, |rec| {
             for l in &mut rec.loops {
@@ -977,7 +992,7 @@ type Side = (RegionEdge, [Point3; 2]);
 ///
 /// A spent budget or a stop.
 pub(super) fn grown(
-    inside: &Inside,
+    (sheet, inside): (&CreaseSheet, &Inside),
     open: &Brep,
     ends: &[FaceId],
     budget: &mut Budget,
@@ -1064,7 +1079,7 @@ pub(super) fn grown(
             return Ok(None);
         };
         if !matches!(surface, Surface::Plane(_))
-            && !fitted(&edges, &mut uses, &surface, budget, cx)?
+            && !fitted(sheet, &edges, &mut uses, &surface, budget, cx)?
         {
             return Ok(None);
         }
@@ -1084,6 +1099,7 @@ pub(super) fn grown(
 ///
 /// A spent budget or a stop.
 fn fitted(
+    sheet: &CreaseSheet,
     edges: &[RegionEdge],
     uses: &mut [RegionUse],
     surface: &Surface,
@@ -1100,7 +1116,7 @@ fn fitted(
             Ok(fit) => fit,
             Err(PcurveFitError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(PcurveFitError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(false),
+            Err(e) => return sheet.given_up(e).map(|()| false),
         };
         let bound = match &fit {
             PcurveFit::Fitted(f) => crate::insert::use_bound(Some(f.bound)),
@@ -1349,12 +1365,8 @@ pub(crate) fn parted_on_wider(
             crate::plan::plan_as(&on, asks, tolerance, budget, cx.stop, reads, cx.promotes());
         let planned = match planned {
             Ok(p) => p,
-            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
-                return Err(InsertError::Plan(e));
-            }
-            Err(_) => {
-                continue;
-            }
+            Err(e) if crate::opposite::refuses(e.kind()) => continue,
+            Err(e) => return Err(InsertError::Plan(e)),
         };
         // clear of every change run on so, but not known to be with the splines ending where they do
         let parted = parted_end(&on, &planned, asks, budget, cx)?;
@@ -1406,7 +1418,8 @@ fn widened(
 
 /// `body` with `plan`'s one chain built as the sheet of its pieces, cut by the end faces where its foot
 /// changes support ([`sheet_asked`]). `None` where the sheet is refused: its pieces are not marched past the
-/// end faces, not trimmed or not sewn there, or a corner on an end face is not told ([`corners_told`]).
+/// end faces, not trimmed or not sewn there, or a corner on an end face is not told ([`corners_told`]), and
+/// where it is not cut at each of the ends `at`.
 ///
 /// # Errors
 ///
@@ -1415,6 +1428,7 @@ pub(crate) fn cut_seam(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
+    at: &[Parted],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
@@ -1430,6 +1444,8 @@ pub(crate) fn cut_seam(
         return Ok(None);
     };
     let mut to = [None; 2];
+    // the ends the sheet is run on past, no more than the chain's two
+    let mut cut: Vec<(FaceId, bool)> = Vec::new();
     for (slot, end) in to
         .iter_mut()
         .zip(ends(body, &rolled, planned, trace, budget, cx)?)
@@ -1441,7 +1457,12 @@ pub(crate) fn cut_seam(
                 return Ok(None);
             };
             *slot = Some(on);
+            cut.push((end.face, end.top));
         }
+    }
+    pay(at.len() as u64, budget, cx.stop)?;
+    if !at.iter().all(|at| cut.contains(&(at.face, at.top))) {
+        return Ok(None);
     }
     let Some(sheet) = sheet_of(body, &rolled, to, budget, cx)? else {
         return Ok(None);
@@ -1473,6 +1494,11 @@ fn corners_told(
     let loops =
         crate::balance::on_balance(budget, cx, |cx| scx_check::loops_cross(made, cx), |_| 0)?
             .map_err(crate::room::lift)?;
+    // a pair left open for want of work says nothing about the corners
+    if loops.ran_short() {
+        let limit = budget.limit();
+        return Err(InsertError::Exhausted(Exhausted { limit }));
+    }
     let crossed = loops.list.iter().map(|f| match *f {
         Finding::LoopsCross { face, .. } | Finding::EdgesOverlap { face, .. } => Some(face),
         _ => None,
@@ -1713,7 +1739,7 @@ fn made_there(
             return Ok(None);
         };
         any |= inside;
-        if inside && !on_one(made, on, point(w), budget, cx)? {
+        if inside && !on_one((made, on), end.run.lead(), point(w), budget, cx)? {
             return Ok(None);
         }
         if let Some((w0, was)) = before
@@ -1728,7 +1754,7 @@ fn made_there(
                     None => return Ok(None),
                 }
             }
-            if !on_one(made, on, point(within), budget, cx)? {
+            if !on_one((made, on), end.run.lead(), point(within), budget, cx)? {
                 return Ok(None);
             }
         }
@@ -1750,10 +1776,10 @@ fn inside_at(
     Ok(depth.map(|d| d > cx.doc.resolution().zone().mm()))
 }
 
-/// Whether `q` is on one of the faces `on` of `made`, inside its edges.
+/// Whether `q`, of a section of the run along `edge`, is on one of the faces `on` of `made`, inside its edges.
 fn on_one(
-    made: &Brep,
-    on: &[FaceId],
+    (made, on): (&Brep, &[FaceId]),
+    edge: EdgeId,
     q: Option<Point3>,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -1766,8 +1792,91 @@ fn on_one(
                 return Err(InsertError::Exhausted(Exhausted { limit }));
             }
             Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
-            Ok(false) | Err(_) => {}
+            Ok(false) => {}
+            Err(e) => unbuilt(e, edge)?,
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_num::units::Length;
+    use scx_surface::blend::Section;
+
+    /// Whether a blend is a chamfer of a straight edge between planes: a round is not one, unread; a chamfer
+    /// pays for its faces and for each pole of a spline edge before it is read, so that a spline of four times the
+    /// poles takes as many units more. One unit short is a spent budget, and a stop ends it.
+    #[test]
+    fn a_straight_chamfers_edge_is_paid_for_by_the_pole() {
+        let size = Length::from_mm(10.0);
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let block = scx_make::block(&scx_num::frame::Frame::WORLD, [size; 3], &mut own.cx(&doc));
+        let body = block.unwrap().body;
+        let edge = body.edges().next().unwrap();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!("a collapsed edge");
+        };
+        let [from, to] = [interval.min(), interval.max()].map(|t| curve.point(t));
+        // the edge as a straight quadratic spline of `n` poles
+        let drawn = |n: usize| {
+            let at = |i: usize, of: usize| i as f64 / of as f64;
+            let inner = (1..n - 2).map(|i| interval.min() + interval.length() * at(i, n - 2));
+            let knots: Vec<f64> = core::iter::repeat_n(interval.min(), 3)
+                .chain(inner)
+                .chain(core::iter::repeat_n(interval.max(), 3))
+                .collect();
+            // each pole at the middle of its knots, so that the spline runs as the line does
+            let points: Vec<[f64; 3]> = (knots.windows(2).skip(1).take(n))
+                .map(|k| (f64::midpoint(k[0], k[1]) - interval.min()) / interval.length())
+                .map(|t| (from + (to - from) * t).to_array())
+                .collect();
+            let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+            let line = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let mut draft = body.edit();
+            draft.edge_mut(edge.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(line)),
+                interval: *interval,
+            };
+            draft.finish(&doc).unwrap().0
+        };
+        let read = |on: &Brep, section: Section, grant: u64, stopped: bool| {
+            let asks = [BlendAsk {
+                edges: vec![edge.id()],
+                size: if section == Section::Chord {
+                    crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(1.0)))
+                } else {
+                    crate::Size::Radius(Length::from_mm(1.0))
+                },
+                section,
+            }];
+            let (tol, stop) = (body.resolution().approx(), Stop::new());
+            let plan = crate::plan::plan(&body, &asks, tol, &mut Budget::unlimited(), &stop);
+            let plan = plan.unwrap();
+            let run = &plan.chains()[0].trace().unwrap().runs()[0];
+            if stopped {
+                stop.set();
+            }
+            let mut left = Budget::new(grant);
+            let told = flat_chamfer(on, run, &mut left, &stop);
+            (told, left.used())
+        };
+        let work = |n: usize| {
+            let on = drawn(n);
+            assert_eq!(read(&on, Section::Circle, 0, false), (Ok(false), 0));
+            let (told, used) = read(&on, Section::Chord, u64::MAX, false);
+            assert!(told.unwrap());
+            assert!(read(&on, Section::Chord, used, false).0.unwrap());
+            let short = read(&on, Section::Chord, used - 1, false).0.unwrap_err();
+            assert_eq!(short.kind(), scx_num::error::ErrorKind::Exhausted);
+            let stopped = read(&on, Section::Chord, u64::MAX, true);
+            assert_eq!(stopped, (Err(InsertError::Stopped), 0));
+            used
+        };
+        // two faces, the two ends, and the poles
+        assert_eq!([work(65), work(257)], [68, 260]);
+    }
 }
