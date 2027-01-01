@@ -19,7 +19,7 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
-use crate::faces_cross_flat_net::{Leaf, Sewing, along, knots};
+use crate::faces_cross_flat_net::{Leaf, Sewing, along, pieces};
 
 /// The side of a face from `x` on, `wide` a millimetre outwards: the places `(y, z)` as the control points
 /// of quadratic pieces.
@@ -34,8 +34,8 @@ fn leaf(s: &mut Sewing<'_>, [a, b]: [VertexId; 2], ab: EdgeId, wide: f64, at: &[
     let [c, d] = sides.each_ref().map(|q| s.vertex(*q.last().unwrap()));
     let cd = s.line([c, d]);
     let [ac, bd] = [(&sides[0], [a, c]), (&sides[1], [b, d])].map(|(q, ends)| {
-        let points = q.iter().map(|&p| s.put(p)).collect();
-        let curve = NurbsCurve::new(knots(2, true), points, None).unwrap();
+        let points: Vec<_> = q.iter().map(|&p| s.put(p)).collect();
+        let curve = NurbsCurve::new(pieces(2, (points.len() - 1) / 2), points, None).unwrap();
         s.edge(Curve::Nurbs(Arc::new(curve)), ends)
     });
     let uses = vec![
@@ -52,13 +52,21 @@ fn leaf(s: &mut Sewing<'_>, [a, b]: [VertexId; 2], ab: EdgeId, wide: f64, at: &[
 /// The flat face and the wall, `heights` its control points' heights at `y` = 0, 0.5 to 4.
 fn body(heights: &[f64; 9], wide: f64, turned_round: bool) -> Brep {
     let m = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
-    let mut s = Sewing::new(&m);
+    let at: Vec<[f64; 2]> = (0..9u8)
+        .zip(*heights)
+        .map(|(k, z)| [0.5 * f64::from(k), z])
+        .collect();
+    on(&m, &at, wide, turned_round)
+}
+
+/// The flat face and the wall on the places `(y, z)` of `at`, both moved by `m`.
+fn on(m: &Affine, at: &[[f64; 2]], wide: f64, turned_round: bool) -> Brep {
+    let mut s = Sewing::new(m);
     let ends = [0.0, 10.0].map(|x| s.vertex([x, 0.0, 0.0]));
     let ab = s.line(ends);
-    let ys = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
-    let flat = leaf(&mut s, ends, ab, 0.0, &ys.map(|y| [y, 0.0]));
-    let at: Vec<[f64; 2]> = ys.into_iter().zip(*heights).map(|(y, z)| [y, z]).collect();
-    let wall = leaf(&mut s, ends, ab, wide, &at);
+    let level: Vec<[f64; 2]> = at.iter().map(|&[y, _]| [y, 0.0]).collect();
+    let flat = leaf(&mut s, ends, ab, 0.0, &level);
+    let wall = leaf(&mut s, ends, ab, wide, at);
     s.body(vec![flat, wall], turned_round)
 }
 
@@ -126,4 +134,21 @@ fn a_wall_that_comes_back_is_still_told() {
         });
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The wall parts by 1.024e-5, comes back to 2e-7 of the face a millimetre from the edge and leaves for good,
+/// 8 km out along the edge, where each of the steps back is under the rounding of a place. It is over
+/// the face all the way, so the tracer has no curve to give: the shared piece alone keeps the pair open.
+#[test]
+fn a_wall_that_comes_back_in_steps_under_the_rounding_is_not_told_clean() {
+    let mut heights = vec![0.0, 5.12e-6];
+    heights.extend((0..=102).map(|j| 1.024e-5 + (2e-7 - 1.024e-5) * f64::from(j) / 102.0));
+    heights.extend([4e-5, 8e-5]);
+    let at: Vec<[f64; 2]> = (0..107u8)
+        .zip(heights)
+        .map(|(k, z)| [0.01 * f64::from(k), z])
+        .collect();
+    let m = Affine::translation(Vec3::new(8e6, 0.0, 0.0));
+    let f = check(&on(&m, &at, 0.0, false), Proofs::Prove);
+    assert!(!f.is_clean(), "{f:?}");
 }
