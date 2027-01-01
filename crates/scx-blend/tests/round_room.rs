@@ -18,7 +18,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeOverflow, FitSite, InsertError, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -314,16 +316,27 @@ fn a_straight_round_has_the_same_limit() {
         assert_eq!(from, None);
     }
     // 4.5 thick at the end face and thicker away from it: the limit is 2.198. The rounds under it are not
-    // all built yet, so no smaller size is told
+    // all built yet, so the rule tells no smaller size
     let (body, far) = wall(4.5, 20.0, 3.0);
     let ask = |size: f64| rounded_by(&body, &far, size, Proofs::Prove, &BlendOptions::default());
     for size in [2.7, 3.0 - STEP] {
         match ask(size) {
-            made @ Err(InsertError::TooLarge { .. }) => {
+            made @ Err(InsertError::TooLarge {
+                site: Some(FitSite { from: Some(_), .. }),
+                ..
+            }) => {
                 assert_eq!(told(&body, made, "tapered").1, Some(3.0));
             }
-            // the trace stalls on the corner's round first, and says so
-            Err(InsertError::Plan(_)) => {}
+            // the trace stalls on the corner's round first: the size whose foot, square to the
+            // edge from its end, stays on the flat is told and builds
+            Err(InsertError::TooLarge { fits, .. }) => {
+                let flat = 1.5 * fmath::hypot(50.0, 15.5) / 50.0;
+                assert!(
+                    flat - 0.02 < fits && fits < flat,
+                    "{size}: {fits} of {flat}"
+                );
+                assert!(ask(fits).is_ok(), "{size}: {fits}");
+            }
             made => panic!("tapered {size}: {made:?}"),
         }
     }

@@ -650,6 +650,7 @@ mod round_past_narrowed_end;
 mod round_past_opening;
 mod round_room;
 mod round_tangency;
+mod round_turns_back;
 mod rounded_foot_volume;
 mod rounds_a_hair_apart;
 mod rounds_of_a_tapered_wall;

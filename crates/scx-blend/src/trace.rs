@@ -236,6 +236,16 @@ const CLOSING: f64 = 1.0 / 1024.0;
 /// 29,500 spans (research 80, the `BL18b` as built section), under half of this.
 const MAX_SPANS: usize = 65_536;
 
+/// The spans after which a certified leg first asks whether it creeps toward a point its ball's path
+/// turns back at ([`Tracer::creeps_to_turn`]). It asks again each time it has twice as many: a leg
+/// that ends there has taken at most twice the spans it had when that first showed, and one that
+/// does not has asked at most eleven times.
+const FIRST_TURN_READ: usize = 64;
+
+/// The most knots a read of the path ahead takes ([`Tracer::turn_ahead`]). To a turn it takes about
+/// one for each halving of the way left, 30 to 60.
+const TURN_KNOTS: usize = 512;
+
 /// How a rail ends at one end of its run.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -17197,6 +17207,8 @@ impl<'a> Tracer<'a> {
         let mut creeps = false;
         // whether the span before strayed (row PF9744, [`Tracer::strays`])
         let mut strayed = false;
+        // the spans at which the leg next asks whether the path ahead turns back
+        let mut turn_read = FIRST_TURN_READ;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
         // the knot a step was refused from and the parameter it was refused at, which no later
@@ -17321,6 +17333,18 @@ impl<'a> Tracer<'a> {
                 && h < CLOSING * *open_step.get_or_insert(h)
             {
                 return Err(*e);
+            }
+            if leg.spans.len() >= turn_read {
+                turn_read = 2 * leg.spans.len();
+                if let Some([t, step]) =
+                    here.creeps_to_turn(&cur, &leg, open, [limit, dir], budget, stop)?
+                {
+                    return Err(TraceError::Stalled {
+                        edge: here.edge.named(),
+                        t,
+                        step,
+                    });
+                }
             }
             if leg.spans.len() >= MAX_SPANS || creeps {
                 // a rail has already left its face toward an end the plan settles by its
@@ -18563,6 +18587,114 @@ impl<'a> Tracer<'a> {
         let to = cur.ahead(h);
         (self.blend.supports().iter().zip(cur.near().uv).zip(to))
             .any(|((s, a), b)| s.surface().point(a).distance(s.surface().point(b)) > self.tol)
+    }
+
+    /// Where a certified leg inside the edge, come to `cur` along `dir`, creeps toward a point short
+    /// of `limit` at which the ball's path turns back ([`Self::turn_ahead`]), so that it would go on to
+    /// [`MAX_SPANS`] and end as [`TraceError::Stalled`]: the parameter there and the step refused. `None`
+    /// for any other leg, which goes on. The path is read at samples, so that the leg would end so is
+    /// not proved: what is refused here could at worst have been built, never the other way round.
+    ///
+    /// The path is read only where the spans the cap still allows, each as long as the next, fall
+    /// short of the limit. That alone does not say the leg creeps: a leg that slows down beside such a
+    /// point and passes it takes longer spans again. Nor is it asked of a leg whose stall the plan
+    /// settles, a rail having left its face ([`Leg::stall`]), or that keeps the spans it traced
+    /// ([`Stretch::PastEnd`]): those are cut by where they end.
+    fn creeps_to_turn(
+        &self,
+        cur: &RailKnot,
+        leg: &Leg,
+        open: [bool; 2],
+        [limit, dir]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, TraceError> {
+        let settled = (self.settles || self.runs_out.get(usize::from(dir > 0.0)) == Some(&true))
+            && leg.exits.iter().any(Option::is_some);
+        let more = MAX_SPANS.saturating_sub(leg.spans.len()) as f64;
+        if self.sampled()
+            || settled
+            || !matches!(self.stretch, Stretch::Edge)
+            || !self.inside_edge(cur.t())
+            || self.vanishes(dir).is_some()
+            || self.blend.size().from_edge()
+            || cur.rate_knot_line().is_some()
+            || self.step(cur) * more >= (limit - cur.t()).abs()
+        {
+            return Ok(None);
+        }
+        let turn = self.turn_ahead(cur, open, [limit, dir], budget, stop)?;
+        #[cfg(test)]
+        tests::turns::read(turn.is_some());
+        Ok(turn)
+    }
+
+    /// Where the ball's path from `from` along `dir` turns back short of `limit`, no rail of `open`
+    /// having left its face before: the last parameter with a station on it, and the step past it
+    /// that has none, over which no foot moves by more than the tolerance. `None` where the path goes
+    /// on to the limit, where a rail leaves its face, and where the read does not say.
+    ///
+    /// The path is read at samples, which come as near to such a point in tens of steps as the
+    /// certified march does in tens of thousands: its box test shortens each step as the sections'
+    /// system turns singular. They also pass every near miss that march passes. The read decides no
+    /// body: a leg it ends is refused, as the cap would refuse it.
+    fn turn_ahead(
+        &self,
+        from: &RailKnot,
+        open: [bool; 2],
+        [limit, dir]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[f64; 2]>, TraceError> {
+        // the march's own notes of feet held and wedges unproved are not the read's
+        let ahead = Tracer {
+            sampled: Some(Owed::TraceContraction),
+            blend: self.blend.clone(),
+            sides: self.sides.clone(),
+            held: Arc::default(),
+            ..*self
+        };
+        let mut cur = *from;
+        let mut h = (limit - cur.t()).abs();
+        // whether the last step refused had no station, and not a knot line in its way
+        let mut none = false;
+        for _ in 0..TURN_KNOTS {
+            stop.check().map_err(|_| TraceError::Stopped)?;
+            if !ahead.farther_than_tol(&cur, dir * h) {
+                return Ok(none.then_some([cur.t(), h]));
+            }
+            let left = (limit - cur.t()).abs();
+            let t1 = if h >= left { limit } else { cur.t() + dir * h };
+            let (knot, span) = match ahead.knot_from(&cur, t1, false, budget) {
+                Ok(next) => next,
+                Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
+                Err(err) => {
+                    none = matches!(err, TraceError::Station { .. });
+                    h *= 0.5;
+                    continue;
+                }
+            };
+            if ahead.folds(&knot) {
+                return Ok(None);
+            }
+            for (j, open) in open.into_iter().enumerate() {
+                if !open {
+                    continue;
+                }
+                match ahead.exit_tracked(j, &cur, &knot, &span, dir, budget, stop) {
+                    Ok((None, track)) if track.held.is_none() => {}
+                    Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
+                    // the rail leaves its face there, or may
+                    _ => return Ok(None),
+                }
+            }
+            if knot.t() == limit {
+                return Ok(None);
+            }
+            h = (2.0 * (knot.t() - cur.t()).abs()).min((limit - knot.t()).abs());
+            cur = knot;
+        }
+        Ok(None)
     }
 
     /// Whether `span`, from `cur` to `knot`, is one of a march that creeps ([`holds_down`]).
@@ -20740,6 +20872,8 @@ mod tests {
         assert!(grow(AIM * tol, last(3.61e-6)) < 1.2e-10);
         assert!(grow(AIM * tol, last(4e-12)) >= 2e-10);
     }
+
+    pub(super) mod turns;
 
     /// The marches begun past a first station accepted, counted for the one test that asks
     /// ([`march_begins`]).
