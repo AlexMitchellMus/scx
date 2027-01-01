@@ -932,7 +932,7 @@ pub(crate) fn front_pieces(
         cx.stop,
     )
     .map_err(SweepSolidError::Planar)?;
-    Ok(out.into_iter().map(|p| p.region).collect())
+    crate::sweep_turn::unpinched(out)
 }
 
 /// The faces of `whole` joined into patches by the edges they share, each patch in the order

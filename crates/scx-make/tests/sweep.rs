@@ -6052,6 +6052,44 @@ fn capped_square(
     (made, 3.0 * theta * (r1 * r1 - r0 * r0) + 360.0)
 }
 
+/// A disc of radius 3 with a hole of radius 0.8, swept round a quarter bend whose axis is 2 from
+/// the path and runs through the disc. Where the hole touches the axis the cut along it pinches
+/// the piece on the path's side: turned, its walls would touch, so the sweep is refused by name.
+/// With the hole on the far side of the path it is clear of the axis, and is built.
+#[test]
+fn a_hole_touching_a_bends_axis_is_refused() {
+    let made = |x: f64| {
+        sweep(
+            &region(&[
+                vec![circle([0.0, 0.0], 3.0, true)],
+                vec![circle([x, 0.0], 0.8, false)],
+            ]),
+            &plain(),
+            &path(&[Piece::Arc {
+                centre: p3(2.0, 0.0, 0.0),
+                axis: UnitVec3::Y,
+                start: Point3::ORIGIN,
+                angle: FRAC_PI_2,
+            }]),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+    };
+    let clear = made(-1.2).unwrap();
+    assert_full(&clear.body, "clear of the axis");
+    let touching = made(1.2);
+    assert!(
+        matches!(
+            touching,
+            Err(MakeError::Unsupported(Unsupported::BendCut(
+                scx_planar::RegionBooleanError::Pinched
+            )))
+        ),
+        "{:?}",
+        touching.map(|m| m.body.faces().len())
+    );
+}
+
 /// PF3340: the 6 x 6 square within the corner band about the axis of a quarter bend (radius
 /// 2) with a cap at one end and a stretch at the other, both orders, `e` from 1e-3 past the
 /// axis to 1e-3 short of it. The stretch's wall by the vertex is parallel to the cap, `|e|`

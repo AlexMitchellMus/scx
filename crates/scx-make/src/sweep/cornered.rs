@@ -4412,6 +4412,11 @@ impl<'a> Cornered<'a> {
             )
             .map_err(region_union)?;
             let span = Span::new(Length::ZERO, Length::from_mm(p.height));
+            if one.iter().any(|p| !p.region.pinches().is_empty()) {
+                return Err(MakeError::Unsupported(Unsupported::RegionUnion(
+                    scx_planar::RegionBooleanError::Pinched,
+                )));
+            }
             for piece in one {
                 blocks.push(extrude(&piece.region, &frame, span, cx)?.body);
             }

@@ -879,21 +879,13 @@ fn a_prism_refuses_pieces_that_touch_after_the_union() {
         touch(&[a.clone(), square([10.0, 10.0], [20.0, 20.0])]),
         Some((0, 1))
     );
-    // Two circles tangent at a point: the planar union cannot certify a tangency of two
-    // circles (its `Undecided`), so this is refused by the union rather than as touching
-    // pieces. The pin refuses it too (`is_err`).
+    // Two circles tangent at a point touch as the squares do. The pin refuses it too (`is_err`).
     assert_eq!(
-        prism_of(
-            &[
-                circle_shape([0.0, 0.0], 5.0),
-                circle_shape([10.0, 0.0], 5.0)
-            ],
-            2.0
-        )
-        .map(|m| m.faces.regions),
-        Err(MakeError::Unsupported(Unsupported::RegionUnion(
-            scx_planar::RegionBooleanError::Undecided
-        )))
+        touch(&[
+            circle_shape([0.0, 0.0], 5.0),
+            circle_shape([10.0, 0.0], 5.0)
+        ]),
+        Some((0, 1))
     );
     // An overlapping third region joins the first; the corner touch remains.
     assert_eq!(

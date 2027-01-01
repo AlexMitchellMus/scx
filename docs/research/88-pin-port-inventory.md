@@ -181525,3 +181525,38 @@ A conic chamfer whose two leaning ends meet in a point is still refused at exact
 - **Left.** 138 rising tunnels whose ceiling loses its flat strip (wall and round together about 3 or more) are refused as a change of topology: PF13495. 20 are refused at the touch or in a region beside it, 16 of them at a slope of 0.05: in those traced the surfaces are within the resolution of each other far along the seam. 15 have the right volume and a full check that does not decide one pair of faces beside the touch: on the base 8 of these were undecided too, in 6 the check found a sharp trim, which is gone, and one was clean (slope 1, round 1, wall 0.2, far end open, Prove).
 - **Counted work.** A disc now pays for the pieces its forms are enclosed in, so a stated node tells about 200 units more. Up to three discs are asked at a told touch.
 - Tests: `tunnel_kink_shell` (the issue's rows, small and steep slopes, three pieces, other sides open or none, turned, spline copies), `crossed_on_seam` (the four arcs against both surfaces, either order, the width of the disc, the exact grant and every smaller one, a stop). sampled: none new. retries: none; the discs are asked before any walk. slow-downs: a told touch 0.40 to 0.55 ms at slopes of 0.25 and 1, 0.76 to 2.8 ms at 0.05 (test build).
+
+## PF10214 as built (12-31): a hole that touches a straight side in the planar Boolean (#1239)
+
+- **Was:** a sheet's flat is cut by `boolean_with_sources`, and a hole whose outline touches the side of a strip at one
+  point was refused as undecided. A circle: its loop, traced apart from the outer one, closed on itself at the shared
+  point. A run of cubics: the point the hole was placed by lay within the resolution of the side.
+- **The pin** meets the two edges in `boolean_2d`: `test_and_split_two_edges` splits both at each single point within the
+  tolerance and glues the new vertices.
+- **Now** two loops that pass one vertex pinch there (`shared_vertices`), a hole is placed by its point farthest from its
+  pinches (`clear_probe`), and a drawn line and arc, or two arcs, within the resolution touch at one point (`touch`).
+- **Cubics** (`boolean/beside.rs`) are arranged as chords, whose sag can be far above the resolution. Each is cut where its
+  gap to a line, an arc or a circle of the other operand is stationary. A gap proved thinner than the resolution there,
+  with what the stored coordinates leave open of it, is the contact. Exactly the resolution is not thinner: the point is
+  kept beside its foot on the side, with the two crossings, and so is one that rounding leaves open. A coordinate counts
+  by its part across the side only, so `x` has none in the depth below a level side.
+- **A flat curve** has many even chord ends within the resolution of the side, and each glued the side to it. A run of them
+  is one meeting now, and they are left out of it. A run with two lowest points apart is undecided. A run that holds an
+  end of the curve or of the side meets there; one that holds two such ends is a shared stretch and is left as it was.
+- **Far from the origin** a crossing settles to the rounding of its coordinates (`profiles.rs`), not to a fixed 1e-13 that
+  they can't hold; the cut stayed where the chord had crossed, 4.3e-4 of area off for a dip of 1e-3.
+- **Callers.** `boolean` and `boolean_chorded` give the pinched region too, which research 79 (SK12) had left open. Who makes
+  a solid or a face of one takes no pinched region: a sheet's Boolean (`PlanarUndecided`), a round's column, a joint's
+  sheet and the sweeps (`Pinched`) refuse it; a shell and a thickening leave it to their general route, which answers. Two discs that touch
+  from outside are two faces now, and a prism of them names the two regions (`RegionsTouch`).
+- **Checked** by the number and the places of the meetings as well as the area, against main 5ee4dd327b: 32,736 operations
+  with circles and cubics of radius 1 to 27, 4,007 won and none lost; 7,992 with one flat cubic, none wrong, 201 refused.
+- **Left:** a circle that dips the resolution to within rounding is built as one touch or refused, as on main (106 of the
+  32,736). A cubic held off by the resolution to within rounding can be refused (28), and so can a pinched region whose
+  two sides stay within the resolution of each other for some 100 mm (183 of the 7,992). A side with a joint of its own
+  within some 1e-2 of the curve's own joint is still often built with one meeting missing or misplaced, up to 4e-4 of
+  area: 4,471 of 51,840 operations, 4,465 of them wrong on main too. There 3,648 are won and 15 lost, 6 of these wrong.
+- sampled: none new. retries: none.
+- Tests: scx-planar `tests/touch_beside_a_line.rs`: circles and runs of cubics, on a joint and between two, from inside and
+  outside, both operand orders, turned and far from the origin, areas by the segment's closed form; flat cubics with the
+  places of their meetings; a row of bumps. A shell and a sweep whose section the Boolean itself pinches.
