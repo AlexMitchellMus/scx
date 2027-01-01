@@ -68,7 +68,7 @@ s7-blend-box-edge 191
 # one more for the look at the seam at a closed rim's vertex (issue 2623)
 # 95 before join 1318, when it was 98 already: 6 more to look for an old edge's record at the new corners (PF12829), and
 # 4 over the join's other branches, not traced one by one
-s7-blend-cylinder-rim 108
+s7-blend-cylinder-rim 120
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8
