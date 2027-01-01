@@ -178,7 +178,15 @@ small part of the resolution, it is that of the two sides' own places in space. 
 and an arc's radius are all read so, however many of them are that near.
 Where the body one step of a move leaves keeps two loops exactly the resolution apart on a face the step changed, it is not
 handed on to a Boolean: the move is made in one.
-Not yet (later slices of PF10945): the cuts, joins, rounds and direct edits still read two places exactly the
+A Boolean keeps a strip exactly the resolution wide between two flat faces, one of each body, plain or nets (#3964,
+`scx-boolean` `clear.rs`): a boss beside a hole, a wall or a floor a pocket leaves. The two face the same way, and one of the two
+faces has to have all the faces about it on its own side of the other's plane, so that the strip ends where the bodies do.
+Left out near flush: where a face about the one of the two and a face about the other face the same way, lean by no more than 1e-3
+from each other and lie nearer than the resolution at the one place looked at, the pair is read as before, whether or not the two are
+in one plane all over. A cube less itself moved by the resolution is so refused, and a step exactly the resolution high with its
+sides flush is still lost: nothing is gained there.
+Not yet (later slices of PF10945): those, two walls that face each other, over a gap or an overlap of exactly the resolution, a strip
+an overhang passes over, and every curved wall. There the cuts and joins, and everywhere the rounds and direct edits, still read two places exactly the
 resolution apart as one. A body with such a wall that the check calls clean is no promise for a later edit: a Boolean on
 it fails today, with `Piece` or `Trace`; a cut that leaves a floor of it opens it; a move of exactly the resolution
 makes no swept tool. A flat profile's own edge of exactly the resolution, and so a block or an extrusion that wide

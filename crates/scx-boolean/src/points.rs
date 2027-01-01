@@ -1869,11 +1869,15 @@ pub(crate) fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<Ve
 
 /// The vertex of `side` contact `c`'s member there stands at, read alone: its own (no distance
 /// off), or an end of its edge within coincidence of it ([`end_near`]) with its distance.
-fn own_end<'b>(ops: Operands<'b>, side: Side, c: &Contact) -> Option<(scx_brep::Vertex<'b>, f64)> {
+pub(crate) fn own_end<'b>(
+    ops: Operands<'b>,
+    side: Side,
+    c: &Contact,
+) -> Option<(scx_brep::Vertex<'b>, f64)> {
     let m = member(c, side);
     match m.on {
         On::Vertex(v) => Some((ops.of(side).vertex(v)?, 0.0)),
-        On::Edge { edge, .. } if c.off_end != Some(side) => {
+        On::Edge { edge, .. } if !c.is_off_end(side) => {
             let end = end_near(ops, side, edge, m.point)?;
             Some((end, m.point.distance(end.point())))
         }
@@ -3150,7 +3154,7 @@ fn joined(
         tangent: false,
         sampled: [None, None],
         banded: false,
-        off_end: None,
+        off_end: [false; 2],
         placed_by: None,
         closing: false,
         by_section: false,
@@ -3565,7 +3569,7 @@ mod rim_touch_tests {
             tangent: false,
             sampled: [None, None],
             banded: false,
-            off_end: None,
+            off_end: [false; 2],
             placed_by: None,
             closing: false,
             by_section: false,
@@ -3761,7 +3765,7 @@ mod rim_touch_tests {
             tangent: false,
             sampled: [None, None],
             banded: false,
-            off_end: None,
+            off_end: [false; 2],
             placed_by: None,
             closing: false,
             by_section: false,
@@ -3984,7 +3988,7 @@ mod rim_touch_tests {
                     tangent: false,
                     sampled: [None, None],
                     banded: false,
-                    off_end: None,
+                    off_end: [false; 2],
                     placed_by: None,
                     closing: false,
                     by_section: false,

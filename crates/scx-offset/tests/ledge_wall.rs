@@ -595,6 +595,8 @@ fn cases() -> Vec<Case> {
     ] {
         all.push(rib(s, 1.0, 0.0, 0.0));
     }
+    // an opening that lands inside a wall, the resolution from it: no edge of the wall is at it
+    all.push(boss_out(1.0 - 1e-5, 1.0));
     for (w, s) in [(1.0, 0.0), (1.0, 0.4), (2.0, 0.4), (1.0, 1.5), (1.0, 0.75)] {
         all.push(askew(s, w));
     }
@@ -952,6 +954,7 @@ fn the_wall_is_whole_wherever_the_part_and_the_seam_stand() {
         step(0.4, 1.0),
         on_foot("three", &foot([0.4, 0.4], [5.4, 23.6]), &THREE, 1.0),
         wide_post(0.4, 1.0),
+        rib(1.0 - 1e-5, 1.0, 0.0, 0.0),
     ];
     let mut wrong = Vec::new();
     for mut c in parts {
@@ -1014,6 +1017,9 @@ fn a_short_budget_is_told_as_such() {
         &THREE,
         1.0,
     ));
+    // the opening is looked for among the cavity's walls
+    short_budgets(&rib(1.0 - 1e-5, 1.0, 0.0, 0.0));
+    short_budgets(&pocket(1.0 - 1e-5, 1.0));
 }
 
 fn short_budgets(c: &Case) {
@@ -1042,6 +1048,22 @@ fn short_budgets(c: &Case) {
             matches!(&made, Err(e) if e.kind() == ErrorKind::Exhausted),
             "{work} of {whole}: {:?}",
             made.map(|d| d.report)
+        );
+    }
+}
+
+/// A pocket's open floor that comes to stand the resolution over the cavity's top is an opening of the cavity,
+/// though no edge of that top is at it. On nets the same pocket is refused as the ledge's.
+#[test]
+fn a_pockets_floor_the_resolution_over_the_cavity_opens_it() {
+    let c = pocket(1.0 - 1e-5, 1.0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (mark, word) = asked(&c, false, proofs);
+        assert_eq!(mark, '=', "{proofs:?}: {word} for {}", c.want);
+        let (mark, word) = asked(&c, true, proofs);
+        assert!(
+            mark == '-' && word.contains("FaceCloses"),
+            "{proofs:?}: {word}"
         );
     }
 }

@@ -11282,3 +11282,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #4224): the part once, in a list of its own (`Sides::clear`). A sheet that reaches no part is refused, `DoesNotDivide`.
 - Evidence: scx-boolean `tests/split.rs` `the_parts_a_sheet_does_not_reach_are_given_apart` and `a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it`.
 - Row: PF13615.
+
+### `strip-the-resolution-wide-beside-a-hole-lost`
+
+**A cut, a common part or a join beside a hole's wall exactly 0.00001 off takes the strip between them with it.**
+
+- Input: a plate 60 x 60 x 4 with a square hole whose near wall is at x = 10.00001; a block from x = 0 to 10, 10 wide, on the plate or let 2 into it, joined, cut out or met with it. The hole reaches past the block on both sides, is as wide, or narrower.
+- Truth: the strip, 0.00001 wide, stays (the rule of docs/09): joined or let in 15 faces, 36 edges, 24 vertices, the common part 200.
+- solidcore (pin ad0b97bd24, `boolean` run at the origin and 4 m out, every fix on): the cut 2 deep loses the strip over the whole hole (volume 2.0e-4 short, 8.0e-5 beside a hole 4 wide; 14, 12 or 16 faces for 15) and so does the cut through (4.0e-4 and 1.6e-4 short); plate met with block has as much too much as the cut lacks, block met with plate is right. The joins keep the volume, but for one order beside a hole as wide, with one or two edges or a face too many or an edge and two vertices too few. At 1.0001 of the resolution it is right in all of them.
+- scx: right in all of these, in either order, turned and on nets (PF13230, #3964).
+- Evidence: crates/scx-boolean/tests/strip_beside_a_hole.rs.
