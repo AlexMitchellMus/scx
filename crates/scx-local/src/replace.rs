@@ -197,6 +197,7 @@ mod touch;
 mod touch_corner;
 mod turned;
 mod turned_arc;
+mod turned_back;
 #[cfg(test)]
 mod turned_over_tests;
 use ends_short::OnRun;
@@ -254,6 +255,14 @@ pub enum GapCause {
         /// The edge.
         edge: EdgeId,
     },
+    /// The edge no longer meets the face across its end near that end: its own meeting with the
+    /// face has ended, and those left are past the place where the edge turns back.
+    MeetingEnded {
+        /// The edge.
+        edge: EdgeId,
+        /// The face across its end.
+        face: FaceId,
+    },
     /// The new surfaces round the vertex have no point in common for it.
     NoPoint {
         /// The vertex.
@@ -283,6 +292,7 @@ impl scx_brep::Located for GapCause {
             Self::FaceCloses { face } => face.loci(),
             Self::NoPoint { vertex } | Self::NearTouch { vertex } => vertex.loci(),
             Self::OffSurface { vertex, face } => [vertex.loci(), face.loci()].concat(),
+            Self::MeetingEnded { edge, face } => [edge.loci(), face.loci()].concat(),
         }
     }
 }
@@ -3337,6 +3347,10 @@ pub(crate) struct Work<'a, 'b> {
     /// Why a curve at the corner being placed gives no place, though it meets the corner's other
     /// face ([`same_sense`]).
     pub(crate) unplaced: Option<GapCause>,
+    /// How far the vertex being placed may go along its curved edges, and the edge whose meeting has
+    /// ended where every place found lies farther ([`turned_back`]).
+    pub(crate) legs: Vec<turned_back::Leg<'a>>,
+    pub(crate) ended: Option<GapCause>,
     /// The edges at the corner being placed whose section was taken beside another without being
     /// told from it ([`same_sense`]).
     pub(crate) doubted: BTreeSet<EdgeId>,
@@ -4097,6 +4111,8 @@ impl<'a, 'b> Work<'a, 'b> {
             rounds: BTreeMap::new(),
             noded: Vec::new(),
             unplaced: None,
+            legs: Vec::new(),
+            ended: None,
             doubted: BTreeSet::new(),
             barred: same_sense::Barred::default(),
             turns: BTreeMap::new(),
@@ -6900,6 +6916,8 @@ impl Work<'_, '_> {
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         self.unplaced = None;
+        self.ended = None;
+        self.legs = self.legs(v, &faces)?;
         self.barred = same_sense::Barred::default();
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
@@ -7038,8 +7056,14 @@ impl Work<'_, '_> {
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
         // a touch places the vertex only where no candidate may cross: one undecided may
+        self.legs.clear();
+        let ended = self.ended.take();
         let p = match found.or(past).or_else(|| touch.filter(|_| !undecided)) {
             Some(p) => p,
+            None if ended.is_some() => {
+                let why = ended.unwrap_or(GapCause::NoPoint { vertex: v });
+                return Err(gap(all, why).into());
+            }
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest
             // point there. The lone vertex of a closed edge, on a traced section that closes
@@ -7488,6 +7512,10 @@ impl Work<'_, '_> {
         let Some(mut hits) = self.crossings(c, s, from.0, corners)? else {
             return Ok(None);
         };
+        // Of a place past the end of an edge's way along the face none is the corner ([`turned_back`]).
+        if from.2.is_some() {
+            self.keep_before_the_end(&mut hits)?;
+        }
         // Of the places the curve passes the surface at the way it did at the old corner: another is
         // where it comes out of the surface again ([`same_sense`]).
         let mut crossed = false;

@@ -182092,3 +182092,20 @@ rails are in order. Each corner was solved alone, so the piece's loop crossed it
 - Tests: scx-offset `tests/twin_side.rs`, volumes and the corners' places by hand. sampled: none. retries: none. slow-downs: a plane's certificate for
   each net beside a moved side or across the end of a round on a net; three feet at each station of a smooth edge of a moved
   flat net; one foot for a lone crossing beside a wall that is no plane.
+
+## PF13422 as built (2026-12-31): a wall moved out past the groove beside it
+
+**Seen.** A turned wall beside a flat end, a groove 0.009 deep between them and a crest behind it that stands out past the flat (issue #4144). Moved out by 0.01 the part came out smaller, its crest cut away, with a clean check and no message. The same for a hole's wall and a drawn wall.
+
+**Cause.** The meeting of the wall with the flat runs up the groove as the wall moves and ends at its top. The wall passes the flat's plane once more past the crest, the same way round as at the rim, so `same_sense` keeps that place; it was the only one left, and `Work::vertex` took it.
+
+**Cure.** `replace/turned_back.rs`: as the wall moves, its corner goes along the old edge as long as the edge goes on up from the flat, or on down. At the edge's first turn back the flat touches the moved wall and the meeting is gone, so no place past that turn is the corner. The turn is read from the curve's enclosures, by the resolution. With no place left the move is refused, `GapCause::MeetingEnded`. That also holds for a wall that dips on the body's side of the flat: moved past its groove it jumped too, 7282 to 7190 between moves of 1.02 and 1.04.
+A flat moved out beside a drawn wall took the crest's side for its corner, being nearer than the wall run on from its rim (658.76 for 663.92). That place is not taken now; the one on the wall run on is not found, and the move is refused.
+The new corner is taken over the nearest point of the old edge, and only where the moves lead from that point to it: on a thread the nearest point may be on another turn. A turned wall that ends on a cone or a cylinder about its own axis is read as beside a plane. A side plane that leans beside a drawn wall ends the way only where the edge has come back through the flat. The flat moved in past the groove by itself cuts the part off flat, crest and all, as before: that body is right, and the warning it lacks is issue #3743.
+Wall and flat moved in one call are taken as the flat first and then the wall (`next_stretch`): past every turn the flat goes beyond alone it meets the edge on the stretch between two later turns, and the wall takes the corner along on that stretch and no farther. A place before the first turn stays one. So a second crest behind a second groove isn't lost with the first: a wall out by 0.07 with the flat in by 0.02 is refused where the second groove is 0.084 deep, and by 0.04 it is cut at the first one alone. For the edge beside a leaning side the stretch ends where the edge comes back through the flat's new plane. Where an edge ends on its way back, or takes more than 1024 pieces between two turns, no later stretch is given. Beside another bent face, or one that turns, and for an edge between two bent faces, nothing is told, and the choice is as it was.
+
+**Checked.** By an integral of the moved profile that uses no kernel (`tests/crest_beside_groove.rs`).
+
+**Pin.** Refuses just past the groove's depth and builds without the crest farther on: docs/12, `wall-moved-past-the-groove-beside-it-loses-its-crest`.
+
+**Not covered.** The body of a longer move that keeps the crest, with a step between flat and wall: no rule for that step, so it is refused. Not read, so a crest may still be lost there without a message (not measured): an end face that is a ball, a ring, a spline, or a cone or cylinder about another axis than the wall's; an edge between two bent faces; a closed edge that itself bends through the face. Beside a leaning side plane the way ends only where the edge comes back through the flat, so a dip that stays short of it is not seen there.
