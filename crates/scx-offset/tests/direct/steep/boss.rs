@@ -679,6 +679,63 @@ fn a_square_hole_and_a_bore_stay_beside_the_slope_wherever_the_body_is() {
     });
 }
 
+/// The underside's first outer edge in `pieces` equal parts, on a body nobody has read yet.
+fn cut_under(b: &Brep, pieces: u32, cx: &Cx<'_>) -> Brep {
+    let low = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z < -3.);
+    let under = b.faces().find(low).unwrap();
+    let edge = under.loops().next().unwrap().uses().next().unwrap().edge();
+    let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+        panic!("no curve")
+    };
+    let (from, to) = (interval.min(), interval.max());
+    let at = (1..pieces).map(|i| from + (to - from) * f64::from(i) / f64::from(pieces));
+    let mut d = b.edit();
+    d.split_edge_at(edge.id(), &at.collect::<Vec<_>>()).unwrap();
+    d.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// An underside of many edges is turned away by its size: no table of its uses is built under any
+/// grant, and the boss read ends at the same one with 64 edges there as with 2,048.
+#[test]
+fn an_underside_of_many_edges_is_not_gone_through() {
+    use scx_boolean::{BooleanOp::Union, boolean};
+    both(|cube, _, cx| {
+        let one = drill_plate(&slab(cx), -4., 5., cx);
+        let two = drill_plate(&one, 16., 5., cx);
+        for plate in [&one, &two] {
+            let whole = boolean(plate, cube, Union, cx).unwrap().body;
+            let lid = top(&whole);
+            let short = LocalError::from(MoveUnsupported::ClipBudget { face: lid });
+            let named = LocalError::from(MoveUnsupported::StopAtPlate { face: lid });
+            // As before there was a choice past an end: that one reads no ends first.
+            let how =
+                scx_local::MoveOptions::from(AtPlate::Stop).past_end(scx_local::PastEnd::AsBefore);
+            let by = turn(0., 60_f64.to_radians());
+            let asked = |pieces: u32, grant: u64, stop: &Stop| {
+                let b = cut_under(&whole, pieces, cx);
+                assert!(!b.has_use_tables());
+                let mut own = PlainCx::with_budget(grant);
+                let got = move_faces_with(&b, &[lid], by, how, &mut own.cx_stopping(cx.doc, stop));
+                assert!(!b.has_use_tables(), "{pieces} edges, a grant of {grant}");
+                got.err().unwrap()
+            };
+            let go = Stop::new();
+            let ends = [64, 2048].map(|pieces| {
+                let read = (0..200).find(|&grant| asked(pieces, grant, &go) != short);
+                let read = read.unwrap();
+                // Past the boss read the next method runs short, and never says it refuses.
+                assert!(asked(pieces, read, &go).spent());
+                assert_eq!(asked(pieces, 1 << 32, &go), named);
+                read
+            });
+            assert_eq!(ends[0], ends[1]);
+            let halt = Stop::new();
+            halt.set();
+            assert_eq!(asked(64, 1 << 32, &halt), LocalError::Stopped);
+        }
+    });
+}
+
 /// At x = 10 / tan(60°) the edge of the slope crosses the opening at
 /// y = 0, and in the second case another one at y = 10.
 #[test]

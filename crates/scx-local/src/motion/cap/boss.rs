@@ -7,7 +7,7 @@ use super::{
     BTreeMap, BTreeSet, Brep, Corner, EdgeId, EdgeShape, FaceId, Ivl, Level, LocalError, Plan,
     Point3, Vec3, corners_on, out_side, past, wall_of,
 };
-use scx_brep::{Face, Loop};
+use scx_brep::{Face, Fin, Loop};
 use scx_curve::Curve;
 use scx_surface::{Plane, Surface};
 
@@ -40,7 +40,7 @@ fn neighbour(
         return Ok(None);
     }
     let mut cylinder = None;
-    let mut end = None;
+    let mut end: Option<(EdgeId, Fin)> = None;
     let mut across = BTreeSet::new();
     for u in rim.uses() {
         tick()?;
@@ -71,8 +71,8 @@ fn neighbour(
             }
             _ => return Ok(None),
         }
-        // Follow each wall to the same loop. Two holes can exit through
-        // the same face, in either order on its underside.
+        // Follow each wall to its far edge. The face there is read off the
+        // edge's fins: looking up its use could go through that whole face.
         let Some(side) = wall.uses().find(|v| v.edge().id() == e.id()) else {
             return Ok(None);
         };
@@ -80,21 +80,38 @@ fn neighbour(
         if far.fins().len() != 2 || !across.insert(far.id()) {
             return Ok(None);
         }
-        let Some(other) = far.uses().find(|v| v.face().id() != wall.id()) else {
+        let Some(fin) = far.fins().find(|f| f.face != wall.id()) else {
             return Ok(None);
         };
-        let lp = other.lp();
-        if end
-            .replace(lp)
-            .is_some_and(|first| first.face().id() != lp.face().id() || first.index() != lp.index())
-        {
+        if end.is_some_and(|(_, first)| first.face != fin.face) {
             return Ok(None);
         }
+        end = Some((far.id(), fin));
     }
-    let Some(lp) = end else {
+    let Some((far, fin)) = end else {
         return Ok(None);
     };
-    let face = lp.face();
+    let Some(face) = body.face(fin.face) else {
+        return Ok(None);
+    };
+    // A lid has one loop, the underside at most the exits of two holes
+    // beside its own, and none has over four sides ([`plate`]).
+    if face.loops().len() > 3 || face.loops().any(|lp| lp.len() > 4) {
+        return Ok(None);
+    }
+    // Two holes can exit through the same face, in either order on its
+    // underside. One far edge names the loop; the others are matched to it below.
+    let mut exit = None;
+    for u in face.uses() {
+        tick()?;
+        if u.edge().id() == far && u.sense() == fin.sense {
+            exit = Some(u.lp());
+            break;
+        }
+    }
+    let Some(lp) = exit else {
+        return Ok(None);
+    };
     let (Surface::Plane(p), Some(sign)) = (face.surface(), out_side(body, face.id())?) else {
         return Ok(None);
     };
