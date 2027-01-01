@@ -96,7 +96,8 @@
 //!   inside another inner loop, at its sample point. Certified containment; a containment
 //!   the enclosures leave open passes, as the pin's unknown containment does.
 //! - [`Undecided::LoopContact`]: under [`Scope::Full`], two loops of a plane face whose
-//!   edges may meet away from a shared vertex, even where neither crosses the other.
+//!   edges, two with no vertex in common, could not be proved a resolution apart, even where
+//!   neither crosses the other. Exactly the resolution is apart.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the NURBS faces that fold
 //! ([`crate::fold`], `PF3003`, `PF7027`, not in the pin):
@@ -226,7 +227,8 @@ pub enum Scope {
     /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) is held as under [`Scope::Full`].
     ///
     /// What it leaves to [`Scope::Full`]: whether two faces of the body cross, whether
-    /// two shells touch, whether distinct loops of a plane face stay apart, and the certified side of each shell (`Draft::finish` estimates it).
+    /// two shells touch, whether two loops of a plane face stay apart, and the certified side
+    /// of each shell (`Draft::finish` estimates it).
     /// The face and shell pairs cost 91% to 99.9% of [`Scope::Full`] on result bodies (12-09
     /// census, PF2570: [`Scope::Full`] 42x to 1510x the pin's `All` on the loft-shell results,
     /// this scope 0.2x to 16x), so a caller that must know them (an export, an explicit

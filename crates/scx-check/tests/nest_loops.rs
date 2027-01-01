@@ -392,3 +392,128 @@ fn a_short_search_cannot_clear_a_crest() {
         "{found:?}"
     );
 }
+
+/// A rectangular hole `gap` from the right side of the square, all turned by `turn` and moved by `shift`.
+fn slot_beside(gap: f64, turn: f64, shift: f64) -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos(turn);
+    let at = |x: f64, y: f64| [shift + x * c - y * s, shift + x * s + y * c];
+    let r = 10.0 - gap;
+    let mut s = Sheet::new(&[
+        at(0., 0.),
+        at(10., 0.),
+        at(10., 10.),
+        at(0., 10.),
+        at(4., 2.),
+        at(4., 8.),
+        at(r, 8.),
+        at(r, 2.),
+    ]);
+    let outer = s.ring(&[0, 1, 2, 3]);
+    let hole = s.ring(&[4, 5, 6, 7]);
+    s.on(&[outer, hole])
+}
+
+/// A round hole of radius 3, `gap` from the right side of the square moved by `shift`, its seam up.
+fn round_beside(gap: f64, shift: f64) -> Brep {
+    let mut s = Sheet::new(&[
+        [shift, shift],
+        [shift + 10., shift],
+        [shift + 10., shift + 10.],
+        [shift, shift + 10.],
+        [shift + 7. - gap, shift + 8.],
+    ]);
+    let outer = s.ring(&[0, 1, 2, 3]);
+    let f = Frame::new(
+        Point3::new(shift + 7. - gap, shift + 5., 0.),
+        Vec3::Z,
+        Vec3::Y,
+    )
+    .unwrap();
+    let arc = Circle::new(f, Length::from_mm(3.), Sense::Forward).unwrap();
+    let hole = vec![(s.edge(Curve::Circle(arc), 0., TAU, 4, 4), Sense::Reversed)];
+    s.on(&[outer, hole])
+}
+
+/// Two rims about one centre, as circles or as the splines they are.
+fn annulus(big: f64, gap: f64, splines: bool) -> Brep {
+    let small = big - gap;
+    let mut s = Sheet::new(&[[big, 0.], [small, 0.]]);
+    let mut rim = |r: f64, v: usize| {
+        let c =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+        if splines {
+            let n = c.nurbs_over(Extent1d::new(0., TAU).unwrap()).unwrap();
+            let d = n.domain();
+            s.edge(Curve::Nurbs(n.into()), d.min(), d.max(), v, v)
+        } else {
+            s.edge(c, 0., TAU, v, v)
+        }
+    };
+    let (a, b) = (rim(big, 0), rim(small, 1));
+    s.on(&[vec![(a, Sense::Forward)], vec![(b, Sense::Reversed)]])
+}
+
+/// Two loops exactly a resolution apart are two, as a wall that thick is a wall, wherever the face lies
+/// and however the gap runs in it: in doubles it is a rounding over or under. A hair nearer is a doubt.
+#[test]
+fn a_gap_of_exactly_the_resolution_is_a_gap() {
+    for (gap, clear) in [
+        (0.999e-5, false),
+        (1e-5, true),
+        (1.001e-5, true),
+        (1e-3, true),
+    ] {
+        let mut all = Vec::new();
+        for shift in [0., 100., 3000.] {
+            for turn in [0., 0.6131, 2.] {
+                all.push((
+                    format!("slot {turn} {shift}"),
+                    slot_beside(gap, turn, shift),
+                ));
+            }
+            all.push((format!("round {shift}"), round_beside(gap, shift)));
+        }
+        for big in [5., 40., 300.] {
+            all.push((format!("rims {big}"), annulus(big, gap, false)));
+        }
+        for (name, b) in all {
+            let found = full(&b);
+            assert_eq!(found.is_clean(), clear, "{name}, {gap}: {found:?}");
+            assert!(!found.ran_short(), "{name}, {gap}");
+        }
+    }
+}
+
+/// Rims written as splines are the circles they run along. Cut into pieces, the two rims 1e-4 apart
+/// were more pairs than are tried, and stayed open.
+#[test]
+fn two_spline_rims_are_as_clear_as_two_circles() {
+    for (big, gap) in [(5., 1e-4), (40., 1e-4), (300., 1e-3), (40., 1e-2)] {
+        for splines in [false, true] {
+            let found = full(&annulus(big, gap, splines));
+            assert!(found.is_clean(), "{big} {gap} {splines}: {found:?}");
+        }
+    }
+}
+
+/// A budget that ends while two rims are compared is told as such, and never as two loops that may touch.
+#[test]
+fn a_short_budget_is_no_doubt_of_two_rims() {
+    for splines in [false, true] {
+        let b = annulus(5., 1e-5, false);
+        let b = if splines { annulus(5., 1e-4, true) } else { b };
+        let whole = full(&b).spent.work;
+        for limit in (1..40).map(|i| whole * i / 20) {
+            let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+            let (mut scratch, stop) = (Scratch::default(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match check(&b, &mut cx, Scope::Full) {
+                Ok(found) => assert!(
+                    found.is_clean() || found.ran_short(),
+                    "{limit} of {whole}: {found:?}"
+                ),
+                Err(e) => assert!(matches!(e, CheckError::Exhausted { .. }), "{e:?}"),
+            }
+        }
+    }
+}

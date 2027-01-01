@@ -2695,7 +2695,7 @@ fn each_pair<'a>(
             two((body, far), f, [a, b], edges, &mut sub, stop, out)?;
             if let Some(zone) = separation
                 && out.list.len() == before
-                && let Some(open) = loop_contact(f, a, b, zone, &mut sub, stop)?
+                && let Some(open) = loop_contact((body, far), f, [a, b], zone, &mut sub, stop)?
             {
                 out.undecided.push(open);
             }
@@ -2707,15 +2707,50 @@ fn each_pair<'a>(
     Ok(())
 }
 
+/// The distance from which two places of the flat with normal `up` are two, parted whichever way in it: what is
+/// drawn a resolution apart in doubles is a rounding over or under it, and is two (Brett's D190, [`Limit`]).
+/// The rounding along `n` is a sum of `|n|`'s terms, so between two directions of the flat that lie in a
+/// coordinate plane it is no less than at the lesser of them: the least is at one of those three.
+fn two_in_flat(limit: Limit<'_>, up: Vec3, budget: &mut Budget) -> f64 {
+    let mut most = None;
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        let n = up.cross(axis);
+        // The flat is square to this axis: it has the other two.
+        if n.length() <= FRAME {
+            continue;
+        }
+        let Some(bar) = limit.bar(n, budget) else {
+            return limit.reach();
+        };
+        most = Some(most.map_or(bar, |m: f64| m.max(bar)));
+    }
+    most.unwrap_or_else(|| limit.reach())
+}
+
+/// The circle `a` runs along with its range of angles, and how far the two are apart at most: an arc as it is,
+/// a rational quadratic by its proof, paid for. `None` for any other curve.
+fn as_circle(
+    a: &Bound<'_>,
+    over: Extent1d,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<Option<(Circle, Extent1d, f64)>, CurveError> {
+    match a.curve {
+        Curve::Circle(c) => Ok(Some((*c, over, 0.0))),
+        // Past a sixteenth of the zone the deviation would decide the answer.
+        c => c.as_arc_by(over, zone / 16.0, &mut |units| Ok(budget.charge(units)?)),
+    }
+}
+
 /// A tangent dip passes the crossing test. The sample of [`crate::nest_loops`] can
 /// lie on the far side of the hole (#4365). On a plane, ask whether the two
 /// trimmed edges stay a resolution apart. A failed separation proof alone cannot
 /// establish a touch, so name both loops and leave that question open.
 // perf: reuse the crossing sweep and its pair shares. No second walk over holes.
 fn loop_contact(
+    (body, far): (&Brep, &Extent<'_>),
     face: Face<'_>,
-    a: &Bound<'_>,
-    b: &Bound<'_>,
+    [a, b]: [&Bound<'_>; 2],
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
@@ -2723,6 +2758,9 @@ fn loop_contact(
     if a.ends.iter().any(|v| b.ends.contains(v)) || gap(&a.bx, &b.bx) >= zone.mm() {
         return Ok(None);
     }
+    let Surface::Plane(flat) = face.surface() else {
+        return Ok(None);
+    };
     let Some(loops) =
         a.uv.iter()
             .find_map(|&(i, _)| b.uv.iter().find_map(|&(j, _)| (i != j).then_some([i, j])))
@@ -2740,21 +2778,40 @@ fn loop_contact(
     let (Some(x), Some(y)) = (Extent1d::new(a.lo, a.hi), Extent1d::new(b.lo, b.hi)) else {
         return Ok(open(Why::Enclosure));
     };
+    let limit = Limit::new(zone.mm(), body.resolution(), far)
+        .drawn(&[a.curve, b.curve])
+        .knowing(a.known + b.known);
+    let two = two_in_flat(limit, flat.frame().z().as_vec(), budget);
+    // The extent's read ends early at a stop.
+    stop.check().map_err(|_| CheckError::Cancelled)?;
     // Two concentric rims may stay close over their entire length. Bound the
     // distance to the other circle at once, before cutting the arcs into pieces.
-    if let (Curve::Circle(c), Curve::Circle(d)) = (a.curve, b.curve) {
-        if budget.charge(1).is_err() {
-            return Ok(open(Why::Exhausted));
+    // A rim written as a spline is its circle to the distance proved.
+    let round = as_circle(a, x, zone.mm(), budget).and_then(|c| {
+        Ok(match c {
+            Some(c) => as_circle(b, y, zone.mm(), budget)?.map(|d| (c, d)),
+            None => None,
+        })
+    });
+    match round {
+        Ok(Some(((c, x, off), (d, y, more)))) => {
+            if budget.charge(1).is_err() {
+                return Ok(open(Why::Exhausted));
+            }
+            let bar = round_up(round_up(two + off) + more);
+            if scx_curve::circle_gap::arc_apart(&c, x, &d) >= bar
+                || scx_curve::circle_gap::arc_apart(&d, y, &c) >= bar
+            {
+                return Ok(None);
+            }
         }
-        if scx_curve::circle_gap::arc_apart(c, x, d) >= zone.mm()
-            || scx_curve::circle_gap::arc_apart(d, y, c) >= zone.mm()
-        {
-            return Ok(None);
-        }
+        Ok(None) => {}
+        Err(_) => return Ok(open(Why::Exhausted)),
     }
+    let two = Length::from_mm(two);
     match a
         .curve
-        .proved_apart_within(x, b.curve, y, zone, budget, stop)
+        .proved_apart_within(x, b.curve, y, two, budget, stop)
     {
         Ok(true) => Ok(None),
         Err(CurveError::Stopped) => Err(CheckError::Cancelled),
