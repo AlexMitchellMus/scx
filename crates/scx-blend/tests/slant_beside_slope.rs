@@ -546,10 +546,36 @@ fn the_held_blend_names_the_faces_of_both_picks() {
     for (degrees, size, round) in [(1.0, 2.0, true), (2.0, 2.0, true), (1.0, 1.0, false)] {
         let beside = Beside::new(degrees, false);
         let part = beside.part();
-        let given: Vec<Vec3> = (part.faces().filter_map(scx_brep::Face::outward_flat))
-            .map(|(_, n)| n)
-            .collect();
+        let flat = |body: &Brep| -> Vec<Vec3> {
+            let on = body.faces().filter_map(scx_brep::Face::outward_flat);
+            on.map(|(_, n)| n).collect()
+        };
         let edges = [beside.top, beside.back].map(|p| edge_at(&part, p));
+        let sized = |on: &[scx_brep::EdgeId]| {
+            if round {
+                round_ask(on.to_vec(), size)
+            } else {
+                chamfer_ask(on.to_vec(), size)
+            }
+        };
+        // the part's flat faces, and the flat end the back edge's blend alone has at the corner, which stands under
+        // the slope's plane here too: an end is no face of a pick
+        let mut given = flat(&part);
+        let lone = with_cx(|cx| {
+            let asks = [sized(&edges[1..])];
+            blend_with(&part, &asks, &BlendOptions::default(), cx).unwrap()
+        });
+        let of_lone = |n: &Vec3| {
+            let mut made = lone
+                .made
+                .iter()
+                .filter_map(|m| lone.done.body.face(m.face()));
+            made.any(|f| {
+                f.outward_flat()
+                    .is_some_and(|(_, m)| m.cross(*n).length() <= 1e-9)
+            })
+        };
+        given.extend(flat(&lone.done.body).into_iter().filter(|n| !of_lone(n)));
         for (order, apart) in [
             ([0, 1], false),
             ([1, 0], false),
@@ -558,17 +584,10 @@ fn the_held_blend_names_the_faces_of_both_picks() {
         ] {
             let what = format!("{degrees} {size} {round} {order:?} {apart}");
             let picks = order.map(|i| edges[i]);
-            let ask = |on: &[scx_brep::EdgeId]| {
-                if round {
-                    round_ask(on.to_vec(), size)
-                } else {
-                    chamfer_ask(on.to_vec(), size)
-                }
-            };
             let asks: Vec<BlendAsk> = if apart {
-                picks.chunks(1).map(ask).collect()
+                picks.chunks(1).map(sized).collect()
             } else {
-                vec![ask(&picks)]
+                vec![sized(&picks)]
             };
             let (doc, settings) = (
                 Document::default(),
@@ -580,7 +599,7 @@ fn the_held_blend_names_the_faces_of_both_picks() {
             let body = &got.done.body;
             sound(&what, body);
 
-            // every face that lies as none of the part's did is the blend's, and named once for its pick
+            // every other face is a pick's, and named once
             let mut new: Vec<scx_brep::FaceId> = body
                 .faces()
                 .filter(|f| {

@@ -458,7 +458,7 @@ fn on_both(
         let (at, ask, chain) = (of.get(&m.edge).copied()).unwrap_or((made.len(), m.ask, None));
         let chain = chain.unwrap_or(chains + m.chain);
         if named.insert((m.face, m.edge)) {
-            all.push((at, MadeFace { ask, chain, ..m }));
+            all.push((at, MadeFace { chain, ask, ..m }));
         }
     }
     // (a stable sort: what stands at one place stays in the order listed)
@@ -722,7 +722,7 @@ mod tests {
                 for why in [&defect, &refused] {
                     let stop = Stop::new();
                     let key = std::ptr::from_ref(&stop) as usize;
-                    let put = (key, at, Some(RunOutWhy::Boolean(why.clone())));
+                    let put = (key, at, Some(RunOutWhy::Boolean(*why)));
                     INJECT.lock().unwrap().push(put);
                     let (made, _) = whole((&body, &asks), u64::MAX, &stop);
                     let left = INJECT.lock().unwrap().iter().any(|(k, ..)| *k == key);
