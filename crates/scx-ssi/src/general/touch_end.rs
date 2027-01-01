@@ -543,22 +543,21 @@ fn stated_in(
     else {
         return Ok(None);
     };
-    let end = if (t.point - at).length() <= res {
-        t
-    } else {
-        let Some(uv) = feet(s, e, at, budget, stop)? else {
-            return Ok(None);
-        };
-        let rounding = 1024.0 * f64::EPSILON * at.x.abs().max(at.y.abs()).max(at.z.abs());
-        let [a, b] = s;
-        let off = (a.point(uv[0]) - at)
-            .length()
-            .max((b.point(uv[1]) - at).length());
-        if off + rounding > res {
-            return Ok(None);
-        }
-        TouchEnd { point: at, uv, ..t }
+    // The caller's edges end at the point stated, so the curves do, however near it the nets' own
+    // tangency is: an end that far beside the vertex leaves a check of the corner no room (row
+    // PF13766, 8e-6 at a resolution of 1e-5).
+    let Some(uv) = feet(s, e, at, budget, stop)? else {
+        return Ok(None);
     };
+    let rounding = 1024.0 * f64::EPSILON * at.x.abs().max(at.y.abs()).max(at.z.abs());
+    let [a, b] = s;
+    let off = (a.point(uv[0]) - at)
+        .length()
+        .max((b.point(uv[1]) - at).length());
+    if off + rounding > res {
+        return Ok(None);
+    }
+    let end = TouchEnd { point: at, uv, ..t };
     // How the curves pass it is proved here, and the caller's edges end at it: no curve goes by.
     let end = TouchEnd { bend: None, ..end };
     let disc = |over: Over| {
