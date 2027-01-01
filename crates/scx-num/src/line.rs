@@ -157,9 +157,10 @@ pub fn segment_point_distance(
 /// distances. [`segment_point_distance`] scales a segment whose length squared overflows and
 /// gives NaN where there is no answer.
 ///
-/// The point is `a + (b - a) t`. At the parameter 0 that is `a`. At 1 it is `b` but for a unit or
-/// two in the last place: who needs the end itself takes `b` there. A coordinate that is NaN makes
-/// the point or its distance from `p` NaN.
+/// The point is `a + (b - a) t`. At the parameter 0 that is `a`. At 1 it is `b` but for rounding,
+/// each coordinate by up to a unit or two in the last place of the larger of `a`'s and `b`'s: beside
+/// an `a` much farther out, `b`'s own digits can be lost. Who needs the end itself takes `b` there.
+/// A coordinate that is NaN makes the point or its distance from `p` NaN.
 ///
 /// Where an edge seen along an axis comes nearest to it, `p` is [`Point3::ORIGIN`].
 #[must_use]
