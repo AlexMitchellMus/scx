@@ -182641,3 +182641,17 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - sampled: normals at the middles of edges, as in PF13159. retries: none. splits: none.
 - **Left, a step in the floor of a pocket.** Beside a steep riser the low floor itself reads as a bevel on the riser, in a hollow edge, and lowering the high floor past it is refused as a foot left hanging.
 - Tests: scx-offset `step_passes_its_flat.rs`; `planar.rs`, `a_riser_is_passed_over_by_the_level_below_it` and `levels_far_out_are_measured_by_their_own_planes`; `foot_come_under.rs`, `a_bevel_that_runs_on_down_behind_its_plate_is_named`.
+
+## PF13972 as built (01-01): a boundary surface between edges whose joints differ by a rounding
+- **Case:** two flat sheets at z = 0 and 300 cut along one cubic, and a boundary surface G1 to both edges. Each edge runs by its
+  length with its joints at the same shares, rounded apart by up to 5e-15. The surface held the knots of both, with spans of that
+  width between them, and the full check found `Folds`, `Crease` and `CurveShape` (no tangent, kink or radius) there. The edges
+  themselves are regular.
+- **Now:** `patch/gordon.rs`, `one_knot_for_one_place`: after a family of curves is made to run by its length, inner knots of different
+  curves that follow one another at no more than `BREAK_GAP` (1e-12 of the curve) take one value, whichever order the curves are in.
+  Two knots of one curve stay two. Used by lofts between curves, by networks and by the
+  four-sided boundary surface (`coons_by_length`). The sheet is proved against the curves as given.
+- **The pin:** `nurbs::network` refits every curve on one mesh, so it has no such pair; its `BREAK_GAP` merges the breaks of that mesh.
+- sampled: none new. retries: none. slow-downs: none expected (a pass over the knots); not measured.
+- Left: joints further apart than that and nearer than the resolution keep their thin span. The sheet loft (#4561) has its own path.
+- Tests: `scx-surfacing/tests/joints_a_rounding_apart.rs`; `knots_*` and `making_knots_one_is_paid_for_and_stopped` in `gordon.rs`.
