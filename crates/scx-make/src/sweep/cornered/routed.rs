@@ -391,7 +391,7 @@ impl<'j, 'a> Router<'j, 'a> {
         let (planned, mut routed) = loop {
             // (sections cut short by a stop must not send it round again)
             job.stop.check()?;
-            let planned = job.planned(&c)?;
+            let planned = job.planned(&c, asks)?;
             let mut routed = planned
                 .iter()
                 .map(|p| self.routed(p, &known, asks))

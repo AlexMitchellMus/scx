@@ -3,15 +3,17 @@
 //! opened, each run's pieces and its two ends, the corners it is cut at there and how far its leads
 //! go on past them.
 
+use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
 use scx_num::budget::Stop as Halt;
+use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use super::{
     Cornered, Cuts, Located, Mitre, Run, Section, arc_of, carried, crossings, in_plane, locus,
-    meets, one_piece, own_pieces, runs,
+    meets, one_piece, runs,
 };
 use crate::error::{Defect, MakeError};
 use crate::frames::{Path, Piece, Rotation};
@@ -47,7 +49,7 @@ pub(super) struct RunEnd {
     pub(super) tangent: UnitVec3,
     /// How far the run goes on past the corner it is cut at, else 0.
     pub(super) lead: f64,
-    /// The piece here, an arc whole where the path gives it in parts ([`whole_arc`]), the place in
+    /// The piece here, an arc whole where the path gives it in parts ([`WholeArc`]), the place in
     /// the run of the given piece here, and those of the first and the last part.
     pub(super) piece: Piece,
     pub(super) own: usize,
@@ -109,22 +111,187 @@ impl RunEnd {
     }
 }
 
-/// The piece `own` of the run `given`, and the places of its first and its last part: an arc given in
-/// parts, one after the other on one circle ([`own_pieces`]), is the arc they make, so that a
-/// corner beside it is cut the same however the arc is divided. As given are a line, and arcs that
-/// make a whole turn or more together, which is no one arc a sweep takes. `None` where there is no
-/// such piece.
-pub(super) fn whole_arc(given: &[Piece], own: usize, zone: f64) -> Option<(Piece, (usize, usize))> {
-    let piece = *given.get(own)?;
-    let (first, last) = own_pieces(given, own, zone);
-    let (head, rest) = given.get(first..=last)?.split_first()?;
-    let whole = rest
-        .iter()
-        .try_fold(*head, |arc, part| joined(&arc, part, zone));
-    Some(match (piece, whole) {
-        (Piece::Arc { .. }, Some(arc)) => (arc, (first, last)),
-        _ => (piece, (own, own)),
-    })
+/// The piece of a run that one of its given pieces is a part of, as the corners beside it see it: an
+/// arc given in parts, one after the other on one circle, is the arc they make, so that a corner beside
+/// it is cut the same however the arc is divided.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct WholeArc {
+    /// The places in the run of the first and the last part: of every piece looked at, whether or
+    /// not they make one arc.
+    span: (usize, usize),
+    /// The arc they make.
+    arc: Option<Piece>,
+}
+
+/// How near one circle the parts of an arc lie.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Near {
+    pub(super) zone: f64,
+    /// The farthest a point of the section lies from the path.
+    pub(super) section: f64,
+}
+
+/// The circles of some arcs, one after the other, and how far their ends and tangents miss each other.
+#[derive(Debug, Clone, Copy)]
+struct Circles {
+    /// The least and the greatest of each coordinate, of the centres and of the axes.
+    centres: [Vec3; 2],
+    axes: [Vec3; 2],
+    /// The largest radius.
+    radius: f64,
+    /// The gaps at the joints, and the differences of the unit tangents there, each added up.
+    gaps: f64,
+    kinks: f64,
+}
+
+impl Circles {
+    /// The circle of `piece`, going on from `before`. `None` where either is no arc.
+    fn of(piece: &Piece, before: Option<&Piece>) -> Option<Self> {
+        let Piece::Arc {
+            centre,
+            axis,
+            start,
+            ..
+        } = *piece
+        else {
+            return None;
+        };
+        let (gaps, kinks) = match before {
+            None => (0.0, 0.0),
+            Some(b @ Piece::Arc { .. }) => (
+                (start - b.end()).length(),
+                (piece.tangents()?.0.as_vec() - b.tangents()?.1.as_vec()).length(),
+            ),
+            Some(_) => return None,
+        };
+        Some(Self {
+            centres: [centre - Point3::ORIGIN; 2],
+            axes: [axis.as_vec(); 2],
+            radius: (start - centre).length(),
+            gaps,
+            kinks,
+        })
+    }
+
+    fn with(self, o: &Self) -> Self {
+        let both = |[a, b]: [Vec3; 2], [c, d]: [Vec3; 2]| {
+            [
+                Vec3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
+                Vec3::new(b.x.max(d.x), b.y.max(d.y), b.z.max(d.z)),
+            ]
+        };
+        Self {
+            centres: both(self.centres, o.centres),
+            axes: both(self.axes, o.axes),
+            radius: self.radius.max(o.radius),
+            gaps: self.gaps + o.gaps,
+            kinks: self.kinks + o.kinks,
+        }
+    }
+
+    /// The most a point of a section, no farther than `section` from the path, moves anywhere on the
+    /// arcs where any one of their circles is taken for all of them, for less than a whole turn.
+    ///
+    /// Turned by `t` about the axis `x` through `c` and about `y` through `d`, a point at most `r` from
+    /// `c` comes to places at most `t (|c - d| + r |x - y|)` apart, and the turn about the second
+    /// leaves what was between them before as it was. So the parts' differences add up, and their angles
+    /// to less than a whole turn. A gap at a joint moves every point as far, a kink one at most
+    /// `section` from the joint by that much times the difference of the tangents.
+    ///
+    /// The circles' differences are those of their bounds, so it is the same from either end.
+    fn moved(&self, section: f64) -> f64 {
+        let [centres, axes] = [self.centres, self.axes].map(|[a, b]| (b - a).length());
+        TAU * (centres + axes * (self.radius + section)) + self.gaps + self.kinks * section
+    }
+}
+
+impl WholeArc {
+    /// The arc that the piece `own` of the run `given` is a part of. Its neighbours are parts of it
+    /// as long as each two are one piece ([`one_piece`]) and taking one's circle for the other's moves no
+    /// point of the sweep by the zone; they make one arc where that is so of all of them together, and
+    /// they turn by less than a whole turn. Every one of them has the same answer. `near` is asked
+    /// before each two are compared and before each part is joined, and pays for it
+    /// ([`Cornered::near`]): never for an arc with no arc beside it.
+    ///
+    /// # Errors
+    ///
+    /// What `near` answers; a [`Defect`] where there is no such piece.
+    pub(super) fn of(
+        given: &[Piece],
+        own: usize,
+        near: &mut impl FnMut() -> Result<Near, MakeError>,
+    ) -> Result<Self, MakeError> {
+        let absent = MakeError::Defect(Defect::Interval);
+        let alone = Self {
+            span: (own, own),
+            arc: None,
+        };
+        if !matches!(given.get(own).ok_or(absent)?, Piece::Arc { .. }) {
+            return Ok(alone);
+        }
+        let mut on = |j: usize| -> Result<bool, MakeError> {
+            let (Some(a @ Piece::Arc { .. }), Some(b @ Piece::Arc { .. })) =
+                (given.get(j), given.get(j + 1))
+            else {
+                return Ok(false);
+            };
+            let near = near()?;
+            let two = Circles::of(a, None).zip(Circles::of(b, Some(a)));
+            Ok(one_piece(a, b, near.zone)
+                && two.is_some_and(|(a, b)| a.with(&b).moved(near.section) < near.zone))
+        };
+        let (mut first, mut last) = (own, own);
+        while first > 0 && on(first - 1)? {
+            first -= 1;
+        }
+        while on(last)? {
+            last += 1;
+        }
+        if first == last {
+            return Ok(alone);
+        }
+        let parts = given.get(first..=last).unwrap_or_default();
+        let mut whole: Option<(Piece, Circles)> = None;
+        let mut is_one = false;
+        for (k, part) in parts.iter().enumerate() {
+            let near = near()?;
+            let before = k.checked_sub(1).and_then(|k| parts.get(k));
+            whole = Circles::of(part, before).and_then(|c| match &whole {
+                None => Some((*part, c)),
+                Some((arc, had)) => Some((joined(arc, part, near.zone)?, had.with(&c))),
+            });
+            let Some((_, circles)) = &whole else { break };
+            is_one = circles.moved(near.section) < near.zone;
+            if !is_one {
+                break;
+            }
+        }
+        Ok(Self {
+            span: (first, last),
+            arc: whole.filter(|_| is_one).map(|(arc, _)| arc),
+        })
+    }
+
+    /// The arc of the piece `own` of `given`, found already in `had` where that is of the same parts.
+    pub(super) fn again(
+        had: &mut Option<Self>,
+        given: &[Piece],
+        own: usize,
+        near: &mut impl FnMut() -> Result<Near, MakeError>,
+    ) -> Result<Self, MakeError> {
+        let found = match *had {
+            Some(w) if (w.span.0..=w.span.1).contains(&own) => w,
+            _ => Self::of(given, own, near)?,
+        };
+        *had = Some(found);
+        Ok(found)
+    }
+
+    /// The arc, for the piece `k` as given one of its parts, and the places of its first and its last
+    /// part: the given piece alone where the parts make no one arc.
+    pub(super) fn beside(&self, k: usize, piece: &Piece) -> (Piece, (usize, usize)) {
+        self.arc.map_or((*piece, (k, k)), |arc| (arc, self.span))
+    }
 }
 
 impl Planned {
@@ -347,11 +514,45 @@ impl Cornered<'_> {
 
     /// Every run planned before any is built, so a corner whose runs do not meet is refused
     /// at the cost of the plan alone.
-    pub(super) fn planned(&self, c: &Cuts) -> Result<Vec<Planned>, MakeError> {
-        runs(c).into_iter().map(|run| self.plan(run)).collect()
+    pub(super) fn planned(&self, c: &Cuts, asks: &mut Asks<'_>) -> Result<Vec<Planned>, MakeError> {
+        let mut reach = None;
+        runs(c)
+            .into_iter()
+            .map(|run| self.plan(run, &mut reach, asks))
+            .collect()
     }
 
-    fn plan(&self, run: Run) -> Result<Planned, MakeError> {
+    /// How near one circle the parts of an arc lie for this section ([`WholeArc::of`]), paying for one
+    /// piece to be read. The section is read four ways, and paid for, the first time alone: `reach` keeps
+    /// how far it lies from the path.
+    pub(super) fn near(
+        &self,
+        reach: &mut Option<f64>,
+        asks: &mut Asks<'_>,
+    ) -> Result<Near, MakeError> {
+        crossing::charge(asks, 1, self.stop)?;
+        let section = if let Some(had) = *reach {
+            had
+        } else {
+            crossing::charge(asks, 4 * self.outer.len() as u64, self.stop)?;
+            let at = Point3::ORIGIN;
+            let sec = self.section((at, self.x, self.y));
+            let [x, y] = [self.x, self.y].map(|d| sec.reach(at, d).max(sec.reach(at, -d)));
+            sec.halted()?;
+            *reach.insert(fmath::hypot(x, y) + self.offset.abs())
+        };
+        Ok(Near {
+            zone: self.zone,
+            section,
+        })
+    }
+
+    fn plan(
+        &self,
+        run: Run,
+        reach: &mut Option<f64>,
+        asks: &mut Asks<'_>,
+    ) -> Result<Planned, MakeError> {
         let absent = MakeError::Defect(Defect::Interval);
         let given: Vec<Piece> = run
             .pieces
@@ -374,9 +575,15 @@ impl Cornered<'_> {
         let start = (head.start(), px, py);
         let end = (tail.end(), turn.apply(px), turn.apply(py));
         let parted = self.parts_at_exit(&run, &self.section(end))?;
+        let mut arc = None;
+        let mut whole = |own: usize, piece: &Piece| {
+            let near = &mut || self.near(reach, asks);
+            WholeArc::again(&mut arc, &given, own, near).map(|w| (own, w.beside(own, piece)))
+        };
+        let (first, last) = (whole(0, &head)?, whole(given.len() - 1, &tail)?);
         Ok(Planned {
-            start: self.run_end(false, run.entry, (start, t0), (&given, 0))?,
-            end: self.run_end(true, run.exit, (end, t1), (&given, given.len() - 1))?,
+            start: self.run_end(false, run.entry, (start, t0), first)?,
+            end: self.run_end(true, run.exit, (end, t1), last)?,
             pieces: run.pieces,
             given,
             core,
@@ -385,7 +592,8 @@ impl Cornered<'_> {
     }
 
     /// The end of a run at `corner`, or at the path's own end where that is none: its section
-    /// and tangent there `(at, tangent)`, the run's given pieces and the place of the one there.
+    /// and tangent there `(at, tangent)`, the place in the run of the given piece there and the arc it
+    /// is a part of ([`WholeArc::beside`]).
     ///
     /// A chain's section lying in a mitre plane (along the corner's axis) ends its run
     /// there as it is: no lead and no cut, its edge the neighbour's (the turn through the
@@ -395,10 +603,8 @@ impl Cornered<'_> {
         exit: bool,
         corner: Option<Mitre>,
         (at, tangent): ((Point3, Vec3, Vec3), UnitVec3),
-        (given, own): (&[Piece], usize),
+        (own, (piece, parts)): (usize, (Piece, (usize, usize))),
     ) -> Result<RunEnd, MakeError> {
-        let (piece, parts) =
-            whole_arc(given, own, self.zone).ok_or(MakeError::Defect(Defect::Interval))?;
         let sec = self.section(at);
         let cut = match (self.profile, corner) {
             (Profile::Chain(_), Some(m)) if in_plane(&m, &sec, tangent.as_vec())? => None,
@@ -454,9 +660,10 @@ impl Cornered<'_> {
 mod tests {
     use core::f64::consts::PI;
 
-    use scx_num::fmath;
+    use scx_num::budget::Budget;
 
     use super::*;
+    use crate::error::Unsupported;
 
     /// An arc of the circle of radius 2 about the `z` axis, from the angle `from` on.
     fn arc(from: f64, angle: f64) -> Piece {
@@ -465,6 +672,52 @@ mod tests {
             centre: Point3::ORIGIN,
             axis: UnitVec3::Z,
             start: Point3::ORIGIN + out * 2.0,
+            angle,
+        }
+    }
+
+    const NEAR: Near = Near {
+        zone: 1e-5,
+        section: 3.0,
+    };
+
+    /// The arc of the piece `own` and its parts' places.
+    fn whole_arc(given: &[Piece], own: usize, near: Near) -> (Piece, (usize, usize)) {
+        let whole = WholeArc::of(given, own, &mut || Ok(near)).unwrap();
+        whole.beside(own, &given[own])
+    }
+
+    /// The pieces from the last to the first, each the other way.
+    fn back(given: &[Piece]) -> Vec<Piece> {
+        let turned = given.iter().rev().map(|p| match *p {
+            Piece::Arc {
+                centre,
+                axis,
+                angle,
+                ..
+            } => Piece::Arc {
+                centre,
+                axis: -axis,
+                start: p.end(),
+                angle,
+            },
+            _ => panic!("no arc"),
+        });
+        turned.collect()
+    }
+
+    /// The arc of `angle` going on from `before` without a kink, its centre moved by `by` towards their
+    /// joint.
+    fn on_from(before: &Piece, by: f64, angle: f64) -> Piece {
+        let Piece::Arc { centre, axis, .. } = *before else {
+            panic!("no arc")
+        };
+        let start = before.end();
+        let out = (start - centre).normalized().unwrap().as_vec();
+        Piece::Arc {
+            centre: centre + out * by,
+            axis,
+            start,
             angle,
         }
     }
@@ -481,25 +734,174 @@ mod tests {
         };
         let given = [&[line], &parts[..]].concat();
         for own in 1..4 {
-            let (whole, places) = whole_arc(&given, own, 1e-6).unwrap();
+            let (whole, places) = whole_arc(&given, own, NEAR);
             assert_eq!(places, (1, 3), "{own}");
             assert_eq!(whole, arc(0.0, 4.5), "{own}");
         }
-        assert_eq!(whole_arc(&given, 0, 1e-6), Some((line, (0, 0))));
-        assert_eq!(whole_arc(&given, 4, 1e-6), None);
+        assert_eq!(whole_arc(&given, 0, NEAR), (line, (0, 0)));
+        assert!(WholeArc::of(&given, 4, &mut || Ok(NEAR)).is_err());
         // on along a circle of twice the radius, touching the first where they meet
-        let joint = parts[0].end();
-        let wider = Piece::Arc {
-            centre: joint - (joint - Point3::ORIGIN) * 2.0,
+        let wider = on_from(&parts[0], -2.0, 1.0);
+        assert_eq!(whole_arc(&[parts[0], wider], 1, NEAR), (wider, (1, 1)));
+        let round = [arc(0.0, 1.5 * PI), arc(1.5 * PI, PI)];
+        assert_eq!(whole_arc(&round, 1, NEAR), (round[1], (1, 1)));
+    }
+
+    /// Two arcs that touch, their centres 9e-6 apart: taken for one, the end of the second would be
+    /// 1.8e-5 off. They stay two, whichever is first. A tenth of that apart they are one, the end 1.8e-6
+    /// off; and so is the exact division, far from the origin too.
+    #[test]
+    fn two_circles_that_part_by_the_zone_are_two() {
+        let first = Piece::Arc {
+            centre: Point3::ORIGIN,
             axis: UnitVec3::Z,
-            start: joint,
+            start: Point3::new(10.0, 0.0, 0.0),
             angle: 1.0,
         };
-        assert_eq!(
-            whole_arc(&[parts[0], wider], 1, 1e-6),
-            Some((wider, (1, 1)))
-        );
-        let round = [arc(0.0, 1.5 * PI), arc(1.5 * PI, PI)];
-        assert_eq!(whole_arc(&round, 1, 1e-6), Some((round[1], (1, 1))));
+        for (by, one) in [(9e-6, false), (9e-7, true), (0.0, true)] {
+            let given = vec![first, on_from(&first, by, PI)];
+            for given in [back(&given), given] {
+                for own in 0..2 {
+                    let (piece, places) = whole_arc(&given, own, NEAR);
+                    assert_eq!(places, if one { (0, 1) } else { (own, own) }, "{by} {own}");
+                    let off = (piece.end() - given[places.1].end()).length();
+                    assert!(off < 1e-5, "{by} {own}: {off}");
+                }
+            }
+        }
+        let off = Vec3::new(5e4, -7e4, 3e4);
+        let far = [0.0, 1.0].map(|from| match arc(from, 1.0 + from) {
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => Piece::Arc {
+                centre: centre + off,
+                axis,
+                start: start + off,
+                angle,
+            },
+            other => other,
+        });
+        assert_eq!(whole_arc(&far, 0, NEAR).1, (0, 1));
+    }
+
+    /// Axes 5e-9 apart move a point 3 from the path by less than the zone, and one 1000 from it by more.
+    #[test]
+    fn a_tilted_axis_counts_by_the_section() {
+        let first = arc(0.0, 1.0);
+        let mut next = arc(1.0, 1.0);
+        let (sin, cos) = fmath::sin_cos(1.0);
+        if let Piece::Arc { axis, .. } = &mut next {
+            // (about the radius at the joint, so the path has a kink of 5e-9 there and no gap)
+            *axis = Vec3::new(-sin * 5e-9, cos * 5e-9, 1.0)
+                .normalized()
+                .unwrap();
+        }
+        for (section, places) in [(3.0, (0, 1)), (1000.0, (0, 0))] {
+            let near = Near {
+                zone: 1e-5,
+                section,
+            };
+            assert_eq!(whole_arc(&[first, next], 0, near).1, places, "{section}");
+        }
+    }
+
+    /// What asking each of `given` for its arc reads, one after the other, and how many parts the first
+    /// one's arc has.
+    fn reads(given: &[Piece]) -> (usize, usize) {
+        let (mut read, mut had) = (0, None);
+        let mut parts = 0;
+        for (k, piece) in given.iter().enumerate() {
+            let near = &mut || {
+                read += 1;
+                Ok(NEAR)
+            };
+            let whole = WholeArc::again(&mut had, given, k, near).unwrap();
+            let (_, (first, last)) = whole.beside(k, piece);
+            if k == 0 {
+                parts = last - first + 1;
+            }
+        }
+        (read, parts)
+    }
+
+    /// However many parts an arc has, each is read twice at most, for all of them together: where they make
+    /// one arc, where they turn more than once round, and where each two are near enough and the first
+    /// and the last are not.
+    #[test]
+    fn the_parts_of_an_arc_are_read_once_for_all_of_them() {
+        let equal = |n: u32, all: f64, by: f64| {
+            let angle = all / f64::from(n);
+            let mut given = vec![arc(0.0, angle)];
+            for _ in 1..n {
+                given.push(on_from(&given[given.len() - 1], by, angle));
+            }
+            given
+        };
+        for n in [128, 512] {
+            let all = n as usize;
+            for (turn, by, parts) in [(3.5, 0.0, all), (6.5, 0.0, 1), (3.5, 1e-6, 1)] {
+                let given = equal(n, turn, by);
+                let (read, got) = reads(&given);
+                assert_eq!(got, parts, "{n} {turn} {by}");
+                assert!(read < 2 * all, "{n} {turn} {by}: {read}");
+                let (read, got) = reads(&back(&given));
+                assert_eq!(got, parts, "{n} {turn} {by}, back");
+                assert!(read < 2 * all, "{n} {turn} {by}, back: {read}");
+            }
+            // (each two apart: none is read again)
+            let (read, got) = reads(&equal(n, 3.5, 6e-6));
+            assert_eq!(got, 1);
+            assert!(read < 2 * all, "{n}: {read}");
+        }
+    }
+
+    /// An arc with no arc beside it is what it is for nothing, and so is a line.
+    #[test]
+    fn an_arc_alone_is_not_looked_for() {
+        let only = arc(0.0, 1.0);
+        let (start, end) = (only.start(), only.end());
+        let line = |from: Point3, to: Point3| Piece::Line { from, to };
+        let off = Vec3::new(0.0, 0.0, 5.0);
+        let (read, parts) = reads(&[line(start + off, start), only, line(end, end + off)]);
+        assert_eq!((read, parts), (0, 1));
+    }
+
+    /// A budget that ends or a stop on the way ends the look, and comes out as itself.
+    #[test]
+    fn a_look_for_an_arc_hears_its_budget_and_its_stop() {
+        let given: Vec<Piece> = (0..32).map(|k| arc(0.1 * f64::from(k), 0.1)).collect();
+        let stop = Halt::new();
+        let look = |grant: u64, halt_at: Option<u64>| {
+            let (mut budget, mut asked) = (Budget::new(grant), 0);
+            let stop = if halt_at.is_some() {
+                &stop
+            } else {
+                &Halt::new()
+            };
+            let mut asks = Asks::new(&mut budget);
+            let found = WholeArc::of(&given, 7, &mut || {
+                asked += 1;
+                if Some(asked) == halt_at {
+                    stop.set();
+                }
+                crossing::charge(&mut asks, 1, stop).map(|()| NEAR)
+            });
+            (found.map(|w| w.span), budget.charged(), asked)
+        };
+        let (found, work, _) = look(1000, None);
+        assert_eq!(found.unwrap(), (0, 31));
+        assert_eq!(look(work, None).0.unwrap(), (0, 31));
+        for grant in [0, 20, work - 1] {
+            let (e, _, asked) = look(grant, None);
+            let spent = matches!(e, Err(MakeError::Unsupported(Unsupported::CrossingWork(_))));
+            assert!(spent, "{grant}: {e:?}");
+            assert_eq!(asked, grant + 1);
+        }
+        let (e, _, asked) = look(1000, Some(40));
+        assert!(matches!(e, Err(MakeError::Stopped(_))), "{e:?}");
+        assert_eq!(asked, 40);
     }
 }

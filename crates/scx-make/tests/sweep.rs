@@ -1617,6 +1617,95 @@ fn a_lead_past_the_far_end_of_an_arc_in_parts_is_refused_as_in_one() {
     }
 }
 
+/// Two arcs that touch, of 1 radian and of a half turn, the second's centre 9e-6 nearer their joint, with a
+/// line square to them at either end: each is swept as given, for the far corner lies 1.8e-5 from
+/// where the first circle would end. A bar 2 wide and 1 high on the axis's side takes `(r^2 - (r - 2)^2) / 2` of
+/// each arc's angle, `2 l` of each line and `2^2` at each corner. The path the other way round is the same.
+#[test]
+fn a_bar_round_two_arcs_that_nearly_share_a_circle_is_swept_as_they_are() {
+    let bar = polygon(&[[0.0, -0.5], [2.0, -0.5], [2.0, 0.5], [0.0, 0.5]]);
+    let (radius, l, by) = (10.0, 10.0, 9e-6);
+    let (sin, cos) = fmath::sin_cos(1.0);
+    let out = Vec3::new(cos, sin, 0.0);
+    let (start, joint) = (p3(radius, 0.0, 0.0), Point3::ORIGIN + out * radius);
+    let centre = Point3::ORIGIN + out * by;
+    let end = centre - (joint - centre);
+    let (foot, tip) = (start + Vec3::new(l, 0.0, 0.0), end - out * l);
+    let arc = |centre, up: f64, start, angle| Piece::Arc {
+        centre,
+        axis: unit(0.0, 0.0, up),
+        start,
+        angle,
+    };
+    let on = vec![
+        line(foot, start),
+        arc(Point3::ORIGIN, 1.0, start, 1.0),
+        arc(centre, 1.0, joint, PI),
+        line(end, tip),
+    ];
+    let back = vec![
+        line(tip, end),
+        arc(centre, -1.0, end, PI),
+        arc(Point3::ORIGIN, -1.0, joint, 1.0),
+        line(start, foot),
+    ];
+    let side = Vec3::new(sin, -cos, 0.0);
+    let frames = [
+        Frame::new(foot, Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0)),
+        Frame::new(tip, out, side),
+    ];
+    let ring = |r: f64| (r * r - (r - 2.0) * (r - 2.0)) / 2.0;
+    let want = ring(radius) + ring(radius - by) * PI + 2.0 * (2.0 * l + 4.0);
+    for (pieces, frame) in [on, back].iter().zip(frames) {
+        let made = sweep(
+            &region(core::slice::from_ref(&bar)),
+            &frame.unwrap(),
+            &path(pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let got = measure_to(&made.body, 1e-9).unwrap().volume;
+        assert!((got - want).abs() <= 1e-6, "{got} {want}");
+        assert_full(&made.body, "two circles");
+    }
+}
+
+/// The bar round an arc of 250 degrees in 32 parts with a line after it: with the work it takes it is the same
+/// body, with less the budget's end is told, and a stop comes out as a stop.
+#[test]
+fn a_bar_round_an_arc_in_many_parts_ends_with_its_budget_and_its_stop() {
+    let bar = polygon(&[[0.0, -1.0], [8.0, -1.0], [8.0, 1.0], [0.0, 1.0]]);
+    let phi = f64::to_radians(250.0);
+    let (pieces, frame) = long_arc((30.0, phi), (20.0, FRAC_PI_2), [false, true], false);
+    let cuts: Vec<f64> = (1..32).map(|k| 250.0 * f64::from(k) / 32.0).collect();
+    let given = path(&divided(&pieces, &cuts));
+    let (doc, stop) = (doc(), Stop::new());
+    let on = |own: &mut PlainCx, stop: &Stop| {
+        let profile = region(core::slice::from_ref(&bar));
+        let made = sweep(
+            &profile,
+            &frame,
+            &given,
+            &PLAIN,
+            &mut own.cx_stopping(&doc, stop),
+        );
+        made.map(|m| measure_to(&m.body, 1e-9).unwrap().volume.to_bits())
+    };
+    let mut own = PlainCx::new();
+    let whole = on(&mut own, &stop).unwrap();
+    let work = own.charged();
+    assert_eq!(on(&mut PlainCx::with_budget(work), &stop).unwrap(), whole);
+    for grant in [0, 30, 100, work / 2, work - 1] {
+        let e = on(&mut PlainCx::with_budget(grant), &stop).unwrap_err();
+        let spent = matches!(e, MakeError::Unsupported(Unsupported::CrossingWork(_)));
+        assert!(spent, "{grant} of {work}: {e:?}");
+    }
+    stop.set();
+    let e = on(&mut PlainCx::new(), &stop).unwrap_err();
+    assert!(matches!(e, MakeError::Stopped(_)), "{e:?}");
+}
+
 /// Round a closed sector of 120 degrees and radius 3 a bar reaching 2 or 2.5 to either side loses its
 /// inner wall along the arc whole. So it does with the arc in two or three parts, and the body is
 /// the one round the undivided arc.

@@ -42,7 +42,7 @@
 //!   piece's sweep (the sector's arc ends' mitres past its apex); a piece split by where a
 //!   closed path starts (two lines, or two arcs of one circle, `one_piece`) is one piece
 //!   here, and an arc beside a cut corner is whole however the path divides it
-//!   (`planned::whole_arc`). Where a corner's mitre line misses the circle the section's nearest point sweeps
+//!   (`planned::WholeArc`). Where a corner's mitre line misses the circle the section's nearest point sweeps
 //!   about an arc of more than a half turn, the section reaches that arc's axis, or a mitre
 //!   cut would reach a third piece's sweep where that piece keeps it (on its side of its own
 //!   ends' planes, by more than a touch), the mitre does not say how far it cuts. The cutter
@@ -185,8 +185,7 @@ use crate::sheet::sheet;
 mod planned;
 mod routed;
 
-use planned::whole_arc;
-use planned::{Planned, RunEnd};
+use planned::{Planned, RunEnd, WholeArc};
 use routed::{Routed, Router, Settled, own_pieces};
 
 /// A cut corner: the joint, the arriving and the leaving unit tangents.
@@ -4090,11 +4089,13 @@ impl<'a> Cornered<'a> {
         &'j self,
         settled: &'j Settled,
         located: &BTreeMap<usize, Located>,
+        asks: &mut Asks<'_>,
     ) -> Result<Buried<'j, 'a>, MakeError> {
         let (planned, routed) = (&settled.planned, &settled.routed);
         let mut behind = BTreeMap::new();
         if let Profile::Region(_) = self.profile {
             let loops = self.profile.loops();
+            let mut reach = None;
             for (p, r) in planned.iter().zip(routed) {
                 let at = &r.mitred_at;
                 if r.by_sides || at.is_empty() {
@@ -4103,7 +4104,7 @@ impl<'a> Cornered<'a> {
                 let entry = p.start.cut.filter(|m| at.contains(&m.corner));
                 let exit = p.end.cut.filter(|m| at.contains(&m.corner));
                 // the arc the piece before is a part of: its other parts ask it, not the path again
-                let mut arc: Option<(Piece, (usize, usize))> = None;
+                let mut arc = None;
                 for (k, piece) in p.given.iter().enumerate() {
                     let Some(&i) = p.pieces.get(k) else {
                         continue;
@@ -4115,12 +4116,8 @@ impl<'a> Cornered<'a> {
                     let (whole, (lo, hi)) = if let Piece::Line { .. } = piece {
                         (*piece, own_pieces(&p.given, k, self.zone))
                     } else {
-                        let whole = match arc.filter(|(_, (_, last))| k <= *last) {
-                            Some(whole) => whole,
-                            None => whole_arc(&p.given, k, self.zone)
-                                .ok_or(MakeError::Defect(Defect::Interval))?,
-                        };
-                        *arc.insert(whole)
+                        let near = &mut || self.near(&mut reach, asks);
+                        WholeArc::again(&mut arc, &p.given, k, near)?.beside(k, piece)
                     };
                     let joint = |start: bool| {
                         joint_bound(&p.given, if start { lo } else { hi }, start)
@@ -4982,7 +4979,7 @@ fn swept(
         return whole_path(profile, joins, plane, path, asks, cx);
     }
     let flat = job.check_flat(&settled, &located, on_plane, asks, cx)?;
-    let buried = job.buried(&settled, &located);
+    let buried = job.buried(&settled, &located, asks);
     cx.stop.check()?;
     let buried = buried?;
 
