@@ -1503,8 +1503,9 @@ fn defined_or_cut(
     let cut = scx_surface::offset_short_of_crossing(net, own, by, straight, budget, stop)
         .map_err(surface_error)?;
     let cut = cut.and_then(|cut| {
-        let over = clamped(over, &Surface::Nurbs(Arc::clone(&cut)).domain())?;
-        Some((Surface::Nurbs(cut), over))
+        let cut = Surface::Nurbs(cut);
+        let over = clamped(over, &cut)?;
+        Some((cut, over))
     });
     let (cut, over) = cut.ok_or_else(|| no_normal(cell))?;
     defined(&cut, over, budget)?;
