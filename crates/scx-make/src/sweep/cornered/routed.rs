@@ -545,14 +545,7 @@ impl<'j, 'a> Router<'j, 'a> {
             }
             takes_kept = false;
         }
-        if !takes_kept {
-            for j in alone {
-                if let Some(c) = leads_past.get_mut(j) {
-                    c.alone = true;
-                    c.crossing = true;
-                }
-            }
-        } else {
+        if takes_kept {
             // a run swept by sides keeps every point it sweeps (its leads' parts past the
             // mitres take none of it): each lead is swept alone and cut by its own cutter
             // alone, so no cutter reaches the other lead or the run, and the run ends
@@ -560,6 +553,13 @@ impl<'j, 'a> Router<'j, 'a> {
             // base, the D on unequal legs)
             for c in &mut leads_past {
                 c.alone = true;
+            }
+        } else {
+            for j in alone {
+                if let Some(c) = leads_past.get_mut(j) {
+                    c.alone = true;
+                    c.crossing = true;
+                }
             }
         }
         Ok(Routed {
@@ -939,6 +939,7 @@ impl<'j, 'a> Router<'j, 'a> {
         let wedge = prism(&c.frame, &c.wedge, c.height);
         let mut found = Meets::Nothing;
         for (k, piece) in p.given.iter().enumerate() {
+            self.job.stop.check()?;
             let own = (end.parts.0..=end.parts.1).contains(&k);
             // its own arc is asked once, whole, wherever the path divides it
             if own && k != end.own {
