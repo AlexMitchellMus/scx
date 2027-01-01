@@ -3075,6 +3075,9 @@ enum EndAt {
     /// `PF6401`): the round cut by that plane is the rib. The
     /// face is the cap's first support, named in a refusal.
     Square(VertexId, FaceId, Frame),
+    /// A cap on the surface swept between two curved side edges (row `PF13441`): the round cut by
+    /// it is the rib. The face is the cap's first support, named in a refusal.
+    Swept(VertexId, FaceId, Surface),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
     Seam(VertexId, f64),
     /// A Join on another link's section across a sharp side edge (row `PF1613`,
@@ -4012,12 +4015,15 @@ fn ready(
     let mut cliff: [Option<FaceId>; 2] = [None, None];
     // the plane square to the edge of a smooth vertex's cap the rails cross apart (row PF973)
     let mut square: [Option<Frame>; 2] = [None, None];
+    // the surface swept between two curved side edges, where a cap is on one (row PF13441)
+    let mut swept: [Option<Surface>; 2] = [None, None];
     let at = capped
         .iter_mut()
         .zip(&mut on_plane)
         .zip(&mut square)
-        .zip(&mut cliff);
-    for ((((slot, plane), sq), wall), (end, v)) in at.zip([(0, verts.0), (1, verts.1)]) {
+        .zip(&mut cliff)
+        .zip(&mut swept);
+    for (((((slot, plane), sq), wall), swept), (end, v)) in at.zip([(0, verts.0), (1, verts.1)]) {
         let e = along.at_end(end);
         *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => {
@@ -4085,6 +4091,12 @@ fn ready(
                 {
                     *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
                     *sq = Some(*p.frame());
+                }
+                if let Some(cap) = &cap
+                    && !matches!(cap.plane, Surface::Plane(_))
+                {
+                    *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
+                    *swept = Some(cap.plane.clone());
                 }
                 match cap {
                     // the cap on a cliff's end face comes before the cut (row PF923). A
@@ -4707,6 +4719,9 @@ fn ready(
                 if let Some(frame) = square.get(end).copied().flatten() {
                     return Ok(EndAt::Square(v, f, frame));
                 }
+                if let Some(on) = swept.get(end).cloned().flatten() {
+                    return Ok(EndAt::Swept(v, f, on));
+                }
                 return Ok(EndAt::OnPlane(v, f));
             }
             let t = if end == 0 { ta.min(tb) } else { ta.max(tb) };
@@ -4986,7 +5001,7 @@ fn ready(
     let ahead = [0, 1].map(|end| {
         let kind = kinds.get(end).copied().flatten();
         let v = match ends.get(end) {
-            Some(EndAt::Cut(..) | EndAt::OnPlane(..) | EndAt::Square(..)) => {
+            Some(EndAt::Cut(..) | EndAt::OnPlane(..) | EndAt::Square(..) | EndAt::Swept(..)) => {
                 return matches!(kind, Some(CornerKind::End(_))).then_some(0.0);
             }
             Some(EndAt::Cuts(v, chain)) => {
@@ -5428,7 +5443,7 @@ fn build_face(
         )?]);
     }
     let vertex = |end: &EndAt| match end {
-        EndAt::Square(v, ..) | EndAt::OnPlane(v, _) => Some(*v),
+        EndAt::Square(v, ..) | EndAt::Swept(v, ..) | EndAt::OnPlane(v, _) => Some(*v),
         _ => None,
     };
     let caps_at = ends.each_ref().map(vertex);
@@ -8623,6 +8638,18 @@ impl Ctx<'_> {
                     )?,
                     wall: None,
                 },
+                EndAt::Swept(vertex, f, on) => FaceEnd::Capped {
+                    vertex,
+                    rib: self.swept_cut(
+                        &surface,
+                        round_box(&surface, &rails),
+                        &rails,
+                        end,
+                        (f, &on),
+                        budget,
+                    )?,
+                    wall: None,
+                },
             };
             out.push(over_seam(made, under));
         }
@@ -8746,6 +8773,7 @@ impl Ctx<'_> {
                 | EndAt::OpenHermite(vertex, _)
                 | EndAt::OnPlane(vertex, _)
                 | EndAt::Square(vertex, ..)
+                | EndAt::Swept(vertex, ..)
                 | EndAt::Spoke(vertex, ..)
                 | EndAt::Crest(vertex, ..)
                 | EndAt::JoinCut(vertex, _)
@@ -9002,6 +9030,31 @@ impl Ctx<'_> {
         let [r0, r1] = rails;
         let p = [r0.end_point(end), r1.end_point(end)];
         self.square_cut_between(surface, re, p, (f, frame), budget)
+    }
+
+    /// The round `surface` over `re` cut by the swept surface `on` of a cap (row `PF13441`), over all of
+    /// it, between both rails' ends at `end`. `f`, the cap's first support, is named in a refusal.
+    fn swept_cut(
+        &self,
+        surface: &Surface,
+        re: Option<Extent2d>,
+        rails: &[FaceRail; 2],
+        end: usize,
+        (f, on): (FaceId, &Surface),
+        budget: &mut Budget,
+    ) -> Result<Rib, GeomError> {
+        budget.charge(1)?;
+        let general = GeomError::RibNeedsGeneral {
+            edge: self.lead(),
+            face: f,
+        };
+        let re = re.ok_or(general)?;
+        let Surface::Nurbs(net) = on else {
+            return Err(general);
+        };
+        let [r0, r1] = rails;
+        let p = [r0.end_point(end), r1.end_point(end)];
+        self.cut_through_on(surface, &re, f, (on, net.domain()), p, None, true, budget)
     }
 
     /// [`Self::square_cut`] between the points `p` on the plane `frame` (row PF5338 s4e3: a
@@ -10020,7 +10073,8 @@ impl Ctx<'_> {
         let faces = self.run.faces();
         let sized = |wedge| crate::free_cap::set_back(self.run.blend(), wedge);
         let found = crate::free_cap::FallsAway::at(self.body, at, faces, sized, budget, self.stop)?;
-        Ok(found.is_some())
+        // (over side edges that curve no chamfer runs on: row `PF13441`)
+        Ok(found.is_some_and(|at| !at.bent))
     }
 
     /// The round cut by end faces in turn (row `BL14h`, two that meet along `x`): `P`, where
@@ -13606,6 +13660,15 @@ impl Ctx<'_> {
                     FaceEnd::Capped {
                         vertex,
                         rib: self.square_cut(&net, Some(re), &rails, end, (f, frame), budget)?,
+                        wall: None,
+                    }
+                }
+                EndAt::Swept(vertex, f, on) => {
+                    let general = GeomError::RibNeedsGeneral { edge: e, face: f };
+                    let (net, re) = exact_net(&surface).ok_or(general)?;
+                    FaceEnd::Capped {
+                        vertex,
+                        rib: self.swept_cut(&net, Some(re), &rails, end, (f, &on), budget)?,
                         wall: None,
                     }
                 }

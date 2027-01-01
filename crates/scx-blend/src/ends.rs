@@ -982,7 +982,8 @@ impl End<'_> {
                 Halt::Exhausted(x) => PlanError::Exhausted(x),
                 Halt::Stopped => PlanError::Stopped,
             })?;
-        Ok(at.map(|at| Foot {
+        // over side edges that curve the cut on over the rounds is not built (row `PF13441`)
+        Ok(at.filter(|at| !at.bent).map(|at| Foot {
             face,
             normal: at.normal(),
         }))
