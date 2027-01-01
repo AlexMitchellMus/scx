@@ -13,7 +13,7 @@
 # PF9494: 38397-floor-round-a-hair-under-the-upright-ones#6 (new in repin c32, no prior record: refused on a141f51a92 too)
 # PF10080: cov-junction-tee-oblique-unequal-round#3 pt/pt-5ba3e9d103f3c406#0 pt/pt-6c2faaae7cefacf8#0 pt/pt-8e59ee54fac3b9e7#0 pt/pt-9997c6b98a5b2763#0 pt/pt-c716dcd61cbb66cb#0 pt/pt-e8ae46a488f22cc7#0 (the bodies are right; pairs of nets undecided since every face is a net)
 # PF10081: pt/pt-45445d632c949c75#0 (refused since every face is a net, as on main on the same nets)
-# no prior record: 32426-round-rib-near-block-rim#0 38749-chamfer-round-a-slanted-hole-rim#6 pt/pt-30766d488d4148e4#0 pt/pt-31897917449c8f18#0 pt/pt-3af10bc29d5fecdf#0 pt/pt-3bcb4c3cc3509107#0 pt/pt-4637a29d1934c95a#0 pt/pt-7250ec28dbb27d98#0 pt/pt-8d7d8d4e98d8552b#0 pt/pt-91859d2837ab35f8#0 pt/pt-9f5de007e06e2541#0 pt/pt-cd7e3bdbf56db433#0 pt/pt-e9fb9f2b200ce2e3#0 pt/pt-ecd5a13b40bcc7b0#0 (the plain body builds since 12-26 or later; its twin is refused in every saved run since)
+# no prior record: 32426-round-rib-near-block-rim#0 38749-chamfer-round-a-slanted-hole-rim#6 pt/pt-30766d488d4148e4#0 pt/pt-31897917449c8f18#0 pt/pt-3af10bc29d5fecdf#0 pt/pt-4637a29d1934c95a#0 pt/pt-7250ec28dbb27d98#0 pt/pt-8d7d8d4e98d8552b#0 pt/pt-91859d2837ab35f8#0 pt/pt-9f5de007e06e2541#0 pt/pt-cd7e3bdbf56db433#0 pt/pt-e9fb9f2b200ce2e3#0 pt/pt-ecd5a13b40bcc7b0#0 (the plain body builds since 12-26 or later; its twin is refused in every saved run since)
 1008-fillet-tray-floor-and-three-of-four-corners#3 held
 1080-chamfer-beside-openings-fits#3 held
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5#3 held
@@ -876,7 +876,6 @@ pt/pt-3b1bbbae6452f27f#0 held
 pt/pt-3b1cace50ff3cac2#0 held
 pt/pt-3b55f1bc13b899e2#0 held
 pt/pt-3b8a208cd6c2fad9#0 held
-pt/pt-3bcb4c3cc3509107#0 refuses BL16: blend_unrolled NotPlane
 pt/pt-3bcdafb31ec710fa#0 refuses BL9: blend_corner Turn
 pt/pt-3c8b6fa7f36328e9#0 held
 pt/pt-3ca66576a5d37606#0 held
@@ -1768,7 +1767,7 @@ pt/pt-c85faa39f168d07f#0 held
 pt/pt-c8cc2c6dcd552538#0 held
 pt/pt-c8db41ba7a233935#0 held
 pt/pt-c8ed1b8440df61ef#0 held
-pt/pt-c8f98506ad72dd3d#0 refuses trace_stalled (along the edge the march stalls at t = 0.985227087587222: its step has shrunk to 0.0000007369935774945333 and the leg takes too many spans)
+pt/pt-c8f98506ad72dd3d#0 invalid 2 undecided, first SsiRefused { a: FaceId(0), b: FaceId(9), cause: Unresolved { at: Point3 { x: 7.173785297428668, y: 1.9219479106408293, z: 8.031819538386593 }, size: Length(8.90690992072507e...
 pt/pt-c90a76fe1f0165aa#0 held
 pt/pt-c93da39137535d56#0 refuses trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
 pt/pt-c963274792443a41#0 held
