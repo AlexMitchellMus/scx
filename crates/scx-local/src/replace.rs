@@ -175,6 +175,7 @@ pub(crate) mod left_corner;
 mod moved_corner;
 mod nodes;
 mod odd_corner;
+mod one_ball;
 mod one_visit;
 mod oval;
 #[cfg(test)]
@@ -3478,22 +3479,17 @@ fn equal_rounds(was: [&scx_surface::Cylinder; 2], now: [&scx_surface::Cylinder; 
     kept && one_radius(was) && one_radius(now)
 }
 
-/// Which of the two ellipses two equal cylinders meet in the old edge, `old` over `run`, lies
-/// along, where both run through its ends (row PF7485); `foot(k, p)` is the distance of `p`
-/// from the whole of ellipse `k`, `None` where it was not found. `None` where a foot is missing,
-/// or the two readings are within `tol` of each other: neither is taken unread.
+/// Which of the two conics two walls that touch one ball meet in the old edge, `old` over `run`,
+/// lies along, where both run through its ends (rows PF7485, PF12092); `foot(k, p)` is the distance
+/// from the whole of conic `k` of the place the walls' scaling takes `p` to ([`one_ball`]), `None`
+/// where it was not found. `None` where a foot is missing, or the two readings are within `tol` of
+/// each other: neither is taken unread.
 ///
-/// The cylinders keep their frames and have one radius before and one after ([`equal_rounds`]).
-/// The centre and the two planes follow from the axes alone, so the ellipses before and after
-/// have one centre and lie in the same two planes, square to each other, that meet in the line
-/// through the centre square to both axes; the ellipses cross on it, at their short axes' ends.
-/// A point of the old edge stands over that line in the plane of the other ellipse, so the
-/// other's nearest point to it is a crossing. The crossing is on its own ellipse too, and is
-/// nearest there only to a point on the normal at it, the line itself. So each point of the old
-/// edge off the line is nearer its own ellipse, whatever the radii, and one on it is as near
-/// both: any station tells the two apart or says nothing, whatever its parameter. Several are
-/// read because one may stand on the line: the middle, all the pin's `mate_edges` compares, does
-/// on a closed edge that starts at a crossing.
+/// The conics after are those before, scaled about the ball's centre, and lie in two planes that
+/// meet in the line through the two crossings. So a place of the old edge, scaled, is on its own
+/// conic to rounding, and off the other one unless it is a crossing: any station tells the two apart
+/// or says nothing, whatever its parameter. Several are read because one may be a crossing: the
+/// middle, all the pin's `mate_edges` compares, is on a closed edge that starts at one.
 ///
 /// The three stations are samples that select; they prove nothing of the result.
 fn nearer_ellipse(
@@ -4570,20 +4566,14 @@ impl Work<'_, '_> {
         Ok(fins)
     }
 
-    /// Whether `faces` are two whose cylinders are replaced as [`equal_rounds`] asks.
-    fn on_equal_rounds(&self, faces: &[FaceId]) -> Result<bool, LocalError> {
-        let &[a, b] = faces else { return Ok(false) };
+    /// How the two walls of `faces` are scaled where they touch one ball before and after
+    /// ([`one_ball`]).
+    fn on_one_ball(&self, faces: &[FaceId]) -> Result<Option<one_ball::Scaled>, LocalError> {
+        let &[a, b] = faces else { return Ok(None) };
         let was = |f: FaceId| self.body.face(f).ok_or_else(|| absent(f.into()));
         let was = [was(a)?.surface(), was(b)?.surface()];
         let now = [self.surface_of(a)?, self.surface_of(b)?];
-        let (
-            [Surface::Cylinder(was_a), Surface::Cylinder(was_b)],
-            [Surface::Cylinder(now_a), Surface::Cylinder(now_b)],
-        ) = (was, now)
-        else {
-            return Ok(false);
-        };
-        Ok(equal_rounds([was_a, was_b], [now_a, now_b]))
+        Ok(one_ball::Scaled::of(was, now, self.tol))
     }
 
     fn plan(&mut self) -> Result<Plan, LocalError> {
@@ -8457,7 +8447,7 @@ impl Work<'_, '_> {
                     Riding::section_reach(self.riding.get(&v), &faces, own, self.tol)
                 });
                 let tol = self.tol;
-                let equal_rounds = self.on_equal_rounds(&faces)?;
+                let one_ball = self.on_one_ball(&faces)?;
                 let through = ps.try_pick(e, |all| {
                     let mut fits = |pc: &IntersectionCurve, r: [f64; 2]| {
                         let mut feet = [0.0; 2];
@@ -8479,21 +8469,27 @@ impl Work<'_, '_> {
                     else {
                         return Ok(None);
                     };
-                    if !equal_rounds {
+                    let Some(scaled) = one_ball else {
                         return Ok(Some(first.curve.clone()));
-                    }
-                    // Two equal cylinders meet in two ellipses, which cross at a bend's seam
-                    // (row PF7485): where both run through the ends, the one the old edge lies
-                    // along. The section comes cut at the crossings, so an ellipse has several
-                    // pieces, which may run either way; it is told by its plane, the other's
-                    // being square to it. It is read whole: its run is met at the ends below.
+                    };
+                    // Two walls that touch one ball meet in two conics, which cross at a bend's
+                    // seam (row PF7485) and where a round's radius changes its slope (row
+                    // PF12092): where both run through the ends, the one the old edge lies
+                    // along. The section comes cut at the crossings, so a conic has several
+                    // pieces, which may run either way; it is told by its plane, which the
+                    // other's cuts. It is read whole: its run is met at the ends below.
                     let mut two: Vec<(&Curve, Vec3)> = Vec::new();
                     for pc in ps.certified() {
-                        let Curve::Ellipse(round) = &pc.curve else {
-                            continue;
+                        let frame = match &pc.curve {
+                            Curve::Circle(c) => c.frame(),
+                            Curve::Ellipse(c) => c.frame(),
+                            Curve::Parabola(c) => c.frame(),
+                            Curve::Hyperbola(c) => c.frame(),
+                            _ => continue,
                         };
-                        let n = round.frame().z().as_vec();
-                        if two.iter().all(|(_, m)| m.dot(n).abs() < 0.5) && fits(pc, [tol, tol])? {
+                        let n = frame.z().as_vec();
+                        let other = |m: Vec3| m.cross(n).length() > 64.0 * f64::EPSILON;
+                        if two.iter().all(|&(_, m)| other(m)) && fits(pc, [tol, tol])? {
                             two.push((&pc.curve, n));
                         }
                     }
@@ -8504,7 +8500,8 @@ impl Work<'_, '_> {
                         let Some((c, _)) = two.get(k) else {
                             return Ok(None);
                         };
-                        let foot = self.feet.nearest(c, p, self.budget, self.stop)?;
+                        let at = scaled.place(p);
+                        let foot = self.feet.nearest(c, at, self.budget, self.stop)?;
                         Ok(foot.map(|f| f.distance))
                     })?;
                     match nearer.and_then(|k| two.get(k)) {

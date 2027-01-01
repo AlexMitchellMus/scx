@@ -181888,3 +181888,48 @@ One resolution of the face must be left at its tightest place, so the size named
 **Not covered.** Past the limit, a part of nets that was also turned: the edges between its rounds carry a certified distance of about 5e-14 mm from the nets, and a face is not put on its cylinder under such a record (`record_allows`), so the ordinary blend refuses (`BallFolds`) as before. A corner whose two rounds already have a face of their own between them has no seam to roll along: the rim goes after, with no warning. A rim of two sizes at one corner is left to the ordinary construction, whose own check of the ball's face refuses what folds; by the same condition the limits are 5.4418 for 2 with 2.5 and 6.0703 for 2 with 3 at a square corner, not built or measured here. Several asks in one call go the ordinary way. A pocket's rim or a post's foot between leaning walls is refused at every size, as before; the pin builds it.
 
 **Near the limit.** From R 4.80 under Sample, and from a little over 4.82 under Prove, the full check of the body answers undecided on how the ball's face meets the upright's (`SsiRefused Procedural`): no fault is found, and none is ruled out. The volume there is the integral's. At a corner of 60 degrees it does list one, `InternalPole` on the ball's face, with exact proofs from between 1e-4 and 3e-4 mm below the limit (r = 1.25; between 3e-4 and 1e-3 for r = 2): the ball's arc is wider than 90 degrees there, so its net has a line along the middle, and over one span that line, with 1e-5 mm of face left, moves less than the 1e-6 mm the check asks. The volume is the integral's to 3e-8 mm3, the sampled net has no such finding, and the ball that saved calls roll at two corners has the same one at the same sizes.
+
+## PF12092 as built (12-31): a shell where a round's radius changes its slope in the end wall (#2994)
+
+- **Was.** The offset keeps every face of the body. A round of linear law has a cone for each piece, and where the
+  law's corner lies in the end wall the last piece has no part in the hollow, or a part of its width only: the shell
+  was refused (`EdgeVanishes`, `LoopCrossesItself`, an undecided Boolean).
+- **What decides** (`scx-offset` `law_end.rs`). Two pieces touch one ball at the corner, of the law's radius `r` there. Offset by the
+  wall, the figure is the old one scaled about that ball's centre by `r' / r`, so where the corner's curve comes to is
+  read from the body, before anything is offset. Against the end's plane moved in:
+  - **short of it** by the resolution or more: the offset keeps every face, as before;
+  - **past it** by more than the resolution all along: the pieces to the end come off the hollow's source and the
+    one before the corner runs on (the deletion that takes collapsed rounds off, `drop.rs`);
+  - **anywhere else**, touching exactly included: the offset leaves the end in place, where the pieces lie as in the
+    body, and the hollow is cut at the moved plane. A piece is so never taken off unless it is proved wholly past.
+- One of the three is chosen before the offset; none is tried after another. The solid offset inward of every face takes the same way.
+- **The cut lies across the whole body**, so it is made only where no face goes past the end, near the round or far from it,
+  on the same solid or another: planes, cylinders and cones are asked by their edges and vertices (a cone's tip), a ball also at its
+  place along the end's normal where that lies in the face, any other face by its box. A face left open is not moved,
+  so one that looks along the normal must end short of the moved end.
+- What the look costs is on the balance of the shell whether anything drops or not, and each cut runs on what is left.
+- **Not covered**, and refused as before: a corner's curve that comes to the moved end where the body goes on past that
+  end elsewhere, or is open past the moved end (the cut would take the rest too; a piece wholly past is taken off there);
+  a shell open at the round's other end; rounds between
+  curved walls, whose pieces are no cones; a side wall split into two faces along the round; outward shells. An end
+  wall split through the round's own end is refused with the change anywhere, as before.
+- **The pin** drops the last piece whole wherever the change lies past the inner wall: 6.2e-4 mm3 too much wall at 28.55 in the
+  plain case, and it refuses the change exactly on the inner wall and most laws with the least radius at the corner. Ours is the integral's.
+- Tests: scx-offset `shell_law_corner_in_wall.rs`, every volume an integral apart from the code tested.
+
+## PF12092, a round that grows to an even radius, as built (2027-01-01)
+
+- **Case.** A block 50 x 30 x 20, an edge 30 long rounded by 3 at one end, evenly to 3.5 at the middle and 3.5 from there on; wall 1.5:
+  `Local(Defect(Pcurves(Winds)))`, open at the floor, at the round's ends, or closed. So too with the radius falling again past the even
+  part, wherever the changes lie; and, once a round could be cut at a moved end, with a change in both end walls.
+- **Cause.** The one of PF7485. A cone and a cylinder that touch one ball meet in two ellipses (two cones in two conics), which cross where both walls touch the
+  ball at one place. In a round those places are the corner's two ends, on its rails, so both curves run through the edge's ends and
+  `Work::edge` took the first listed. PF7485's choice was asked of equal cylinders alone.
+- **Built** (`scx-local` `replace/one_ball.rs`). Where both walls keep their axes and slopes and touch one ball about one centre before and after, the figure after is
+  the one before scaled about that centre. The old edge's three stations are scaled, and the edge takes the conic nearer to them
+  (`nearer_ellipse`): its own, to rounding. Equal cylinders are asked as before, to the bit, and take the same rule. Where the two
+  readings are within the tolerance of each other neither is taken, and the edge has no curve.
+- **The pin** builds these (`mate_edges`, the middles compared): 6470.773168 with the change at 15 and the floor open, by hand 6470.773140.
+- **The balance.** The offset and the cut of a hollow run on what the deletion before them leaves. A walk over a face's uses is paid loop by loop, before it is made.
+- Tests: scx-offset `shell_law_corner_in_wall.rs`, scx-local `one_ball_tests.rs`. sampled: none. retries: none. slow-downs: none known; the two walls of each
+  edge with a crossing are read once.

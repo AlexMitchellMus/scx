@@ -1947,6 +1947,12 @@ impl Tried {
         }
     }
 
+    /// This, with `read` units of what was charged since left to their reader to tell.
+    const fn without(mut self, read: u64) -> Self {
+        self.since.0 = self.since.0.saturating_add(read);
+        self
+    }
+
     /// The attempts up to now, refused all of them.
     fn refused(&self, cx: &Cx<'_>) -> Refused {
         Refused {
@@ -2020,7 +2026,7 @@ impl Tried {
 /// # Errors
 ///
 /// `f`'s; [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
-fn on_the_rest<T>(
+pub(crate) fn on_the_rest<T>(
     spent: u64,
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<T, OffsetError>,
@@ -2029,6 +2035,22 @@ fn on_the_rest<T>(
     budget.record(spent);
     pay(&mut budget, 0, cx.stop)?;
     cx.metered(&mut budget, f)
+}
+
+/// `f` on what a reading of `read` units leaves of the grant, the reading told with what `f` makes. Where
+/// `f` fails, no report carries it.
+///
+/// # Errors
+///
+/// As [`on_the_rest`].
+pub(crate) fn after_reading<K: scx_brep::op::NoSkips>(
+    read: u64,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<K>, OffsetError>,
+) -> Result<Done<K>, OffsetError> {
+    let mut done = on_the_rest(read, cx, f).inspect_err(|_| cx.scratch.note_unreported(read))?;
+    done.report.extend(Report::empty(read));
+    Ok(done)
 }
 
 /// `body` with the open faces that meet on one sphere, cylinder or net merged into one, and
@@ -2591,7 +2613,7 @@ fn hollow_past(
 ) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
     let looked = look.used();
-    let mut tried = Tried::new(cx);
+    let tried = Tried::new(cx);
     let pair = pair(body)?;
     let asks: Vec<(FaceId, Length)> = body
         .faces()
@@ -2618,19 +2640,62 @@ fn hollow_past(
         // An open flat that cuts an open dome off is no wall's end: the cavity is that of the
         // dome run on over it (Brett, D126, `crate::capped`).
         dropped.run_on = crate::capped::run_on(body, opened, cx)?;
-        if !dropped.is_empty() {
-            return hollow_dropped(
-                body,
-                opened,
-                outer,
-                pair.region,
-                &dropped,
-                thickness,
-                choose,
-                look,
-                cx,
-            );
-        }
+        // What the look at the rounds' laws took is off the grant of what is made after it, and told
+        // with that, whether anything drops or not.
+        return after_reading(dropped.read, cx, |cx| {
+            if !dropped.is_empty() {
+                return hollow_dropped(
+                    body,
+                    opened,
+                    outer,
+                    pair.region,
+                    &dropped,
+                    thickness,
+                    choose,
+                    look,
+                    cx,
+                );
+            }
+            let past = (looked, tried.without(dropped.read));
+            hollow_whole(
+                body, open, opened, asks, pair, thickness, join, choose, outer, look, past, cx,
+            )
+        });
+    }
+    hollow_whole(
+        body,
+        open,
+        opened,
+        asks,
+        pair,
+        thickness,
+        join,
+        choose,
+        outer,
+        look,
+        (looked, tried),
+        cx,
+    )
+}
+
+/// [`hollow_past`] where nothing drops from the cavity's source: `asks` are the faces not opened. `looked`
+/// and `tried` count from before the look for what drops.
+fn hollow_whole(
+    body: &Brep,
+    open: &[FaceId],
+    opened: &BTreeSet<FaceId>,
+    asks: Vec<(FaceId, Length)>,
+    pair: Pair,
+    thickness: Length,
+    join: Join,
+    choose: Choose,
+    outer: Outer<'_>,
+    look: &mut Budget,
+    (looked, mut tried): (u64, Tried),
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    let t = thickness.mm();
+    if t < 0.0 && join == Join::Extend {
         // A slot whose moved floor lands on the moved face below it, or passes it, is split off
         // the cavity's source, decided up front from the faces' supports (row `PF5723`,
         // `crate::landing`).

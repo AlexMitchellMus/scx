@@ -45,6 +45,7 @@ mod gone;
 mod holes;
 mod join;
 mod landing;
+mod law_end;
 mod law_wall;
 mod ledge;
 mod lens;
