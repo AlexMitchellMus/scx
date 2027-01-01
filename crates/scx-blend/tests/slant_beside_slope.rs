@@ -537,3 +537,88 @@ fn a_parted_edge_and_unlike_sizes_are_held_too() {
         assert!((vol(&got) - want).abs() < 1e-4, "{} for {want}", vol(&got));
     }
 }
+
+/// What one blend of the two picks leaves names every face it made: each by its pick, in the order the picks stand
+/// in, and at the end of each pick its own faces. In one ask or two, whichever pick is first.
+#[test]
+fn the_held_blend_names_the_faces_of_both_picks() {
+    for (degrees, size, round) in [(1.0, 2.0, true), (2.0, 2.0, true), (1.0, 1.0, false)] {
+        let beside = Beside::new(degrees, false);
+        let part = beside.part();
+        let given: Vec<Vec3> = (part.faces().filter_map(scx_brep::Face::outward_flat))
+            .map(|(_, n)| n)
+            .collect();
+        let edges = [beside.top, beside.back].map(|p| edge_at(&part, p));
+        for (order, apart) in [
+            ([0, 1], false),
+            ([1, 0], false),
+            ([0, 1], true),
+            ([1, 0], true),
+        ] {
+            let what = format!("{degrees} {size} {round} {order:?} {apart}");
+            let picks = order.map(|i| edges[i]);
+            let ask = |on: &[scx_brep::EdgeId]| {
+                if round {
+                    round_ask(on.to_vec(), size)
+                } else {
+                    chamfer_ask(on.to_vec(), size)
+                }
+            };
+            let asks: Vec<BlendAsk> = if apart {
+                picks.chunks(1).map(ask).collect()
+            } else {
+                vec![ask(&picks)]
+            };
+            let (doc, settings) = (
+                Document::default(),
+                Settings::new().with_proofs(Proofs::Sample),
+            );
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = blend_with(&part, &asks, &BlendOptions::default(), &mut cx).unwrap();
+            let body = &got.done.body;
+            sound(&what, body);
+
+            // every face that lies as none of the part's did is the blend's, and named once for its pick
+            let mut new: Vec<scx_brep::FaceId> = body
+                .faces()
+                .filter(|f| {
+                    let flat = f.outward_flat();
+                    flat.is_none_or(|(_, n)| given.iter().all(|g| n.cross(*g).length() > 1e-9))
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            new.sort();
+            let mut named: Vec<_> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+            named.sort();
+            assert_eq!(named, new, "{what}");
+
+            // in the order of the picks, by their own asks, each face made from its pick
+            let mut runs: Vec<(scx_brep::EdgeId, usize, usize)> = (got.made.iter())
+                .map(|m| (m.edge(), m.ask(), m.chain()))
+                .collect();
+            runs.dedup();
+            let asked: Vec<_> = runs.iter().map(|r| (r.0, r.1)).collect();
+            let want = [(picks[0], 0), (picks[1], usize::from(apart))];
+            assert_eq!(asked, want, "{what}");
+            assert_ne!(runs[0].2, runs[1].2, "{what}");
+            for m in &got.made {
+                let from = got.done.changes.faces.origins(m.face()).unwrap();
+                assert!(
+                    from.contains(scx_brep::Origin::Edge(m.edge())),
+                    "{what}: {from:?}"
+                );
+            }
+
+            // each pick has one free end, and its record there has its faces
+            assert_eq!(got.ends.len(), 2, "{what}");
+            for e in picks {
+                let end = got.ends.iter().find(|x| x.edge == e).unwrap();
+                let own = got.made.iter().filter(|m| m.edge() == e);
+                let own: Vec<_> = own.map(scx_blend::MadeFace::face).collect();
+                assert!(!own.is_empty(), "{what}");
+                assert_eq!(end.made, own, "{what}");
+            }
+        }
+    }
+}
