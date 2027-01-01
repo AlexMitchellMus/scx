@@ -583,6 +583,69 @@ fn patches_at_negative_parameters_are_cut_in_order_along_a_side() {
     }
 }
 
+/// A 5 x 1 strip with five unit squares along one long side, so that this side is cut at four
+/// places: 6 faces, 19 edges, 10 of them on the rim, area 10. So for every place of the strip
+/// along its parameter, whether the side is run up or down, along either parameter, in either
+/// order of the patches, and with a zero of either sign.
+#[test]
+fn a_side_is_cut_in_order_wherever_its_parameters_lie() {
+    use scx_mass::{MassSpec, mass};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surfacing::patches::patch_sheet;
+    let patch = |x: [f64; 2], y: [f64; 2], swapped: bool| {
+        let knots = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let (s, t) = if swapped { (y, x) } else { (x, y) };
+        let net = vec![
+            [s[0], t[0], 0.0],
+            [s[0], t[1], 0.0],
+            [s[1], t[0], 0.0],
+            [s[1], t[1], 0.0],
+        ];
+        NurbsSurface::new(knots(s), knots(t), Net::new(2, 2, net).unwrap(), None).unwrap()
+    };
+    let area = |b: &Brep| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+        let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+        mass(b, &spec, &mut scratch, &mut budget, &Stop::new())
+            .unwrap()
+            .area
+    };
+    let mut wrong = Vec::new();
+    for from in [-7.0, -5.0, -4.0, -2.5, -1.0, 0.0, 3.0] {
+        for (above, swapped, turned, minus) in (0..16).map(|k| (k & 1, k & 2, k & 4, k & 8)) {
+            // the squares' own zero, which the strip has as +0
+            let at = |x: f64| if x == 0.0 && minus != 0 { -0.0 } else { x };
+            let (strip, squares) = if above == 0 {
+                ([-1.0, 0.0], [at(0.0), 1.0])
+            } else {
+                ([0.0, 1.0], [-1.0, at(0.0)])
+            };
+            let mut patches = vec![patch([from, from + 5.0], strip, swapped != 0)];
+            for k in 0..5 {
+                let x = from + f64::from(k);
+                patches.push(patch([at(x), at(x + 1.0)], squares, swapped != 0));
+            }
+            if turned != 0 {
+                patches.reverse();
+            }
+            let sewn = with_cx(|cx| patch_sheet(&patches, cx)).unwrap();
+            let body = &sewn.done.body;
+            let counts = [
+                body.faces().count(),
+                body.edges().count(),
+                open_edges(body).len(),
+                sewn.report.left.len(),
+            ];
+            let size = area(body);
+            if counts != [6, 19, 10, 0] || (size - 10.0).abs() > 1e-10 {
+                wrong.push((from, [above, swapped, turned, minus], counts, size));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 112: {wrong:?}", wrong.len());
+}
+
 /// The worst normal angle (radians) and normal-curvature jump (1/mm) across the edges of
 /// `face` to the faces beside it, read at 65 stations an edge from the two faces' own
 /// surfaces (each use's pcurve), the jump also clear of the hole's corners: at least
