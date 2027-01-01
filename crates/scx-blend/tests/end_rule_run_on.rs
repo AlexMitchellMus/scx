@@ -1206,7 +1206,7 @@ fn the_halves_of_a_mixed_blend_add_up() {
 /// blend of 2.5 that follows it leaves there, for its two sections, chamfer and round.
 fn stretched(at: &[([f64; 2], f64)]) -> (SideLine, [f64; 2]) {
     let mut line: SideLine = vec![[-1.0, 15.0]];
-    let mut x = 1.0;
+    let mut x = -1.0;
     for &([a, b], by) in at {
         if a > x {
             line.extend([[x, 15.0], [a, 15.0]]);
