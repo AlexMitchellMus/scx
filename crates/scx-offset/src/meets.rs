@@ -281,17 +281,29 @@ impl Ask {
         if !(proofs.defers() && matches!(met, Meet::No(NetWhy::Uncertified))) {
             return Ok(met);
         }
-        // The sampled net misses: the certified one, or the miss where there is none.
-        match fit(Proofs::Prove) {
-            Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => Ok(met),
-            Ok(mut again) => {
-                if let Meet::Net { owed, .. } = &mut again {
-                    owed.push(Owed::PinRetry);
-                }
-                Ok(again)
+        fitted_again(met, fit(Proofs::Prove))
+    }
+}
+
+/// What a sampled net's miss `met` comes to, its face fitted `again` certified: that net, which owes
+/// the retry, or the miss where the offset is refused one.
+///
+/// # Errors
+///
+/// What is no refusal of the offset, as itself: the budget, the stop, a defect.
+fn fitted_again(
+    met: Meet,
+    again: Result<Meet, OffsetSurfaceError>,
+) -> Result<Meet, OffsetSurfaceError> {
+    match again {
+        Ok(mut again) => {
+            if let Meet::Net { owed, .. } = &mut again {
+                owed.push(Owed::PinRetry);
             }
-            Err(e) => Err(e),
+            Ok(again)
         }
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(met),
+        Err(e) => Err(e),
     }
 }
 
@@ -1608,6 +1620,51 @@ mod tests {
     use scx_planar::{Region, Segment, Sense};
 
     use super::*;
+
+    /// Only a refusal of the certified fit leaves the sampled net's miss: its budget, its stop and a
+    /// fault in it, each as deep in the error as the fit puts it, come out as they are.
+    #[test]
+    fn only_a_refused_second_fit_leaves_the_miss() {
+        let again = |e: ApproximateError| {
+            let e = SurfaceOffsetError::Definition(ProceduralError::Fit(e));
+            fitted_again(
+                Meet::No(NetWhy::Uncertified),
+                Err(OffsetSurfaceError::Surface(e)),
+            )
+        };
+        let miss = |r: &Result<Meet, _>| matches!(r, Ok(Meet::No(NetWhy::Uncertified)));
+        assert!(miss(&again(ApproximateError::RunsIn)));
+        assert!(miss(&fitted_again(
+            Meet::No(NetWhy::Uncertified),
+            Ok(Meet::No(NetWhy::Uncertified)),
+        )));
+        let stop = Stop::new();
+        stop.set();
+        for (e, kind) in [
+            (
+                ApproximateError::Defect { why: "no progress" },
+                ErrorKind::Defect,
+            ),
+            (
+                ApproximateError::Exhausted(Budget::new(0).charge(1).unwrap_err()),
+                ErrorKind::Exhausted,
+            ),
+            (
+                ApproximateError::Stopped(stop.check().unwrap_err()),
+                ErrorKind::Cancelled,
+            ),
+        ] {
+            let kept = again(e).map(|_| ()).unwrap_err();
+            assert_eq!(kept.kind(), kind);
+            let OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(ProceduralError::Fit(
+                f,
+            ))) = kept
+            else {
+                panic!("{kept:?}");
+            };
+            assert_eq!(f, e);
+        }
+    }
 
     /// Every fit to `aim` under `proofs`.
     fn fits_under(aim: f64, proofs: Proofs) -> MeetFits {
