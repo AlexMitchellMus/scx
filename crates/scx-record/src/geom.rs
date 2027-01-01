@@ -1257,7 +1257,7 @@ fn take_surface<R: Source>(r: &mut R) -> Result<Surface, ReadError> {
                     at,
                     ReadCause::BadTag {
                         record: SurfaceKind::RECORD,
-                        found: SurfaceKind::BlendHoldLine.code(),
+                        found: SurfaceKind::BlendHoldLine.code().into(),
                     },
                 ));
             }

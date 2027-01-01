@@ -43,6 +43,8 @@
 //! - A top-level record opens with a [`Magic`] and the version ([`Sink::header`]); a
 //!   newer version is [`ReadCause::BadVersion`], kind `Unsupported`.
 //! - An enum is a [`Tag`], mapped by exhaustive matches; an unknown tag is refused.
+//! - The proof a record owes is its kind's number in two bytes ([`Sink::owed`]), one byte before
+//!   format 42; in text its word. A number no kind has is refused.
 //! - A list is its length, then its items ([`Sink::list`]).
 //! - A table by id keeps its ids (01 §2.2): live records, and runs of deleted slots as
 //!   counts ([`Sink::slots`]).

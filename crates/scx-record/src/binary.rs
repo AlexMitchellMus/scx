@@ -10,11 +10,12 @@
 //! here each read returns `Result` and is chained with `?`.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::units::Resolution;
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
-use crate::wire::{Magic, Sink, Source, WrittenBy};
+use crate::wire::{Magic, OWED, OWED_WIDE_SINCE, Sink, Source, WrittenBy};
 
 /// Writes a record's bytes.
 #[derive(Debug, Clone, Default)]
@@ -75,6 +76,10 @@ impl Sink for Writer {
 
     fn tag<T: Tag>(&mut self, t: T) {
         self.out.push(t.code());
+    }
+
+    fn owed(&mut self, owed: Owed) {
+        self.u16(owed.record_code());
     }
 
     fn depth(&mut self) -> &mut u32 {
@@ -227,6 +232,24 @@ impl Source for Reader<'_> {
                 at,
                 ReadCause::BadTag {
                     record: T::RECORD,
+                    found: found.into(),
+                },
+            )
+        })
+    }
+
+    fn owed(&mut self) -> Result<Owed, ReadError> {
+        let at = self.pos;
+        let found = if self.version.is_some_and(|v| v < OWED_WIDE_SINCE) {
+            self.u8()?.into()
+        } else {
+            self.u16()?
+        };
+        Owed::from_record_code(found).ok_or_else(|| {
+            ReadError::new(
+                at,
+                ReadCause::BadTag {
+                    record: OWED,
                     found,
                 },
             )

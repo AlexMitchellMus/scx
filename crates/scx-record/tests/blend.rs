@@ -294,7 +294,7 @@ fn a_smooth_sections_rule_is_told_by_its_tag() {
                     assert!(version < since, "{version} {section:?}: {e:?}");
                     let want = ReadCause::BadTag {
                         record: "fullness",
-                        found: tag,
+                        found: tag.into(),
                     };
                     assert_eq!(e.cause, want);
                 }

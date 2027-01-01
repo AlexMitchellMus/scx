@@ -372,9 +372,9 @@ macro_rules! owed_kinds {
                 }
             }
 
-            /// The kind's byte in a body record (`scx-record`): fixed once given, never reused.
+            /// The kind's number in a body record (`scx-record`): fixed once given, never reused.
             #[must_use]
-            pub const fn record_code(self) -> u8 {
+            pub const fn record_code(self) -> u16 {
                 match self {
                     $( Self::$name => $code, )+
                 }
@@ -388,9 +388,9 @@ macro_rules! owed_kinds {
                 }
             }
 
-            /// The kind with record byte `code`, the inverse of [`Owed::record_code`].
+            /// The kind with record number `code`, the inverse of [`Owed::record_code`].
             #[must_use]
-            pub const fn from_record_code(code: u8) -> Option<Self> {
+            pub const fn from_record_code(code: u16) -> Option<Self> {
                 match code {
                     $( $code => Some(Self::$name), )+
                     _ => None,
@@ -433,12 +433,12 @@ macro_rules! owed_kinds {
         // constant `owed_unique::code::<Name>` failed`) and the message the check.
         #[allow(non_upper_case_globals)]
         mod owed_unique {
-            const CODES: [u8; [$( $code ),+].len()] = [$( $code ),+];
+            const CODES: [u16; [$( $code ),+].len()] = [$( $code ),+];
             const WORDS: [&str; [$( $word ),+].len()] = [$( $word ),+];
             pub mod code {
                 $(
                     pub const $name: () = assert!(
-                        super::super::unique::count_u8(&super::CODES, $code) == 1,
+                        super::super::unique::count_code(&super::CODES, $code) == 1,
                         "two lines of cert/owed.rs share this kind's record code (a union merge of edits to one line keeps both): remove the stale duplicate line"
                     );
                 )+
@@ -463,7 +463,7 @@ macro_rules! owed_kinds {
 /// The uniqueness checks of `owed_kinds!`, `const` so the build runs them.
 mod unique {
     /// How many of `all` equal `x`.
-    pub(super) const fn count_u8(all: &[u8], x: u8) -> usize {
+    pub(super) const fn count_code(all: &[u16], x: u16) -> usize {
         let mut n = 0;
         let mut rest = all;
         while let [first, tail @ ..] = rest {
@@ -504,12 +504,13 @@ mod unique {
 
     #[cfg(test)]
     mod tests {
-        use super::{count_str, count_u8};
+        use super::{count_code, count_str};
 
         #[test]
         fn counts_find_a_duplicate() {
-            assert_eq!(count_u8(&[1, 2, 3], 2), 1);
-            assert_eq!(count_u8(&[1, 2, 2], 2), 2);
+            assert_eq!(count_code(&[1, 2, 3], 2), 1);
+            assert_eq!(count_code(&[1, 2, 2], 2), 2);
+            assert_eq!(count_code(&[1, 257, 258], 2), 0);
             assert_eq!(count_str(&["a", "ab", "b"], "ab"), 1);
             assert_eq!(count_str(&["ab", "ab"], "ab"), 2);
             assert_eq!(count_str(&["abc"], "ab"), 0);
