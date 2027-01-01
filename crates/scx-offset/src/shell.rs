@@ -7267,7 +7267,7 @@ mod tests {
     fn a_ring_round_a_hole_without_one_is_not_taken() {
         let (a, b) = ([5.0, 5.0, 2.0], [11.0, 6.0, 2.0]);
         let own = holed(20.0, &[a, b]);
-        for (grown, stands) in [([5.0, 5.0, 2.5], true), ([9.0, 6.0, 7.0], false)] {
+        for (grown, stands) in [([5.0, 5.0, 2.5], true), ([9.0, 9.0, 7.0], false)] {
             let top = holed(25.0, &[grown]);
             let ring = Ring {
                 own: hole_at(&own, a),
