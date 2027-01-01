@@ -1184,6 +1184,7 @@ mod leave_found;
 mod node_join;
 mod over_cut;
 mod own_crossing;
+mod planar_paid;
 mod plane;
 mod pole_floor;
 mod pole_limit;
