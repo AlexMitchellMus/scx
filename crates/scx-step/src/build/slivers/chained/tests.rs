@@ -402,7 +402,8 @@ fn a_narrow_face_is_kept_by_its_width_and_not_by_the_budget() {
 
 /// The joins of a body read by the rules of 0.8.0, which do not ask for a face beside a chain, say
 /// themselves that the budget or the stop ended the question of a narrow face. With enough the face
-/// goes where it is a hundredth narrower than the zone and stays where it is a hundredth wider.
+/// goes where it is narrower than the zone and stays at three times the zone: the file states no
+/// uncertainty, so a face goes up to twice the zone ([`Reading::lenses`]).
 #[test]
 fn a_narrow_face_read_as_in_0_8_is_kept_by_its_width_and_not_by_the_budget() {
     let joins = |ex: &Exchange, limit: u64, stop: &Stop| {
@@ -414,7 +415,7 @@ fn a_narrow_face_read_as_in_0_8_is_kept_by_its_width_and_not_by_the_budget() {
             (made, gone, budget.used())
         })
     };
-    for (share, goes) in [(0.99, true), (1.01, false)] {
+    for (share, goes) in [(0.99, true), (3.0, false)] {
         let (text, [_, narrow, _]) = bowed(1, 2, share * ZONE);
         let ex = parsed(&text);
         let want = if goes { vec![narrow] } else { vec![] };
