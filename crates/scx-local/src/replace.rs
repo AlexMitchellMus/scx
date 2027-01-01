@@ -8428,7 +8428,7 @@ impl Work<'_, '_> {
                             Curve::Ellipse(c) => c.frame(),
                             Curve::Parabola(c) => c.frame(),
                             Curve::Hyperbola(c) => c.frame(),
-                            Curve::Line(_) | Curve::Nurbs(_) => continue,
+                            _ => continue,
                         };
                         let n = frame.z().as_vec();
                         let other = |m: Vec3| m.cross(n).length() > 64.0 * f64::EPSILON;
