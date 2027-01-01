@@ -182154,3 +182154,18 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
 - **Left, refused by name:** two rounds where neither order is built (a turned bottom beside sides leaning out), and two chamfers beside a twisted wall, as on main.
 - sampled: none new. retries: the other order of two rounds (`PinRetry`, the pin's own). splits: none. slow-downs: on a request with such a corner, a walk over the asked edges and, for chamfers, their walls' control points.
 - Tests: `scx-blend/tests/opposite_edges.rs`.
+
+## PF13768 as built (2027-01-01), PR #4033 (bherbruck), issue #2674: a rim rolls over a foot round with the post's own seam under it
+
+- **Seen.** A post with a side boss, the boss's foot rounded, then the post's rim rounded so far that its round runs over the foot's round and back. With the post's seam under the boss it was refused, mostly `TooLarge` with a small size named.
+- **Cause.** The seam ends on the circle where the foot's round starts and parts it there. The rim's round crosses one part where it leaves the post and another where it comes back; each part was asked for two crossings.
+- **Now** `Insert::creased_ring` puts edges crossed once aside. Two of them are notched together (`notch_between`); any other number is `Trim`. The seam stays where it is. A face's loops are chained by the way each rail runs for one rim too (`told_on`), as they were for several.
+- **Ours on top.** Each look for a crossing and each pass over what is left of the edges is charged and polls the stop first. Tests: the full check, the seam at the crossing and 1e-6 to 0.1 beside it, short grants and a stop.
+- **Compared with 2eb10ac9e2c**, sampled: one and two rims, posts, bores, patches drawn on the post, an oval rim that meets the foot twice. Nothing that built is refused and no body changed. 480 rows of rims with no foot round under them are the same bit for bit.
+- **Volumes** summed without a kernel (post radius, height of the rim over the boss's axis, boss, foot, round): 12, 13, 7, 5, 2.2 takes 74.4533; 12, 13, 5, 6.5, 2.9 takes 127.8623; 10, 10, 5.8, 4, 1.1 takes 15.7264. The bodies agree within 1e-4. solidcore builds the first at seven places of the seam, with the same volume.
+- **Open:**
+  - The post's seam within 2e-5 of a crossing is refused.
+  - The foot round's own seam towards the rim is refused (PF12363). That is so with the boss's seam pointing at the rim. With the post's seam under the boss it also happens for other places of the boss's seam: with it at 180 degrees the foot round's seam starts at the post's seam, below the boss, and the bottom rim is refused.
+  - Spline copies with the seam under the boss are mostly refused, and so are most rounds under `Proofs::Prove` and sizes just past touching.
+  - An oval rim that passes the foot twice is refused at some places of the foot's seam; solidcore builds it.
+- Tests: `rim_over_post_seam.rs`. sampled: no new kind. retries: none. slow-downs: not timed.
