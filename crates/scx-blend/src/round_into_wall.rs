@@ -1134,20 +1134,65 @@ fn wall_of(body: &Brep, w: FaceId, up: Vec3, promotes: bool) -> Option<Wall> {
     }
 }
 
+/// The positive finite `w` as `m 2^e` with `m` in `[1, 2)`, exactly; `None` for any other number.
+fn mantissa_and_exponent(w: f64) -> Option<(f64, i64)> {
+    const BITS: u32 = f64::MANTISSA_DIGITS - 1;
+    const BIAS: i64 = 1023;
+    if !(w.is_finite() && w > 0.0) {
+        return None;
+    }
+    // (a subnormal number is a normal one by 2^54, exactly)
+    let (w, by) = if w.is_normal() {
+        (w, 0)
+    } else {
+        (w * f64::from_bits(((BIAS as u64) + 54) << BITS), 54)
+    };
+    let bits = w.to_bits();
+    let e = i64::try_from(bits >> BITS).ok()? - BIAS - by;
+    let m = f64::from_bits((bits & ((1 << BITS) - 1)) | ((BIAS as u64) << BITS));
+    Some((m, e))
+}
+
+/// The quotient `b / a` of two positive weights as `q 2^e`, `q` in `(1/2, 2)` by one rounding, with no
+/// number formed that is too large or too small to hold its digits.
+fn weights_ratio(a: f64, b: f64) -> Option<(f64, i64)> {
+    let ((a, i), (b, j)) = (mantissa_and_exponent(a)?, mantissa_and_exponent(b)?);
+    Some((b / a, j - i))
+}
+
+/// How far the quotient `x` of [`weights_ratio`] is from `y`, as a part of `y`: infinite where they are
+/// more than a few times apart.
+fn ratios_apart(x: (f64, i64), y: (f64, i64)) -> f64 {
+    // (`x.0 / y.0` is in (1/4, 4), so equal quotients are at most two powers of two apart here)
+    let by = match x.1 - y.1 {
+        -2 => 0.25,
+        -1 => 0.5,
+        0 => 1.0,
+        1 => 2.0,
+        2 => 4.0,
+        _ => return f64::INFINITY,
+    };
+    (x.0 / y.0 * by - 1.0).abs()
+}
+
 /// Whether the NURBS surface `s` is an extrusion along the unit `up`, read from its net (the
 /// pin's `net_is_extrusion`): in one direction it is of degree 1 with two rows of points, each
 /// point of the second row the matching point of the first moved by one vector along `up` (to
 /// the rounding of the points, relative to the net's size), and the weights of the two rows in
-/// one ratio, whatever their size (the pin compares their difference with a length, so a leaning
-/// wall of small weights passes there). Every ruling of the surface is then that vector's line.
+/// one ratio, whatever their size and that of the ratio ([`weights_ratio`]; the pin compares their
+/// difference with a length, so a leaning wall of small weights passes there). Every ruling of the
+/// surface is then that vector's line.
 ///
 /// What the net is off by is held to `zone` over the whole of it: with weights off the one ratio by
 /// a part `e` of it, a point of the second row's curve is a mean of its points by weights up to
 /// that part off the first's, so it is at most `2 e / (1 - e)` of the points' reach from where the
-/// moved first row has it. Anything else is no extrusion.
+/// moved first row has it. `e` is the part read and the roundings of reading it, which count where the
+/// net is very large. Anything else is no extrusion.
 fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
     // 16 roundings of what is compared, the pin's
     const ROUNDINGS: f64 = 16.0 * 1e-12;
+    // three quotients of half a unit each and a difference, doubled
+    const READING: f64 = 4.0 * f64::EPSILON;
     let net = s.points();
     let weight = |i: usize, j: usize| {
         s.weights()
@@ -1170,15 +1215,15 @@ fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
             return false;
         };
         let (a, b) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
-        let (d, ratio) = (b - a, weight(i1, j1) / weight(i0, j0));
-        if !(ratio.is_finite() && ratio > 0.0) {
+        let Some(ratio) = weights_ratio(weight(i0, j0), weight(i1, j1)) else {
             return false;
-        }
+        };
+        let d = b - a;
         let (a0, d0, ratio0) = *first.get_or_insert((a, d, ratio));
         size = size.max(a.length()).max(b.length());
         reach = reach.max((a - a0).length());
         moved_off = moved_off.max((d - d0).length());
-        ratio_off = ratio_off.max((ratio / ratio0 - 1.0).abs());
+        ratio_off = ratio_off.max(ratios_apart(ratio, ratio0));
     }
     let Some((_, d, _)) = first else {
         return false;
@@ -1189,8 +1234,8 @@ fn net_is_extrusion(s: &NurbsSurface<3>, up: Vec3, zone: f64) -> bool {
         return false;
     }
     let leans = d.cross(up).length();
-    leans <= (SQUARE * len).max(tol)
-        && leans + moved_off + 2.0 * ratio_off / (1.0 - ratio_off) * reach <= zone
+    let e = ratio_off + READING;
+    leans <= (SQUARE * len).max(tol) && leans + moved_off + 2.0 * e / (1.0 - e) * reach <= zone
 }
 
 /// The point of edge `e` at the fraction `s` of its interval.
@@ -8193,14 +8238,14 @@ mod tests {
             KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
             KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
         );
-        let wall = |k: f64, lower: [f64; 3], far: f64, shear: f64, turned: bool| {
+        let net = |k: [f64; 2], lower: [f64; 3], far: f64, shear: f64, turned: bool| {
             let row = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
             let point = |r: usize, c: usize| {
                 let [x, y] = row[c];
                 let (down, over) = if r == 0 { (0.0, 0.0) } else { (10.0, shear) };
                 [x + far + over, y - far, far - down]
             };
-            let weight = |r: usize, c: usize| k * [[1.0, b, 1.0], lower][r][c];
+            let weight = |r: usize, c: usize| k[r] * [[1.0, b, 1.0], lower][r][c];
             let (mut points, mut weights) = (Vec::new(), Vec::new());
             let [rows, cols] = if turned { [3, 2] } else { [2, 3] };
             for i in 0..rows {
@@ -8215,6 +8260,7 @@ mod tests {
             let (u, v) = if turned { (&arc, &line) } else { (&line, &arc) };
             NurbsSurface::new(u.clone(), v.clone(), points, Some(weights)).unwrap()
         };
+        let wall = |k: f64, lower, far, shear, turned| net([k, k], lower, far, shear, turned);
         let read = |s: &NurbsSurface<3>| super::net_is_extrusion(s, Vec3::Z, 1e-5);
         for turned in [false, true] {
             for k in [1e-14, 1.0, 1e14] {
@@ -8230,6 +8276,27 @@ mod tests {
                 }
             }
         }
+        // review 1440O: rows so far apart in size that one's weights over the other's are no number
+        // that holds its digits, or none at all, either row the small one
+        let two = |e: i32| f64::from_bits(u64::try_from(1023 + e).unwrap() << 52);
+        for [x, y] in [[54, -1020], [540, -534], [1020, -1020]] {
+            for k in [[two(x), two(y)], [two(y), two(x)]] {
+                for turned in [false, true] {
+                    let what = format!("{x} {y}, turned {turned}, {k:?}");
+                    assert!(read(&net(k, [1.0, b, 1.0], 0.0, 0.0, turned)), "{what}");
+                    let leaning = net(k, [1.0, 0.75 * b, 1.0], 0.0, 0.0, turned);
+                    assert!(!read(&leaning), "{what}");
+                }
+            }
+        }
+        // the reading's own roundings count over a very large net
+        let far = |x: f64| {
+            let points = [[x, 0.0], [x, x], [0.0, x]];
+            let rows = [0.0, -10.0].map(|z| points.map(|[x, y]| [x, y, z]));
+            let points = Net::new(2, 3, rows.concat()).unwrap();
+            NurbsSurface::new(line.clone(), arc.clone(), points, None).unwrap()
+        };
+        assert!(read(&far(1e6)) && !read(&far(1e11)));
         // so far off that the points' rounding is over the resolution, a shift of that size is none
         let coarse = wall(1.0, [1.0, b, 1.0], 1e7, 5e-5, false);
         assert!(!read(&coarse));
