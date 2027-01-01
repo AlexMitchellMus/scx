@@ -686,7 +686,11 @@ impl<'j, 'a> Router<'j, 'a> {
         // cut corner that is not
         let own = own_pieces(&p.given, end.own, zone);
         let own_end = if exit { own.0 } else { own.1 };
-        let goes_on = joint_bound(&p.given, own_end, exit).is_some();
+        // An arc of more than a half turn kept to the joint's half of it lies on both sides of its
+        // far end's plane near the corner: that plane bounds nothing, and the next piece is asked
+        let wraps = half.is_some()
+            && matches!(piece, Piece::Arc { angle, .. } if angle.abs() > core::f64::consts::PI);
+        let goes_on = !wraps && joint_bound(&p.given, own_end, exit).is_some();
         let cutter = c.clone();
         let asked = Asked {
             c: &cutter,
@@ -703,7 +707,8 @@ impl<'j, 'a> Router<'j, 'a> {
         // the cut corner there (PF6806: a kink of 2.3e-5 rad where a line meets a
         // bend cuts the path, and hides no piece from this mitre)
         let [first, last] = piece_bounds(&p.given, own_end, p.start.cut, p.end.cut);
-        if let Some(plane) = if exit { first } else { last } {
+        let far_end = if exit { first } else { last };
+        if let Some(plane) = far_end.filter(|_| !wraps) {
             match kept_to(&whole, &c, &m, exit, plane, zone)? {
                 // past a cut corner the run ends on that corner's mitre already
                 Some(kept) if goes_on => whole = kept,
