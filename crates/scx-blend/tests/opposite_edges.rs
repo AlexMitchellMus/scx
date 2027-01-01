@@ -19,8 +19,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, InsertError, Size, blend,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, EdgeOverflow, InsertError,
+    Size, blend, blend_with,
 };
 use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document};
@@ -658,6 +658,66 @@ fn the_edges_at_a_kink_beside_twisted_walls_are_rounded_in_one_request() {
                 picks.reverse();
                 let case = format!("lean {lean}, turn {turn}, {r}");
                 is(&case, &at_once(&b, &picks).unwrap(), faces, want, 2e-4);
+            }
+        }
+    }
+}
+
+/// The outside chamfer's plane runs past the bar's end from 16.5407 on, where its edge there has no
+/// room on the end face: refused with the size that fits, alone and with the inside one, and never
+/// built by another route, which at 17 left 72 too much. So is an inside one longer than its side.
+#[test]
+fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
+    let b = KINK.part();
+    let copy = nets(&b);
+    for (walls, b) in [("planes", &b), ("nets", &copy)] {
+        let pair = |up: f64, under: f64| {
+            vec![
+                (KINK.inside(), chamfer(up)),
+                (KINK.outside(), chamfer(under)),
+            ]
+        };
+        let edge = |at: [f64; 3]| edges_at(b, &[at])[0];
+        for order in 0..2 {
+            let turned = |mut picks: Vec<([f64; 3], Size)>| {
+                if order == 1 {
+                    picks.reverse();
+                }
+                picks
+            };
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let case = format!("{walls}, order {order}, {proofs:?}");
+                let made = in_one(b, &turned(pair(1.0, 16.54)), proofs)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                is(&case, &made, 10, 23_428.432_193, 1e-5);
+                for (up, under, limits, room) in [
+                    (1.0, 16.541, KINK.outside(), 16.540_668_784),
+                    (1.0, 17.0, KINK.outside(), 16.540_668_784),
+                    (1.0, 34.0, KINK.outside(), 16.540_668_784),
+                    (21.0, 1.0, KINK.inside(), 0.0),
+                ] {
+                    for over in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+                        let opts = BlendOptions {
+                            edge_overflow: over,
+                            ..BlendOptions::default()
+                        };
+                        let asks = asked(b, &turned(pair(up, under)));
+                        let got = in_mode(proofs, |cx| blend_with(b, &asks, &opts, cx));
+                        let case = format!("{case}, {up} and {under}, {over:?}");
+                        let e = got.map(|m| vol(&m.done.body)).expect_err(&case);
+                        eprintln!("{case}: {e:?}");
+                        let InsertError::TooLarge {
+                            edge: named, fits, ..
+                        } = e
+                        else {
+                            panic!("{case}: {e:?}");
+                        };
+                        assert_eq!(named, edge(limits), "{case}");
+                        if room > 0.0 {
+                            assert!((fits - room).abs() < 1e-5, "{case}: {fits}");
+                        }
+                    }
+                }
             }
         }
     }

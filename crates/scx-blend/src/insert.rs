@@ -11446,13 +11446,15 @@ fn crossing_in_turns(
 /// built one after the other ([`crate::opposite`]). Rounds that the first order does not build
 /// are built the other way round, the pin's own retry (`crossing_in_turns`): every face of those
 /// turns owes [`Owed::PinRetry`]. `None` where the asks have no such edges, or where the turns
-/// refuse: the blend's own refusal then names the corner.
+/// refuse: the blend's own refusal then names the corner. Of an inside and an outside chamfer
+/// between flat walls the turns' refusal is the answer (row `PF12079`).
 ///
 /// The reading and every turn, of an order that refuses too, are charged to `left`.
 ///
 /// # Errors
 ///
-/// A spent budget, a stop or a defect, in the choice or a turn.
+/// A spent budget, a stop or a defect, in the choice or a turn; the refusal of turns that alone may
+/// answer ([`crate::opposite::Turns::only`]).
 fn opposite_in_turns(
     body: &Brep,
     asks: &[BlendAsk],
@@ -11464,17 +11466,41 @@ fn opposite_in_turns(
     let before = left.used();
     let turns = crate::opposite::turns(body, asks, opts, left, cx);
     cx.scratch.note_charged(left.used().saturating_sub(before));
-    let Some(crate::opposite::Turns { turns, either_way }) = turns? else {
+    let Some(crate::opposite::Turns {
+        turns,
+        either_way,
+        only,
+    }) = turns?
+    else {
         return Ok(None);
     };
+    let later = if only.is_some() {
+        Later::Only
+    } else {
+        Later::Carried
+    };
+    let mut refused = None;
     let mut orders = vec![turns];
     if either_way {
         orders.extend(orders.first().map(|t| t.iter().rev().cloned().collect()));
     }
     let mark = cx.scratch.owed_mark();
     let made = first_built(&orders, left, cx, |turns, spent, cx| {
-        in_turns(body, asks, turns, spent, Later::Carried, opts, earlier, cx)
+        let made = in_turns(body, asks, turns, spent, later, opts, earlier, cx);
+        if let Err(e) = &made
+            && only.is_some()
+        {
+            refused = Some(e.clone());
+        }
+        made
     })?;
+    if let (None, Some((vertex, edges))) = (&made, only) {
+        return Err(refused.unwrap_or(InsertError::MixedOfFourEdges {
+            vertex,
+            edges,
+            rolled: None,
+        }));
+    }
     Ok(made.map(|(k, mut made)| {
         made.done.report.work = made.done.report.work.max(left.used());
         if k > 0 {
@@ -11907,12 +11933,12 @@ fn in_turns(
                 // both pieces (row PF9744)
                 // perf: PF9744: of such a turn's chamfers of distances, a read of each edge's two ends,
                 // and one more trace alone of an edge with a tangent end
-                Later::Carried | Later::Whole | Later::Feet(_)
+                Later::Carried | Later::Only | Later::Whole | Later::Feet(_)
                     if changes.as_ref().is_some_and(|c| joins_any(c, &asked)) =>
                 {
                     blend_seams_narrowing(&at, &asked, &own, passes, cx)
                 }
-                Later::Carried | Later::Whole | Later::Feet(_) => {
+                Later::Carried | Later::Only | Later::Whole | Later::Feet(_) => {
                     blend_seams(&at, &asked, &own, passes, cx)
                 }
             }
@@ -11923,7 +11949,11 @@ fn in_turns(
             None => pass(earlier.cut, cx),
         };
         let done = on_balance(&mut left, cx, step, |m| m.done.report.work)
-            .map_err(|e| of_the_whole(e, spent))?;
+            .map_err(|e| of_the_whole(e, spent))
+            .map_err(|e| match later {
+                Later::Only => turn_refused(e, body, &places, &of),
+                _ => e,
+            })?;
         // the pick each blended edge is of
         let mut picks: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
         for &(now, asked) in &of {
@@ -11975,6 +12005,27 @@ fn in_turns(
         made,
         corners,
     )))
+}
+
+/// A turn's refusal `e` by what the caller has: its asks by their `places` in the request, its edges by
+/// the picks they are `of`, and no face that only the turns before made.
+fn turn_refused(
+    e: InsertError,
+    body: &Brep,
+    places: &[Option<usize>],
+    of: &[(EdgeId, EdgeId)],
+) -> InsertError {
+    let places: Vec<usize> = (places.iter().enumerate())
+        .map(|(i, p)| p.unwrap_or(i))
+        .collect();
+    match picked_named(asks_as_given(e, &places), &of.iter().copied().collect()) {
+        InsertError::TooLarge { edge, fits, site } => InsertError::TooLarge {
+            edge,
+            fits,
+            site: site.filter(|s| body.face(s.face).is_some()),
+        },
+        e => e,
+    }
 }
 
 /// Whether the edits `before` joined an edge of `asks` with another.
@@ -12136,7 +12187,10 @@ pub(crate) fn kind_named(
 enum Later<'a> {
     /// Its asks are carried onto what the turns before left.
     Carried,
-    /// The same, only while each of its edges is as it was (the pin's `Turned::whole`,
+    /// The same, and no other route answers where a turn is refused: its refusal is named by the
+    /// caller's asks and edges ([`crate::opposite::Turns::only`]).
+    Only,
+    /// As [`Later::Carried`], only while each of its edges is as it was (the pin's `Turned::whole`,
     /// #25865): carried as one edge whose ends are the asked edge's ends, in either order,
     /// within the edge's accuracy ([`same_ends`]), not cut, shortened or gone.
     Whole,

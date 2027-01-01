@@ -29,7 +29,7 @@
 //! No closed form takes the two together, as they meet on no face. Two chamfers there are turned
 //! where all their walls are flat. The inside one first leaves a sliver at the corner that the
 //! outside one does not take (0.0008 mm³ at 8 mm on a bar that kinks by 25 and 30 degrees), so
-//! they are not built the other way round.
+//! they are not built the other way round, and a refusal of the one order is the answer.
 //!
 //! The pin's `touching_at_corners` (#42478, #43494) turns constant rounds only, after every other
 //! route refused, the outside edges first too. Here the choice is read from the corner before
@@ -57,6 +57,10 @@ pub(crate) struct Turns {
     /// Whether the turns may be built the other way round too: rounds, whose order does not
     /// change the body.
     pub(crate) either_way: bool,
+    /// Where two chamfers opposite each other are an inside and an outside one between flat walls:
+    /// the vertex, and the outside one's edge, then the inside one's. Where these turns are refused no
+    /// other route may answer: each of them cuts the two the other way round.
+    pub(crate) only: Option<(VertexId, [EdgeId; 2])>,
 }
 
 /// One unit of a walk over the picks, or `n` of them, paid and the stop polled.
@@ -283,6 +287,7 @@ pub(crate) fn turns(
     // of such a corner that wants turns
     let mut bends: BTreeMap<EdgeId, Bend> = BTreeMap::new();
     let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    let mut only = None;
     for (v, here) in apart {
         // the route looks its edges up in the plan's chains, and its style among those asked
         let looked = plan.chains().len() + opts.corner_at.len() + opts.edge_turns.len();
@@ -329,6 +334,12 @@ pub(crate) fn turns(
                         Some(Bend::Convex) => outside.push(i),
                         None => return Ok(None),
                     }
+                }
+                if let (true, None, Some(&i), Some(&o)) =
+                    (chamfers, only, inside.last(), outside.last())
+                    && let (Some(&i), Some(&o)) = (edges.get(i), edges.get(o))
+                {
+                    only = Some((v, [o, i]));
                 }
             }
             needs.push((here, mixed));
@@ -445,6 +456,7 @@ pub(crate) fn turns(
     Ok(Some(Turns {
         turns,
         either_way: !chamfers,
+        only,
     }))
 }
 
