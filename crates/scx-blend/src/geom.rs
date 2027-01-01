@@ -8262,7 +8262,7 @@ impl Ctx<'_> {
             }
             let Some(b) = face
                 .uv_box()
-                .zip(bounds(&feet))
+                .zip(Extent2d::hull(feet))
                 .map(|(a, b)| a.union(b))
                 .and_then(|b| padded(&b))
             else {
@@ -8979,7 +8979,7 @@ impl Ctx<'_> {
         }
         let d = fs.domain();
         let uv: Vec<Point2> = c.points().iter().map(|q| Point2::new(q[0], q[1])).collect();
-        let Some(over) = bounds(&uv) else {
+        let Some(over) = Extent2d::hull(uv) else {
             return rib;
         };
         let inside = |o: Extent1d, d: Extent1d| d.min() <= o.min() && o.max() <= d.max();
@@ -9100,20 +9100,16 @@ impl Ctx<'_> {
         };
         let re = re.ok_or(general)?;
         let (o, x, y) = (frame.origin(), Vec3::from(frame.x()), Vec3::from(frame.y()));
-        let [a, b] = p.map(|q| ((q - o).dot(x), (q - o).dot(y)));
+        let [a, b] = p.map(|q| Point2::new((q - o).dot(x), (q - o).dot(y)));
         // the cut between rail ends that cross the plane far apart bows out of the box the
         // two ends span (row `PF1087`: a round on the centre curve whose rail on a convex
         // round crosses the End's plane well back): the box reaches the chord's length past
         // them, which holds the cut of a section no wider than its chord
         let [p0, p1] = p;
         let reach = self.rib_reach().max((p1 - p0).length());
-        let raw = Extent2d::from_bounds(
-            a.0.min(b.0) - reach,
-            a.1.min(b.1) - reach,
-            a.0.max(b.0) + reach,
-            a.1.max(b.1) + reach,
-        )
-        .ok_or(general)?;
+        let raw = Extent2d::spanning(a, b)
+            .and_then(|e| e.expanded(reach))
+            .ok_or(general)?;
         let plane = Surface::Plane(Plane::new(frame));
         self.cut_through_on(surface, &re, f, (&plane, raw), p, None, true, budget)
     }
@@ -12172,7 +12168,7 @@ impl Ctx<'_> {
                 {
                     self.closes_round(f, v, q, reach)?;
                 }
-                let Some(b) = bounds(&[start, end]).and_then(|b| padded(&b)) else {
+                let Some(b) = Extent2d::hull([start, end]).and_then(|b| padded(&b)) else {
                     return Ok(None);
                 };
                 *slot = end;
@@ -12263,7 +12259,7 @@ impl Ctx<'_> {
                 *slot = nearest_turn(&wide, foot.at, raw.mid());
             }
         }
-        let Some(over) = bounds(&[feet[0], feet[1]])
+        let Some(over) = Extent2d::hull([feet[0], feet[1]])
             .map(|b| b.union(raw))
             .and_then(|b| padded(&b))
             .map(|b| scx_surface::short_of_poles(fs, b))
@@ -15698,19 +15694,6 @@ fn cliff_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> O
     found
 }
 
-/// The box of `points`.
-pub(crate) fn bounds(points: &[Point2]) -> Option<Extent2d> {
-    let (mut lo, mut hi) = (
-        Point2::new(f64::INFINITY, f64::INFINITY),
-        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for p in points {
-        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
-    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)
-}
-
 /// The net's box `re` (its `u` the spine parameter) for the cut of a Join on another link's
 /// section across a sharp side edge (rows `PF1613`, `PF1671`, [`EndAt::JoinCut`]): widened at
 /// its end `end` by the spread of the rails' ends along the spine. One rail ends at the box's
@@ -15931,10 +15914,10 @@ fn nears(
 
 /// `b` widened by [`PAD`] of each side (and a little where a side has no width).
 pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
-    let (x, y) = (b.x_interval(), b.y_interval());
-    let px = PAD * x.length() + 1e-6;
-    let py = PAD * y.length() + 1e-6;
-    Extent2d::from_bounds(x.min() - px, y.min() - py, x.max() + px, y.max() + py)
+    b.expanded_vec(Vec2::new(
+        PAD * b.x_length() + 1e-6,
+        PAD * b.y_length() + 1e-6,
+    ))
 }
 
 /// The round's uv over its rails: the rails' pcurves at their ends and middles, padded
@@ -15947,7 +15930,7 @@ fn round_box(surface: &Surface, rails: &[FaceRail; 2]) -> Option<Extent2d> {
             uv.push(r.on_blend().point(t));
         }
     }
-    bounds(&uv).and_then(|b| padded_in_period(surface, &b))
+    Extent2d::hull(uv).and_then(|b| padded_in_period(surface, &b))
 }
 
 /// A net round's box `re` ([`round_box`]) at a crest of rail `k`, cut back to what the round's
@@ -19333,7 +19316,7 @@ mod walk_tests {
             ] {
                 assert!((fs.point(at(u, 0.0)) - to).length() < 1e-9, "{u}");
             }
-            let face = bounds(&[at(-2.0, 0.0), at(-1.0, 1.0)]);
+            let face = Extent2d::hull([at(-2.0, 0.0), at(-1.0, 1.0)]);
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let way = walked(&fs, || face, Point3::ORIGIN, q, REACH, &mut budget, &stop);
             ways.push(way.unwrap());

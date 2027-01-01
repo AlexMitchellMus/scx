@@ -7616,16 +7616,11 @@ impl BlendNet {
     /// not explain.
     #[must_use]
     pub fn is_far(&self) -> bool {
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in self.net.points().points() {
-            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                *l = l.min(*x);
-                *h = h.max(*x);
-            }
-        }
-        let extent = lo.iter().zip(&hi).fold(0.0_f64, |m, (l, h)| m.max(h - l));
-        let reach = lo.iter().chain(&hi).fold(0.0_f64, |m, x| m.max(x.abs()));
-        extent.is_finite() && extent > 0.0 && reach.is_finite() && reach > FAR_REACH * extent
+        let points = self.net.points().points().iter();
+        Extent3d::hull(points.map(|&p| Point3::from(p))).is_some_and(|b| {
+            let (extent, reach) = (b.max_length(), b.max_dimension());
+            extent.is_finite() && extent > 0.0 && reach > FAR_REACH * extent
+        })
     }
 
     /// An interval holding the equal-area weight of its Gⁿ section (the pin's thumbweight)

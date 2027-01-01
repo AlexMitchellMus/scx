@@ -2561,14 +2561,7 @@ fn carried_on_by(face: scx_brep::Face<'_>, grow: f64) -> Option<(Surface, Extent
     if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
         return None;
     }
-    let b = face.uv_box()?;
-    let (x, y) = (b.x_interval(), b.y_interval());
-    let to = Extent2d::from_bounds(
-        x.min() - grow * x.length(),
-        y.min() - grow * y.length(),
-        x.max() + grow * x.length(),
-        y.max() + grow * y.length(),
-    )?;
+    let to = face.uv_box()?.expanded_relative(grow)?;
     // a net's pole is not passed (row PF9540)
     let to = scx_surface::short_of_poles(fs, to);
     let e = scx_surface::extend(fs, to).ok()?;

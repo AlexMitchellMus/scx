@@ -154,6 +154,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Exhausted, Stop as Halt, Stopped};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -1214,16 +1215,12 @@ fn apart_on_own_axes(a: &Box8, b: &Box8, zone: f64) -> bool {
         })
 }
 
-/// The box of `points`: its span on `x`, `y` and `z`.
+/// The box of `points`: its span on `x`, `y` and `z`, all of each axis where a point is not finite
+/// (never apart from another).
 fn bounds(points: &[Point3]) -> [[f64; 2]; 3] {
-    let mut b = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
-    for p in points {
-        for (span, v) in b.iter_mut().zip([p.x, p.y, p.z]) {
-            span[0] = span[0].min(v);
-            span[1] = span[1].max(v);
-        }
-    }
-    b
+    Extent3d::hull(points.iter().copied()).map_or([[f64::NEG_INFINITY, f64::INFINITY]; 3], |b| {
+        [b.x_interval(), b.y_interval(), b.z_interval()].map(|x| [x.min(), x.max()])
+    })
 }
 
 /// Whether the closed path of lines with corners at `at`, arriving and leaving each on the
@@ -6073,6 +6070,19 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::budget::Budget;
+
+    /// A corner past every number leaves the box as wide as each axis, so no pair is passed as apart by it.
+    #[test]
+    fn a_corner_that_is_not_finite_is_apart_from_nothing() {
+        let far = Point3::new(f64::INFINITY, 1.0, 2.0);
+        for [lo, hi] in bounds(&[Point3::ORIGIN, far]) {
+            assert!(lo <= 0.0 && hi >= 2.0, "{lo} {hi}");
+        }
+        assert_eq!(
+            bounds(&[Point3::new(3.0, 1.0, 2.0), Point3::ORIGIN]),
+            [[0.0, 3.0], [0.0, 1.0], [0.0, 2.0]]
+        );
+    }
 
     /// The run that leaves a corner is found by asking one run, however many the path has: open paths,
     /// closed ones cut where they start, and closed ones whose last run goes on through the start.

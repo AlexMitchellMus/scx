@@ -385,13 +385,8 @@ fn joined_net(b: &geom::BSplineSurface, accuracy: Option<Accuracy>) -> Option<Jo
         return None;
     }
     // The control net's size and least weight, as written: the bound's terms.
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in b.points.iter().flatten() {
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            (*l, *h) = (l.min(*x), h.max(*x));
-        }
-    }
-    let size = Point3::from(hi).distance(Point3::from(lo));
+    let size = Extent3d::hull(b.points.iter().flatten().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length());
     let least_weight = b.weights.as_ref().map_or(1.0, |w| {
         w.iter().flatten().copied().fold(f64::INFINITY, f64::min)
     });
@@ -550,13 +545,8 @@ fn closed_within(
             .unwrap_or(1.0)
     };
     // The control net's size: no point of the surface lies farther than it from a control point.
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in points.points() {
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            (*l, *h) = (l.min(*x), h.max(*x));
-        }
-    }
-    let size = Point3::from(hi).distance(Point3::from(lo));
+    let size = Extent3d::hull(points.points().iter().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length());
     let least_weight = given_weights.as_ref().map_or(1.0, |w| {
         w.points().iter().copied().fold(f64::INFINITY, f64::min)
     });

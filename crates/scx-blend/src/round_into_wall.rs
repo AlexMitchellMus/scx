@@ -103,6 +103,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -4848,14 +4849,7 @@ fn cut_reach(p: &Pick, section: Option<&(Wedge, [f64; 2])>) -> f64 {
 fn reaches_past(column: &WallColumn, c: &Carried, section: &(Wedge, [f64; 2])) -> bool {
     const ACROSS: u32 = 4;
     let (w, [s0, s1]) = section;
-    let (mut lo, mut hi) = (
-        Point2::new(f64::INFINITY, f64::INFINITY),
-        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for q in column.outer.iter().flat_map(|g| [g.start(), g.end()]) {
-        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
-        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
-    }
+    let outline = Extent2d::hull(column.outer.iter().flat_map(|g| [g.start(), g.end()]));
     let tol = column.tolerance;
     let (o, up) = (column.frame.origin(), column.frame.z().as_vec());
     for i in 0..=SAMPLES {
@@ -4870,11 +4864,12 @@ fn reaches_past(column: &WallColumn, c: &Carried, section: &(Wedge, [f64; 2])) -
                 }
                 let q = seen(&column.frame, p);
                 let h = (p - o).dot(up);
-                if q.x < lo.x - tol
-                    || q.y < lo.y - tol
-                    || q.x > hi.x + tol
-                    || q.y > hi.y + tol
-                    || h < -column.above - tol
+                if outline.is_none_or(|b| {
+                    q.x < b.x_min() - tol
+                        || q.y < b.y_min() - tol
+                        || q.x > b.x_max() + tol
+                        || q.y > b.y_max() + tol
+                }) || h < -column.above - tol
                     || h > column.below + tol
                 {
                     return true;
@@ -4924,17 +4919,15 @@ impl Boxed {
 
     /// The box in `frame` of the outline `outline` over `span` along its z axis.
     fn of_outline(frame: &Frame, outline: &[Segment], span: [f64; 2]) -> Option<Self> {
-        let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-        let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut hull = Hull2d::EMPTY;
         for g in outline {
-            let b = g.bounds()?;
-            lo = Point2::new(lo.x.min(b.min().x), lo.y.min(b.min().y));
-            hi = Point2::new(hi.x.max(b.max().x), hi.y.max(b.max().y));
+            hull.add_extent(g.bounds()?);
         }
-        (hi.x >= lo.x && hi.y >= lo.y).then_some(Self {
+        let b = hull.finish()?;
+        Some(Self {
             frame: *frame,
-            lo: Point3::new(lo.x, lo.y, span[0]),
-            hi: Point3::new(hi.x, hi.y, span[1]),
+            lo: Point3::new(b.x_min(), b.y_min(), span[0]),
+            hi: Point3::new(b.x_max(), b.y_max(), span[1]),
         })
     }
 

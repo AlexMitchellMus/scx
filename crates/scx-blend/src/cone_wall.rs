@@ -2385,14 +2385,8 @@ fn net_pcurves(
 /// The diagonal of the box about `n`'s control points: how far any section of its spans
 /// can reach from a point of it.
 fn net_size(n: &scx_nurbs_surface::NurbsSurface<3>) -> f64 {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in n.points().points() {
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            *l = l.min(*x);
-            *h = h.max(*x);
-        }
-    }
-    Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length()
+    Extent3d::hull(n.points().points().iter().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length())
 }
 
 /// A section's curve, the span of it that is the cut, and whether it runs from the edge's point
@@ -2485,12 +2479,7 @@ fn section(
             return Ok(None);
         };
         let pad = 0.5 * ((a.x - b.x).abs().max((a.y - b.y).abs())) + tol;
-        Ok(Extent2d::from_bounds(
-            a.x.min(b.x) - pad,
-            a.y.min(b.y) - pad,
-            a.x.max(b.x) + pad,
-            a.y.max(b.y) + pad,
-        ))
+        Ok(Extent2d::spanning(a, b).and_then(|e| e.expanded(pad)))
     };
     // a NURBS support is its net over its own domain only: the box about the two ends,
     // padded, is cut to it, as the closed form answers only inside that domain (row PF1986,

@@ -53,6 +53,7 @@ use scx_brep::op::Cx;
 use scx_make::{Made, MakeError, PrismFaces, Span, Unsupported, prism};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{atan2, cos};
 use scx_num::frame::{Frame, Sense};
 use scx_num::line::distance_to_segment_2d;
@@ -623,22 +624,8 @@ fn rounding(mesh: &TriMesh, turn: f64) -> f64 {
     if acc == 0.0 && turn == 0.0 {
         return 0.0;
     }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in mesh.positions() {
-        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(c);
-                *h = h.max(c);
-            }
-        }
-    }
-    let diagonal = lo
-        .iter()
-        .zip(&hi)
-        .map(|(l, h)| (h - l) * (h - l))
-        .sum::<f64>()
-        .sqrt();
+    let diagonal = Extent3d::hull(mesh.positions().iter().copied())
+        .map_or(f64::INFINITY, |b| b.size().length());
     let tan = turn / (1.0 - turn * turn).sqrt();
     2.0 * 3f64.sqrt() * acc + diagonal * tan
 }

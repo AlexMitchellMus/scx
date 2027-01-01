@@ -78,6 +78,7 @@ use scx_num::eft::two_sum;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
@@ -3234,14 +3235,8 @@ impl<'a> Railed<'a> {
 /// The size of the loft through `curves`, read off their control points, and the planes its stations
 /// keep along `rails`.
 fn sized_by(rails: &[NurbsCurve<3>], curves: &CompatibleCurves<3>) -> (f64, Vec<SidePlane>) {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for q in curves.points() {
-        for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q.iter()) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    }
-    let size = Point3::from_array(lo).distance(Point3::from_array(hi));
+    let size = Extent3d::hull(curves.points().iter().map(|&p| Point3::from(p)))
+        .map_or(f64::INFINITY, |b| b.size().length());
     if rails.len() > 2 {
         return (size, Vec::new());
     }

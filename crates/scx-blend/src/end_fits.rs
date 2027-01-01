@@ -74,7 +74,7 @@ use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 use crate::apart::Open;
 use crate::chain::read;
-use crate::geom::{bounds, exact_net, padded, padded_in_period};
+use crate::geom::{exact_net, padded, padded_in_period};
 use crate::{
     Bend, BlendAsk, BlendFace, Chamfer, CornerKind, FaceEnd, GeomError, InsertError, Overflow,
     Plan, Rib, Size, TraceError,
@@ -506,7 +506,7 @@ impl<'a> At<'a> {
             b
         } else {
             let uv = [o.min(), o.mid(), o.max()].map(|t| rib.on_blend().point(t));
-            padded_in_period(blend.surface(), &bounds(&uv)?)?
+            padded_in_period(blend.surface(), &Extent2d::hull(uv)?)?
         };
         Some(Self {
             body,

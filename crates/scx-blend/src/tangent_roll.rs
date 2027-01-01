@@ -1761,13 +1761,9 @@ fn prismatic_off(
         shortest,
         |s, t, cells| {
             let (p, q) = (uv + w * s, uv + w * t);
-            Extent2d::from_bounds(
-                p.x.min(q.x) - grow,
-                p.y.min(q.y) - grow,
-                p.x.max(q.x) + grow,
-                p.y.max(q.y) + grow,
-            )
-            .map(|cell| cells.push(cell))
+            Extent2d::spanning(p, q)
+                .and_then(|e| e.expanded(grow))
+                .map(|cell| cells.push(cell))
         },
         budget,
         stop,

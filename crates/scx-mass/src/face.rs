@@ -52,6 +52,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::eft::two_sum_error;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
@@ -1435,31 +1436,18 @@ impl Local {
     /// already of its size) and where the reference would not move exactly.
     fn of(surface: &Surface, reference: Point3) -> Option<Self> {
         let net = net_of(surface)?;
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for p in net.points().points() {
-            for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-                *l = l.min(*x);
-                *h = h.max(*x);
-            }
-        }
-        let extent = lo
-            .iter()
-            .zip(&hi)
-            .fold(0.0_f64, |m, (l, h)| larger(h - l, m));
+        let b = Extent3d::hull(net.points().points().iter().map(|&p| Point3::from(p)))?;
+        let extent = b.max_length();
         if !(extent.is_finite() && extent > 0.0) {
             return None;
         }
-        let reach = lo
-            .iter()
-            .chain(&hi)
-            .fold(0.0_f64, |m, x| larger(x.abs(), m));
-        if reach <= LOCAL_REACH * extent {
+        if b.max_dimension() <= LOCAL_REACH * extent {
             return None;
         }
         let s = binade(extent);
         let step = 4.0 * if s < extent { 2.0 * s } else { s };
-        let snap = |l: f64, h: f64| ((0.5 * l + 0.5 * h) / step).trunc() * step;
-        let c = [snap(lo[0], hi[0]), snap(lo[1], hi[1]), snap(lo[2], hi[2])];
+        let snap = |x: Extent1d| ((0.5 * x.min() + 0.5 * x.max()) / step).trunc() * step;
+        let c = [b.x_interval(), b.y_interval(), b.z_interval()].map(snap);
         if c == [0.0; 3] || !c.iter().all(|x| x.is_finite()) {
             return None;
         }
