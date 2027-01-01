@@ -530,7 +530,8 @@ fn open_at_both_ends(part: Part, by_boolean: bool) {
 }
 
 /// A stop set while leaning walls are cut with exact proofs, which takes minutes, ends the cut itself.
-/// An outward wall round a bored box is made by that cut.
+/// Two bores so near each other that the walls round them run together are left to that cut: no ring stands
+/// alone there.
 #[test]
 fn a_stop_inside_the_slow_cut_ends_it() {
     /// Sets the stop half a second into the cut.
@@ -551,14 +552,14 @@ fn a_stop_inside_the_slow_cut_ends_it() {
         count: 1,
         ..PART
     };
-    let body = bored(&part.build(), 4.0);
-    let open = face_at(&body, [20.0, 0.0, 0.0]);
+    let body = bored_at(&bored(&part.build(), 4.0), [8.6, 0.0, 4.0]);
+    let open = face_at(&body, [-20.0, 0.0, 0.0]);
     let settings = Settings::new().with_proofs(Proofs::Prove);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let made = std::thread::scope(|threads| {
         let later = Later(threads, &stop);
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &later);
-        shell(&body, &[open], mm(0.5), Join::Extend, &mut cx).map(|d| d.report.work)
+        shell(&body, &[open], mm(-0.5), Join::Extend, &mut cx).map(|d| d.report.work)
     });
     assert!(
         matches!(&made, Err(OffsetError::Boolean(e)) if e.kind() == ErrorKind::Cancelled),
