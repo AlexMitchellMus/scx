@@ -762,3 +762,142 @@ fn walls_cut_across_at_a_joint() {
         }
     }
 }
+
+/// Where a drawing's point goes in the path's plane.
+type Place = fn(f64, f64) -> (f64, f64);
+
+/// `points` moved in the path's plane by `at`.
+fn moved(at: Place, points: &[(f64, f64)]) -> Vec<Point3> {
+    let to = |&(x, y): &(f64, f64)| {
+        let (x, y) = at(x, y);
+        p3(x, y)
+    };
+    points.iter().map(to).collect()
+}
+
+/// Walks each piece of a path without corners from end to end: the faces named for a segment hold
+/// its middle all the way, one after another in the order they are named, and each of them has a part
+/// of the piece. Round a closed path whose one piece starts on a wall, that wall comes first and once
+/// more at the end.
+fn in_order(
+    made: &Made<PathSwept>,
+    loops: &[Vec<Segment>],
+    path: &PointPath,
+    shape: Shape,
+    pieces: &[usize],
+) {
+    let segs = path.segs().unwrap();
+    let lengths: Vec<f64> = segs.iter().map(|s| s.length().unwrap()).collect();
+    let total: f64 = lengths.iter().sum();
+    let faces = &made.faces.faces;
+    let (mut from, mut seg) = (0.0, 0);
+    for (piece, &n) in pieces.iter().enumerate() {
+        let own: f64 = lengths[seg..seg + n].iter().sum::<f64>() / total;
+        for (l, segments) in loops.iter().enumerate() {
+            for (s, segment) in segments.iter().enumerate() {
+                let named = faces.walls[piece][l][s].faces();
+                let mut seen: Vec<usize> = Vec::new();
+                for i in 0..16 {
+                    let u = from + own * (f64::from(i) + 0.5) / 16.0;
+                    let at = stands(path, shape, middle(segment), u);
+                    let of = |f: &FaceId| off(&made.body, &[*f], at);
+                    let near = (0..named.len())
+                        .min_by(|&a, &b| of(&named[a]).total_cmp(&of(&named[b])))
+                        .unwrap();
+                    assert!(
+                        of(&named[near]) < NEAR,
+                        "piece {piece} loop {l} segment {s} at {u}"
+                    );
+                    if seen.last() != Some(&near) {
+                        seen.push(near);
+                    }
+                }
+                if seen.len() > 1 && seen.last() == Some(&0) {
+                    seen.pop();
+                }
+                let all: Vec<usize> = (0..named.len()).collect();
+                assert_eq!(seen, all, "piece {piece} loop {l} segment {s}");
+            }
+        }
+        from += own;
+        seg += n;
+    }
+}
+
+/// A closed spline alike on both sides of its start, where its walls run on, and bending otherwise at
+/// each fit point, where a twist creases them. It is one piece, whose walls are named from the one
+/// over the start on: turned and mirrored, drawn from either end, and with a loop drawn either way.
+#[test]
+fn a_wall_over_the_start_of_a_closed_piece_comes_first() {
+    let drop = [
+        (0.0, 0.0),
+        (15.0, 3.0),
+        (18.0, 15.0),
+        (0.0, 24.0),
+        (-18.0, 15.0),
+        (-15.0, 3.0),
+        (0.0, 0.0),
+    ];
+    let shape = Shape {
+        twist: 2.0 * PI,
+        ..Shape::PLAIN
+    };
+    let as_drawn: Place = |x, y| (x, y);
+    let turned: Place = |x, y| (0.6 * x - 0.8 * y + 3.0, 0.8 * x + 0.6 * y - 7.0);
+    let mirrored: Place = |x, y| (x, -y);
+    // the hole's cut is most of the work: one case has it
+    let bored = holed();
+    let (given, other) = (vec![bored[0].clone()], vec![back(&bored[0])]);
+    let mut most = 0;
+    for (place, reversed, loops) in [
+        (as_drawn, false, &given),
+        (turned, true, &bored),
+        (mirrored, false, &other),
+        (as_drawn, true, &other),
+    ] {
+        let drawn = path(vec![PathPiece::Spline {
+            fit: moved(place, &drop),
+            reversed,
+        }]);
+        let made = swept(loops, &drawn, shape);
+        check(&made, loops, &drawn, shape, &[6]);
+        in_order(&made, loops, &drawn, shape, &[6]);
+        most = most.max(made.faces.faces.walls[0][0][0].faces().len());
+    }
+    assert!(most > 1, "no wall is cut inside the piece");
+}
+
+/// The same drawing with every side and every line of the path held as a span is named alike.
+#[test]
+fn lines_held_as_spans_are_named_alike() {
+    let cubic = |s: &Segment| {
+        let (a, b) = (s.start(), s.end());
+        let on = |t: f64| p2(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+        Segment::Cubic {
+            start: a,
+            c1: on(1.0 / 3.0),
+            c2: on(2.0 / 3.0),
+            end: b,
+        }
+    };
+    let corners = [p3(0.0, 0.0), p3(20.0, 0.0), p3(20.0, 15.0), p3(40.0, 15.0)];
+    let spans = corners.windows(2).map(|w| {
+        let on = |t: f64| w[0].lerp(w[1], t);
+        PathSeg::Bezier(SpaceBezier::cubic([w[0], on(1.0 / 3.0), on(2.0 / 3.0), w[1]]).unwrap())
+    });
+    let held = path(vec![PathPiece::Segs(spans.collect())]);
+    let drawn = path(vec![PathPiece::Polyline(corners.to_vec())]);
+    let plain = holed();
+    let soft: Vec<Vec<Segment>> = plain
+        .iter()
+        .map(|l| l.iter().map(cubic).collect())
+        .collect();
+    for path in [&drawn, &held] {
+        for loops in [&plain, &soft] {
+            let made = swept(loops, path, Shape::PLAIN);
+            check(&made, loops, path, Shape::PLAIN, &[1, 1, 1]);
+            apart(&made, 21);
+            capped(&made, path, Shape::PLAIN, BETWEEN);
+        }
+    }
+}

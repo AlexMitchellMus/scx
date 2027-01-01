@@ -843,7 +843,11 @@ fn swept(
         };
         let mut faces = made.faces;
         let pieces = numbers.last().map_or(0, |n| n + 1);
-        if let [whole] = faces.walls.as_slice() {
+        if let [whole] = faces.walls.as_slice()
+            && pieces > 1
+        {
+            let held: usize = whole.iter().map(Vec::len).sum();
+            paid(pieces * (1 + held), budget, cx.stop)?;
             faces.walls = vec![whole.clone(); pieces];
         }
         return Ok(Made {
@@ -1417,6 +1421,7 @@ fn swept(
     let basis = Some(Basis::Sampled {
         owed: Owed::PathSkin,
     });
+    paid(numbers.len(), budget, cx.stop)?;
     let faces = parts.record(&given, &walk.taken(&numbers), basis, budget, cx.stop)?;
     // a step's work is added up once it is done, so what the last took past the grant is asked here
     budget
@@ -3286,14 +3291,14 @@ impl<'a> Walk<'a> {
     }
 
     /// The fractions each piece of the path takes, `numbers` the piece each segment is of.
-    fn taken(&self, numbers: &[usize]) -> Vec<[f64; 2]> {
-        let ends: Vec<f64> = self.joints().into_iter().chain([1.0]).collect();
-        let mut taken: Vec<[f64; 2]> = Vec::with_capacity(numbers.len());
+    fn taken(&self, numbers: &[usize]) -> Vec<Vec<[f64; 2]>> {
+        let ends = self.joints().into_iter().chain([1.0]);
+        let mut taken: Vec<Vec<[f64; 2]>> = Vec::with_capacity(numbers.len());
         let mut from = 0.0;
-        for (&number, &to) in numbers.iter().zip(&ends) {
-            match taken.get_mut(number) {
+        for (&number, to) in numbers.iter().zip(ends) {
+            match taken.get_mut(number).and_then(|p| p.last_mut()) {
                 Some(piece) => piece[1] = to,
-                None => taken.push([from, to]),
+                None => taken.push(vec![[from, to]]),
             }
             from = to;
         }

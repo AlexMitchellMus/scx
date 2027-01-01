@@ -8,6 +8,8 @@
 //! body. Only then are they put at the caller's own numbers: a segment's by [`Given`], a piece's by
 //! the part of the path it takes.
 
+use std::collections::BTreeSet;
+
 use scx_brep::{Changes, FaceId, KeptIndex, Operand};
 use scx_make::loft::{LoftFaces, LoftSheet};
 use scx_make::{SweepFaces, Wall};
@@ -182,17 +184,19 @@ impl Parts {
         Ok(out)
     }
 
-    /// The record of them: `pieces` the fractions of the path each of its pieces takes.
+    /// The record of them: `pieces` the fractions of the path each of its pieces takes, a piece
+    /// that takes several stretches with them in the order it runs through them.
     pub(super) fn record(
         mut self,
         given: &Given,
-        pieces: &[[f64; 2]],
+        pieces: &[Vec<[f64; 2]>],
         basis: Option<Basis>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<SweepFaces, PathSweepCause> {
         let segments: usize = given.loops.iter().map(|l| l.count).sum();
         paid(pieces.len() * (1 + segments), budget, stop)?;
+        paid(self.walls.len(), budget, stop)?;
         // along the path, and within one stretch of it in the order the loop was given
         let place = |p: &Part| {
             let k = p.segments.first().copied().unwrap_or(0);
@@ -203,21 +207,28 @@ impl Parts {
             let along = a.over[0].total_cmp(&b.over[0]);
             along.then_with(|| place(a).cmp(&place(b)))
         });
+        let along = Along::new(&self.walls);
         let mut walls = Vec::with_capacity(pieces.len());
-        for &piece in pieces {
+        for piece in pieces {
             let mut faces: Vec<Vec<Vec<FaceId>>> = (given.loops.iter())
                 .map(|l| vec![Vec::new(); l.count])
                 .collect();
-            paid(1 + self.walls.len(), budget, stop)?;
-            for part in self.walls.iter().filter(|p| shares(piece, p.over)) {
-                let (Some(l), Some(to)) = (given.loops.get(part.of), faces.get_mut(part.of)) else {
-                    continue;
-                };
-                for g in part.segments.iter().filter_map(|&k| l.of.get(k)).flatten() {
-                    if let Some(named) = to.get_mut(*g)
-                        && !named.contains(&part.face)
-                    {
-                        named.push(part.face);
+            let mut seen = BTreeSet::new();
+            for &stretch in piece {
+                for part in along.over(stretch, budget, stop)? {
+                    let (Some(l), Some(to)) = (given.loops.get(part.of), faces.get_mut(part.of))
+                    else {
+                        continue;
+                    };
+                    for of in part.segments.iter().filter_map(|&k| l.of.get(k)) {
+                        paid(1 + of.len(), budget, stop)?;
+                        for &g in of {
+                            if let Some(named) = to.get_mut(g)
+                                && seen.insert((part.of, g, part.face))
+                            {
+                                named.push(part.face);
+                            }
+                        }
                     }
                 }
             }
@@ -235,6 +246,49 @@ impl Parts {
     }
 }
 
+/// Walls in the order they begin, to be asked for by a stretch of the path.
+struct Along<'a> {
+    walls: &'a [Part],
+    /// How far along the path each wall and those before it reach.
+    reach: Vec<f64>,
+}
+
+impl<'a> Along<'a> {
+    fn new(walls: &'a [Part]) -> Self {
+        let mut far = f64::NEG_INFINITY;
+        let reach = walls.iter().map(|p| {
+            far = far.max(p.over[1]);
+            far
+        });
+        Self {
+            reach: reach.collect(),
+            walls,
+        }
+    }
+
+    /// The walls `stretch` has a part of ([`shares`]) in the order it comes to them: one that runs
+    /// on over the start of a closed path comes before those that begin after the start.
+    fn over(
+        &self,
+        stretch: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<&'a Part>, PathSweepCause> {
+        let mut met: Vec<(f64, &Part)> = Vec::new();
+        for round in [1.0, 0.0] {
+            let [from, to] = stretch.map(|u| u + round);
+            let first = self.reach.partition_point(|&r| r < from);
+            let end = self.walls.partition_point(|p| p.over[0] <= to);
+            let near = self.walls.get(first..end).unwrap_or_default();
+            paid(1 + near.len(), budget, stop)?;
+            let of = near.iter().filter(|p| shares([from, to], p.over));
+            met.extend(of.map(|p| (p.over[0] - round, p)));
+        }
+        met.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(met.into_iter().map(|(_, p)| p).collect())
+    }
+}
+
 /// What the face `f` of the body `operand` went to: the first is the one edited, whose faces go by
 /// their own numbers too.
 fn of_body(went: &KeptIndex<FaceId>, operand: Operand, f: FaceId) -> Vec<FaceId> {
@@ -244,14 +298,10 @@ fn of_body(went: &KeptIndex<FaceId>, operand: Operand, f: FaceId) -> Vec<FaceId>
 }
 
 /// `faces`, each the first time it comes.
-fn each_once(faces: Vec<FaceId>) -> Vec<FaceId> {
-    let mut out: Vec<FaceId> = Vec::with_capacity(faces.len());
-    for f in faces {
-        if !out.contains(&f) {
-            out.push(f);
-        }
-    }
-    out
+fn each_once(mut faces: Vec<FaceId>) -> Vec<FaceId> {
+    let mut seen = BTreeSet::new();
+    faces.retain(|&f| seen.insert(f));
+    faces
 }
 
 /// The wall of a segment that `faces` are left of: none where the rest of the body took it.
@@ -264,35 +314,124 @@ fn wall_of(faces: Vec<FaceId>) -> Wall {
     }
 }
 
-/// Whether the piece of the path between the fractions `piece` has a part of the wall `over`: they
+/// Whether the stretch of the path between the fractions `piece` has a part of the wall `over`: they
 /// share more than [`SHARED`], or one holds the other's middle, as a piece shorter than that does.
-/// A wall past the end of a closed path goes on from its start.
 fn shares(piece: [f64; 2], over: [f64; 2]) -> bool {
     let middle = |[a, b]: [f64; 2]| 0.5 * (a + b);
     let holds = |[a, b]: [f64; 2], x: f64| a <= x && x <= b;
-    [0.0, 1.0].iter().any(|round| {
-        let piece = piece.map(|u| u + round);
-        let shared = piece[1].min(over[1]) - piece[0].max(over[0]);
-        shared > SHARED || holds(over, middle(piece)) || holds(piece, middle(over))
-    })
+    let shared = piece[1].min(over[1]) - piece[0].max(over[0]);
+    shared > SHARED || holds(over, middle(piece)) || holds(piece, middle(over))
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+
+    /// Walls of one segment over the fractions `at`, numbered from 0 on.
+    fn walls(at: &[[f64; 2]]) -> Vec<Part> {
+        let part = |(k, &over): (u32, &[f64; 2])| Part {
+            face: FaceId::from_raw(k),
+            of: 0,
+            segments: vec![0],
+            over,
+        };
+        (0..).zip(at).map(part).collect()
+    }
+
+    /// The numbers of the walls a stretch names.
+    fn named(walls: &[Part], stretch: [f64; 2]) -> Vec<u32> {
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let over = Along::new(walls).over(stretch, budget, &stop).unwrap();
+        over.iter().map(|p| p.face.raw()).collect()
+    }
 
     /// A piece names a wall over it, beside it at a joint it does not, and round the end of a
     /// closed path it does again.
     #[test]
     fn a_piece_names_the_walls_it_shares_a_part_with() {
         let piece = [0.25, 0.5];
-        assert!(shares(piece, [0.0, 1.0]));
-        assert!(shares(piece, [0.375, 0.75]));
-        assert!(!shares(piece, [0.5, 0.75]));
-        assert!(!shares(piece, [0.0, 0.25]));
-        assert!(shares(piece, [0.75, 1.375]));
-        assert!(!shares(piece, [0.75, 1.25]));
+        for (over, yes) in [
+            ([0.0, 1.0], true),
+            ([0.375, 0.75], true),
+            ([0.5, 0.75], false),
+            ([0.0, 0.25], false),
+            ([0.75, 1.375], true),
+            ([0.75, 1.25], false),
+        ] {
+            let held = named(&walls(&[over]), piece);
+            assert_eq!(!held.is_empty(), yes, "{over:?}");
+        }
         // a piece shorter than the rounding passed over is on the wall about it
         assert!(shares([0.5, 0.5 + 1.0e-12], [0.25, 0.75]));
+    }
+
+    /// A stretch comes first to the wall over the start of a closed path, and names one that runs
+    /// all the way round at both of its ends, for the record to take once.
+    #[test]
+    fn walls_are_named_in_the_order_they_are_met() {
+        let round = walls(&[[0.25, 0.5], [0.5, 0.75], [0.75, 1.25]]);
+        let once = |stretch| {
+            let mut all = named(&round, stretch);
+            all.dedup();
+            all
+        };
+        assert_eq!(once([0.0, 0.6]), [2, 0, 1]);
+        assert_eq!(once([0.6, 1.0]), [1, 2]);
+        assert_eq!(once([0.0, 1.0]), [2, 0, 1, 2]);
+    }
+
+    /// A path of `n` pieces with a wall of its own on each.
+    fn piecewise(n: usize, budget: &mut Budget, stop: &Stop) -> Result<SweepFaces, PathSweepCause> {
+        let share =
+            |k: usize| f64::from(u32::try_from(k).unwrap()) / f64::from(u32::try_from(n).unwrap());
+        let at: Vec<[f64; 2]> = (0..n).map(|k| [share(k), share(k + 1)]).collect();
+        let given = Given {
+            loops: vec![GivenLoop {
+                of: vec![vec![0]],
+                turned: false,
+                count: 1,
+            }],
+        };
+        let parts = Parts {
+            walls: walls(&at),
+            ..Parts::default()
+        };
+        let pieces: Vec<Vec<[f64; 2]>> = at.iter().map(|&s| vec![s]).collect();
+        parts.record(&given, &pieces, None, budget, stop)
+    }
+
+    /// The names are paid for as the path grows, four times for four times the pieces, and a grant
+    /// one short, or a stop, comes out as itself.
+    #[test]
+    fn naming_is_paid_for_and_stops() {
+        let cost = |n: usize| {
+            let mut budget = Budget::unlimited();
+            let faces = piecewise(n, &mut budget, &Stop::new()).unwrap();
+            for (k, piece) in (0..).zip(&faces.walls) {
+                assert_eq!(piece, &[[Wall::Face(FaceId::from_raw(k))]]);
+            }
+            budget.used()
+        };
+        let (one, four) = (cost(250), cost(1000));
+        assert!(four <= 4 * one + 8, "{one} {four}");
+        piecewise(250, &mut Budget::new(one), &Stop::new()).unwrap();
+        for grant in [0, one / 2, one - 1] {
+            let short = piecewise(250, &mut Budget::new(grant), &Stop::new());
+            assert!(
+                matches!(
+                    short,
+                    Err(PathSweepCause::Make(scx_make::MakeError::Loft(
+                        scx_make::loft::LoftError::Exhausted(_)
+                    )))
+                ),
+                "{grant}: {short:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = piecewise(250, &mut Budget::unlimited(), &stop);
+        assert!(stopped.is_err_and(|e| format!("{e:?}").contains("Stopped")));
     }
 }
