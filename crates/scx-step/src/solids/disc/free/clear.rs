@@ -193,6 +193,8 @@ pub(super) struct Jumps {
     turns: Vec<f64>,
     /// How far (mm) all of them together take a point of the disc at most.
     far: f64,
+    /// The most that a disc turns for all of them, in radians.
+    turn: f64,
 }
 
 /// What the `joints` of `way` leave, where within one `zone` of each, and within half of either run, a
@@ -214,7 +216,7 @@ pub(super) fn joined<E>(
     spend: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<Jumps, (usize, DirectrixFault)>, E> {
     let mut turns = vec![0.0; way.runs.len()];
-    let mut far = Ivl::from(0.0);
+    let (mut far, mut all) = (Ivl::from(0.0), Ivl::from(0.0));
     for joint in joints {
         let (at, [gap, lean]) = (joint.at, joint.most);
         let before = at.checked_sub(1).unwrap_or(way.runs.len() - 1);
@@ -229,13 +231,15 @@ pub(super) fn joined<E>(
             spend(0)?;
             return Ok(Err(why));
         }
+        // An angle up to half a turn is no more than π / 2 of its chord.
+        let turned = Ivl::from(lean) * Ivl::from(1.571);
         if let Some(turn) = turns.get_mut(at) {
-            // An angle this small is no more than 5/4 of its chord.
-            *turn = 1.25 * lean;
+            *turn = turned.hi;
         }
-        far = far + step;
+        (far, all) = (far + step, all + turned);
     }
-    Ok(Ok(Jumps { turns, far: far.hi }))
+    let (far, turn) = (far.hi, all.hi);
+    Ok(Ok(Jumps { turns, far, turn }))
 }
 
 /// Whether each point of the disc goes forward by more than `need` (mm) at the start of a run or at its
@@ -320,8 +324,8 @@ fn goes_back(of: &Piece, [lo, hi]: [f64; 2]) -> Option<f64> {
 
 /// Whether each two sections of a disc of `radius` with half a turn or more between them are apart by
 /// more than `zone`, on the `cells` of a path; on a `closed` one they have as much between them either
-/// way round. With `jumps` that are more than a part of the zone it is shown for those with 5/12 of a turn
-/// or more. Else two fractions of the path where that is not proved. `spend` is asked before so many
+/// way round. With `jumps` that are more than a part of the zone or turn by more than a little it is
+/// shown for those with 5/12 of a turn or more. Else two fractions of the path where that is not proved. `spend` is asked before so many
 /// pairs are looked at.
 ///
 /// # Errors
@@ -352,9 +356,11 @@ pub(super) fn keeps_clear<E>(
         }
     }
     let cells = &cells.all[..];
-    // Where the two sections lean more than 75° from the plane halfway, each point has gone forward by
-    // more than (ρ - r) sin 75° to it, for the least radius ρ of the path, and that is over 0.9 zones.
-    let limit = if jumps.far <= 0.5 * zone {
+    // Where two sections lean more than 75° from the plane halfway, each point goes forward by more than
+    // (ρ - r) 2 sin 75° between them for the least radius ρ of the path, less what the joints turn: that
+    // is over 1.3 zones, and the joints take back less than one. A disc smaller than the zone can turn by
+    // any angle at a joint that leaves as little.
+    let limit = if jumps.far <= 0.5 * zone && jumps.turn <= 0.6 {
         PI
     } else {
         PI * (5.0 / 6.0)
@@ -593,5 +599,52 @@ impl Reach {
         let left = way.norm_squared() - Ivl::from(along).square();
         let least = Ivl::from(left.hi.max(0.0)).sqrt().hi;
         Ivl::from(least.min(self.faces.cross(way).norm().hi))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+    use crate::geom::bounded::CurvePiece;
+
+    /// A disc smaller than the zone may turn by any angle at a joint and no point of it goes back by more
+    /// than the disc is wide. Where the path goes straight back the disc meets itself far from the joint;
+    /// where it turns by less than a right angle it does not.
+    #[test]
+    fn a_tiny_disc_that_goes_back_meets_itself() {
+        let sizes = [9e-7, 1e-5];
+        let line = |from: [f64; 3], way: [f64; 3], long: f64| CurvePiece {
+            curve: Curve::Line(Line::new(from.into(), way.into()).unwrap()),
+            range: Extent1d::new(0.0, long).unwrap(),
+        };
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-2.0, 0.5, 0.0], [-1.0, 0.0, 0.0], [0.0; 3]];
+        let free = CurvePiece {
+            curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+            range: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let out = line([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        for (angle, apart) in [(PI, false), (PI - 1e-9, false), (1.5, true), (0.0, true)] {
+            let (s, c) = fmath::sin_cos(angle);
+            let back = line([1.0, 0.0, 0.0], [c, s, 0.0], 0.9);
+            for parts in [vec![&out, &back], vec![&free, &out, &back]] {
+                let all = parts.iter().enumerate().map(|(k, part)| (*part, 1, k));
+                let (way, _) = Way::along(all, sizes[0]).unwrap();
+                let spend = &mut |_| Ok::<_, ()>(());
+                let cells = regular(&way, sizes[0], sizes[1], spend).unwrap().unwrap();
+                let joints: Vec<_> = way.joints().collect();
+                let jumps = joined(&way, &joints, &cells, sizes, spend);
+                let jumps = jumps.unwrap().unwrap();
+                let clear = keeps_clear(&cells, &jumps, false, sizes, spend).unwrap();
+                assert_eq!(clear.is_ok(), apart, "{angle}, {}: {clear:?}", parts.len());
+            }
+        }
     }
 }
