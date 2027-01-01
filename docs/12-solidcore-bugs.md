@@ -11282,3 +11282,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #4224): the part once, in a list of its own (`Sides::clear`). A sheet that reaches no part is refused, `DoesNotDivide`.
 - Evidence: scx-boolean `tests/split.rs` `the_parts_a_sheet_does_not_reach_are_given_apart` and `a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it`.
 - Row: PF13615.
+
+### `slot-with-a-post-ends-the-blend-at-its-walls`
+
+- Input: a block 60 x 30 x 20 with a slot 2 wide and 1 deep across an edge, and a post 1 x 1 in the slot, 1 high, that begins 4 behind the edge. Both pieces of the edge get a chamfer of 2.5, or a round of 2.5.
+- Truth: 183.5 taken by the chamfer, as without the post: 60 x 3.125 less the 2 x (2.5 - 0.5) the slot has taken. By the round 78.271284.
+- solidcore (pin ad0b97bd24, run): 181.25 and 77.793166. The wedge under the slot's floor is left, 2.25 and 0.478. The same with the post from 2.6, with one 0.4 high from 2, and with one that stands 2 over the block's top.
+- scx: 183.5 and 78.271284, proved and sampled, Full clean. Until #3597 it gave solidcore's body.
+- Row: PF13794. Evidence: scx-blend `tests/slot_with_post.rs`.
