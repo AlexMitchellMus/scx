@@ -7,17 +7,18 @@
 //! leans in the one direction in which the face has the same width everywhere.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_bodyq::closest_to_point;
 use scx_boolean::Imprint;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::{Motion, PastEnd};
 use scx_num::Proofs;
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_offset::{Join, direct, offset_faces_with};
 
 use crate::sc_b12::{
-    block, cut, extrude_in, face_at, fillet, frame, mm, polygon, sound, union, vol, with_cx,
+    block, cut, extrude_in, face_at, fillet, frame, mm, p3, polygon, sound, union, vol, with_cx,
 };
 
 const CALLS: [&str; 3] = ["offset", "direct", "local"];
@@ -275,6 +276,12 @@ fn there(p: &Part, b: &Brep, at: [f64; 3]) -> FaceId {
     b.faces().nth(i).unwrap().id()
 }
 
+/// Whether the face `f` of `b` runs through the point `at`.
+fn lies(b: &Brep, f: FaceId, at: [f64; 3]) -> bool {
+    let near = closest_to_point(b, &[f], &[], p3(at), &mut Budget::unlimited(), &Stop::new());
+    near.unwrap().unwrap().distance.mm() < 1e-6
+}
+
 /// The move by the face offset or, for one face, by the direct move or the local one: the body, where the faces `stay` went, and the work.
 fn made(
     call: &str,
@@ -347,7 +354,7 @@ fn a_face_level_with_the_moved_one_stays() {
                         wrong.push(format!("{case}: adds {more} for {}", p.adds));
                     }
                     for (&at, kept) in p.stay.iter().zip(&got.1) {
-                        if kept[..] != [face_at(&got.0, at)] {
+                        if !matches!(kept[..], [f] if lies(&got.0, f, at)) {
                             wrong.push(format!("{case}: the face at {at:?} is now {kept:?}"));
                         }
                     }
@@ -363,13 +370,17 @@ fn a_face_level_with_the_moved_one_stays() {
     );
 }
 
-/// The ring goes up on the work it reports and on no unit less, and a stop ends it as a stop.
+/// The ring goes up on its least grant and, with one unit less or any part of it, ends as a spent grant and as nothing
+/// else. The least grant is no less than the work told. A stop ends it as a stop.
 #[test]
 fn a_move_beside_a_level_face_is_paid_and_stops() {
     let parts = parts();
-    let p = parts.iter().find(|p| p.name == "ring up").unwrap();
-    let asks = [(face_at(&p.body, p.asks[0].0), p.asks[0].1)];
-    for call in ["offset", "direct"] {
+    for (name, call) in ["ring up", "outer down"]
+        .into_iter()
+        .flat_map(|n| ["offset", "direct"].map(|c| (n, c)))
+    {
+        let p = parts.iter().find(|p| p.name == name).unwrap();
+        let asks = [(face_at(&p.body, p.asks[0].0), p.asks[0].1)];
         let run = |grant: u64, stop: &Stop| {
             let settings = Settings::new().with_budget(grant);
             made(
@@ -380,17 +391,30 @@ fn a_move_beside_a_level_face_is_paid_and_stops() {
             )
             .map_err(|e| e.0)
         };
-        let whole = run(u64::MAX, &Stop::new()).unwrap().2;
-        let again = run(whole, &Stop::new()).unwrap();
+        let free = Stop::new();
+        let told = run(u64::MAX, &free).unwrap().2;
+        let (mut short, mut least) = (0, 2 * told);
+        while least - short > 1 {
+            let grant = u64::midpoint(short, least);
+            match run(grant, &free) {
+                Ok(_) => least = grant,
+                Err(e) => {
+                    assert_eq!(e, ErrorKind::Exhausted, "{name}, {call}, {grant}");
+                    short = grant;
+                }
+            }
+        }
+        let again = run(least, &free).unwrap();
+        assert!(least >= told, "{name}, {call}: {least} for {told}");
         assert!(
             (vol(&again.0) - vol(&p.body) - p.adds).abs() < 1e-5,
-            "{call}"
+            "{name}, {call}"
         );
-        for grant in (0..12).map(|k| whole * k / 12).chain([whole - 1]) {
+        for grant in (0..12).map(|k| least * k / 12).chain([least - 1]) {
             assert_eq!(
-                run(grant, &Stop::new()).err(),
+                run(grant, &free).err(),
                 Some(ErrorKind::Exhausted),
-                "{call}, {grant} of {whole}"
+                "{name}, {call}, {grant} of {least}"
             );
         }
         let stop = Stop::new();
@@ -398,7 +422,7 @@ fn a_move_beside_a_level_face_is_paid_and_stops() {
         assert_eq!(
             run(u64::MAX, &stop).err(),
             Some(ErrorKind::Cancelled),
-            "{call}"
+            "{name}, {call}"
         );
     }
 }
