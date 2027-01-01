@@ -24,6 +24,7 @@
 //! | [`segment_point_distance`] | `smgu_SegmentPointDistance` |
 //! | [`segment_point_angle_to_perp`] | `smgu_SegmentPointAngleDegToPerp` |
 //! | [`line_point_distance_2d`], [`segment_point_distance_2d`] | none: the space forms at z = 0 |
+//! | [`nearest_on_segment`], [`nearest_on_run`], [`distance_to_segment`] and the `_2d` forms | none |
 //! | [`triangle_point_distance_2d`] | none |
 //!
 //! Deviations:
@@ -155,10 +156,23 @@ pub fn segment_point_distance(
 /// The plain formula, with no care for its range, for the many callers that only compare
 /// distances. [`segment_point_distance`] scales a segment whose length squared overflows and
 /// gives NaN where there is no answer.
+///
+/// The point is `a + (b - a) t`. At the parameter 0 that is `a`. At 1 it is `b` but for a unit or
+/// two in the last place: who needs the end itself takes `b` there. A coordinate that is NaN makes
+/// the point or its distance from `p` NaN.
+///
+/// Where an edge seen along an axis comes nearest to it, `p` is [`Point3::ORIGIN`].
 #[must_use]
 #[inline]
 pub fn nearest_on_segment(p: Point3, a: Point3, b: Point3) -> (Point3, f64) {
-    let along = b - a;
+    nearest_on_run(p, a, b - a)
+}
+
+/// [`nearest_on_segment`] of the segment that runs by `along` from `a`, for a caller that has its
+/// way and not its other end: `a + along` would round.
+#[must_use]
+#[inline]
+pub fn nearest_on_run(p: Point3, a: Point3, along: Vec3) -> (Point3, f64) {
     let square = along.dot(along);
     let t = if square > 0.0 {
         ((p - a).dot(along) / square).clamp(0.0, 1.0)
@@ -182,8 +196,23 @@ pub fn nearest_on_segment_2d(p: Point2, a: Point2, b: Point2) -> (Point2, f64) {
     (a + along * t, t)
 }
 
+/// The distance from `p` to the segment from `a` to `b`: to the point [`nearest_on_segment`] gives.
+/// Its remarks on range and rounding hold here too.
+#[must_use]
+#[inline]
+pub fn distance_to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
+    p.distance(nearest_on_segment(p, a, b).0)
+}
+
+/// [`distance_to_segment`] in the plane, to the point [`nearest_on_segment_2d`] gives.
+#[must_use]
+#[inline]
+pub fn distance_to_segment_2d(p: Point2, a: Point2, b: Point2) -> f64 {
+    p.distance(nearest_on_segment_2d(p, a, b).0)
+}
+
 /// The distance from `p` to the triangle `corners` in the plane, whichever way it turns: 0 inside
-/// it and on its sides, else the distance to the nearest side ([`nearest_on_segment_2d`]).
+/// it and on its sides, else the distance to the nearest side ([`distance_to_segment_2d`]).
 ///
 /// A flat triangle is the segment it covers, and one of three equal corners their point.
 #[must_use]
@@ -203,7 +232,7 @@ pub fn triangle_point_distance_2d(p: Point2, corners: [Point2; 3]) -> f64 {
     }
     sides
         .iter()
-        .map(|&(from, to)| p.distance(nearest_on_segment_2d(p, from, to).0))
+        .map(|&(from, to)| distance_to_segment_2d(p, from, to))
         .fold(f64::INFINITY, f64::min)
 }
 
@@ -334,6 +363,86 @@ mod tests {
         }
         // A segment of no length is its start.
         assert_eq!(nearest_on_segment(b, a, a), (a, 0.0));
+    }
+
+    /// Segments of several lengths and places, some of no length, and points about them.
+    fn segments_and_points() -> impl Iterator<Item = [Point3; 3]> {
+        let places = [0.0, -0.0, 0.1, 0.7, -3.3, 1e3 + 0.1, -2e5, 1e-9];
+        let n = places.len();
+        let at = move |i: usize| {
+            let c = |k: usize| places.get(k % n).copied().unwrap_or_default();
+            Point3::new(c(i), c(i / n), c(i / 3 + 1))
+        };
+        (0..n * n).flat_map(move |i| (0..n * n).map(move |j| [at(i * 5 + j), at(i), at(j)]))
+    }
+
+    #[test]
+    fn the_distance_to_a_segment_is_that_to_its_nearest_point() {
+        let flat = |q: Point3| Point2::new(q.x, q.y);
+        for [p, a, b] in segments_and_points() {
+            let (near, t) = nearest_on_segment(p, a, b);
+            assert!((0.0..=1.0).contains(&t), "{p:?} {a:?} {b:?}: {t}");
+            let d = distance_to_segment(p, a, b);
+            assert_eq!(d, p.distance(near));
+            // no farther than either end, to rounding
+            let size = [p, a, b].iter().map(|q| q.to_vec().length()).sum::<f64>();
+            assert!(d <= p.distance(a).min(p.distance(b)) + 8.0 * f64::EPSILON * size);
+            // the careful form differs only for a segment it takes for a point
+            if a.distance(b) >= 1e-12 {
+                assert_eq!(segment_point_distance(a, b, p), (d, t));
+            }
+            let (p, a, b) = (flat(p), flat(a), flat(b));
+            let near = nearest_on_segment_2d(p, a, b).0;
+            assert_eq!(distance_to_segment_2d(p, a, b), p.distance(near));
+        }
+    }
+
+    #[test]
+    fn a_segment_given_by_its_way_is_the_same_segment() {
+        for [p, a, b] in segments_and_points() {
+            assert_eq!(nearest_on_run(p, a, b - a), nearest_on_segment(p, a, b));
+        }
+        let (a, along) = (Point3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 4.0, 0.0));
+        let p = Point3::new(6.0, 5.0, 3.0);
+        assert_eq!(
+            nearest_on_run(p, a, along),
+            (Point3::new(1.0, 5.0, 3.0), 0.75)
+        );
+        assert_eq!(nearest_on_run(p, a, Vec3::ZERO), (a, 0.0));
+    }
+
+    #[test]
+    fn the_start_is_met_exactly_and_the_end_to_rounding() {
+        // 0.7 + (0.1 - 0.7) is not 0.1
+        let (a, b) = (Point3::new(0.7, 0.0, 0.0), Point3::new(0.1, 0.0, 0.0));
+        assert_eq!(nearest_on_segment(a, a, b), (a, 0.0));
+        let (near, t) = nearest_on_segment(b, a, b);
+        assert_eq!(t, 1.0);
+        assert!(near != b && near.distance(b) <= 0.7 * f64::EPSILON);
+        for [_, a, b] in segments_and_points() {
+            assert_eq!(distance_to_segment(a, a, b), 0.0);
+            let size = a.to_vec().length() + b.to_vec().length();
+            assert!(distance_to_segment(b, a, b) <= 2.0 * f64::EPSILON * size);
+        }
+    }
+
+    #[test]
+    fn a_coordinate_that_is_nan_makes_the_distance_nan() {
+        let good = [
+            Point3::new(1.0, 2.0, 0.0),
+            Point3::new(-4.0, 0.5, 0.0),
+            Point3::new(3.0, 3.0, 0.0),
+        ];
+        for k in 0..good.len() {
+            let mut bad = good;
+            if let Some(q) = bad.get_mut(k) {
+                q.y = f64::NAN;
+            }
+            let [p, a, b] = bad;
+            assert!(distance_to_segment(p, a, b).is_nan(), "{k}");
+            let [p, a, b] = bad.map(|q| Point2::new(q.x, q.y));
+            assert!(distance_to_segment_2d(p, a, b).is_nan(), "{k}");
+        }
     }
 
     #[test]
