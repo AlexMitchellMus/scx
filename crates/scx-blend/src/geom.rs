@@ -3448,7 +3448,8 @@ struct Ready {
     /// Which ends the trace is run on past before the net is built, so the net holds the end
     /// face's cut where it bulges past the rails' leaves (the pin's `extend_before` and
     /// `extend_after` at a corner that is no blend of several rounds): an End cut by one end
-    /// face or on its plane (row `BL7n-a`, every such end, row `PF1008`), and an End cut by
+    /// face or on its plane (row `BL7n-a`, every such end, row `PF1008`), an open end cut by
+    /// its free edges' plane (row `PF12158`), and an End cut by
     /// a chain of end faces that holds a face a rail ran past its end face onto (row
     /// `PF953`), whose cut crosses the edge between them past where the rails leave, or
     /// whose shared edges all meet the round past the rails' end stations ([`chain_past`]).
@@ -5001,7 +5002,17 @@ fn ready(
     let ahead = [0, 1].map(|end| {
         let kind = kinds.get(end).copied().flatten();
         let v = match ends.get(end) {
-            Some(EndAt::Cut(..) | EndAt::OnPlane(..) | EndAt::Square(..) | EndAt::Swept(..)) => {
+            // an open end's cut by its free edges' plane bows past the rails' ends as a cap's
+            // does (row PF12158)
+            // perf: PF12158: there a net is marched on past the rails' ends, by at most half its
+            // span
+            Some(
+                EndAt::Cut(..)
+                | EndAt::OnPlane(..)
+                | EndAt::Square(..)
+                | EndAt::Swept(..)
+                | EndAt::OpenCut(..),
+            ) => {
                 return matches!(kind, Some(CornerKind::End(_))).then_some(0.0);
             }
             Some(EndAt::Cuts(v, chain)) => {
@@ -6286,7 +6297,8 @@ fn turn_past(body: &Brep, spine: &Spine, (t, end): (f64, usize), v: VertexId, to
 }
 
 /// The planes of the end faces that cut the net at `end` past its rails' ends: an end face
-/// cut (`Cut`, `OnPlane`) or a chain of them (`Cuts`), each a plane or a net proved one within `tol`
+/// cut (`Cut`, `OnPlane`) or a chain of them (`Cuts`), or the plane of an open end's free edges
+/// (`OpenCut`), each a plane or a net proved one within `tol`
 /// ([`crate::flat::proved_plane`], row `PF9238`: they say only how far the net runs on). Empty where
 /// the end is cut by none, or where any of them is no plane (a chamfer's net is then kept to its room
 /// alone, and a round's as [`crate::trace::past_end`] says).
@@ -6305,6 +6317,8 @@ fn end_planes(
     let faces: Vec<FaceId> = match end {
         EndAt::Cut(_, f) | EndAt::OnPlane(_, f) => vec![*f],
         EndAt::Cuts(_, chain) => chain.faces().to_vec(),
+        // no end face: the plane itself is known (row PF12158)
+        EndAt::OpenCut(_, plane) => return Ok(vec![*plane]),
         _ => Vec::new(),
     };
     let Some(acc) = Accuracy::new(Length::from_mm(tol)) else {

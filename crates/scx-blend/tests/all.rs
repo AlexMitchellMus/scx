@@ -869,6 +869,7 @@ mod traced_wall;
 mod tray_rim_after_chamfer;
 mod trim_under_wall;
 mod trimmed_hole_tool;
+mod trough_edge;
 mod tube_across_crease;
 mod tube_at_mouth;
 mod tube_in_fill;
