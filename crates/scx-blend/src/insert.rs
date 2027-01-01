@@ -11759,6 +11759,21 @@ fn now_of(e: EdgeId, owned: &[EdgeId], before: &Changes) -> Result<Vec<EdgeId>, 
     Ok(if pieces.is_empty() { vec![of] } else { pieces })
 }
 
+/// The face a chamfer named as `along` is measured on at `edge` of `at`, after a pass that left `pieces` of
+/// it: `along` itself where it bounds the edge still, or the piece that does; `None` where none does.
+fn bounded_piece(at: &Brep, edge: EdgeId, along: FaceId, pieces: &[FaceId]) -> Option<FaceId> {
+    let beside = || {
+        at.edge(edge)
+            .into_iter()
+            .flat_map(scx_brep::Edge::fins)
+            .map(|f| f.face)
+    };
+    if beside().any(|f| f == along) {
+        return Some(along);
+    }
+    beside().find(|f| pieces.contains(f))
+}
+
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
 /// edge kept is itself, an edge split is its pieces, an edge taken out and made again from it
 /// alone is the edges made, edges joined are the one edge they are, asked once
@@ -11788,11 +11803,7 @@ fn carried(
         let size = match &ask.size {
             crate::Size::Chamfer(c) => crate::Size::Chamfer(c.with_along(|along| {
                 let cut = before.faces.split_of(along);
-                at.edge(edge)
-                    .into_iter()
-                    .flat_map(scx_brep::Edge::fins)
-                    .map(|f| f.face)
-                    .find(|f| cut.is_some_and(|s| s.pieces.contains(f)))
+                bounded_piece(at, edge, along, cut.map_or(&[][..], |s| &s.pieces[..]))
                     .unwrap_or(along)
             })),
             size => size.clone(),
@@ -19295,20 +19306,9 @@ fn overflow_first(
     let mut pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
     // row PF9553: so does a filling chamfer at the end of a wide cutting one
     pairs.extend(mixed_chamfers(plan, asks));
-    let mut grew = true;
-    while grew {
-        grew = false;
-        for &(a, b) in &pairs {
-            if first.get(a) != first.get(b) {
-                for i in [a, b] {
-                    if let Some(flag) = first.get_mut(i) {
-                        *flag = true;
-                    }
-                }
-                grew = true;
-            }
-        }
-    }
+    // issue #3553: so does one that leaves its face beside a blend off its own
+    pairs.extend(leaving_beside_off(plan, asks, (&off, &past), budget, stop)?);
+    first_with_pairs(&mut first, &pairs, budget, stop)?;
     let (lead, mut rest): (Vec<usize>, Vec<usize>) =
         (0..asks.len()).partition(|&i| first.get(i).copied().unwrap_or(false));
     // an ask of the lead that also holds edges that wait goes in both, each edge in one
@@ -19393,6 +19393,100 @@ fn overflow_first(
         onward: Onward::Together,
     };
     after_lead(body, plan, asks, opts, lead, before, &as_main, budget, cx).map(Some)
+}
+
+/// Marks in `first` every ask that `pairs` join to one marked already, through any number of them.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] or [`InsertError::Exhausted`]: each pair is paid for as it is listed, and again
+/// from each of its asks that goes first, before it is read.
+fn first_with_pairs(
+    first: &mut [bool],
+    pairs: &[(usize, usize)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let mut beside: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(a, b) in pairs {
+        spend(budget, stop)?;
+        beside.entry(a).or_default().push(b);
+        beside.entry(b).or_default().push(a);
+    }
+    let mut todo = Vec::new();
+    for &i in beside.keys() {
+        spend(budget, stop)?;
+        if first.get(i).copied().unwrap_or(false) {
+            todo.push(i);
+        }
+    }
+    while let Some(i) = todo.pop() {
+        for &j in beside.get(&i).into_iter().flatten() {
+            spend(budget, stop)?;
+            if let Some(flag) = first.get_mut(j)
+                && !*flag
+            {
+                *flag = true;
+                todo.push(j);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod first_with_pairs_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Asks `0..n` in a row, each joined to the next, and one more pair apart from them; the one in the
+    /// middle goes first. The pairs are given from the far end, each the other way round than the last.
+    fn row(n: usize) -> (Vec<bool>, Vec<(usize, usize)>) {
+        let mut first = vec![false; n + 2];
+        *first.get_mut(n / 2).unwrap() = true;
+        let pairs = (1..n).rev().chain([n + 1]);
+        let pairs = pairs.map(|i| if i % 2 == 0 { (i, i - 1) } else { (i - 1, i) });
+        (first, pairs.collect())
+    }
+
+    fn run(n: usize, limit: u64) -> (Result<(), InsertError>, Vec<bool>, u64) {
+        let ((mut first, pairs), mut budget) = (row(n), Budget::new(limit));
+        let made = first_with_pairs(&mut first, &pairs, &mut budget, &Stop::new());
+        (made, first, budget.charged())
+    }
+
+    /// Each pair, each ask in one, and each pair from both its asks: the pair apart is listed only.
+    #[test]
+    fn all_that_are_joined_go_first_in_work_that_grows_with_the_pairs() {
+        for n in [8, 32, 128] {
+            let (made, first, work) = run(n, u64::MAX);
+            made.unwrap();
+            assert!(first.iter().take(n).all(|f| *f));
+            assert!(first.iter().skip(n).all(|f| !*f));
+            let n = n as u64;
+            assert_eq!(work, n + (n + 2) + 2 * (n - 1));
+        }
+    }
+
+    #[test]
+    fn a_short_grant_and_a_stop_end_it_as_themselves() {
+        let (_, _, work) = run(8, u64::MAX);
+        run(8, work).0.unwrap();
+        for limit in 0..work {
+            let (made, _, charged) = run(8, limit);
+            assert!(matches!(made, Err(InsertError::Exhausted(_))), "{limit}");
+            assert_eq!(charged, limit + 1);
+        }
+        let ((mut first, pairs), stop) = (row(8), Stop::new());
+        stop.set();
+        let mut budget = Budget::unlimited();
+        let made = first_with_pairs(&mut first, &pairs, &mut budget, &stop);
+        assert!(matches!(made, Err(InsertError::Stopped)));
+        assert_eq!(budget.charged(), 0);
+    }
 }
 
 /// The edges of `chains`, piece by piece.
@@ -19673,6 +19767,24 @@ pub(crate) fn after_lead(
     for (i, of_ask) in &rest {
         let i = *i;
         let Some(a) = asks.get(i) else { continue };
+        let along = match &a.size {
+            crate::Size::Chamfer(c) => c.along(),
+            _ => None,
+        };
+        // what the lead left of the face a chamfer names (issue #3553)
+        let named = match along {
+            Some(along) => {
+                let charge = |n| spend_units(budget, cx.stop, n as u64);
+                first
+                    .done
+                    .changes
+                    .faces
+                    .kept_index(charge)?
+                    .of(along)
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let mut edges = Vec::new();
         for &e in of_ask {
             if carried.contains(&e) {
@@ -19717,10 +19829,35 @@ pub(crate) fn after_lead(
             of.extend(pieces.iter().map(|&p| (p, e, i)));
             edges.extend(pieces);
         }
-        if !edges.is_empty() {
+        // one ask for each face the chamfer is measured on now. An edge on none goes with the first, and
+        // where one still bounds the face named they stay one ask: a smooth chain reads the face of each
+        // of its edges off the next
+        let mut by_face: Vec<(Option<FaceId>, Vec<EdgeId>)> = Vec::new();
+        let mut on = Vec::with_capacity(edges.len());
+        for e in edges {
+            spend_units(budget, cx.stop, 1 + named.len() as u64)?;
+            on.push((
+                e,
+                along.and_then(|f| bounded_piece(&first.done.body, e, f, &named)),
+            ));
+        }
+        let whole = on.iter().any(|(_, f)| *f == along) || on.iter().all(|(_, f)| f.is_none());
+        let least = on.iter().find_map(|(_, f)| *f);
+        for (e, f) in on {
+            let f = if whole { along } else { f.or(least) };
+            match by_face.iter_mut().find(|(g, _)| *g == f) {
+                Some((_, es)) => es.push(e),
+                None => by_face.push((f, vec![e])),
+            }
+        }
+        for (on, edges) in by_face {
+            let size = match (&a.size, on) {
+                (crate::Size::Chamfer(c), Some(on)) => crate::Size::Chamfer(c.with_along(|_| on)),
+                (size, _) => size.clone(),
+            };
             second.push(BlendAsk {
                 edges,
-                size: a.size.clone(),
+                size,
                 section: a.section,
             });
             places.push(i);
@@ -21960,6 +22097,176 @@ fn mitred_asks(
         }
     }
     Ok(pairs)
+}
+
+/// The pairs of asks that hold an edge of two convex chamfers which meet at a turn, one of them wider than its
+/// face there (`off`) and the other leaving its own across a sharp edge (`past`), by chain (issue #3553). Not
+/// rounds: in one pass some that build one after the other are refused. The wider one
+/// taken first takes the other's end with it, and what is left of that edge ends where the face it left
+/// does: at a groove's wall, with the stock past the groove left standing beside the first cut.
+///
+/// An edge split in two and asked a half at a time is one chain of two asks, so every ask that holds a piece
+/// of either chain is paired with the ask its chain is named by.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] or [`InsertError::Exhausted`]: each chain's edge, each corner and each asked edge
+/// is paid for before it is read.
+fn leaving_beside_off(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    (off, past): (&[bool], &[bool]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, InsertError> {
+    let mut pairs = Vec::new();
+    if !off.contains(&true) {
+        return Ok(pairs);
+    }
+    let mut chain_of: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (k, chain) in plan.chains().iter().enumerate() {
+        for e in edges_of(&[chain]) {
+            spend(budget, stop)?;
+            chain_of.entry(e).or_insert(k);
+        }
+    }
+    let is = |of: &[bool], k: usize| of.get(k).copied().unwrap_or(false);
+    let convex_chamfer = |c: &crate::plan::Planned| {
+        let ask = asks.get(c.ask());
+        c.bend() == Bend::Convex
+            && ask.is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
+    };
+    let beside = |i: usize, j: usize| is(off, i) && !is(off, j) && is(past, j);
+    // the chains that meet so, each with the ask it is named by
+    let mut met: BTreeMap<usize, usize> = BTreeMap::new();
+    for c in plan.corners() {
+        spend(budget, stop)?;
+        let (CornerKind::Turn, [a, b]) = (c.kind(), c.blended()) else {
+            continue;
+        };
+        let (Some(&i), Some(&j)) = (chain_of.get(a), chain_of.get(b)) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (plan.chains().get(i), plan.chains().get(j)) else {
+            continue;
+        };
+        if convex_chamfer(x) && convex_chamfer(y) && (beside(i, j) || beside(j, i)) {
+            pairs.push((x.ask(), y.ask()));
+            met.extend([(i, x.ask()), (j, y.ask())]);
+        }
+    }
+    if met.is_empty() {
+        return Ok(pairs);
+    }
+    for (i, ask) in asks.iter().enumerate() {
+        for e in &ask.edges {
+            spend(budget, stop)?;
+            if let Some(&named) = chain_of.get(e).and_then(|k| met.get(k))
+                && named != i
+            {
+                pairs.push((named, i));
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+#[cfg(test)]
+mod leaving_beside_off_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use crate::{Chamfer, Size};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_surface::blend::Section;
+
+    /// A block's two top edges at one corner, the one along x cut into `1 + cuts` pieces, each piece an
+    /// ask of its own after the edge along y.
+    fn picked(cuts: u32) -> (Brep, Vec<BlendAsk>) {
+        let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let (doc, mut plain) = (Document::default(), PlainCx::new());
+        let size = [20.0, 20.0, 9.0].map(Length::from_mm);
+        let mut body = scx_make::block(&at, size, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let along = |b: &Brep, axis: usize| -> Vec<EdgeId> {
+            let on = |p: Point3| [p.y, p.x][axis].abs() < 1e-9 && (p.z - 9.0).abs() < 1e-9;
+            let edges = b.edges();
+            let edges = edges.filter(|e| on(e.start().point()) && on(e.end().point()));
+            edges.map(scx_brep::Edge::id).collect()
+        };
+        for _ in 0..cuts {
+            let e = *along(&body, 0).last().unwrap();
+            let EdgeShape::Curve { interval, .. } = body.edge(e).unwrap().shape() else {
+                unreachable!()
+            };
+            let t = f64::midpoint(interval.min(), interval.max());
+            body = scx_local::split_edge(&body, e, t, &mut plain.cx(&doc))
+                .unwrap()
+                .done
+                .body;
+        }
+        let edges = [along(&body, 1), along(&body, 0)].concat();
+        assert_eq!(edges.len(), 2 + cuts as usize);
+        let asks = edges.into_iter().map(|e| BlendAsk {
+            edges: vec![e],
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+            section: Section::Chord,
+        });
+        let asks = asks.collect();
+        (body, asks)
+    }
+
+    type Pairs = Result<Vec<(usize, usize)>, InsertError>;
+
+    /// The pairs where the edge along y is given as off its face and the other as leaving its own.
+    fn read((body, asks): &(Brep, Vec<BlendAsk>), limit: u64, stopped: bool) -> (Pairs, u64) {
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+        let tolerance = Length::from_mm(1e-5);
+        let plan = crate::plan::plan(body, asks, tolerance, &mut free, &stop).unwrap();
+        assert_eq!(plan.chains().len(), 2);
+        let off: Vec<bool> = plan.chains().iter().map(|c| c.ask() == 0).collect();
+        let mut budget = Budget::new(limit);
+        if stopped {
+            stop.set();
+        }
+        let pairs = leaving_beside_off(&plan, asks, (&off, &[true; 2]), &mut budget, &stop);
+        (pairs, budget.charged())
+    }
+
+    /// Every piece's ask is joined to the edge along y, in work that grows by three units a piece:
+    /// its edge, the corner at its cut and its ask.
+    #[test]
+    fn every_ask_of_a_split_edge_is_joined() {
+        let mut works = Vec::new();
+        for cuts in [0, 1, 4] {
+            let part = picked(cuts);
+            let (pairs, work) = read(&part, u64::MAX, false);
+            let mut first = vec![false; part.1.len()];
+            first[0] = true;
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            first_with_pairs(&mut first, &pairs.unwrap(), &mut free, &stop).unwrap();
+            assert!(first.iter().all(|f| *f), "{cuts}: {first:?}");
+            works.push(work - 3 * u64::from(cuts));
+        }
+        assert!(works.iter().all(|w| *w == works[0]), "{works:?}");
+    }
+
+    #[test]
+    fn a_short_grant_and_a_stop_end_the_pairs_as_themselves() {
+        let part = picked(1);
+        let (_, work) = read(&part, u64::MAX, false);
+        read(&part, work, false).0.unwrap();
+        for limit in 0..work {
+            let (made, charged) = read(&part, limit, false);
+            assert!(matches!(made, Err(InsertError::Exhausted(_))), "{limit}");
+            assert_eq!(charged, limit + 1);
+        }
+        let (made, charged) = read(&part, u64::MAX, true);
+        assert!(matches!(made, Err(InsertError::Stopped)));
+        assert_eq!(charged, 0);
+    }
 }
 
 /// The pairs of asks whose chamfers meet at a corner of both bends, the convex one wider than its

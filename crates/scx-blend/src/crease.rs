@@ -13392,7 +13392,7 @@ fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
     for wall in r.walls.iter().flatten() {
         corners.push(r.bulge(wall)?);
     }
-    for corner in corners {
+    for &corner in &corners {
         let q = start + iv(corner);
         for c in cuts {
             // on along the edge from the ridge's point to the cut
@@ -13409,10 +13409,31 @@ fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
         let Some(gap) = c.gap else {
             continue;
         };
-        for q in gap.corners(c.at)? {
-            let h = iv(q.to_vec()).dot(up);
-            (lo, hi) = (lo.min(h.lo), hi.max(h.hi));
+        // a piece in a turn's gap lies in both rounds' prisms: in the wedge on the neighbour's, and in
+        // `r`'s own over as much of its edge's line as that wedge spans
+        let wedge = gap.corners(c.at)?.map(|q| iv(q.to_vec()));
+        let over = |n: Vec3<Ivl>| {
+            wedge
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+                    let h = q.dot(n);
+                    (lo.min(h.lo), hi.max(h.hi))
+                })
+        };
+        let (near, far) = over(dir);
+        let (mut own_lo, mut own_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for corner in &corners {
+            let q = start + iv(*corner);
+            for t in [near, far] {
+                let h = q.dot(up) + (Ivl::from(t) - q.dot(dir)) * dir.dot(up) / dir.dot(dir);
+                if !h.is_finite() {
+                    return None;
+                }
+                (own_lo, own_hi) = (own_lo.min(h.lo), own_hi.max(h.hi));
+            }
         }
+        let (gap_lo, gap_hi) = over(up);
+        (lo, hi) = (lo.min(gap_lo.max(own_lo)), hi.max(gap_hi.min(own_hi)));
     }
     Some((lo, hi))
 }
