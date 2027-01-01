@@ -175,6 +175,23 @@ impl FaceRecord {
         Ok(slot.get_or_init(|| Box::new(made)))
     }
 
+    /// [`Face::cell_sides`] of a record that need not stand in a body, as a loop or two read on their
+    /// own: its region is read first, `charge` asked before each step ([`Face::read_region_within`]).
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn cell_sides_by<E>(
+        &self,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<CellSides<'_>, E> {
+        self.region_by(charge)?;
+        Ok(CellSides {
+            rec: self,
+            kept: Enclosed::default(),
+        })
+    }
+
     /// Reads the record's region, `pay` asked before each step of it ([`Face::read_region_within`]).
     pub(crate) fn region_by<E>(&self, mut pay: impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
         for u in self.loops.iter().flat_map(|l| &l.uses) {

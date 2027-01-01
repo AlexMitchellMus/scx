@@ -99,9 +99,9 @@ use scx_boolean::{
 };
 use scx_brep::op::{Cx, Done, Event, Mm, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityChanges, FaceId,
-    FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId,
-    ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    Brep, CellSides, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityChanges,
+    FaceId, FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError,
+    RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::{Curve, Curve2};
 use scx_local::{
@@ -109,6 +109,7 @@ use scx_local::{
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -3045,7 +3046,7 @@ fn hollow_past(
             let whole = if t < 0.0 {
                 whole_rims(body, &other.body, opened, look, cx.stop)?
             } else {
-                BTreeSet::new()
+                BTreeMap::new()
             };
             direct(body, &other, opened, &whole, t < 0.0)
         }
@@ -3071,8 +3072,8 @@ fn hollow_past(
     for f in body.faces().map(scx_brep::Face::id) {
         let stays = match rims.get(&f) {
             None => true,
-            // gone, with nothing left to ask
-            Some(Rim::Whole) => continue,
+            // gone, or cut down to rings proved parts of it ([`rings_stand`])
+            Some(Rim::Whole(_)) => continue,
             Some(rim) => t < 0.0 && part_of_its_face(body, &made, f, rim),
         };
         if stays {
@@ -3081,6 +3082,7 @@ fn hollow_past(
             unsure = true;
         }
     }
+    kept.extend(copies.rings.iter().copied());
     let gated = |made: &Brep| {
         passed.map_or_else(BTreeSet::new, |p| unchanged(made, &other.body, &p, &copies))
     };
@@ -3145,10 +3147,21 @@ enum Rim {
     /// pole lies inside: the rim is the band between their circles ([`Band`]).
     Band(Band),
     /// A flat face whose whole outline runs smoothly into the walls (a foot rounded all round, row
-    /// `PF13179`): the cavity's loop on it is the body's own, edge for edge ([`same_loop`]), so the
+    /// `PF13179`): the cavity's loop on it is the body's own, edge for edge ([`same_places`]), so the
     /// face goes and the cavity's walls end on the body's edges. Taken beside a blend or a spline only
     /// ([`beside_a_net`]); else the Boolean cuts it.
-    Whole,
+    ///
+    /// A loop the cavity moved, as round a hole through the opening (row `PF13391`), leaves a ring of the
+    /// face between it and the cavity's: a face of its own for each ([`Ring`]).
+    Whole(Vec<Ring>),
+}
+
+/// A loop of an open face and the cavity's loop it became, by their places in the two faces' lists: a
+/// ring of the face stands between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ring {
+    own: usize,
+    cavity: usize,
 }
 
 /// The direct writer's open faces, each with how it becomes its rim.
@@ -3158,13 +3171,13 @@ type Rims = BTreeMap<FaceId, Rim>;
 /// ([`by_boolean`]). It takes them when no two share an edge, the offset kept the body's faces
 /// (or carried its rounds), and each lies on the same surface as its offset's face with both
 /// plain (one loop, no seam or pole: [`Rim::Hole`]) and no whole edge of the offset's found along
-/// the body's (row `PF7517`), or both caps of one seam and pole, the inner inside the outer
+/// the body's (row `PF7517`), or it is one of `whole` ([`whole_rims`]), or both caps of one seam and pole, the inner inside the outer
 /// ([`Rim::Band`], research 74 §94, `CO14b`).
 fn direct(
     body: &Brep,
     other: &Done<Offset>,
     opened: &BTreeSet<FaceId>,
-    whole: &BTreeSet<FaceId>,
+    whole: &BTreeMap<FaceId, Vec<Ring>>,
     inward: bool,
 ) -> Option<Rims> {
     let ch = &other.changes.faces;
@@ -3185,16 +3198,16 @@ fn direct(
     let mut rims = Rims::new();
     for &o in opened {
         let (own, top) = (body.face(o)?, other.face(o)?);
-        // One loop, with no pole and no seam (an edge the face meets on both sides): the
-        // other's loop as a hole would cut the pole off, or cross the seam.
-        let plain = |f: &scx_brep::Face<'_>| {
-            f.record().loops.len() == 1
-                && f.uses().all(|u| {
-                    let e = u.edge();
-                    !matches!(e.shape(), EdgeShape::Collapsed)
-                        && e.fins().filter(|x| x.face == f.id()).count() < 2
-                })
+        // With no pole and no seam (an edge the face meets on both sides): the other's loop as a
+        // hole would cut the pole off, or cross the seam.
+        let seamless = |f: &scx_brep::Face<'_>| {
+            f.uses().all(|u| {
+                let e = u.edge();
+                !matches!(e.shape(), EdgeShape::Collapsed)
+                    && e.fins().filter(|x| x.face == f.id()).count() < 2
+            })
         };
+        let plain = |f: &scx_brep::Face<'_>| f.record().loops.len() == 1 && seamless(f);
         let alone = own.uses().all(|u| {
             !u.edge()
                 .fins()
@@ -3203,8 +3216,9 @@ fn direct(
         if own.surface() != top.surface() || !alone {
             return None;
         }
-        let rim = if whole.contains(&o) && plain(&own) && plain(&top) {
-            Rim::Whole
+        let rings = (whole.get(&o)).filter(|_| seamless(&own) && seamless(&top));
+        let rim = if let Some(rings) = rings {
+            Rim::Whole(rings.clone())
         } else if plain(&own) && plain(&top) {
             // Where the cavity's face has a whole edge along the open face's own (a wall ends
             // square there, or the whole face opens), the two loops meet along it and one is no
@@ -3233,33 +3247,227 @@ fn direct(
     Some(rims)
 }
 
-/// The faces of `opened` that go whole ([`Rim::Whole`]) where `cavity` is taken out of `body`. A face
-/// with several loops, here or on the cavity, does not, and none of them is read. What is read of
-/// the others is paid for first: the uses of both loops, and the fins and curves of their edges.
+/// The faces of `opened` that go whole ([`Rim::Whole`]) where `cavity` is taken out of `body`, each with
+/// the rings it leaves: a loop beside a blend or a spline goes, and every other loop goes too or leaves a
+/// ring that is proved one ([`rings_stand`]). Beside such a face another opening of several loops, which
+/// would send the shell to the Boolean, is cut down to its rings as well.
+///
+/// What is read is paid for first: the uses of both faces' loops, the fins and curves of their edges, and
+/// for a ring what its proof reads.
 fn whole_rims(
     body: &Brep,
     cavity: &Brep,
     opened: &BTreeSet<FaceId>,
     look: &mut Budget,
     stop: &Stop,
-) -> Result<BTreeSet<FaceId>, OffsetError> {
-    let mut whole = BTreeSet::new();
+) -> Result<BTreeMap<FaceId, Vec<Ring>>, OffsetError> {
+    let mut whole = BTreeMap::new();
+    let mut others = Vec::new();
     for &o in opened {
         pay(look, 1, stop)?;
         let (Some(own), Some(top)) = (body.face(o), cavity.face(o)) else {
             continue;
         };
-        let ([own], [top]) = (own.record().loops.as_slice(), top.record().loops.as_slice()) else {
+        let (own, top) = (own.record(), top.record());
+        if own.loops.len() != top.loops.len() {
+            continue;
+        }
+        // the uses of both, which the look for what is left ([`left_of`]) goes over too
+        for l in own.loops.iter().chain(&top.loops) {
+            pay(look, l.uses.len(), stop)?;
+        }
+        let mut net = false;
+        for l in &own.loops {
+            net = net || beside_a_net(body, o, l, look, stop)?;
+        }
+        if !net {
+            if own.loops.len() > 1 {
+                others.push(o);
+            }
+            continue;
+        }
+        match left_of((body, own), (cavity, top), look, stop)? {
+            Some(rings) if rings.len() < own.loops.len() => {
+                whole.insert(o, rings);
+            }
+            _ => {}
+        }
+    }
+    if whole.is_empty() {
+        return Ok(whole);
+    }
+    for o in others {
+        let (Some(own), Some(top)) = (body.face(o), cavity.face(o)) else {
             continue;
         };
-        pay(look, own.uses.len() + top.uses.len(), stop)?;
-        if beside_a_net(body, o, own, look, stop)?
-            && same_loop((body, own), (cavity, top), look, stop)?
-        {
-            whole.insert(o);
+        if let Some(rings) = left_of((body, own.record()), (cavity, top.record()), look, stop)? {
+            whole.insert(o, rings);
         }
     }
     Ok(whole)
+}
+
+/// The rings that are left of the open face `own` of `body` where the cavity's face `top` is taken from
+/// it, a loop the cavity left as it was leaving none ([`same_places`]). `None` where a loop of one is not
+/// found again in the other, or a ring is not proved one ([`rings_stand`]). The uses of both are paid for
+/// by the caller.
+fn left_of(
+    (body, own): (&Brep, &FaceRecord),
+    (cavity, top): (&Brep, &FaceRecord),
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Ring>>, OffsetError> {
+    let mut at: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (k, l) in top.loops.iter().enumerate() {
+        at.extend(l.uses.iter().map(|u| (u.edge, k)));
+    }
+    let mut rings = Vec::new();
+    for (i, a) in own.loops.iter().enumerate() {
+        let k = a.uses.first().and_then(|u| at.get(&u.edge)).copied();
+        let Some((k, b)) = k.and_then(|k| Some((k, top.loops.get(k)?))) else {
+            return Ok(None);
+        };
+        if !same_edges(a, b) {
+            return Ok(None);
+        }
+        if !same_places((body, a), cavity, look, stop)? {
+            rings.push(Ring { own: i, cavity: k });
+        }
+    }
+    Ok(rings_stand(own, top, &rings, look, stop)?.then_some(rings))
+}
+
+/// Whether what `top` leaves of `own` is the `rings`, one face each, proved in uv: the cavity's loop of
+/// each ring lies inside `own`; of that loop and the face's own one goes round the other; and no two
+/// rings' cavity loops meet or lie in each other's rings. Every loop of neither ring is one the two faces
+/// share, so these say that the cavity's face is a part of `own` and that nothing else is left.
+///
+/// Every step is paid for first. `false` is no proof of the contrary; nor is anything proved on a chart
+/// that repeats.
+fn rings_stand(
+    own: &FaceRecord,
+    top: &FaceRecord,
+    rings: &[Ring],
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let domain = own.surface.domain();
+    let repeats = |d| matches!(d, ParamDomain::Periodic { .. });
+    if rings.is_empty() {
+        return Ok(true);
+    }
+    if repeats(domain.u) || repeats(domain.v) {
+        return Ok(false);
+    }
+    let pays = &mut |n: u64| pay(look, usize::try_from(n).unwrap_or(usize::MAX), stop);
+    let alone = |l: LoopRecord| FaceRecord::new(own.surface.clone(), own.sides, vec![l]);
+    let mut face = own.cell_sides_by(&mut *pays)?;
+    // each ring's loops, as the ring runs along them: the face's own and the cavity's turned round
+    let mut loops = Vec::with_capacity(rings.len());
+    for r in rings {
+        let (Some(a), Some(b)) = (own.loops.get(r.own), top.loops.get(r.cavity)) else {
+            return Ok(false);
+        };
+        pays((a.uses.len() + b.uses.len()) as u64)?;
+        loops.push([alone(a.clone()), alone(reversed(b))]);
+    }
+    let start = |f: &FaceRecord| Some(uv_ends(f.loops.first()?.uses.first()?).0);
+    let mut sides = Vec::with_capacity(loops.len());
+    for [a, b] in &loops {
+        let (Some(from), Some(to)) = (start(a), start(b)) else {
+            return Ok(false);
+        };
+        let (Some(reach_a), Some(reach_b)) = (reach(a, pays)?, reach(b, pays)?) else {
+            return Ok(false);
+        };
+        if !all_on(b, &mut face, UvSide::Inside, pays)? {
+            return Ok(false);
+        }
+        let mut of_a = a.cell_sides_by(&mut *pays)?;
+        let mut of_b = b.cell_sides_by(&mut *pays)?;
+        if of_a.side_of_point_by(to, &mut *pays)? != Some(UvSide::Inside)
+            || of_b.side_of_point_by(from, &mut *pays)? != Some(UvSide::Inside)
+        {
+            return Ok(false);
+        }
+        sides.push((reach_a.union(reach_b), b, to, of_b));
+    }
+    // Rings whose boxes are apart are apart: each box holds the ring and the hole in it.
+    sides.sort_by(|x, y| x.0.min().x.total_cmp(&y.0.min().x));
+    for i in 0..sides.len() {
+        let (before, after) = sides.split_at_mut(i + 1);
+        let Some((box_a, _, from, of_a)) = before.last_mut() else {
+            continue;
+        };
+        for (box_b, b, to, of_b) in after {
+            pays(1)?;
+            if box_b.min().x > box_a.max().x {
+                break;
+            }
+            if box_b.min().y > box_a.max().y || box_a.min().y > box_b.max().y {
+                continue;
+            }
+            if of_a.side_of_point_by(*to, &mut *pays)? != Some(UvSide::Outside)
+                || of_b.side_of_point_by(*from, &mut *pays)? != Some(UvSide::Outside)
+                || !all_on(b, of_a, UvSide::Outside, pays)?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// A uv box round every loop of `f`, each pcurve's enclosure paid for before it is read.
+fn reach(
+    f: &FaceRecord,
+    pays: &mut impl FnMut(u64) -> Result<(), OffsetError>,
+) -> Result<Option<Extent2d>, OffsetError> {
+    let mut all: Option<Extent2d> = None;
+    for u in f.loops.iter().flat_map(|l| &l.uses) {
+        pays(reading(&u.geom) as u64)?;
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            return Ok(None);
+        };
+        let q = curve.enclose_over(interval.min(), interval.max());
+        let Some(one) = Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi) else {
+            return Ok(None);
+        };
+        all = Some(all.map_or(one, |a| a.union(one)));
+    }
+    Ok(all)
+}
+
+/// Whether every loop of `f` is proved on the side `want` of the region of `sides`, piece by piece, each
+/// pcurve halved at most [`HOLE_HALVINGS`] times. Each piece is paid for before it is read.
+fn all_on(
+    f: &FaceRecord,
+    sides: &mut CellSides<'_>,
+    want: UvSide,
+    pays: &mut impl FnMut(u64) -> Result<(), OffsetError>,
+) -> Result<bool, OffsetError> {
+    for u in f.loops.iter().flat_map(|l| &l.uses) {
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            return Ok(false);
+        };
+        let mut left = vec![(interval.min(), interval.max(), 0)];
+        while let Some((a, b, halved)) = left.pop() {
+            pays(reading(&u.geom) as u64)?;
+            let q = curve.enclose_over(a, b);
+            let Some(cell) = Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi) else {
+                return Ok(false);
+            };
+            match sides.side_of_by(cell, &mut *pays)? {
+                Some(side) if side == want => {}
+                Some(UvSide::Near) if halved < HOLE_HALVINGS => {
+                    let m = f64::midpoint(a, b);
+                    left.extend([(a, m, halved + 1), (m, b, halved + 1)]);
+                }
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a face across one of the edges of `own`, a loop of the open face `o`, is a blend or a
@@ -3290,25 +3498,23 @@ fn beside_a_net(
     Ok(false)
 }
 
-/// Whether the one loop `a` of an open face of `body` and the loop `b` of the cavity's face there run
-/// along the same edges, which the cavity left as they were: the same ids in the same order and
-/// sense, each with the body's curve, stretch, ends and places, to the bit. Nothing is measured.
-fn same_loop(
+/// Whether the loops `a` and `b` run along edges of the same ids in the same order and sense.
+fn same_edges(a: &LoopRecord, b: &LoopRecord) -> bool {
+    let from = (a.uses.first()).and_then(|f| b.uses.iter().position(|u| u.edge == f.edge));
+    from.is_some_and(|from| {
+        let mut run = a.uses.iter().zip(b.uses.iter().cycle().skip(from));
+        a.uses.len() == b.uses.len() && run.all(|(x, y)| x.edge == y.edge && x.sense == y.sense)
+    })
+}
+
+/// Whether the cavity left every edge of `a`, a loop of an open face of `body`, as it was: with the
+/// body's curve, stretch, ends and places, to the bit. Nothing is measured.
+fn same_places(
     (body, a): (&Brep, &LoopRecord),
-    (cavity, b): (&Brep, &LoopRecord),
+    cavity: &Brep,
     look: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
-    let Some(first) = a.uses.first() else {
-        return Ok(false);
-    };
-    let Some(from) = b.uses.iter().position(|u| u.edge == first.edge) else {
-        return Ok(false);
-    };
-    let run = || a.uses.iter().zip(b.uses.iter().cycle().skip(from));
-    if a.uses.len() != b.uses.len() || run().any(|(x, y)| x.edge != y.edge || x.sense != y.sense) {
-        return Ok(false);
-    }
     let place = |b: &Brep, v: VertexId| b.vertex(v).map(scx_brep::Vertex::point);
     for u in &a.uses {
         let (Some(x), Some(y)) = (body.edge(u.edge), cavity.edge(u.edge)) else {
@@ -3419,6 +3625,18 @@ fn a_hole_leaves(
     Ok(false)
 }
 
+/// What one reading of a pcurve over its range costs.
+fn reading(g: &UseGeom) -> usize {
+    match g {
+        UseGeom::Pcurve { curve, interval } => match curve {
+            Curve2::Nurbs(net) => net.points().len(),
+            Curve2::OnChart(c) => 1 + c.spans_over(interval.min(), interval.max()),
+            _ => 1,
+        },
+        UseGeom::Point(_) => 1,
+    }
+}
+
 /// Whether a hole the direct writer cut in the open face `o` of `body` is proved to leave it: a
 /// point of it lies outside the face, with all of the uv round it to the resolution's number. In a
 /// plane's uv, which is in millimetres, that is the resolution itself; in another chart it is no
@@ -3439,21 +3657,12 @@ fn hole_leaves_its_face(
     let (Rim::Hole, Some(own), Some(new)) = (rim, body.face(o), made.face(o)) else {
         return Ok(false);
     };
-    // what one reading of a pcurve over its range costs
-    let size = |g: &UseGeom| match g {
-        UseGeom::Pcurve { curve, interval } => match curve {
-            Curve2::Nurbs(net) => net.points().len(),
-            Curve2::OnChart(c) => 1 + c.spans_over(interval.min(), interval.max()),
-            _ => 1,
-        },
-        UseGeom::Point(_) => 1,
-    };
     let mut boundary = 0_usize;
     for l in &own.record().loops {
         crate::terms::pay(budget, stop, 1)?;
         for u in &l.uses {
             crate::terms::pay(budget, stop, 1)?;
-            boundary = boundary.saturating_add(size(&u.geom));
+            boundary = boundary.saturating_add(reading(&u.geom));
         }
     }
     // the boundary's enclosures, worked out at the first question
@@ -3467,7 +3676,7 @@ fn hole_leaves_its_face(
             continue;
         };
         // three cells a piece, each enclosed on the hole's edge and held against the face's loops
-        let each = boundary.saturating_add(size(&u.geom)).saturating_mul(3);
+        let each = boundary.saturating_add(reading(&u.geom)).saturating_mul(3);
         let mut left = vec![(interval.min(), interval.max(), 0)];
         while let Some((a, b, halved)) = left.pop() {
             crate::terms::pay(budget, stop, each)?;
@@ -5002,17 +5211,22 @@ fn inward(
         .map(scx_brep::Face::id)
         .filter(|f| !rims.contains_key(f))
         .collect();
-    // The edges of an opening that goes whole are the body's own.
-    let shared: BTreeSet<EdgeId> = rims
-        .iter()
-        .filter(|(_, r)| matches!(r, Rim::Whole))
-        .filter_map(|(&o, _)| body.face(o))
-        .flat_map(|f| f.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-        .collect();
-    let Copied { edges, faces } = copy_in(draft, body, cavity, &faces, &[], &shared, turn, said)?;
+    // The edges of an opening that goes whole are the body's own, but for those round a ring of it.
+    let mut shared: BTreeSet<EdgeId> = BTreeSet::new();
     for (&o, rim) in rims {
-        if matches!(rim, Rim::Whole) {
-            draft.remove_face(o);
+        let (Rim::Whole(rings), Some(own)) = (rim, body.face(o)) else {
+            continue;
+        };
+        let ringed: BTreeSet<usize> = rings.iter().map(|r| r.own).collect();
+        let goes = (own.record().loops.iter().enumerate()).filter(|(i, _)| !ringed.contains(i));
+        shared.extend(goes.flat_map(|(_, l)| &l.uses).map(|u| u.edge));
+    }
+    let Copied { edges, faces, .. } =
+        copy_in(draft, body, cavity, &faces, &[], &shared, turn, said)?;
+    let mut made = Vec::new();
+    for (&o, rim) in rims {
+        if let Rim::Whole(rings) = rim {
+            made.extend(write_rings(draft, o, rings, (body, cavity), &edges)?);
             continue;
         }
         let (Some(rim_face), Some(top)) = (body.face(o), cavity.face(o)) else {
@@ -5041,7 +5255,62 @@ fn inward(
             .ok_or(OffsetError::Defect(OffsetDefect::Geometry))?;
         rec.loops.push(hole);
     }
-    Ok(Copied { edges, faces })
+    Ok(Copied {
+        edges,
+        faces,
+        rings: made,
+    })
+}
+
+/// Cuts the open face `o` down to its `rings`, each between a loop of its own and the cavity's, whose
+/// edges' copies are `edges`. The first keeps the face's id and the others are pieces of it; with none
+/// the face goes. Returns their ids.
+fn write_rings(
+    draft: &mut Draft,
+    o: FaceId,
+    rings: &[Ring],
+    (body, cavity): (&Brep, &Brep),
+    edges: &BTreeMap<EdgeId, EdgeId>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let bad = || OffsetError::Defect(OffsetDefect::Geometry);
+    let (own, top) = body.face(o).zip(cavity.face(o)).ok_or_else(bad)?;
+    let (own, top) = (own.record(), top.record());
+    let mut cut = Vec::with_capacity(rings.len());
+    for r in rings {
+        let (a, b) = (own.loops.get(r.own))
+            .zip(top.loops.get(r.cavity))
+            .ok_or_else(bad)?;
+        let (a, b) = (a.clone(), reversed(&remapped(b, edges)));
+        // A face's outer loop comes first: round a hole it is the cavity's.
+        cut.push(if r.own == 0 { vec![a, b] } else { vec![b, a] });
+    }
+    let mut cut = cut.into_iter();
+    let Some(first) = cut.next() else {
+        draft.remove_face(o);
+        return Ok(Vec::new());
+    };
+    for u in own.loops.iter().flat_map(|l| &l.uses) {
+        if let Some(adj) = draft.adjacency_mut(u.edge) {
+            adj.fins.retain(|f| f.face != o);
+        }
+    }
+    for l in &first {
+        add_fins(draft, o, l);
+    }
+    draft.face_mut(o).ok_or_else(bad)?.loops = first;
+    let mut made = vec![o];
+    for loops in cut {
+        let mut rec = own.clone();
+        rec.loops = loops;
+        let n = draft
+            .add_face(rec)
+            .map_err(|e| OffsetError::Defect(OffsetDefect::Table(e)))?;
+        draft
+            .derive(n, Origin::Face(o))
+            .map_err(|e| OffsetError::Defect(OffsetDefect::Lineage(e)))?;
+        made.push(n);
+    }
+    Ok(made)
 }
 
 /// An edge map into the draft: the body's own edges map to themselves, a copied body's to
@@ -5195,7 +5464,11 @@ fn outward(
         .filter(|(_, r)| matches!(r, Rim::Hole))
         .map(|(&o, _)| o)
         .collect();
-    let Copied { edges, faces } = copy_in(
+    let Copied {
+        edges,
+        faces,
+        rings,
+    } = copy_in(
         draft,
         body,
         grown,
@@ -5252,7 +5525,11 @@ fn outward(
             .ok_or(OffsetError::Defect(OffsetDefect::Geometry))?;
         rec.loops = vec![outer, hole];
     }
-    Ok(Copied { edges, faces })
+    Ok(Copied {
+        edges,
+        faces,
+        rings,
+    })
 }
 
 /// Copies `faces` of `from` (an offset of `body`, its topology kept) into `draft` with their
@@ -5356,6 +5633,7 @@ fn copy_in(
     Ok(Copied {
         edges,
         faces: copies,
+        rings: Vec::new(),
     })
 }
 
@@ -5364,6 +5642,8 @@ fn copy_in(
 struct Copied {
     edges: BTreeMap<EdgeId, EdgeId>,
     faces: BTreeMap<FaceId, FaceId>,
+    /// The rings the open faces were cut down to ([`write_rings`]).
+    rings: Vec<FaceId>,
 }
 
 /// The faces of `made` copied from `from` ([`Copied`]) that are faces of the body the
@@ -6858,6 +7138,126 @@ mod tests {
             }
             assert!(!body.has_use_tables(), "{gone}");
         }
+    }
+
+    /// The foot of a square plate, `half` its side, with the square `holes` through it, each by its middle and half its side.
+    fn holed(half: f64, holes: &[[f64; 3]]) -> FaceRecord {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let square = |[x, y, h]: [f64; 3]| -> Vec<scx_planar::Segment> {
+            let at = |i: usize| {
+                let [p, q] = [[-h, -h], [h, -h], [h, h], [-h, h]][i % 4];
+                Point2::new(x + p, y + q)
+            };
+            (0..4)
+                .map(|i| scx_planar::Segment::line(at(i), at(i + 1)))
+                .collect()
+        };
+        let inner = holes.iter().map(|&h| square(h)).collect();
+        let region =
+            scx_planar::Region::new(square([0.0, 0.0, half]), inner, doc.resolution()).unwrap();
+        let plate = scx_taper::extrude(
+            &region,
+            &Frame::WORLD,
+            scx_taper::Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            scx_taper::Taper::new(0.0, scx_planar::Corner::Extend),
+            &mut plain.cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let foot = (plate.faces()).find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9));
+        foot.unwrap().record().clone()
+    }
+
+    /// The loop of `f` whose hole is about `x`, `y`.
+    fn hole_at(f: &FaceRecord, [x, y, h]: [f64; 3]) -> usize {
+        let near = |l: &LoopRecord| {
+            l.uses.iter().all(|u| {
+                let p = uv_ends(u).0;
+                ((p.x.abs() - x.abs()).abs() - h).abs() < 1e-9
+                    && ((p.y.abs() - y.abs()).abs() - h).abs() < 1e-9
+            })
+        };
+        f.loops.iter().position(near).unwrap()
+    }
+
+    /// Rings are taken where each stands alone between a hole and the cavity's, and not where one leaves
+    /// the face, meets another or lies in it, or does not go round its hole; whatever order they come in.
+    /// What is charged is enough, and one unit less ends as out of budget.
+    #[test]
+    fn rings_are_proved_apart_and_round_their_holes() {
+        let (a, b) = ([5.0, 5.0, 2.0], [11.0, 6.0, 2.0]);
+        for (grown, stands) in [
+            ([[5.0, 5.0, 2.5], [11.0, 6.0, 2.5]], true),
+            // they are 2e-5 apart
+            ([[5.0, 5.0, 2.99999], [11.0, 6.0, 2.99999]], true),
+            // the second meets the other hole's wall, by its side and at its corner
+            ([[5.0, 5.0, 2.5], [11.0, 6.0, 3.75]], false),
+            // it goes round the first ring whole
+            ([[5.0, 5.0, 2.5], [9.0, 6.0, 8.0]], false),
+            // it lies beside its hole
+            ([[5.0, 5.0, 2.5], [11.0, 14.0, 2.5]], false),
+            // it is smaller than its hole
+            ([[5.0, 5.0, 2.5], [11.0, 6.0, 1.5]], false),
+            // it leaves the face
+            ([[5.0, 5.0, 2.5], [17.0, 6.0, 3.5]], false),
+        ] {
+            let own = holed(20.0, &[a, b]);
+            // one cavity face for each: where they meet no body has both
+            let cavities = grown.map(|g| holed(25.0, &[g]));
+            let mut top = cavities[0].clone();
+            let second = hole_at(&cavities[1], grown[1]);
+            top.loops.push(cavities[1].loops[second].clone());
+            let mut rings = [
+                Ring {
+                    own: hole_at(&own, a),
+                    cavity: hole_at(&cavities[0], grown[0]),
+                },
+                Ring {
+                    own: hole_at(&own, b),
+                    cavity: top.loops.len() - 1,
+                },
+            ];
+            for _ in 0..2 {
+                let run = |limit: u64| {
+                    let mut look = Budget::new(limit);
+                    let said = rings_stand(&own, &top, &rings, &mut look, &Stop::new());
+                    (said, limit - look.remaining())
+                };
+                let (said, work) = run(1_000_000);
+                assert_eq!(said.unwrap(), stands, "{grown:?}");
+                assert_eq!(run(work).0.unwrap(), stands, "{grown:?}");
+                for short in [0, 1, work / 2, work - 1] {
+                    assert!(matches!(run(short).0, Err(OffsetError::Exhausted)));
+                }
+                let stop = Stop::new();
+                stop.set();
+                let said = rings_stand(&own, &top, &rings, &mut Budget::unlimited(), &stop);
+                assert!(matches!(said, Err(OffsetError::Stopped)));
+                rings.reverse();
+            }
+        }
+    }
+
+    /// A row of holes apart from each other costs its length: four times the holes, about four times the work.
+    #[test]
+    fn many_rings_cost_what_they_are() {
+        let work = |n: u32| {
+            let row = |h: f64| -> Vec<[f64; 3]> {
+                (0..n)
+                    .map(|i| [-18.0 + 36.0 * f64::from(i) / f64::from(n), 0.0, h])
+                    .collect()
+            };
+            let (own, top) = (holed(20.0, &row(0.1)), holed(20.0, &row(0.15)));
+            let rings: Vec<Ring> = (1..own.loops.len())
+                .map(|i| Ring { own: i, cavity: i })
+                .collect();
+            let mut look = Budget::new(u64::MAX);
+            assert!(rings_stand(&own, &top, &rings, &mut look, &Stop::new()).unwrap());
+            look.used()
+        };
+        let (few, many) = (work(16), work(64));
+        assert!(many < 8 * few, "{few}, {many}");
     }
 
     /// The box from `low` to `high`.
