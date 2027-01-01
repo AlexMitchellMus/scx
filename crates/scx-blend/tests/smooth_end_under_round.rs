@@ -141,7 +141,7 @@ fn over_the_corner(proofs: Proofs, big: f64, small: f64) {
     assert_eq!((two.front.len(), two.back.len()), (1, 1), "{what}");
     // (the two solids share the cut between them, which the check names for each)
     let found = with_cx(|cx| scx_check::check(&two.done.body, cx, scx_check::Scope::Full)).unwrap();
-    let shared = |f: &scx_check::Finding| matches!(f, scx_check::Finding::NotSolid { .. });
+    let shared = |f: &Finding| matches!(f, Finding::NotSolid { .. });
     assert!(found.list.iter().all(shared), "{what}: {:?}", found.list);
     near(vol(&two.done.body), own, &what);
 }
@@ -332,6 +332,9 @@ fn a_pad_whose_side_runs_along_the_contact() {
                     assert!(made.report.warnings.iter().any(said), "{what}");
                 }
                 list => panic!("{what}: {list:?}"),
+            }
+            if k == 1 {
+                assert_eq!(made.body.lumps().count(), 2, "{what}");
             }
             near(vol(&made.body), own + vol(&pad), &what);
         }
