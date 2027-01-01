@@ -91,7 +91,8 @@ impl Closes {
         Ok(closes)
     }
 
-    /// Those of `s` where its points are a net's ([`Surface::exact_net`]), paid from `budget`, `stop` asked before each block.
+    /// Those of `s` where its points are a net's ([`Surface::exact_net`]), paid from `budget`,
+    /// `stop` asked before each block.
     pub(crate) fn paid(
         s: &Surface,
         most: f64,

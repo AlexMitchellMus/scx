@@ -14608,7 +14608,8 @@ enum Sampled<'a> {
     /// It meets none its support turns across: the step as asked.
     Uncrossed,
     /// It crosses one, but the span to the crossing passes the tolerance and the step ends
-    /// here, before the line; or the run ends beside the crossing and the step ends there.
+    /// here, before the line; or the piece past the line has no station at the step's start
+    /// ([`Blend::nearer_to`]); or the run ends beside the crossing and the step ends there.
     Before(f64),
     /// It crossed one: the tracer on the far piece.
     Crossed(Box<Tracer<'a>>),
@@ -15023,9 +15024,7 @@ fn seam_at_joint(
 ) -> Option<(FaceId, ParamAxis)> {
     faces.into_iter().zip(closes).find_map(|(f, closes)| {
         let face = body.face(f)?;
-        let Some(n) = face.surface().exact_net() else {
-            return None;
-        };
+        let n = face.surface().exact_net()?;
         face.loops()
             .filter(|lp| lp.uses().any(|u| e.covers(u.record().edge)))
             .flat_map(|lp| lp.uses().map(|u| u.record().edge).collect::<Vec<_>>())
@@ -15224,9 +15223,7 @@ fn lapped_along(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<ParamAxis> {
         return None;
     };
     let face = body.face(f)?;
-    let Some(n) = face.surface().exact_net() else {
-        return None;
-    };
+    let n = face.surface().exact_net()?;
     let ends = face
         .uses()
         .filter(|u| u.record().edge == e)
@@ -17458,7 +17455,7 @@ impl<'a> Tracer<'a> {
                     open,
                     t1,
                     seen,
-                    (dir, end),
+                    (dir, limit),
                     budget,
                     stop,
                 )? {
@@ -18203,7 +18200,7 @@ impl<'a> Tracer<'a> {
         open: [bool; 2],
         t1: f64,
         seen: Option<[f64; 4]>,
-        (dir, end): (f64, Option<f64>),
+        (dir, end): (f64, f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Sampled<'a>, TraceError> {
@@ -18226,21 +18223,29 @@ impl<'a> Tracer<'a> {
             let ends = [b.t().min(cur.t()), b.t().max(cur.t())];
             leg.spans.last().is_some_and(|s| s.t() == ends)
         });
-        let Some(joint) = self
+        let joint = match self
             .blend
             .rail_joint_sampled(line, cur, back, t1, seen, self.tol)
-            .map_err(rail)?
-        else {
-            return Ok(Sampled::Uncrossed);
+        {
+            Ok(Some(joint)) => joint,
+            Ok(None) => return Ok(Sampled::Uncrossed),
+            Err(cause) => {
+                budget.charge(1)?;
+                // the far piece isn't read so far before the line: nearer to it, the crossing
+                // is asked again
+                let nearer = self.blend.nearer_to(line, cur, t1);
+                return nearer.map(Sampled::Before).ok_or_else(|| rail(cause));
+            }
         };
         // a crossing a rounding short of the run's end: a span from it to the end would be a
-        // sliver whose curves the check reads as sharp, so the run ends on the near piece
-        if let Some(end) = end
-            && (end - joint.t) * dir >= 0.0
-            && joint.t != cur.t()
-        {
+        // sliver whose curves the check reads as sharp, so the run ends on the near piece. Also
+        // where no vertex ends it, as a run carried on over the next edge of a ring
+        if (end - joint.t) * dir >= 0.0 && joint.t != cur.t() {
             budget.charge(2)?;
-            if self.blend.sliver_to(joint.t, joint.near_knot.near().uv, end) {
+            if self
+                .blend
+                .sliver_to(joint.t, joint.near_knot.near().uv, end)
+            {
                 return Ok(Sampled::Before(end));
             }
         }
