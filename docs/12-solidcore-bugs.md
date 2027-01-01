@@ -11342,3 +11342,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, own probe, every fix on): 4483.540900 and 4257.346229 in one call, 2.686 too much; right one after the other, and right in one call on a bar of 24 or 60. Rounds of 5 above and 1 below it refuses in one call (`TooLarge`, 2.99) at every height tried, and builds one after the other.
 - scx (PR #4114): right in one call and in two.
 - Row: PF13372. Evidence: scx-blend `tests/bar_ends_under_boss.rs`.
+
+### `slot-with-a-post-ends-the-blend-at-its-walls`
+
+- Input: a block 60 x 30 x 20 with a slot 2 wide and 1 deep across an edge, and a post 1 x 1 in the slot, 1 high, that begins 4 behind the edge. Both pieces of the edge get a chamfer of 2.5, or a round of 2.5.
+- Truth: 183.5 taken by the chamfer, as without the post: 60 x 3.125 less the 2 x (2.5 - 0.5) the slot has taken. By the round 78.271284.
+- solidcore (pin ad0b97bd24, run): 181.25 and 77.793166. The wedge under the slot's floor is left, 2.25 and 0.478. The same with the post from 2.6, with one 0.4 high from 2, and with one that stands 2 over the block's top.
+- scx: 183.5 and 78.271284, proved and sampled, Full clean. Until #3597 it gave solidcore's body.
+- Row: PF13794. Evidence: scx-blend `tests/slot_with_post.rs`.

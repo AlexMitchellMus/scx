@@ -563,6 +563,23 @@ impl Meter {
         }
     }
 
+    /// The `outline` turned all the way about `frame`'s y axis, metered.
+    fn ring(&mut self, frame: &Frame, outline: Vec<Segment>, cx: &mut Cx<'_>) -> Step<Brep> {
+        self.pay(outline.len() as u64, cx)?;
+        let Ok(region) = Region::new(outline, Vec::new(), cx.doc.resolution()) else {
+            return Ok(None);
+        };
+        let r = self.run(
+            cx,
+            |cx| scx_make::revolve(&region, frame, Turn::Full, cx),
+            |_| 0,
+        )?;
+        match r {
+            Ok(made) => Ok(Some(made.body)),
+            Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Make(e), cx),
+        }
+    }
+
     /// Where `p` lies in `body`, on the balance.
     fn class(&mut self, body: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step<PointClass> {
         let before = self.budget.used();
@@ -3216,6 +3233,9 @@ struct Column {
     fills: Vec<Brep>,
     /// The column less the part as it was: what the opening took.
     tool: Brep,
+    /// What of the part stands within the fill, where the caller has it filled round ([`Apart::Round`]).
+    /// The blend may take nothing of it: that is for the caller to see to.
+    stands: Option<Brep>,
 }
 
 /// What [`columns`] gives.
@@ -3224,7 +3244,7 @@ enum Columns {
     Made(Vec<Column>),
     /// The plans' geometry does not fit the route: an end not on its opening's wall (a step
     /// past it not in the opening, both classes decided), or with `apart` a fill proven to
-    /// meet the part's material.
+    /// meet the part's material, unless that is filled round ([`Apart::Round`]).
     Inapplicable,
     /// A step gave nothing: a prism, a support's cut, a Boolean or a class not decided.
     Failed,
@@ -3264,10 +3284,18 @@ fn stands_clear(
     Ok(true)
 }
 
-/// The column, fills and cut of each plan ([`Columns`]). With `apart`, a fill that meets the
-/// part's material makes the plans inapplicable: the faces carried on over the opening then
-/// do not bound what the opening took (a blind opening's floor, whose material lies under
-/// it), so the part before the cut is not theirs.
+/// Whether a fill may meet the part's material ([`columns_as`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Apart {
+    /// It may.
+    No,
+    /// Where it does the plans are inapplicable.
+    Yes,
+    /// Of a convex edge's opening it may: that is what stands in it, and comes with the column.
+    Round,
+}
+
+/// [`columns_as`], `apart` or not.
 ///
 /// # Errors
 ///
@@ -3276,6 +3304,26 @@ fn columns(
     body: &Brep,
     plans: &[PastOpening],
     apart: bool,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Columns, InsertError> {
+    let apart = if apart { Apart::Yes } else { Apart::No };
+    columns_as(body, plans, apart, m, cx)
+}
+
+/// The column, fills and cut of each plan ([`Columns`]). With [`Apart::Yes`], a fill that meets the
+/// part's material makes the plans inapplicable: the faces carried on over the opening then
+/// do not bound what the opening took (a blind opening's floor, whose material lies under
+/// it), so the part before the cut is not theirs. With [`Apart::Round`] what a convex edge's fill
+/// meets comes with its column.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn columns_as(
+    body: &Brep,
+    plans: &[PastOpening],
+    apart: Apart,
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<Columns, InsertError> {
@@ -3294,6 +3342,7 @@ fn columns(
             return Ok(Columns::Inapplicable);
         }
         let mut fills = Vec::with_capacity(2);
+        let mut stands = None;
         let groups: Vec<Vec<Support>> = if p.both {
             vec![p.supports.to_vec()]
         } else {
@@ -3308,13 +3357,17 @@ fn columns(
                 };
                 fill = under;
             }
-            if apart {
+            if apart != Apart::No {
                 // perf: PF6211: one Boolean per fill, on this route only
                 let Some(meet) = m.op(&fill, body, BooleanOp::Intersect, cx)? else {
                     return Ok(Columns::Failed);
                 };
                 if meet.body.faces().len() > 0 {
-                    return Ok(Columns::Inapplicable);
+                    // one fill where it is both faces' material
+                    if !(apart == Apart::Round && p.both) {
+                        return Ok(Columns::Inapplicable);
+                    }
+                    stands = Some(meet.body);
                 }
             }
             fills.push(fill);
@@ -3326,6 +3379,7 @@ fn columns(
             col,
             fills,
             tool: tool.body,
+            stands,
         });
     }
     Ok(Columns::Made(out))
