@@ -41,7 +41,7 @@ use scx_nurbs::deviation::distance_within;
 use scx_ssi::general::SpindlePair;
 use scx_surface::{
     Aim, Contact as HitContact, CurveSurfaceHit, GapError, KNOT_RANGE_SLACK, OnSurface, Plane,
-    Short, Sphere, Surface, SurfaceError, curve_on_surface, grown_by, intersect_curve_apart,
+    Sphere, Surface, SurfaceError, curve_on_surface, grown_by, intersect_curve_apart,
     intersect_curve_ranged, read_as,
 };
 
@@ -1908,9 +1908,14 @@ fn covers_run(
     Ok(false)
 }
 
-/// Whether every point of `a` is within `reach` of `b`, certified. A gap that is not proved so
-/// is not.
-fn within_gap(
+/// Whether every point of `a` is within `reach` of `b`, certified. A gap the search leaves open
+/// about the reach is not proved so: the two are then two lines, as a pair just past it is.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] where the budget or the stop ended
+/// the search: nothing is known of the pair then.
+pub(crate) fn within_gap(
     a: (&Curve, &Extent1d),
     b: (&Curve, &Extent1d),
     reach: f64,
@@ -1920,12 +1925,10 @@ fn within_gap(
     stop.check()?;
     match scx_surface::curve_curve_gap(a.0, a.1, b.0, b.1, Aim::near(reach), budget, stop) {
         Ok(gap) => Ok(gap.upper() <= reach),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => Err(BooleanError::Cancelled),
-        Err(GapError::Undecided { reached, .. }) => Ok(reached.upper() <= reach),
-        Err(_) => Ok(false),
+        Err(e) => {
+            crate::returning::unproved(&e)?;
+            Ok(matches!(e, GapError::Undecided { reached, .. } if reached.upper() <= reach))
+        }
     }
 }
 

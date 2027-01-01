@@ -346,6 +346,10 @@ impl Reading<'_> {
     /// collapsed, its vertices joined, its face dropped and each of its pairs made one edge
     /// ([`Joins::merged`](super::Joins)), each noted ([`Note::SliverDropped`]). `wrong` is what
     /// [`Self::left_by_loops`] says of the file.
+    ///
+    /// A search that `budget` or `stop` ends keeps the face, as one that proves nothing does. The
+    /// budget stays spent and the stop set, and [`Self::chained_slivers`], asked after this one of
+    /// every body, tells it.
     pub(super) fn slivers(
         &mut self,
         body: &FileFaces,
