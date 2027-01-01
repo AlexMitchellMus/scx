@@ -23,8 +23,12 @@ use scx_bodyq::closest_to_point;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, Edge, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
-use scx_surface::{Surface, same_surface};
+use scx_surface::{RecognizeKinds, Surface};
 
 use crate::carry_on::{stopped, stops};
 use crate::insert::{InsertError, MadeFace};
@@ -176,18 +180,22 @@ fn along(
 }
 
 /// Whether the edge `x` of `now` still lies between the two faces of the pick: of each of `sides`, a face
-/// of `body` with what the change kept of it, it has one kept beside it, or one on the same surface. A
-/// step that takes the floor beside a pick off down to its own plane leaves the floor of its box there.
+/// of `body` with what the change kept of it, it has one kept beside it, or one in the same plane
+/// ([`one_plane`]). A step that takes the floor beside a pick off down to its own plane leaves the floor of
+/// its box there. A face on another surface is not the pick's, a curved one on the old face's own too.
+///
+/// `over`: the box of `body`, read where the first side asks for it.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-// perf: a look at the faces beside `x`; where none is a side's, both read as analytic surfaces, and the
+// perf: a look at the faces beside `x`; where none is a side's, both read as planes, and once a call the
 // boxes of `body`
 fn between(
     body: &Brep,
     (now, x): (&Brep, EdgeId),
     sides: &[(FaceId, BTreeSet<FaceId>)],
+    over: &mut Option<Extent3d>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
@@ -201,50 +209,100 @@ fn between(
         if beside.iter().any(|f| kept.contains(f)) {
             continue;
         }
-        let Some(was) = analytic(body, *side, budget, cx)? else {
+        let Some(was) = flat(body, *side, budget, cx)? else {
             return Ok(false);
         };
-        body.read_boxes_by(|n| pay(budget, cx.stop, n))?;
-        let Some(over) = body.bounding_box() else {
+        if over.is_none() {
+            body.read_boxes_by(|n| pay(budget, cx.stop, n))?;
+            *over = body.bounding_box();
+        }
+        let Some(reach) = *over else {
             return Ok(false);
         };
-        let mut on_it = false;
+        let mut in_it = false;
         for &f in &beside {
-            if let Some(is) = analytic(now, f, budget, cx)? {
-                on_it |= same_surface(&was, &is, &over, body.resolution());
+            if let Some(is) = flat(now, f, budget, cx)? {
+                in_it |= one_plane(&was, &is, &reach, body.resolution().zone());
             }
         }
-        if !on_it {
+        if !in_it {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-/// The plane, cylinder, cone, sphere or torus the face `f` of `body` lies on, a net read as the one it
-/// stands for whatever the setting, which only compares them; `None` for any other.
+/// A plane a face lies in, and a proved bound of the face's distance from it.
+struct Flat {
+    plane: Frame,
+    off: Length,
+}
+
+/// The plane of the face `f` of `body`, a net read as the one it stands for whatever the setting, which
+/// only compares them; `None` for a face not proved flat all over.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn analytic(
+fn flat(
     body: &Brep,
     f: FaceId,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<Surface>, InsertError> {
+) -> Result<Option<Flat>, InsertError> {
     pay(budget, cx.stop, 1)?;
-    let read = crate::angle_feet::surface(body, f, true, budget, cx.stop)?;
-    Ok(read.filter(|s| {
-        matches!(
-            s,
-            Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)
-        )
-    }))
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    if let Surface::Plane(p) = face.surface() {
+        let (plane, off) = (*p.frame(), Length::ZERO);
+        return Ok(Some(Flat { plane, off }));
+    }
+    let Some(acc) = Accuracy::new(body.resolution().approx()) else {
+        return Ok(None);
+    };
+    let uv = face.uv_box_by(|n| pay(budget, cx.stop, usize::try_from(n).unwrap_or(usize::MAX)))?;
+    if uv.is_none() || uv != face.uv_cover() {
+        return Ok(None);
+    }
+    let Ok(read) = scx_bodyq::face_surface(body, f) else {
+        return Ok(None);
+    };
+    match read.recognized_kinds(acc, RecognizeKinds::Plane, budget, cx.stop) {
+        Ok(Some(r)) => Ok(match r.surface {
+            Surface::Plane(p) => Some(Flat {
+                plane: *p.frame(),
+                off: r.deviation,
+            }),
+            _ => None,
+        }),
+        Err(why) if stops(why.kind()) => Err(stopped(why.kind(), cx)),
+        Ok(None) | Err(_) => Ok(None),
+    }
+}
+
+/// Whether a face in `a` and one in `b` lie within `tol` of each other wherever `over` reaches: the
+/// planes' distance there and both faces' own from their planes, all in the one allowance. The difference
+/// of a point's signed distances from two planes that look the same way is affine, so that it is largest
+/// at a corner of the box, and where either plane's frame starts makes no difference.
+fn one_plane(a: &Flat, b: &Flat, over: &Extent3d, tol: Length) -> bool {
+    let from = |p: Point3, f: &Frame| {
+        let (o, n) = (f.origin(), *f.z());
+        let parts = [(p.x, o.x, n.x), (p.y, o.y, n.y), (p.z, o.z, n.z)];
+        let (mut along, mut long) = (Ivl::from(0.0), Ivl::from(0.0));
+        for (at, start, axis) in parts {
+            along = along + Ivl::difference(at, start) * Ivl::from(axis);
+            long = long + Ivl::from(axis).square();
+        }
+        along / long.sqrt()
+    };
+    let same_way = a.plane.z().dot(*b.plane.z()) > 0.0;
+    let own = Ivl::from(a.off.mm()) + Ivl::from(b.off.mm());
+    over.corners().iter().all(|&p| {
+        let (d, e) = (from(p, &a.plane), from(p, &b.plane));
+        let apart = if same_way { d - e } else { d + e };
+        (Ivl::from(apart.mag()) + own).hi <= tol.mm()
+    })
 }
 
 /// `found`, the edges of `now` found again for each of `picks`, with every other piece `changes` kept of
@@ -269,6 +327,7 @@ pub(crate) fn all_pieces(
     let edges = changes.edges.kept_index(|n| pay(budget, cx.stop, n))?;
     let faces = changes.faces.kept_index(|n| pay(budget, cx.stop, n))?;
     let tol = cx.doc.resolution().approx().mm();
+    let mut over = None;
     for (&e, found) in picks.iter().zip(found) {
         let mut others = BTreeSet::new();
         for x in edges.of(e) {
@@ -287,7 +346,7 @@ pub(crate) fn all_pieces(
             sides.push((f.face, on));
         }
         for &x in &*found {
-            if !between(body, (now, x), &sides, budget, cx)? {
+            if !between(body, (now, x), &sides, &mut over, budget, cx)? {
                 return Ok(false);
             }
         }
@@ -297,7 +356,7 @@ pub(crate) fn all_pieces(
                 Some(false) => continue,
                 None => return Ok(false),
             }
-            if !between(body, (now, x), &sides, budget, cx)? {
+            if !between(body, (now, x), &sides, &mut over, budget, cx)? {
                 return Ok(false);
             }
             found.push(x);
@@ -315,8 +374,6 @@ mod tests {
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Document, EdgeShape};
     use scx_num::error::ErrorKind;
-    use scx_num::frame::Frame;
-    use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
 
     use super::*;
@@ -517,6 +574,81 @@ mod tests {
             };
             assert_eq!(on(u64::MAX, read).0, Ok(true));
             is_paid(read);
+        }
+    }
+
+    /// The same with a box whose floor leans by `s`, `z = -s y`, through the picked edge: 30 long, it leaves
+    /// the old top's plane by `30 s`, and is in it or not wherever the top's frame starts.
+    #[test]
+    fn a_leaning_floor_is_not_the_picks_wherever_the_old_planes_frame_starts() {
+        use scx_make::Span;
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        for (starts, nets) in [(0.0, false), (15.0, false), (0.0, true), (15.0, true)] {
+            let at = [[-5.0, 0.0], [5.0, 0.0], [5.0, 30.0], [-5.0, 30.0]];
+            let at = at.map(|[x, y]| Point2::new(x, y - starts));
+            let outline = (0..4).map(|i| Segment::line(at[i], at[(i + 1) % 4]));
+            let region = Region::new(outline.collect(), vec![], doc.resolution()).unwrap();
+            let top = frame([5.0, starts, 0.0], Vec3::Z);
+            let base = scx_make::extrude(&region, &top, Span::new(mm(-4.0), mm(0.0)), cx).unwrap();
+            let sides = [mm(10.0), mm(1.0), mm(0.8)];
+            let step = scx_make::block(&frame([0.0, 29.0, 0.0], Vec3::Z), sides, cx).unwrap();
+            let exact = boolean(&base.body, &step.body, BooleanOp::Union, cx).unwrap();
+            let body = if nets {
+                scx_bodyq::nurbs_twin(&exact.body, &[]).unwrap().body
+            } else {
+                exact.body
+            };
+            let pick = along_x(&body, 0.0, 0.0)[0];
+            for (s, want) in [(0.0, true), (4e-7, false), (5.5e-7, false), (7e-7, false)] {
+                let leans = frame([-1.0, -1.0, s], Vec3::new(0.0, s, 1.0));
+                let sides = [mm(12.0), mm(32.0), mm(5.0)];
+                let tool = scx_make::block(&leans, sides, cx).unwrap();
+                let less = boolean(&body, &tool.body, BooleanOp::Subtract, cx).unwrap();
+                let now = along_x(&less.body, 0.0, 0.0);
+                assert_eq!(now.len(), 1);
+                let read = on(u64::MAX, |b, cx| {
+                    let less = (&less.body, &less.changes);
+                    all_pieces(&body, less.0, less.1, &[pick], &mut [now.clone()], b, cx)
+                });
+                assert_eq!(read.0, Ok(want), "starts {starts}, nets {nets}, leans {s}");
+            }
+        }
+    }
+
+    /// Two planes 30 long: their offset, their lean and the faces' own distances share one allowance, and
+    /// the one that looks the other way is the same plane.
+    #[test]
+    fn two_planes_have_one_allowance() {
+        let over = Extent3d::spanning(Point3::ORIGIN, Point3::new(10.0, 30.0, 1.0)).unwrap();
+        let flat = |z: f64, lean: f64, up: f64, off: f64| Flat {
+            plane: frame([0.0, 0.0, z], Vec3::new(0.0, lean * up, up)),
+            off: Length::from_mm(off),
+        };
+        let level = flat(0.0, 0.0, 1.0, 0.0);
+        let cases = [
+            ((0.0, 0.0, 0.0), true),
+            ((9e-6, 0.0, 0.0), true),
+            ((-9e-6, 0.0, 0.0), true),
+            ((1.1e-5, 0.0, 0.0), false),
+            ((0.0, 3e-7, 0.0), true),
+            ((-6e-6, 2e-7, 0.0), false),
+            ((6e-6, 2e-7, 0.0), true),
+            ((6e-6, 0.0, 6e-6), false),
+            ((0.0, 0.0, 9e-6), true),
+        ];
+        for ((z, lean, off), want) in cases {
+            for up in [1.0, -1.0] {
+                let other = flat(z, lean, up, off);
+                let tol = Length::from_mm(1e-5);
+                assert_eq!(one_plane(&level, &other, &over, tol), want, "{z} {lean}");
+                assert_eq!(one_plane(&other, &level, &over, tol), want, "{z} {lean}");
+            }
         }
     }
 
