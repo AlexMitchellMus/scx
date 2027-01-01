@@ -4591,10 +4591,15 @@ fn past_bends(
         }
         let mut capped = BTreeMap::new();
         for (at, bends) in &bends {
+            let run = picks.run(body, *at, b, cx.stop)?;
+            let mut faces = Vec::new();
+            for f in run.iter().filter_map(|e| own.get(e)).flatten() {
+                spend(b, cx.stop)?;
+                faces.push(*f);
+            }
             let of = (body, &done.done.body);
-            let own = own.get(&at.0).map_or(&[][..], Vec::as_slice);
-            if let Some((bend, _)) = rising::capped(bends, own, of, tol, || spend(b, cx.stop))? {
-                capped.insert(*at, bend);
+            if let Some((bend, _)) = rising::capped(bends, &faces, of, tol, || spend(b, cx.stop))? {
+                capped.insert(*at, (bend, run));
             }
         }
         if capped.is_empty() {
@@ -4616,23 +4621,23 @@ fn past_bends(
         let rises = rises(body, asks, &bent, of, b, cx)?;
         let mut begun = Vec::new();
         for r in rises {
-            let Some(&bend) = capped.get(&(r.edge, r.v)) else {
+            let Some((bend, run)) = capped.remove(&(r.edge, r.v)) else {
                 continue;
             };
             let paid = |n| spend_units(b, cx.stop, n);
             if let Some(r) = r.begun_at_cap(body, bend, tol, paid)? {
-                begun.push((r, bend));
+                begun.push((r, bend, run));
             }
         }
         Ok(begun)
     })?;
     done.done.report.work += cx.scratch.charged().saturating_sub(before);
-    for (rise, bend) in rises {
+    for (rise, bend, run) in rises {
         let at = (rise.edge, rise.v);
         // (read again: what was joined before may have parted it)
         let before = cx.scratch.charged();
         let here = reading(since, cx, |b, cx| {
-            own_caps(&[bend], rise.edge, (body, &done), tol, b, cx.stop)
+            own_caps(&[bend], &run, (body, &done), tol, b, cx.stop)
         })?;
         done.done.report.work += cx.scratch.charged().saturating_sub(before);
         let Some((_, mut caps)) = here else {
@@ -4679,16 +4684,58 @@ impl<'a> Picks<'a> {
             several: picks > 1,
         })
     }
+
+    /// The pick that ends at `at` and those that go on from it in one line: one face may blend them all, and is then
+    /// told of one of them.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn run(
+        &self,
+        body: &Brep,
+        (edge, v): (EdgeId, VertexId),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeSet<EdgeId>, InsertError> {
+        let mut run = BTreeSet::from([edge]);
+        let Some(along) = crate::runout::leaving(body, edge, v) else {
+            return Ok(run);
+        };
+        let far = |e: EdgeId, v: VertexId| body.edge(e)?.ends().into_iter().find(|w| *w != v);
+        let on = |e: EdgeId, v: VertexId| {
+            crate::runout::leaving(body, e, v)
+                .is_some_and(|d| d.dot(along) > 0.0 && d.cross(along).length() <= 1e-6)
+        };
+        let mut end = far(edge, v);
+        while let Some(at) = end {
+            end = None;
+            for o in body
+                .vertex(at)
+                .into_iter()
+                .flat_map(scx_brep::Vertex::edges)
+            {
+                spend(budget, stop)?;
+                let o = o.id();
+                if self.ask.contains_key(&o) && !run.contains(&o) && on(o, at) {
+                    run.insert(o);
+                    end = far(o, at);
+                    break;
+                }
+            }
+        }
+        Ok(run)
+    }
 }
 
-/// The caps at the first of `bends` of the faces `made` has of the blend of `edge` ([`crate::crease::rising::capped`]).
+/// The caps at the first of `bends` of the faces `made` has of the blend of the edges `run` ([`crate::crease::rising::capped`]).
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 fn own_caps(
     bends: &[crate::crease::rising::Bend],
-    edge: EdgeId,
+    run: &BTreeSet<EdgeId>,
     (body, made): (&Brep, &Blended),
     tol: f64,
     budget: &mut Budget,
@@ -4697,7 +4744,7 @@ fn own_caps(
     let mut own = Vec::new();
     for m in &made.made {
         spend(budget, stop)?;
-        if m.edge == edge {
+        if run.contains(&m.edge) {
             own.push(m.face);
         }
     }
@@ -4844,7 +4891,14 @@ fn goes_up(
     };
     let charged = cx.scratch.charged();
     let capped = reading(since, cx, |b, cx| {
-        own_caps(&bends, at.0, (body, &made), tol, b, cx.stop)
+        own_caps(
+            &bends,
+            &BTreeSet::from([at.0]),
+            (body, &made),
+            tol,
+            b,
+            cx.stop,
+        )
     })?;
     done.done.report.work += cx.scratch.charged().saturating_sub(charged);
     Ok(capped.is_some() && runs_on_alone((body, picks, opts), at, since, done, cx)?)

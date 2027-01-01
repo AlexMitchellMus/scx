@@ -623,6 +623,40 @@ fn a_blend_beside_another_that_takes_the_bends_corner_goes_up_too() {
     assert!(take(EndStyle::Square).unwrap() < on - 1e-3);
 }
 
+/// The lower edge in two pieces in one line, both picked, in either order: they are blended by one face, which goes up
+/// the wall at both its ends.
+#[test]
+fn an_edge_in_two_pieces_goes_up_the_wall_at_both_ends() {
+    let block = Block::of([BENT; 2]);
+    let side = |sign: f64| [0.0, 1.5, TOP].map(|z| [sign * out(BENT, z, false), z]);
+    let mut ring = side(1.0).to_vec();
+    ring.extend(side(-1.0).into_iter().rev());
+    ring.push([0.0, 0.0]);
+    let body = extrude_in(
+        &frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        polygon(&ring),
+        Vec::new(),
+        -HALF,
+        HALF,
+    );
+    let [a, b] = [-4.0, 4.0].map(|x| edge_at(&body, [x, -HALF, 0.0]));
+    for flat in [true, false] {
+        let blend = Blend { flat, size: 2.5 };
+        for picks in [vec![vec![a, b]], vec![vec![b, a]], vec![vec![a], vec![b]]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let made = blended((block, &body), &picks, blend, EndStyle::AsBefore, proofs);
+                let taken = vol(&body) - vol(&made.done.body);
+                let want = block.takes(blend, EndStyle::RunOn);
+                assert!(
+                    (taken - want).abs() < 1e-6,
+                    "{blend:?} {picks:?}: {taken} for {want}"
+                );
+                crate::sc::sound("an edge in two pieces", &made.done.body);
+            }
+        }
+    }
+}
+
 /// The two lower edges beside a slot cut from below, in one request: at the bend both blends are capped in one plane,
 /// as far apart as the slot is wide, and each goes up the wall whatever the other's cap does. The slots are narrower
 /// and wider than the blends.
@@ -631,7 +665,7 @@ fn two_blends_beside_a_slot_both_go_up_the_wall() {
     for (walls, bent) in [([BENT, UPRIGHT], 1), ([BENT; 2], 2)] {
         let block = Block::of(walls);
         for gap in [0.25, 2.4, 2.5, 2.500_02, 2.6] {
-            let slot = crate::sc::block([-30.0, 0.0, -1.0], [30.0, gap, 7.0]);
+            let slot = crate::sc::block([-30.0, 0.0, -1.0], [60.0, gap, 7.0]);
             let body = cut(&block.body(), &slot);
             let edges = [0.0, gap].map(|y| edge_at(&body, [0.0, y, 0.0]));
             let [a, b] = edges;
