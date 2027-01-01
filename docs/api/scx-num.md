@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1127 (1127 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1126 (1126 with a doc comment)
 
 ### Entry-point functions
 
@@ -61,7 +61,6 @@
 | `scx_num::interval_box::within` | `fn within<const N: usize>(x: &[Ivl; N], y: &[Ivl; N]) -> bool` | [interval_box.rs](../../crates/scx-num/src/interval_box.rs) | Whether `x` lies in `y`; a box lies in itself. |
 | `scx_num::jet::chord` | `fn chord(ends: (Ivl, Ivl), d2: f64, over: Ivl, h: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `\|g\|` over a piece of length at most `h` by the chord bound `max(\|g(a)\|, \|g(b)\|) + h^2 / 8 sup \|g''\|` (`ends` the enclosures of `\|g\|` at the two ends, `d2` the bound of `\|g''\|`) and the direct enclosure `over` of `\|g\|`, the smaller; infinite when neither is finite. |
 | `scx_num::jet::norm` | `fn norm<const D: usize>(v: [Ivl; D]) -> Ivl` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `[\|v\|]` of an interval vector (zero for no coordinates). |
-| `scx_num::jet::square` | `fn square(x: Ivl) -> Ivl` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `[x^2]`, not below zero. |
 | `scx_num::jet::vector_bound` | `fn vector_bound<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `\|D\|` over a piece of length at most `h` from the jets of a vector `D` over it and `\|D\|` at its ends: the chord bound on `D` itself, the chord bound on `q = \|D\|^2` (whose second derivative `2 (\|D'\|^2 + D . |
 | `scx_num::jet::vector_bound_kinked` | `fn vector_bound_kinked<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64, kink: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `vector_bound` for a `D` whose first derivative may jump, by at most `kink` in length, at points inside the piece (a screw's stations of widths equal only to their rounding, row PF1756), `d` enclosing each side's jets. |
 | `scx_num::jet::vector_bound_lipschitz` | `fn vector_bound_lipschitz<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64) -> f64` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | `\|D\|` over a piece `[a, b]` of length at most `h` from the jets of a continuous `D` whose first derivative may jump inside it, any number of times and by any amount, `d` enclosing the derivative on each side of every jump (row PF7538): the ends' bound and `h \|w\| / 4`, `w` the widths of the coordinates of `D'`, or the direct enclosure where that is less. |
@@ -1255,7 +1254,6 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_num::jet::SurfaceJet` | `SurfaceJet` | [surface.rs](../../crates/scx-num/src/jet/surface.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::chord` | `chord` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::norm` | `norm` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
-| `scx_num::jet::square` | `square` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::vector_bound` | `vector_bound` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::vector_bound_kinked` | `vector_bound_kinked` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |
 | `scx_num::jet::vector_bound_lipschitz` | `vector_bound_lipschitz` | [interval.rs](../../crates/scx-num/src/jet/interval.rs) | [jet.rs](../../crates/scx-num/src/jet.rs) |

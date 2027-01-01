@@ -198,12 +198,6 @@ impl Trig for Jet2 {
     }
 }
 
-/// `[x^2]`, not below zero: [`Ivl::square`].
-#[must_use]
-pub fn square(x: Ivl) -> Ivl {
-    x.square()
-}
-
 /// `[|v|]` of an interval vector (zero for no coordinates).
 #[must_use]
 pub fn norm<const D: usize>(v: [Ivl; D]) -> Ivl {
