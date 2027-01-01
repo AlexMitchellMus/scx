@@ -135,7 +135,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::feet::{Feet, Meter, Stretch};
@@ -702,19 +702,96 @@ fn clear_floor(
 
 /// Whether `at`, in the net side's uv, lies within `tol` of a side of its extent `rim`: the surface's
 /// stretch straight from there to the side lies in a box no wider than that (row PF13152).
-pub(super) fn beside_rim(ns: &Surface, rim: &Extent2d, at: Point2, tol: f64) -> bool {
-    [
-        Point2::new(rim.x_min(), at.y),
-        Point2::new(rim.x_max(), at.y),
-        Point2::new(at.x, rim.y_min()),
-        Point2::new(at.x, rim.y_max()),
-    ]
-    .into_iter()
-    .any(|side| {
-        Extent2d::hull([at, side])
-            .and_then(|e| ns.box_over(e))
-            .is_some_and(|b| diagonal(&b) <= tol)
-    })
+///
+/// A side whose own point is farther off than that is passed by on the two points alone. The stretch to
+/// any other is read one knot span at a time, each paid for before it is read, up to the span that
+/// takes the box past `tol`.
+pub(super) fn beside_rim(
+    ns: &Surface,
+    rim: &Extent2d,
+    at: Point2,
+    tol: f64,
+    work: &mut Meter<'_>,
+) -> Result<bool, SsiError> {
+    beside_rim_by(ns, rim, at, tol, work, |cell| ns.box_over(cell))
+}
+
+/// [`beside_rim`], the box of each stretch read by `read`.
+pub(super) fn beside_rim_by(
+    ns: &Surface,
+    rim: &Extent2d,
+    at: Point2,
+    tol: f64,
+    work: &mut Meter<'_>,
+    mut read: impl FnMut(Extent2d) -> Option<Extent3d>,
+) -> Result<bool, SsiError> {
+    work.pay(1)?;
+    let here = ns.point(at);
+    for (axis, side) in [
+        (ParamAxis::U, Point2::new(rim.x_min(), at.y)),
+        (ParamAxis::U, Point2::new(rim.x_max(), at.y)),
+        (ParamAxis::V, Point2::new(at.x, rim.y_min())),
+        (ParamAxis::V, Point2::new(at.x, rim.y_max())),
+    ] {
+        work.pay(1)?;
+        if (ns.point(side) - here).length() > tol {
+            continue;
+        }
+        if within_box(ns, axis, [at, side], tol, work, &mut read)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the surface's line along `axis` between `ends` lies in a box with a diagonal of at most
+/// `tol`.
+fn within_box(
+    ns: &Surface,
+    axis: ParamAxis,
+    ends: [Point2; 2],
+    tol: f64,
+    work: &mut Meter<'_>,
+    read: &mut impl FnMut(Extent2d) -> Option<Extent3d>,
+) -> Result<bool, SsiError> {
+    let Some(way) = Extent2d::hull(ends) else {
+        return Ok(false);
+    };
+    let Surface::Nurbs(n) = ns else {
+        work.pay(ns.box_work(way).max(1))?;
+        return Ok(read(way).is_some_and(|b| diagonal(&b) <= tol));
+    };
+    let (lo, hi) = match axis {
+        ParamAxis::U => (way.x_min(), way.x_max()),
+        ParamAxis::V => (way.y_min(), way.y_max()),
+    };
+    let Some(lines) = n.knot_lines(axis, lo, hi) else {
+        return Ok(false);
+    };
+    let mut from = lo;
+    let mut held: Option<Extent3d> = None;
+    for to in lines.map(|l| l.at).chain([hi]) {
+        let cell = match axis {
+            ParamAxis::U => Extent2d::from_bounds(from, way.y_min(), to, way.y_max()),
+            ParamAxis::V => Extent2d::from_bounds(way.x_min(), from, way.x_max(), to),
+        };
+        let Some(cell) = cell else {
+            return Ok(false);
+        };
+        if !work.pay_read(ns, cell)? {
+            return Ok(false);
+        }
+        let Some(b) = read(cell) else {
+            return Ok(false);
+        };
+        let b = held.map_or(b, |h| h.union(b));
+        if diagonal(&b) > tol {
+            return Ok(false);
+        }
+        held = Some(b);
+        from = to;
+    }
+    Ok(held.is_some())
 }
 
 /// A square's own coincidence and exact bounds from its box in space and its part of the net
@@ -2219,7 +2296,7 @@ pub(super) fn chains(
     floors: &[Floor],
     mut node: impl FnMut(&Extent2d) -> Option<usize>,
     mut past: impl FnMut(&Extent2d) -> bool,
-    beside: impl Fn(Point2) -> bool,
+    beside: impl Fn(Point2, &mut Meter<'_>) -> Result<bool, SsiError>,
     work: &mut Meter<'_>,
 ) -> Result<Option<Joined>, SsiError> {
     joined(ne, floors, (&mut node, &mut past, &beside), work).transpose()
@@ -2232,7 +2309,7 @@ fn joined(
     (node, past, beside): (
         &mut impl FnMut(&Extent2d) -> Option<usize>,
         &mut impl FnMut(&Extent2d) -> bool,
-        &impl Fn(Point2) -> bool,
+        &impl Fn(Point2, &mut Meter<'_>) -> Result<bool, SsiError>,
     ),
     work: &mut Meter<'_>,
 ) -> Option<Result<Joined, SsiError>> {
@@ -2315,14 +2392,11 @@ fn joined(
                 } else if past(&enclosure.or_else(|| a.edge())?) {
                     *loose.get_mut(i)? = true;
                 } else {
-                    // four boxes of the net side, one to each side of its extent
-                    if let Err(e) = work.pay(4) {
-                        return Some(Err(e));
+                    match beside(a.point(), work) {
+                        Ok(true) => *rim.get_mut(i)? = true,
+                        Ok(false) => return None,
+                        Err(e) => return Some(Err(e)),
                     }
-                    if !beside(a.point()) {
-                        return None;
-                    }
-                    *rim.get_mut(i)? = true;
                 }
             }
             _ => return None,
@@ -2684,7 +2758,7 @@ mod tests {
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
         };
-        super::chains(ne, floors, node, past, |_| false, &mut work).unwrap()
+        super::chains(ne, floors, node, past, |_, _| Ok(false), &mut work).unwrap()
     }
 
     /// Row PF13152: a lone end inside the side is open at the rim where it is found within the
@@ -2698,7 +2772,7 @@ mod tests {
                 budget: &mut Budget::unlimited(),
                 stop: &Stop::new(),
             };
-            let beside = |p: Point2| near && p.x == 0.25;
+            let beside = |p: Point2, _: &mut Meter<'_>| Ok(near && p.x == 0.25);
             let one = std::slice::from_ref(&f);
             super::chains(&ne, one, |_| None, |_| false, beside, &mut work).unwrap()
         };
@@ -2977,7 +3051,7 @@ mod tests {
                 budget: &mut budget,
                 stop,
             };
-            let got = super::chains(&ne, &floors, node, |_| false, |_| false, &mut work);
+            let got = super::chains(&ne, &floors, node, |_| false, |_, _| Ok(false), &mut work);
             // The nodes asked for are the ends come to.
             (got, next, budget.used())
         };

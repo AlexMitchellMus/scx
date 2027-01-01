@@ -9289,7 +9289,7 @@ pub(super) fn traced(
             &floors,
             |e| node_join(e, &abouts, &chains, base),
             |e| out.apart_over(*e).is_some(),
-            |q| valley::beside_rim(ns, ne, q, tol),
+            |q, work| valley::beside_rim(ns, ne, q, tol, work),
             &mut Meter { budget, stop },
         )?
     };
@@ -9305,7 +9305,7 @@ pub(super) fn traced(
             &floors,
             |e| node_join(e, &abouts, &chains, base).or_else(|| knot.at(e)),
             |e| out.apart_over(*e).is_some(),
-            |q| valley::beside_rim(ns, ne, q, tol),
+            |q, work| valley::beside_rim(ns, ne, q, tol, work),
             &mut Meter { budget, stop },
         )?;
     }
