@@ -3667,7 +3667,8 @@ fn as_known(
 
 /// `made` of `read`, in the terms asked, where each round by a width at a corner has that width
 /// ([`crate::width_held`]), read on what the blend begun at `since` left of the budget; a face where that is
-/// told by samples owes it, and the report warns of it. That work is in the report; where there is none, all of the blend's is noted as in no report.
+/// told by samples owes it, and the report warns of it. That work is in the report; where there is none, what of the
+/// blend's the scratch has not is noted as in no report.
 ///
 /// # Errors
 ///
@@ -3698,7 +3699,7 @@ pub(crate) fn widths_held(
         cx.scratch.note_charged(work);
         made.done.report.work += work;
         if let Err(e) = held {
-            cx.scratch.note_unreported(made.done.report.work);
+            note_lost(made.done.report.work, since, cx);
             return Err(e);
         }
     }
@@ -3854,6 +3855,13 @@ fn step_checked(
     let spent = cx.scratch.charged().saturating_sub(before);
     let made = crate::end_past_corner::checked(body, asks, opts, made, spent, cx)?;
     Ok(all_told(made, before, cx))
+}
+
+/// Notes as in no report what of the `work` of a blend given up the scratch was not charged since it had
+/// `since`: the rest it has, and a caller adds the two up (row PF13345).
+pub(crate) fn note_lost(work: u64, since: u64, cx: &mut Cx<'_>) {
+    let charged = cx.scratch.charged().saturating_sub(since);
+    cx.scratch.note_unreported(work.saturating_sub(charged));
 }
 
 /// `made`, its report stating no less than the scratch counted since it had `before`: that is what the
@@ -8293,6 +8301,7 @@ fn rim_on_forms(
     let spent = own.used();
     drop(own);
     let (there, first, raised) = put.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    let since = cx.scratch.charged();
     let blended = after_spending(spent, cx, |cx| blend_asked(&there, asks, opts, earlier, cx))?;
     let Blended {
         mut done,
@@ -8316,7 +8325,7 @@ fn rim_on_forms(
     let last = telling.used();
     // the blend built, and no report carries it now
     let (changes, corners) =
-        told.inspect_err(|_| cx.scratch.note_unreported(work.saturating_add(last)))?;
+        told.inspect_err(|_| note_lost(work.saturating_add(last), since, cx))?;
     cx.scratch.note_charged(last);
     done.report.work += last;
     Ok(Blended::new(
@@ -9082,6 +9091,7 @@ fn blend_opened(
         ..opts.clone()
     };
     let mut left = Budget::new(budget.remaining());
+    let since = cx.scratch.charged();
     let built = cx
         .metered(&mut left, |cx| {
             blend_unopened(&opened.body, asks, &own, earlier, cx)
@@ -9098,7 +9108,7 @@ fn blend_opened(
         }
         Err(e) => {
             // the blend built, and no report carries it now
-            cx.scratch.note_unreported(blend);
+            note_lost(blend, since, cx);
             Err(e)
         }
     }
@@ -9971,9 +9981,7 @@ fn blend_or_retried(
         // charged already
         Ok(made) if let Some(high) = high.first() => {
             drop(cx.scratch.take_owed(mark));
-            let noted = cx.scratch.charged().saturating_sub(before);
-            let rest = made.done.report.work.saturating_sub(noted);
-            cx.scratch.note_unreported(rest);
+            note_lost(made.done.report.work, before, cx);
             Err(high.refused())
         }
         done => done,
@@ -57233,6 +57241,21 @@ mod turn_orders {
             for (left, charged) in began {
                 assert!(left <= grant - charged, "{grant}: {left} after {charged}");
             }
+        }
+    }
+
+    /// Row PF13345: a blend given up is told once, what the scratch was charged for it and beside that what only its
+    /// report had; a caller that adds the two up has all of it, whichever is larger.
+    #[test]
+    fn a_blend_given_up_is_told_once() {
+        for (charged, work, lost) in [(60, 65, 5), (60, 60, 0), (60, 40, 0), (0, 7, 7)] {
+            on(1000, &Stop::new(), |cx| {
+                cx.scratch.note_charged(10);
+                let since = cx.scratch.charged();
+                cx.scratch.note_charged(charged);
+                note_lost(work, since, cx);
+                assert_eq!(cx.scratch.unreported(), lost, "{charged} {work}");
+            });
         }
     }
 

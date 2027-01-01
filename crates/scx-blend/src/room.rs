@@ -784,9 +784,11 @@ pub(crate) fn cross_beside(
         let asked = scx_check::faces_cross_pairs(out, &[(made, wall)], &mut share, stop);
         // a charge that fails is recorded, so it leaves more charged than the share holds
         let used = share.charged().min(own);
-        budget.charge(used)?;
         own -= used;
-        let (found, undecided) = asked.map_err(lift)?;
+        let Some((found, undecided)) = settled(asked, used, budget)? else {
+            beside.open.push(made);
+            continue;
+        };
         if let Some(at) = found.iter().find_map(|f| match f {
             Finding::FacesCross { witness, .. } => Some(*witness),
             _ => None,
@@ -1134,10 +1136,9 @@ fn far_crossings(
 ) -> Result<Crossings, InsertError> {
     let mut ask = |pairs: &[(FaceId, FaceId)], most: u64| {
         let mut share = budget.part(most);
-        let answer = scx_check::faces_cross_pairs_marched(out, pairs, march, &mut share, stop)
-            .map_err(lift)?;
-        budget.charge(share.charged())?;
-        Ok::<_, InsertError>(answer)
+        let asked = scx_check::faces_cross_pairs_marched(out, pairs, march, &mut share, stop);
+        settled(asked, share.charged(), budget)?
+            .ok_or(InsertError::Exhausted(Exhausted { limit: most }))
     };
     let (mut found, undecided) = ask(far, u64::MAX)?;
     let open = undecided
@@ -1150,6 +1151,27 @@ fn far_crossings(
         found.extend(ask(partners, most)?.0);
     }
     Ok((found, open))
+}
+
+/// What a search `asked` on a share of `budget` found, the `used` units of the share charged to `budget`
+/// whatever became of it. `None` where the share ended and `budget` pays for it.
+///
+/// # Errors
+///
+/// A stop, before a budget that ran out beside it; then the budget's end.
+fn settled<T>(
+    asked: Result<T, CheckError>,
+    used: u64,
+    budget: &mut Budget,
+) -> Result<Option<T>, InsertError> {
+    let paid = budget.charge(used);
+    match asked {
+        Err(e @ CheckError::Cancelled) => Err(lift(e)),
+        asked => {
+            paid?;
+            Ok(asked.ok())
+        }
+    }
 }
 
 /// The crossing test's refusal as the room check's.
@@ -1359,6 +1381,29 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_testkit::bodies::made;
     use std::sync::Arc;
+
+    /// Row PF13345: what a search on a share spent is the caller's, also where it was stopped or ran out, and
+    /// a stop is told before a budget that ran out beside it.
+    #[test]
+    fn a_share_is_paid_for_whatever_became_of_its_search() {
+        let ask = |answer: Result<u8, CheckError>, had: u64| {
+            let mut budget = Budget::new(had);
+            (settled(answer, 5, &mut budget), budget.charged())
+        };
+        for had in [3, 5, 9] {
+            let (got, paid) = ask(Err(CheckError::Cancelled), had);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{had}: {got:?}");
+            assert_eq!(paid, 5, "{had}");
+        }
+        for answer in [Ok(1), Err(CheckError::Exhausted { limit: 4 })] {
+            let found = answer.ok();
+            let (got, paid) = ask(answer, 5);
+            assert_eq!((got.unwrap(), paid), (found, 5));
+            let (got, paid) = ask(answer, 3);
+            let end = matches!(got, Err(InsertError::Exhausted(Exhausted { limit: 3 })));
+            assert!(end && paid == 5, "{got:?}");
+        }
+    }
 
     /// Row PF11295: a pair is paid for as it is asked, and one the caller's budget cuts short is the
     /// budget's end at every size, never a pair with no crossing.
