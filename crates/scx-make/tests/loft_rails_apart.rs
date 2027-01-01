@@ -1247,17 +1247,20 @@ fn asking_the_rails_by_the_rule_is_paid_for() {
                 let cx = &mut plain.cx_stopping(&doc, stop);
                 let how = Loft::new(LoftRules::for_new_loft());
                 let made = loft_rails(&circles(), &how, &rails, RailFit::Scale, tolerance, cx);
-                (made.map(|_| ()).map_err(|e| e.kind()), plain.charged())
+                let walls = made.map(|m| m.body.faces().count() as u64 - 2);
+                (walls.map_err(|e| e.kind()), plain.charged())
             };
             let (whole, all) = ask(PlainCx::with_budget(1 << 40), &Stop::new());
             let want = if built {
-                Ok(())
+                Ok(1)
             } else {
                 Err(ErrorKind::Refused)
             };
             assert_eq!(whole, want, "{out}");
-            assert_eq!(ask(PlainCx::with_budget(all), &Stop::new()).0, want);
-            let short = (1..=12).map(|i| all * i / 13).chain([0, 1, all - 1]);
+            // (the step that writes the faces has a budget of its own, a unit for each wall)
+            let enough = all - want.unwrap_or(0);
+            assert_eq!(ask(PlainCx::with_budget(enough), &Stop::new()).0, want);
+            let short = (1..=12).map(|i| all * i / 13).chain([0, 1, enough - 1]);
             for grant in short {
                 let made = ask(PlainCx::with_budget(grant), &Stop::new()).0;
                 assert_eq!(made, Err(ErrorKind::Exhausted), "{out}: {grant} of {all}");
