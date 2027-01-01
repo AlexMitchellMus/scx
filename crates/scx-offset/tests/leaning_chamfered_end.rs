@@ -318,10 +318,10 @@ fn a_crossing_left_open_on_one_curve_is_found_on_the_other() {
     wrong.done();
 }
 
-/// The sampled net of the chamfer's ruled part misses for the spline copy, and the certified one is
-/// taken in its place: the shell says so. Proved from the start it owes nothing for it.
+/// The sampled net of the chamfer's ruled part is found at once for the spline copy too, with the knot it
+/// has beside its short end: no second fit, and none owed.
 #[test]
-fn a_net_fitted_again_is_owed() {
+fn a_spline_copys_chamfer_is_fitted_once() {
     for k in BOTH.map(Kit) {
         let bar = Bar::leaning(0.3).chamfered(k);
         let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
@@ -333,7 +333,7 @@ fn a_net_fitted_again_is_owed() {
                 owed: Owed::PinRetry,
             };
             let said = made.report.warnings.iter().any(|w| w.kind == again);
-            assert_eq!(said, k.0 == Proofs::Sample, "{:?}", k.0);
+            assert!(!said, "{:?}", k.0);
         });
     }
 }

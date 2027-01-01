@@ -1796,6 +1796,25 @@ mod tests {
         }
     }
 
+    /// The net of a certified second fit owes the pin's retry, beside what it owed: no shell's volume
+    /// tells that it was fitted twice.
+    #[test]
+    fn a_net_of_the_second_fit_owes_the_retry() {
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let second = Meet::Net {
+            net: plane.clone(),
+            exact: plane,
+            bound: 1e-6,
+            deferred: false,
+            owed: vec![Owed::SurfaceClosure],
+        };
+        let met = fitted_again(Meet::No(NetWhy::Uncertified), Ok(second)).unwrap();
+        let Meet::Net { owed, .. } = met else {
+            panic!("no net");
+        };
+        assert_eq!(owed, [Owed::SurfaceClosure, Owed::PinRetry]);
+    }
+
     /// Every fit to `aim` under `proofs`.
     fn fits_under(aim: f64, proofs: Proofs) -> MeetFits {
         MeetFits {
