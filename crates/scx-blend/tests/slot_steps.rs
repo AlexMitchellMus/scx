@@ -1,0 +1,389 @@
+// Written for solidcorex. Apache-2.0.
+//! Two picked pieces of one edge parted by a slot: a chamfer with two lengths (#4684), and a slot whose
+//! floor begins farther in, behind a deeper front (#4685).
+//!
+//! The block is 60 by 30 by 20, the slot 2 wide and 1 deep across its front top edge, unless a test says
+//! another. A chamfer `t` along the top and `d` down the front takes `60 t d / 2` of the whole edge; of that
+//! the slot, `h` deep, has taken 2 wide the piece over its floor, `t (h - h^2 / (2 d))`. At the floor's level
+//! the chamfer reaches `t (1 - h / d)` behind the front.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Chamfer, EndStyle, InsertError, Size};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
+use scx_surface::blend::Section;
+
+use crate::curved_setback::refined_twin;
+use crate::sc::b5::{chamfer_ask, round_ask};
+use crate::sc::{block, cut, cylinder, edges_at, extrude_xy, mm, polygon, sound, union, vol};
+
+const LEFT: [f64; 3] = [14.7, 0.0, 20.0];
+const RIGHT: [f64; 3] = [45.3, 0.0, 20.0];
+const STYLES: [EndStyle; 3] = [EndStyle::AsBefore, EndStyle::Square, EndStyle::RunOn];
+
+fn slab() -> Brep {
+    block([0.0; 3], [60.0, 30.0, 20.0])
+}
+
+/// The slab with a slot 2 wide and `deep`, from the front to `to` behind it.
+fn slotted(b: &Brep, deep: f64, to: f64) -> Brep {
+    cut(
+        b,
+        &block([29.0, -1.0, 20.0 - deep], [2.0, 1.0 + to, deep + 5.0]),
+    )
+}
+
+/// The slot 1 deep and open at the back, and in front, as far as `to`, `deep`.
+fn stepped(deep: f64, to: f64) -> Brep {
+    slotted(&slotted(&slab(), 1.0, 40.0), deep, to)
+}
+
+/// The two pieces of the edge, the left one first.
+fn pieces(b: &Brep) -> [EdgeId; 2] {
+    edges_at(b, &[LEFT, RIGHT]).try_into().unwrap()
+}
+
+/// The top, and the front, beside one piece.
+fn beside(b: &Brep, e: EdgeId) -> [FaceId; 2] {
+    let faces: Vec<FaceId> = b.edge(e).unwrap().fins().map(|f| f.face).collect();
+    // the front goes down to the slab's foot
+    let low = |f: FaceId| {
+        let uses = b.face(f).unwrap().loops().flat_map(|l| l.uses());
+        uses.flat_map(|u| u.edge().ends())
+            .any(|v| b.vertex(v).unwrap().point().z < 1.0)
+    };
+    match faces[..] {
+        [f, g] if low(g) && !low(f) => [f, g],
+        [g, f] if low(g) && !low(f) => [f, g],
+        _ => panic!("{faces:?}"),
+    }
+}
+
+fn sized(edges: Vec<EdgeId>, size: Chamfer) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Chamfer(size),
+        section: Section::Chord,
+    }
+}
+
+/// `t` along the top and `d` down the front at `e`, the first length on the top or on the front.
+fn two(b: &Brep, e: EdgeId, [t, d]: [f64; 2], top_first: bool) -> BlendAsk {
+    let [top, front] = beside(b, e);
+    let (first, second, along) = if top_first {
+        (t, d, top)
+    } else {
+        (d, t, front)
+    };
+    let (first, second) = (mm(first), mm(second));
+    sized(
+        vec![e],
+        Chamfer::Distances {
+            first,
+            second,
+            along,
+        },
+    )
+}
+
+/// What the `asks` take of `b`, the result sound.
+fn taken(
+    case: &str,
+    b: &Brep,
+    asks: &[BlendAsk],
+    (proofs, ends): (Proofs, EndStyle),
+) -> Result<f64, InsertError> {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = BlendOptions {
+        ends,
+        ..BlendOptions::default()
+    };
+    let done = scx_blend::blend_with(b, asks, &opts, &mut cx)?;
+    sound(case, &done.done.body);
+    Ok(vol(b) - vol(&done.done.body))
+}
+
+/// The blend `ask` gives of a part takes `truth` of `b` and of its copy in splines, in both modes and at
+/// every style of its ends.
+fn takes(case: &str, b: &Brep, ask: impl Fn(&Brep) -> Vec<BlendAsk>, truth: f64) {
+    for (kind, b) in [("as is", b.clone()), ("splines", refined_twin(b, false))] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for ends in STYLES {
+                let case = format!("{case}, {kind}, {proofs:?}, {ends:?}");
+                let v = taken(&case, &b, &ask(&b), (proofs, ends));
+                let v = v.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                assert!((v - truth).abs() < 1e-6, "{case}: {v} and not {truth}");
+            }
+        }
+    }
+}
+
+fn equal(b: &Brep) -> Vec<BlendAsk> {
+    vec![chamfer_ask(pieces(b).to_vec(), 2.5)]
+}
+
+fn round(b: &Brep) -> Vec<BlendAsk> {
+    vec![round_ask(pieces(b).to_vec(), 2.5)]
+}
+
+/// The part of #4684, and the slot blind, in three depths: over the chamfer's reach, at it and past it.
+#[test]
+fn a_chamfer_of_two_lengths_goes_on_under_the_floor() {
+    for lengths @ [t, d] in [[2.5, 1.5], [1.5, 2.5]] {
+        for (deep, to) in [
+            (1.0, 40.0),
+            (1.0, 10.0),
+            (0.5, 40.0),
+            (d, 40.0),
+            (3.0, 40.0),
+        ] {
+            let b = slotted(&slab(), deep, to);
+            let h = deep.min(d);
+            let truth = 30.0 * t * d - 2.0 * t * (h - h * h / (2.0 * d));
+            takes(
+                &format!("{t} by {d}, {deep} deep as far as {to}"),
+                &b,
+                |b| pieces(b).map(|e| two(b, e, lengths, true)).to_vec(),
+                truth,
+            );
+        }
+    }
+    // the two numbers of the issue
+    assert!(
+        (30.0_f64 * 3.75 - 2.0 * 2.5 * (1.0 - 1.0 / 3.0) - 109.166_666_666_666_67).abs() < 1e-12
+    );
+}
+
+/// However the same chamfer is asked: on the top or on the front, the pieces in either order, both in one
+/// request by the front they share, by its offsets, or by a length and an angle.
+#[test]
+fn one_chamfer_is_told_however_it_is_named() {
+    let b = slotted(&slab(), 1.0, 40.0);
+    let size = [2.5, 1.5];
+    let truth = 112.5 - 10.0 / 3.0;
+    for (first, second) in [(true, false), (false, true), (false, false)] {
+        for turned in [false, true] {
+            takes(
+                &format!("{first} {second} {turned}"),
+                &b,
+                |b| {
+                    let [l, r] = pieces(b);
+                    let mut asks = vec![two(b, l, size, first), two(b, r, size, second)];
+                    if turned {
+                        asks.reverse();
+                    }
+                    asks
+                },
+                truth,
+            );
+        }
+    }
+    let one = |b: &Brep| {
+        let mut ask = two(b, pieces(b)[0], size, false);
+        ask.edges = pieces(b).to_vec();
+        vec![ask]
+    };
+    takes("one request", &b, one, truth);
+    let each = |b: &Brep, ask: fn(FaceId) -> Chamfer| {
+        let of = |e| sized(vec![e], ask(beside(b, e)[0]));
+        pieces(b).map(of).to_vec()
+    };
+    let off = |along| Chamfer::Offsets {
+        first: mm(1.5),
+        second: mm(2.5),
+        along,
+    };
+    takes("offsets", &b, |b| each(b, off), truth);
+    let angled = |along| Chamfer::DistanceAngle {
+        distance: mm(2.5),
+        angle: 0.6_f64.atan(),
+        along,
+    };
+    takes("an angle", &b, |b| each(b, angled), truth);
+    // its other foot farther off than the length it is given by
+    let steep = |along| Chamfer::DistanceAngle {
+        distance: mm(1.0),
+        angle: 2.4_f64.atan(),
+        along,
+    };
+    let under = 72.0 - 2.0 * (1.0 - 1.0 / 4.8);
+    takes("a steep angle", &b, |b| each(b, steep), under);
+    // one length, and the same one given twice
+    let mixed = |b: &Brep| {
+        let [l, r] = pieces(b);
+        vec![chamfer_ask(vec![l], 2.5), two(b, r, [2.5; 2], true)]
+    };
+    takes("2.5, and 2.5 by 2.5", &b, mixed, 183.5);
+}
+
+/// The same lengths on the other sides are another chamfer: each ends on its wall.
+#[test]
+fn lengths_the_other_way_round_are_two_chamfers() {
+    let b = slotted(&slab(), 1.0, 40.0);
+    let [l, r] = pieces(&b);
+    let asks = [two(&b, l, [2.5, 1.5], true), two(&b, r, [1.5, 2.5], true)];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let v = taken("unlike", &b, &asks, (proofs, EndStyle::AsBefore)).unwrap();
+        assert!((v - 58.0 * 1.875).abs() < 1e-6, "{v}");
+    }
+}
+
+/// What a cap of a cylinder of radius `r` that comes `x` before the chamfer's line at the floor's level
+/// leaves: the depth under the line, over the cap.
+fn cap(r: f64, x: f64) -> f64 {
+    let n = 200_000;
+    let step = x / f64::from(n);
+    let wide = |s: f64| 2.0 * (s * (2.0 * r - s)).sqrt();
+    (0..n)
+        .map(|i| (f64::from(i) + 0.5) * step)
+        .map(|s| wide(s) * (x - s) * step)
+        .sum()
+}
+
+/// The part of #4685: a round nose, its top level with the floor, that stands out of the step; as a part of
+/// the floor it loses what the chamfer takes. One that stands clear of the floor is a post and stays whole.
+#[test]
+fn a_round_nose_of_the_floor_is_cut_and_a_post_is_not() {
+    let nosed = |y: f64, top: f64| {
+        let nose = cylinder([30.0, y, 5.0], [0.0, 0.0, 1.0], 0.6, top - 5.0);
+        union(&stepped(10.0, 2.6), &nose)
+    };
+    assert!((cap(0.6, 0.1) - 0.001_814_14).abs() < 1e-7);
+    for y in [2.01, 2.05, 2.08] {
+        takes(
+            &format!("{y}"),
+            &nosed(y, 19.0),
+            equal,
+            181.25 + cap(0.6, 2.1 - y),
+        );
+    }
+    for (y, top) in [(1.9, 19.0), (1.0, 19.0), (2.05, 19.2), (2.05, 20.0)] {
+        takes(&format!("{y} up to {top}"), &nosed(y, top), equal, 181.25);
+    }
+}
+
+/// The nose that only touches the step: the chamfer takes its tip off or is refused by name.
+#[test]
+fn a_nose_that_touches_the_step_is_cut_or_refused() {
+    let nose = cylinder([30.0, 2.0, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
+    let b = union(&stepped(10.0, 2.6), &nose);
+    for (b, proofs) in [b.clone(), refined_twin(&b, false)]
+        .iter()
+        .flat_map(|b| [(b, Proofs::Prove), (b, Proofs::Sample)])
+    {
+        match taken("touching", b, &equal(b), (proofs, EndStyle::AsBefore)) {
+            Ok(v) => assert!((v - 181.25 - cap(0.6, 0.1)).abs() < 1e-6, "{v}"),
+            Err(e) => assert!(
+                matches!(
+                    e,
+                    InsertError::BesideOpening {
+                        why: BesideWhy::NotBuilt,
+                        ..
+                    }
+                ),
+                "{e:?}"
+            ),
+        }
+    }
+}
+
+/// A groove across the top and down the front, and steps of other depths: under the floor, which begins
+/// `at` behind the front, the chamfer takes `2 (1.5 - at)^2 / 2`, and before it what lies under the front's
+/// own floor, `deep`.
+#[test]
+fn a_floor_that_begins_farther_in_is_crossed() {
+    for deep in [1.5, 2.5, 3.0, 10.0, 21.0] {
+        for at in [0.3, 1.0] {
+            let b = stepped(deep, at);
+            // before the step, over the part's own front floor
+            let under = (2.5_f64 - deep).max(0.0);
+            let front = if under > at {
+                under * under - (under - at) * (under - at)
+            } else {
+                under * under
+            };
+            let truth = 181.25 + (1.5 - at) * (1.5 - at) + front;
+            takes(&format!("{deep} deep as far as {at}"), &b, equal, truth);
+        }
+    }
+}
+
+/// Past the blend's reach, and under a round that passes before it, the floor changes nothing.
+#[test]
+fn a_floor_out_of_reach_changes_nothing() {
+    let on_walls = 58.0 * 6.25 * (1.0 - core::f64::consts::FRAC_PI_4);
+    takes("1.6", &stepped(10.0, 1.6), equal, 181.25);
+    takes("1.0, a round", &stepped(10.0, 1.0), round, on_walls);
+}
+
+/// A post on the floor: out of reach it changes nothing, in reach each piece ends on its wall.
+#[test]
+fn a_post_on_a_floor_farther_in_is_kept() {
+    let with = |y: f64| {
+        union(
+            &stepped(10.0, 0.5),
+            &block([29.5, y, 18.0], [1.0, 1.0, 2.0]),
+        )
+    };
+    takes("a post at 4", &with(4.0), equal, 182.25);
+    takes("a post at 1.6", &with(1.6), equal, 181.25);
+}
+
+/// A sill that ends before the blend does is a post from wall to wall.
+#[test]
+fn a_sill_before_the_reach_is_kept() {
+    let b = union(
+        &stepped(10.0, 8.0),
+        &block([28.5, 1.0, 5.0], [3.0, 1.4, 14.0]),
+    );
+    takes("a sill", &b, equal, 181.25);
+}
+
+/// A floor that comes to a point in front, before the step it belongs to.
+#[test]
+fn a_pointed_floor_is_cut() {
+    let tip = extrude_xy(
+        polygon(&[[29.4, 3.0], [30.0, 0.5], [30.6, 3.0]]),
+        Vec::new(),
+        5.0,
+        19.0,
+    );
+    // 0.48 wide for each mm from the tip on, 1 mm of it before the line: 0.48 / 6
+    takes("a point", &union(&stepped(10.0, 2.6), &tip), equal, 181.33);
+}
+
+/// All that is charged is enough; one unit less and every part of it is a spent budget, and a stop a stop.
+#[test]
+fn a_short_grant_and_a_stop_are_heard() {
+    let b = stepped(10.0, 1.0);
+    let slot = slotted(&slab(), 1.0, 40.0);
+    let two_lengths = pieces(&slot).map(|e| two(&slot, e, [2.5, 1.5], true));
+    for (b, asks) in [(&b, equal(&b)), (&slot, two_lengths.to_vec())] {
+        let run = |limit: u64, stop: &Stop| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(limit);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let done = scx_blend::blend_with(b, &asks, &BlendOptions::default(), &mut cx);
+            (cx.scratch.charged(), done.map(|_| ()))
+        };
+        let (whole, done) = run(u64::MAX / 2, &Stop::new());
+        done.unwrap();
+        run(whole, &Stop::new()).1.unwrap();
+        let parts = (0..40).map(|i| whole * i / 40).chain([whole - 1]);
+        for limit in parts {
+            let short = run(limit, &Stop::new()).1.unwrap_err();
+            assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short:?}");
+        }
+        let set = Stop::new();
+        set.set();
+        let stopped = run(u64::MAX / 2, &set).1.unwrap_err();
+        assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{stopped:?}");
+    }
+}
