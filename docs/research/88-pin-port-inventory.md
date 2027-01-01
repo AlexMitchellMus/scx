@@ -182461,3 +182461,15 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 **Not told.** A bump in the middle of a wall that no edge at a corner of the end shows; a closed edge; an end that turns. With a face of the edge moved as well, the distance is not given.
 
 Tests: scx-offset `part_gone`, volumes, turns and places by hand.
+
+## A round on a chamfer's net as built (2027-01-01): it is found on the chamfer a shell reads on its net
+
+- **Before:** a round rolled on the edge of a chamfer with curved pieces stores the chamfer's net as its support. An offset puts such a
+  chamfer on its net too (`read_nets`), and the two nets agree to about 4e-12 but not to the bit. `on_support` knew a support that is
+  the wall's net run on past its sides, and not one over the same knots, so the round was found on no face beside it and
+  `join`'s `kinds` refused it (`Kind { why: Round }`).
+- **Now:** a support that is a net over the wall's own box is that wall where the wall was `read` from a chamfer or round and the two
+  nets are one within what `on_support` allows. Two nets of one box where none was read are compared
+  as records, as before (`beside`).
+- **Not covered:** a wall thicker than the round. It goes another way, and some of those are still refused.
+- Tests: `drafted_foot_chamfer.rs`, against an integral of a program apart. sampled, retries, slow-downs: none new.
