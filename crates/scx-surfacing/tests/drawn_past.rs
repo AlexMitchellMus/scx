@@ -520,11 +520,11 @@ fn near_ends_that_disagree_are_cut_at_the_crossing_in_every_order() {
     }
 }
 
-/// A strip 8 long, wider than the resolution and not than two of them, is refused by name in every
-/// order and sense: the full check takes the two sides of such a surface for one. Above that it
-/// builds and passes. One narrower than the resolution is refused too, by whatever name.
+/// A strip 8 long is refused by name in every order and sense where the health check finds its two
+/// sides to overlap, at the widths here between one resolution and two. Above two it builds and
+/// passes. One narrower than the resolution is refused too, by whatever name.
 #[test]
-fn a_strip_no_wider_than_two_resolutions_is_refused_by_name() {
+fn a_strip_whose_sides_the_check_finds_to_overlap_is_refused_by_name() {
     for (width, narrow) in [
         (0.99e-5, None),
         (1.01e-5, Some(true)),
@@ -552,7 +552,7 @@ fn a_strip_no_wider_than_two_resolutions_is_refused_by_name() {
                             };
                             assert!(matches!(flaw, Flaw::SidesOverlap { .. }), "{what}");
                             assert_eq!(e.kind(), ErrorKind::Refused);
-                            assert!(e.to_string().contains("two resolutions"), "{e}");
+                            assert!(e.to_string().contains("two sides"), "{e}");
                         }
                     }
                 }
