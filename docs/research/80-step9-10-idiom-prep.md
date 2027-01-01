@@ -18931,4 +18931,4 @@ The pin moves from SolidCraft f6b321b9ce to b30d8bc706, whose `solidcore/` is th
 
 **Tests.** 270 `#[test]` functions under `solidcore/` (234 added, 34 changed, 2 removed) and 912 in SolidCraft outside it (727 added, 176 changed, 9 removed). With the move come, as geometry with their own sizes and closed forms: scx-blend `tests/sc_repin_c46_blends.rs` (#37487, #44951, #36859), scx-offset `tests/repin_c46.rs` (#38513, #41272, #45105) and scx-boolean `tests/sc_repin_c46_booleans.rs` (#36870, #42794). scx had all of them right before.
 
-**Form twins.** The census c39 on this branch's kernel, main at 0aca3340fe, against c38: to be written when its ten parts are in.
+**Form twins.** The census c39 on this branch's kernel, main at 0aca3340fe, against c38: 3445 calls in both, and each lands as before (2948 held, 301 refused, 168 invalid, 25 differ, 3 stopped). Apart from times, 16 lines read otherwise, among them rounds whose spline form no longer has a face and two edges more than the exact one.
