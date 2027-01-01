@@ -415,7 +415,14 @@ pub(crate) fn run(
         let apart =
             separation.filter(|_| f.loops().len() > 1 && matches!(f.surface(), Surface::Plane(_)));
         let asked = (f, asked.as_ref());
-        face((body, &far, apart), asked, &mut read, &mut sub, stop, &mut out)?;
+        face(
+            (body, &far, apart),
+            asked,
+            &mut read,
+            &mut sub,
+            stop,
+            &mut out,
+        )?;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
     }

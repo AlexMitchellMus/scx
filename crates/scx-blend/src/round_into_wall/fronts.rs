@@ -265,6 +265,20 @@ pub(super) fn held(
     protected: &[EdgeId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<GivenBack>>, InsertError> {
+    let mut budget = cx.budget();
+    let back = held_within(column, fronts, protected, &mut budget, cx);
+    cx.scratch.note_charged(budget.uncounted());
+    back
+}
+
+/// [`held`] on `budget`, whose work the caller tells, with an answer or without.
+fn held_within(
+    column: &WallColumn,
+    fronts: &[Front],
+    protected: &[EdgeId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<GivenBack>>, InsertError> {
     let res = cx.doc.resolution();
     let made = |outer: Vec<Segment>, holes: Vec<Vec<Segment>>| Region::new(outer, holes, res).ok();
     let Some(run) = made(column.outer.clone(), column.holes.clone()) else {
@@ -281,8 +295,13 @@ pub(super) fn held(
         else {
             return Ok(None);
         };
-        let reach = column.outer.iter().map(|s| (s.start() - from).length());
-        let far = 2.0 * reach.fold(column.above, f64::max);
+        let mut reach = column.above;
+        for part in column.outer.chunks(64) {
+            pay(budget, cx.stop)?;
+            let starts = part.iter().map(|s| (s.start() - from).length());
+            reach = starts.fold(reach, f64::max);
+        }
+        let far = 2.0 * reach;
         let (a, b) = (from - along * far, from + along * far);
         let (c, d) = (b + ahead * wide, a + ahead * wide);
         let round = [(a, b), (b, c), (c, d), (d, a)].map(|(p, q)| Segment::line(p, q));
@@ -292,8 +311,7 @@ pub(super) fn held(
         of.entry(f.pick).or_default().push(strips.len());
         strips.push((f.pick, region));
     }
-    let mut budget = cx.budget();
-    let mut op = |a: &[Region], b: &Region, how| on_face(a, b, how, res, &mut budget, cx.stop);
+    let mut op = |a: &[Region], b: &Region, how| on_face(a, b, how, res, budget, cx.stop);
     let mut rest = run.to_vec();
     for (_, strip) in &strips {
         let Some(less) = op(&rest, strip, RegionOp::Subtract)? else {
@@ -317,6 +335,5 @@ pub(super) fn held(
             out.extend(own.into_iter().map(|r| (r, Some(q))));
         }
     }
-    cx.scratch.note_charged(budget.uncounted());
     Ok(Some(out))
 }
