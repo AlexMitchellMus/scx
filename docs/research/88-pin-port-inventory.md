@@ -182569,3 +182569,19 @@ Tests: scx-offset `part_gone`, volumes, turns and places by hand.
   floors are refused. A post that stands in the blend's way ends it on the slot's walls, by the rule of #3597. A nose as wide as the slot, stored as a spline copy, is not shown sound by the full check before any blend. A round hole in the slot's mouth: #4736.
 - pin-shape: none. sampled: none new. retries: none. splits: none.
 - Tests: `slot_steps.rs`.
+
+## PF14065 as built (2027-01-01): the wall over a narrow ledge is added by itself
+
+A shell beside whose opening a ledge is narrower than the wall got a second shell, which leaves the ledge where it is, and the
+two were united (PF13047). Any curved face of the part, however far away, sent that second shell down the route that keeps the
+part's edges as they are, and it was refused; so was a step from end to end under a leaning opening.
+
+Now, as solidcore's `narrow_ledge.rs` (#41960) does on its offset faces, only the place itself is worked on. Between a flat ledge,
+side and opening, the wall behind the side from the ledge's inset up to the ledge is a convex piece bounded by planes. It is
+parted at the planes near it and at their insets, each part is told by a point, and the largest parts that the wall holds and the
+shell lacks are united with the shell (`scx-offset/src/ledge.rs`, `Room`, `Piece`, `lacking`). solidcore asks the ledge's neighbours to
+stand square on it; here they may lean. Sides that meet at an inside corner of the ledge are told over that corner too.
+
+Which route is taken is read from the part before either: a curved face that touches the piece, or a ledge, side or opening that
+is not flat, keeps the second shell, and its refusals. A curved face that is clear of it, by a bound on the distance
+(`scx_bodyq::faces_contact`), changes nothing. Where the wall was made whole from planes, `ThinBesideOpening` is not said of it.
