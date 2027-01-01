@@ -224,7 +224,7 @@ fn too_deep(why: &BuildError) -> bool {
 
 /// The plan of `body` with the rules of 0.8.0, a unit for each shell and each face: paid for, and the
 /// stop looked at, before each block is copied.
-fn copied(body: &ImportedBody, work: &mut Budget, stop: &Stop) -> Result<ImportedBody> {
+pub(super) fn copied(body: &ImportedBody, work: &mut Budget, stop: &Stop) -> Result<ImportedBody> {
     let mut shells = Vec::new();
     for s in &body.shells {
         pay(1, work, stop)?;

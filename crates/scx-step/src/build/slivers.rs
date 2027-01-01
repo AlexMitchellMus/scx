@@ -348,8 +348,8 @@ impl Reading<'_> {
     /// [`Self::left_by_loops`] says of the file.
     ///
     /// A search that `budget` or `stop` ends keeps the face, as one that proves nothing does. The
-    /// budget stays spent and the stop set, and [`Self::chained_slivers`], asked after this one of
-    /// every body, tells it.
+    /// budget stays spent and the stop set, and the caller says so once all are asked: in
+    /// [`Self::chained_slivers`], or by itself where it reads as 0.8.0 did, which does not ask that.
     pub(super) fn slivers(
         &mut self,
         body: &FileFaces,

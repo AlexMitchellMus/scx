@@ -14,6 +14,7 @@ use scx_p21::part42::read::Reader;
 use super::super::file_faces;
 use super::{Asked, Lie};
 use crate::ReadOptions;
+use crate::build::old::copied;
 use crate::build::{Assembler, Joins, Reading};
 use crate::import::BuildError;
 use crate::read::read;
@@ -396,5 +397,40 @@ fn a_narrow_face_is_kept_by_its_width_and_not_by_the_budget() {
             let (made, _, _) = passes(&ex, u64::MAX, &stop);
             assert!(matches!(made, Err(BuildError::Cancelled)), "{made:?}");
         }
+    }
+}
+
+/// The joins of a body read by the rules of 0.8.0, which do not ask for a face beside a chain, say
+/// themselves that the budget or the stop ended the question of a narrow face. With enough the face
+/// goes where it is a hundredth narrower than the zone and stays where it is a hundredth wider.
+#[test]
+fn a_narrow_face_read_as_in_0_8_is_kept_by_its_width_and_not_by_the_budget() {
+    let joins = |ex: &Exchange, limit: u64, stop: &Stop| {
+        reading(ex, |b| {
+            let old = copied(b.body, &mut Budget::new(u64::MAX), &Stop::new()).unwrap();
+            let mut budget = Budget::new(limit);
+            let made = b.joins(&old, ZONE, &mut budget, stop);
+            let gone: Vec<u64> = b.joins.dropped.iter().copied().collect();
+            (made, gone, budget.used())
+        })
+    };
+    for (share, goes) in [(0.99, true), (1.01, false)] {
+        let (text, [_, narrow, _]) = bowed(1, 2, share * ZONE);
+        let ex = parsed(&text);
+        let want = if goes { vec![narrow] } else { vec![] };
+        let (made, gone, took) = joins(&ex, u64::MAX, &Stop::new());
+        assert!(made.is_ok() && gone == want, "{made:?} {gone:?}");
+        let (made, gone, _) = joins(&ex, took, &Stop::new());
+        assert!(made.is_ok() && gone == want, "{made:?} {gone:?}");
+        assert!(took > 0);
+        for short in [0, took / 4, took / 2, took - 1] {
+            let (made, _, _) = joins(&ex, short, &Stop::new());
+            let spent = matches!(made, Err(BuildError::Exhausted(_)));
+            assert!(spent, "{share}, {short} of {took}: {made:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (made, _, _) = joins(&ex, u64::MAX, &stop);
+        assert!(matches!(made, Err(BuildError::Cancelled)), "{made:?}");
     }
 }

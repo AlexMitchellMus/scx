@@ -2241,6 +2241,10 @@ impl Reading<'_> {
         self.hairpins(&faces, allowance, budget, stop);
         if !body.source.is_as_in_0_8() {
             self.chained_slivers(&faces, zone, budget, stop)?;
+        } else {
+            // A search above that ended early only kept its face.
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            budget.charge(0).map_err(BuildError::Exhausted)?;
         }
         self.no_length(body);
         for n in self.joins.notes.clone() {
