@@ -2108,7 +2108,12 @@ impl Soup {
                     if !every && u.start().edges().nth(3).is_some() {
                         let to = parted.entry(u.start().id()).or_default();
                         let places = [Some(first), third, Some(second)];
-                        to.extend(places.into_iter().flatten().map(|p| get(&b.points, p, ZERO)));
+                        to.extend(
+                            places
+                                .into_iter()
+                                .flatten()
+                                .map(|p| get(&b.points, p, ZERO)),
+                        );
                     }
                     let end = get(&at_start, (i + 1) % k, (0, 0)).0;
                     let run = if turned { (end, second) } else { (second, end) };
