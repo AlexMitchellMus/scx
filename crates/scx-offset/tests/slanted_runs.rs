@@ -17,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, PastEnd, offset_faces_with};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -170,7 +170,8 @@ fn on_nets(body: &Brep) -> Brep {
 }
 
 /// Run `i` of the wall moved by `d` and run `j` of the roof by `e`, out of the bar, on the bar and on the
-/// pocket of its shape, flat and with `nets` on nets too, both modes, in either order: by hand.
+/// pocket of its shape, flat and with `nets` on nets too, both modes, in either order: by hand. The runs go
+/// on past the folds ([`PastEnd::AsBefore`]): to stop there is the default, and not built round two faces.
 fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool) {
     let (want, corners) = by_hand(lines(wall, i), lines(roof, j));
     let bar = bar(wall, roof);
@@ -192,7 +193,8 @@ fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool)
                     let said = format!("{on} {into} {p:?} {asks:?}");
                     let asks = asks.map(|(f, d)| (f, Length::from_mm(into * d)));
                     let made = run(p, |cx| {
-                        let made = offset_faces(&body, &asks, Join::Extend, cx);
+                        let on = PastEnd::AsBefore;
+                        let made = offset_faces_with(&body, &asks, Join::Extend, on, cx);
                         let made = made.unwrap_or_else(|e| panic!("{said}: {e:?}")).body;
                         assert!(check(&made, cx, Scope::Full).unwrap().is_clean(), "{said}");
                         made

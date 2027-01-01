@@ -3691,8 +3691,11 @@ impl<'a> Search<'a> {
     }
 
     /// A box about `y` with room for the operator's own rounding, and the box in it that holds
-    /// the foot in `y` of every `t` in `ts`, where that foot is already proved to be the only one
-    /// in `y` for a `t` range holding `ts`; `None` where the test proves none.
+    /// the one foot in that room of every `t` in `ts`; `None` where the test proves none.
+    ///
+    /// It is asked where a foot in `y` is already proved to be the only one there, for a `t` range
+    /// holding `ts`, and by [`Self::search_range`] before that is known. The first image only chooses
+    /// the room: that there is one foot, and only one, is what the test over the room proves.
     ///
     /// `y` is a proved foot box grown by a rounding. Where the curve runs along a parameter line it
     /// is as narrow across it as that proof's rounding, and Krawczyk's image, whose width there is
