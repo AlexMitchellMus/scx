@@ -59,6 +59,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::key_bits;
 use scx_num::ring::Ring;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -5580,10 +5581,10 @@ fn strip_of_piece(
     strips: &[Strip<'_>],
     mut look: impl FnMut() -> Result<(), MassError>,
 ) -> Result<Vec<Option<usize>>, MassError> {
-    // The curve itself, not its shape. `-0.0 + 0.0` is `0.0`: the two are one end.
+    // The curve itself, not its shape. `-0.0` and `0.0` are one end.
     let key = |c: &Curve2, lo: f64, hi: f64| {
         let at = std::ptr::from_ref(c).addr();
-        (at, (lo + 0.0).to_bits(), (hi + 0.0).to_bits())
+        (at, key_bits(lo), key_bits(hi))
     };
     let mut free: BTreeMap<_, VecDeque<usize>> = BTreeMap::new();
     for (i, st) in strips.iter().enumerate() {

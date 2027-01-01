@@ -392,8 +392,8 @@ Duplicated tolerance constants (determinism audit, 11-26):
    - **Keys of an input.** A memo and the content hash ask whether an input is exactly the same,
      and keep the sign. At worst a reuse is missed.
    - **Order.** Where equal places have to stand together, or the least one is taken, the order
-     is by `x + 0.0`, which is +0 for both zeros. `total_cmp` alone is right where any fixed
-     order will do.
+     is `num::value_cmp`, for points `Point2::value_cmp` and `Point3::value_cmp`: both zeros are
+     level, and every NaN comes last. `total_cmp` alone is right where any fixed order will do.
    - **Angles.** `atan2(y, x)` is -π where `y` is -0 and `x` is negative. A function that
      promises `(-π, π]` brings it to π.
    - **Signs.** An exact zero is tested for before `signum`, `copysign` or `is_sign_negative`

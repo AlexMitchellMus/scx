@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use scx_base::union_find;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::difference;
@@ -83,7 +84,7 @@ fn swap_out<T>(items: &mut Vec<T>, at: usize) {
 
 /// The bits of a point, `-0` and `+0` one: corners the same when exactly equal.
 fn bits(p: Point3) -> [u64; 3] {
-    p.to_array().map(|x| (x + 0.0).to_bits())
+    p.to_array().map(key_bits)
 }
 
 /// A mesh being put together: corners that coincide are one, and each triangle remembers the

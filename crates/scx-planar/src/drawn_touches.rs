@@ -454,7 +454,7 @@ fn places(loops: &[Pending], touches: &[Touch], rooms: &[Room], zone: f64) -> Ve
                 .collect();
             let least = |of: &[Point2]| {
                 let of = of.iter().copied();
-                of.min_by(|a, b| crate::pinch::in_order(*a, *b))
+                of.min_by(|a, b| a.value_cmp(*b))
             };
             // a point found on one circle can be a bit off another, which then cannot start there
             let starts = |p: &Point2| {

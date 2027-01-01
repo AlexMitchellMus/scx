@@ -64,7 +64,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::join::join_until;
-use crate::pinch::{by_value, in_order, position};
+use crate::pinch::position;
 use crate::region::{ENTRIES, Halt, scan};
 use crate::{
     Chain, JoinError, LooseFault, NurbsSegmentsError, PlanarError, Region, Segment, SketchPiece,
@@ -653,7 +653,7 @@ pub(crate) fn pinch_vertices<E>(
             segments.extend_from_slice(moved.segments());
         }
     }
-    made.sort_by(|a, b| in_order(*a, *b));
+    made.sort_by(|a, b| a.value_cmp(*b));
     Ok(made)
 }
 
@@ -666,7 +666,7 @@ fn cut_at(c: Chain, pinches: &[Point2], mut compared: impl FnMut()) -> Vec<Chain
     let mut starts: Vec<(Point2, usize)> = c.segments.iter().map(Segment::start).zip(0..).collect();
     starts.sort_by(|a, b| {
         compared();
-        by_value(a.0, b.0)
+        a.0.value_cmp(b.0)
     });
     let mut cuts: Vec<usize> = starts
         .chunk_by(|a, b| a.0 == b.0)
