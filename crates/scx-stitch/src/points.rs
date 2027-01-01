@@ -25,6 +25,7 @@
 
 use std::collections::BTreeMap;
 
+use scx_base::union_find;
 use scx_brep::{Operand, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Point3;
@@ -86,18 +87,8 @@ pub(crate) fn identify_pairs(
             },
         ));
     }
-    let mut sets = Sets::new(items.len());
-    for &(i, j) in pairs {
-        sets.join(i, j);
-    }
-    let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..items.len() {
-        if sets.size(i) > 1 {
-            comps.entry(sets.root(i)).or_default().push(i);
-        }
-    }
     let mut out = Vec::new();
-    for members in comps.into_values() {
+    for members in linked(items.len(), pairs.iter().copied()) {
         stop.check()?;
         settle(items, members, &mut out)?;
     }
@@ -117,18 +108,9 @@ pub(crate) fn identify_own(
     stop: &Stop,
 ) -> Result<Vec<Group>, StitchError> {
     let pairs = pairs(items, budget, stop)?;
-    let mut sets = Sets::new(items.len());
-    for &(i, j) in pairs.iter().filter(|&&(i, j)| of(i, j)) {
-        sets.join(i, j);
-    }
-    let mut comps: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..items.len() {
-        if sets.size(i) > 1 {
-            comps.entry(sets.root(i)).or_default().push(i);
-        }
-    }
+    let read = pairs.into_iter().filter(|&(i, j)| of(i, j));
     let mut out = Vec::new();
-    for members in comps.into_values() {
+    for members in linked(items.len(), read) {
         stop.check()?;
         let kept = members
             .iter()
@@ -138,6 +120,21 @@ pub(crate) fn identify_own(
         out.push(Group { members, kept });
     }
     Ok(out)
+}
+
+/// The components of the `n` items with two or more members, by their lowest member, each in
+/// index order: what `pairs`, each of two items, link.
+fn linked(n: usize, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    // Only these are in a component of two: most vertices are in no pair.
+    let mut paired: Vec<usize> = Vec::new();
+    for (i, j) in pairs {
+        union_find::join(&mut parent, i, j);
+        paired.extend([i, j]);
+    }
+    paired.sort_unstable();
+    paired.dedup();
+    union_find::groups(&mut parent, paired.into_iter().map(|i| (i, i)))
 }
 
 /// [`StitchUnsupported::Chain`] for an own group (of [`identify_own`]) with a member beyond
@@ -317,48 +314,6 @@ fn chain(items: &[Item], operand: Operand, of: &[usize]) -> StitchError {
         operand,
         vertices: [v, w],
     })
-}
-
-/// Disjoint sets with path compression; a set's root is its lowest member, so components
-/// are numbered by their lowest member (sheet, then id).
-struct Sets {
-    parent: Vec<usize>,
-    size: Vec<usize>,
-}
-
-impl Sets {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-            size: vec![1; n],
-        }
-    }
-
-    fn root(&mut self, i: usize) -> usize {
-        scx_base::union_find::root(&mut self.parent, i)
-    }
-
-    fn size(&mut self, i: usize) -> usize {
-        let r = self.root(i);
-        self.size.get(r).copied().unwrap_or(1)
-    }
-
-    fn join(&mut self, i: usize, j: usize) {
-        let (a, b) = (self.root(i), self.root(j));
-        if a == b {
-            return;
-        }
-        // The lower index is the root: the root is the component's lowest member.
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        let total =
-            self.size.get(lo).copied().unwrap_or(1) + self.size.get(hi).copied().unwrap_or(1);
-        if let Some(p) = self.parent.get_mut(hi) {
-            *p = lo;
-        }
-        if let Some(s) = self.size.get_mut(lo) {
-            *s = total;
-        }
-    }
 }
 
 #[cfg(test)]

@@ -276,15 +276,11 @@ fn flat_faces(
             union_find::join(&mut group, first, second);
         }
     }
-    let mut faces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for index in (0..triangles.len()).filter(kept) {
-        faces
-            .entry(union_find::root(&mut group, index))
-            .or_default()
-            .push(index);
-    }
     // By their first triangle: each face's root is its least triangle, so in root order.
-    faces.into_values().filter(|face| face.len() > 1).collect()
+    let of_kept = (0..triangles.len()).filter(kept).map(|i| (i, i));
+    let mut faces = union_find::groups(&mut group, of_kept);
+    faces.retain(|face| face.len() > 1);
+    faces
 }
 
 /// Faces (each a list of triangles) that have the same outline lie on each other: deal with
@@ -1084,16 +1080,11 @@ fn flatten(points: &[Point3], sheet: &Sheet) -> Option<(Vec<Point3>, Sheet)> {
             union_find::join(&mut group, head, *other);
         }
     }
-    let mut in_plane: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for index in buckets.values().flatten() {
-        in_plane
-            .entry(union_find::root(&mut group, *index))
-            .or_default()
-            .push(*index);
-    }
+    let in_buckets = buckets.values().flatten().map(|index| (*index, *index));
+    let in_plane = union_find::groups(&mut group, in_buckets);
 
     let mut cut: Map<usize, (bool, Vec<Vec<Corner>>)> = Map::default();
-    for members in in_plane.values().filter(|members| members.len() > 1) {
+    for members in in_plane.iter().filter(|members| members.len() > 1) {
         let Some(&head) = members.first() else {
             continue;
         };
@@ -1419,19 +1410,14 @@ fn shells(mesh: &Mesh) -> Vec<Mesh> {
             union_find::join(&mut group, from as usize, to as usize);
         }
     }
-    let mut pieces: BTreeMap<usize, Vec<[u32; 3]>> = BTreeMap::new();
-    for t in mesh.triangles().iter().filter(within) {
-        pieces
-            .entry(union_find::root(&mut group, t[0] as usize))
-            .or_default()
-            .push(*t);
-    }
+    let by_corner = mesh.triangles().iter().filter(within);
+    let pieces = union_find::groups(&mut group, by_corner.map(|t| (t[0] as usize, *t)));
     if pieces.len() < 2 {
         return vec![mesh.clone()];
     }
     let mut out = Vec::new();
     let mut rest: Vec<[u32; 3]> = Vec::new();
-    for piece in pieces.into_values() {
+    for piece in pieces {
         if closed(&piece) {
             out.push(used(positions, &piece));
         } else {
