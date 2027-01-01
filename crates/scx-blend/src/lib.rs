@@ -240,6 +240,7 @@ mod rib_march;
 mod rim_after_rim;
 mod rim_beside_edge;
 mod rim_cone;
+mod rim_corner;
 mod rims;
 mod rolled_end;
 pub mod rolling_corner;
@@ -382,6 +383,7 @@ pub use query::{
 };
 pub use region_writer::RegionError;
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};
+pub use rim_corner::RimCorner;
 pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     CurvedFace, HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof,

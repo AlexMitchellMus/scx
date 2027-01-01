@@ -742,6 +742,11 @@ pub struct BlendOptions {
     /// ([`crate::InsertError::Wedge`]), and the refusal lists its wedges. What the other options say of
     /// the edge holds for every wedge of it asked.
     pub wedges: Vec<crate::WedgePick>,
+    /// What an upright edge picked with the short edge at its top becomes, where a rim's rounds meet
+    /// there (row `PF13349`, scx#4081): the rule before it (the default, [`crate::RimCorner::AsBefore`],
+    /// what every design saved without the choice has), or the ball rolled on along the short edge
+    /// wherever it fits, which a new feature asks for and saves.
+    pub rim_corner: crate::RimCorner,
 }
 
 /// How near the net of a blend's face is fitted to the blend ([`BlendOptions`], issue 1087). The

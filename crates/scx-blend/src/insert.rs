@@ -5255,6 +5255,25 @@ pub(crate) fn named_with_lines(
     unnamed(refused)
 }
 
+/// The one ask of a blend whose corners at a rim [`rim::over`] looks at: of two edges at least, with
+/// nothing said of its turns and corners.
+fn one_at_a_rim<'a>(
+    body: &Brep,
+    asks: &'a [BlendAsk],
+    opts: &BlendOptions,
+    cx: &Cx<'_>,
+) -> Option<&'a BlendAsk> {
+    let [ask] = asks else {
+        return None;
+    };
+    (ask.edges.len() > 1
+        && body.resolution() == cx.doc.resolution()
+        && opts.setbacks.is_empty()
+        && opts.edge_turns.is_empty()
+        && opts.corner_at.is_empty())
+    .then_some(ask)
+}
+
 /// [`blend_run_parted`] with no line of a floor to take out.
 pub(crate) fn blend_run_out(
     body: &Brep,
@@ -5262,17 +5281,26 @@ pub(crate) fn blend_run_out(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    if let [ask] = asks
-        && ask.edges.len() > 1
-        && body.resolution() == cx.doc.resolution()
-        && opts.setbacks.is_empty()
-        && opts.edge_turns.is_empty()
-        && opts.corner_at.is_empty()
-        && let Some(result) = rim::over(body, ask, opts, cx)?
-    {
-        return Ok(result);
+    let Some(ask) = one_at_a_rim(body, asks, opts, cx) else {
+        return ordinary(body, asks, opts, cx);
+    };
+    let whole = |on: &Brep, cx: &mut Cx<'_>| match rim::over(on, ask, opts, cx)? {
+        Some(result) => Ok(result),
+        None => ordinary(on, asks, opts, cx),
+    };
+    if opts.rim_corner != crate::RimCorner::Ball {
+        return whole(body, cx);
     }
-    ordinary(body, asks, opts, cx)
+    // nets at a corner the ball does not fit at (row PF13349)
+    let mut own = cx.budget();
+    let found = rim::ball::on_forms(body, ask, &mut own, cx);
+    let spent = own.used();
+    drop(own);
+    let found = found.inspect_err(|_| cx.scratch.note_unreported(spent))?;
+    after_spending(spent, cx, |cx| match found {
+        Some((vertex, on)) => rim_on_forms(body, (vertex, &on), cx, whole),
+        None => whole(body, cx),
+    })
 }
 
 /// `made`, the blend of `clean`'s asks on its body, as the blend of the asks and the body
@@ -8254,21 +8282,22 @@ pub(crate) fn blend_on_nets(
     drop(own);
     let found = found.inspect_err(|_| cx.scratch.note_unreported(spent))?;
     after_spending(spent, cx, |cx| match found {
-        Some((vertex, on)) => rim_on_forms(body, asks, opts, (vertex, &on), earlier, cx),
+        Some((vertex, on)) => rim_on_forms(body, (vertex, &on), cx, |there, cx| {
+            blend_asked(there, asks, opts, earlier, cx)
+        }),
         None => blend_beside(body, asks, opts, earlier, cx),
     })
 }
 
-/// The chamfer of a closed rim through `vertex`, with its nets on the forms `on`
-/// ([`crate::closed_rim`]), told of `body`: its history from `body`'s own faces and edges, and an edge's
-/// record that was stated again on a form among the raises.
+/// The chamfer of a closed rim through `vertex` ([`crate::closed_rim`]), or the round of a rim's corner
+/// there ([`rim::ball::on_forms`]), made by `blend` with its nets on the forms `on`, told of `body`: its
+/// history from `body`'s own faces and edges, and an edge's record that was stated again on a form among
+/// the raises.
 fn rim_on_forms(
     body: &Brep,
-    asks: &[BlendAsk],
-    opts: &BlendOptions,
     (vertex, on): (VertexId, &crate::flat::OnPlanes),
-    earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
+    blend: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Blended, InsertError>,
 ) -> Result<Blended, InsertError> {
     let mut own = cx.budget();
     let put = crate::flat::put_on_under(body, on, &mut own, cx)
@@ -8286,7 +8315,7 @@ fn rim_on_forms(
     let spent = own.used();
     drop(own);
     let (there, first, raised) = put.inspect_err(|_| cx.scratch.note_unreported(spent))?;
-    let blended = after_spending(spent, cx, |cx| blend_asked(&there, asks, opts, earlier, cx))?;
+    let blended = after_spending(spent, cx, |cx| blend(&there, cx))?;
     let Blended {
         mut done,
         made,

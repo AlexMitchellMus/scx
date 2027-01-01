@@ -1547,6 +1547,40 @@ impl Flats {
         })
     }
 
+    /// [`Self::form`], and the cylinder of a round that ends on another along an ellipse, where two
+    /// rounds of a rim meet: that edge is proved to stay on it by the same gap ([`rim_edges_stay`]).
+    pub(crate) fn rim_form(
+        &mut self,
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Surface>, InsertError> {
+        if let Some(form) = self.form(body, face, budget, cx)? {
+            return Ok(Some(form));
+        }
+        let Some(f) = body
+            .face(face)
+            .filter(|f| cx.promotes() && matches!(f.surface(), Surface::Nurbs(_)))
+        else {
+            return Ok(None);
+        };
+        let tol = cx.doc.resolution().approx();
+        let (Some(over), Some(acc)) = (cover(f), Accuracy::new(tol)) else {
+            return Ok(None);
+        };
+        let Some(s @ Surface::Cylinder(_)) =
+            sided(f.surface(), &over, acc, UP_TO_CYLINDER, budget, cx.stop)?
+        else {
+            return Ok(None);
+        };
+        let Some(s) = turned_to(body, face, &s) else {
+            return Ok(None);
+        };
+        let zone = body.resolution().zone();
+        Ok(rim_edges_stay(f, &s, 0.5 * tol.mm(), zone, budget, cx.stop)?.then_some(s))
+    }
+
     /// Whether `face` has been read, as a NURBS face.
     pub(crate) fn tried(&self, face: FaceId) -> bool {
         self.read.contains_key(&face)
@@ -1650,6 +1684,37 @@ fn edges_stay(
         if !(e.accuracy().is_none_or(|r| record_allows(r, zone))
             && edge_on(e, s, tol, budget, stop)?)
         {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`edges_stay`] on a cylinder, which an edge that is an ellipse is proved to stay on too.
+///
+/// # Errors
+///
+/// As [`edges_stay`].
+fn rim_edges_stay(
+    f: Face<'_>,
+    s: &Surface,
+    tol: f64,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    for u in f.uses() {
+        stop.check().map_err(|_| Halt::Stopped)?;
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        let e = u.edge();
+        let stays = match e.shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Ellipse(_),
+                interval,
+            } => gap_within(curve, *interval, s, tol, budget, stop)?,
+            _ => edge_on(e, s, tol, budget, stop)?,
+        };
+        if !(stays && e.accuracy().is_none_or(|r| record_allows(r, zone))) {
             return Ok(false);
         }
     }
@@ -2988,6 +3053,22 @@ fn stays_within(
     if !reads {
         return Ok(false);
     }
+    gap_within(curve, over, s, tol, budget, stop)
+}
+
+/// Whether the certified gap of `curve` over `over` to `s` is within `tol`.
+///
+/// # Errors
+///
+/// As [`stays_within`].
+fn gap_within(
+    curve: &Curve,
+    over: Extent1d,
+    s: &Surface,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     match curve_surface_gap(curve, &over, s, Aim::near(tol), budget, stop) {
         Ok(b) => Ok(b.upper() <= tol),
         Err(GapError::Undecided {

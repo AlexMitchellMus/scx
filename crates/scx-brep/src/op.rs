@@ -1922,6 +1922,15 @@ pub enum WarningKind {
         /// The flat's width.
         has: Mm,
     },
+    /// A round of an upright edge and the short edge at its top, where a rim's rounds meet, was asked with
+    /// a ball too large to roll along the short edge (row `PF13349`): the upright was rounded first and
+    /// the rim's round goes about the new corner. The entity is the face made there.
+    RimBallTooLarge {
+        /// The radius asked.
+        asked: Mm,
+        /// The largest radius that rolls there, itself included; 0 where none does.
+        fits: Mm,
+    },
     /// A blend was asked to run on past the ends of its edges, and none of them has a choice: each
     /// runs out of the part there already, or has no end (row `PF7967`, Brett D166). The body is
     /// the one it would be without asking. The entity is the first picked edge by id, an id of the

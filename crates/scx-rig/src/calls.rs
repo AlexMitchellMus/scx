@@ -207,6 +207,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", net_goal: Approx"),
     ("opts", ", wedges: []"),
     ("opts", ", old_ends: []"),
+    ("opts", ", rim_corner: AsBefore"),
 ];
 
 /// How a case's replay landed.
@@ -589,7 +590,8 @@ impl Loaded {
     fn blend_args(&self, o: &Value) -> Read<(Vec<scx_blend::BlendAsk>, scx_blend::BlendOptions)> {
         use scx_blend::{
             BlendAsk, BlendOptions, Chamfer, ChamferCorner, ChamfersMeet, EdgeOverflow, EdgeTurn,
-            EndAt, EndStyle, MixedChamfers, Order2Fill, SetBack, Size, TakenWhole, TurnChoice,
+            EndAt, EndStyle, MixedChamfers, Order2Fill, RimCorner, SetBack, Size, TakenWhole,
+            TurnChoice,
         };
         use scx_surface::blend::{NetFit, Rho, Section};
         let mut asks = Vec::new();
@@ -673,6 +675,14 @@ impl Loaded {
                 word(get(p, "mixed_chamfers"), "mixed_chamfers")?,
                 &[MixedChamfers::FillFirst, MixedChamfers::Flat],
                 "mixed_chamfers",
+            )?;
+        }
+        // a call recorded before the choice (row PF13349) has no such option: the default
+        if !is_null(get(p, "rim_corner")) {
+            opts.rim_corner = by_debug(
+                word(get(p, "rim_corner"), "rim_corner")?,
+                &[RimCorner::AsBefore, RimCorner::Ball],
+                "rim_corner",
             )?;
         }
         // a call recorded before the choice (row PF8849) has no such option: the default

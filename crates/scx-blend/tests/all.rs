@@ -566,6 +566,7 @@ mod ridge_bend;
 mod ridge_crossing;
 mod ridge_mitre_check;
 mod rim_across_seam;
+mod rim_ball;
 mod rim_beside_edge;
 mod rim_beside_foot;
 mod rim_blend_by_a_wall;
