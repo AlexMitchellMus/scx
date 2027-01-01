@@ -84,6 +84,7 @@ mod shell;
 mod shells_meet;
 mod skins;
 mod smooth;
+mod smooth_opening;
 mod spline_rim;
 mod spline_seams;
 mod standing;

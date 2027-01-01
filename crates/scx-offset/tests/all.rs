@@ -361,6 +361,7 @@ mod shell_seam;
 mod shell_short_wall;
 mod shell_side_past_axis;
 mod shell_slot_loft;
+mod shell_smooth_opening_out;
 mod shell_smooth_vertex;
 mod shell_split_slots;
 mod shell_spurs;

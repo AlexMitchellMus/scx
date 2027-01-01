@@ -1035,6 +1035,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-difftest/tests/diff/t_taper.rs`, case `v-notch-splits`; research 88, "make-primitives port slice 3 as built".
 - Seen: pin 3be001b3ab and earlier. Fixed in the pin at #33901 (pin 784a872481): the notch's two parts are built at 22.495725 with 10 faces, the truth and scx's answer; the case's pin defect is retired (repin-c24).
 
+### `outward-shell-open-at-a-round-refused`
+
+**A block open at a rounded edge can't be given a wall outside.**
+
+- Input: a block 40 x 20 x 10, one top edge of length 40 rounded by 2, shelled outward with the round open, walls 0.1, 0.5, 1, 2 and 3.
+- Truth: at 0.5, 28.75 mm2 of walls along the 40 and two end walls of 227.891593 mm3 together: 1377.891593 mm3.
+- solidcore (pin ad0b97bd24): `OffsetRefused`, `NotManifoldSolid`, at every wall. A rod open at its rounded rim builds.
+- scx: 1377.891593.
+- Evidence: `crates/scx-offset/tests/shell_smooth_opening_out.rs`, `a_bar_open_at_its_round_ends_its_walls_square`.
+
 ### `capsule-shell-bridges-split-dome`
 
 **Shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.**

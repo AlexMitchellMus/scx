@@ -58,6 +58,10 @@
 //! square up to the opening from the wall's offset, the lens the step cuts in the open face's
 //! neighbour resolved by `scx_local`'s crossing (PF1283 to PF1285).
 //!
+//! Outward the wall ends square at the line where it meets the open face, also where its offset, run on, would come back
+//! to a hollow one (#3424, D195). There, and where the offset can't leave the open face, a grown body is made by
+//! growing every face and taking off what stands on the open ones (`crate::smooth_opening`).
+//!
 //! The result passes the executive's gate (no loops crossing on a plane face, no two faces
 //! passing through each other), so a cavity reaching through the outside is
 //! `TopologyChanges`, never a self-crossing body. Two of the input's faces the wall keeps
@@ -1058,6 +1062,7 @@ fn left_of(
             let mut within = true;
             for u in f.uses() {
                 pay(budget, 1 + own.len(), cx.stop)?;
+                pay_same_reads(u.edge().shape(), &own, budget, cx.stop)?;
                 if !runs_on(u.edge().shape(), &own, zone) {
                     within = false;
                     break;
@@ -1087,7 +1092,11 @@ fn left_of(
     let mut known = on.is_some();
     for e in left.iter().flat_map(|f| f.uses().map(scx_brep::Use::edge)) {
         pay(budget, 1 + left.len() + edges.len(), cx.stop)?;
-        if !bounds(&e) || runs_on(e.shape(), &edges, res.zone().mm()) {
+        if !bounds(&e) {
+            continue;
+        }
+        pay_same_reads(e.shape(), &edges, budget, cx.stop)?;
+        if runs_on(e.shape(), &edges, res.zone().mm()) {
             continue;
         }
         let inside = enters(body, asked, e.shape(), budget, cx);
@@ -1225,6 +1234,11 @@ fn runs_on(e: &EdgeShape, by: &[impl Borrow<EdgeShape>], tol: f64) -> bool {
         return by().any(|x| matches!(x, EdgeShape::Collapsed));
     };
     let (stretches, slack) = shared(curve, *interval, by(), tol);
+    covered(&stretches, slack, *interval)
+}
+
+/// Whether the `stretches`, in order, leave no gap over `slack` in `interval`.
+fn covered(stretches: &[[f64; 2]], slack: f64, interval: Extent1d) -> bool {
     let reached = stretches.iter().fold(interval.min(), |at, s| {
         if s[0] <= at + slack { at.max(s[1]) } else { at }
     });
@@ -1470,6 +1484,8 @@ fn on_outside(
             continue;
         };
         pay(budget, 1 + uses, cx.stop)?;
+        let of: Vec<_> = rim().collect();
+        pay_same_reads(e, &of, budget, cx.stop)?;
         let (run, _) = shared(curve, *interval, rim(), fine);
         let (mut left, mut at) = (Vec::new(), interval.min());
         for [a, b] in run {
@@ -2709,6 +2725,36 @@ fn hollow_past(
         None
     };
     let source = recharted.as_ref().unwrap_or(source);
+    // Beside an open hollow round the offset would run the wall on over the opening: it ends square there
+    // (D195, `crate::smooth_opening`), or the shell is refused, decided from the faces up front.
+    if t > 0.0 && join == Join::Extend {
+        let over = crate::smooth_opening::slanted(source, thickness, opened, look, cx.stop)?;
+        if let Some(faces) = over {
+            let mut budget = cx.budget();
+            budget.record(look.used().saturating_sub(looked));
+            let before = budget.used();
+            let Some(other) =
+                crate::smooth_opening::grown(source, thickness, opened, &mut budget, cx)?
+            else {
+                let work = budget.used().saturating_sub(before);
+                cx.scratch.note_unreported(work);
+                return Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges {
+                        faces: faces.to_vec(),
+                        cause: None,
+                    },
+                ));
+            };
+            let made = cx.metered(&mut budget, |cx| {
+                by_boolean(outer, &other, t, Report::empty(0), cx)
+            });
+            if made.is_err() {
+                let Done { report, .. } = other;
+                cx.scratch.note_unreported(report.work);
+            }
+            return made;
+        }
+    }
     let other = match crate::join::offset_faces_opened(source, &asks, opened, join, cx) {
         Ok(gated) => gated,
         // The walls just meet: the cavity is flat, a set of no volume, thinner than the
@@ -2757,14 +2803,30 @@ fn hollow_past(
                 let looked = look.used().saturating_sub(looked);
                 let refused = tried.refused(cx);
                 budget.record(refused.spent.saturating_add(looked));
-                let grown = crate::bosses::grown(source, &asks, opened, &e, &mut budget, cx)?;
+                // A wall smooth to an opening ends square there (`crate::smooth_opening`).
+                let before = budget.used();
+                let square =
+                    crate::smooth_opening::grown(source, thickness, opened, &mut budget, cx)?;
+                // what it took to decline is told with the next route's shell, or in no report
+                let mut aside = 0;
+                let grown = if square.is_some() {
+                    square
+                } else {
+                    aside = budget.used().saturating_sub(before);
+                    let made = crate::bosses::grown(source, &asks, opened, &e, &mut budget, cx);
+                    if !matches!(made, Ok(Some(_))) {
+                        cx.scratch.note_unreported(aside);
+                    }
+                    made?
+                };
                 if let Some(other) = grown {
                     let nothing = Report::empty(0);
                     let made =
                         cx.metered(&mut budget, |cx| by_boolean(outer, &other, t, nothing, cx));
                     if made.is_err() {
                         let Done { report, .. } = other;
-                        cx.scratch.note_unreported(report.work);
+                        cx.scratch
+                            .note_unreported(report.work.saturating_add(aside));
                     }
                     match made {
                         // The offset's refusal names the faces; the Boolean's would name nothing asked.
@@ -3047,7 +3109,7 @@ fn hollow_past(
             } else {
                 BTreeSet::new()
             };
-            direct(body, &other, opened, &whole, t < 0.0)
+            direct(body, &other, opened, &whole, t < 0.0, (look, cx.stop))?
         }
         Some(_) => None,
     };
@@ -3155,7 +3217,7 @@ enum Rim {
 type Rims = BTreeMap<FaceId, Rim>;
 
 /// Which open faces the direct writer takes, and how; `None` when the shell is the Boolean
-/// ([`by_boolean`]). It takes them when no two share an edge, the offset kept the body's faces
+/// ([`by_boolean`]); a stop or a spent budget ends it as such. It takes them when no two share an edge, the offset kept the body's faces
 /// (or carried its rounds), and each lies on the same surface as its offset's face with both
 /// plain (one loop, no seam or pole: [`Rim::Hole`]) and no whole edge of the offset's found along
 /// the body's (row `PF7517`), or both caps of one seam and pole, the inner inside the outer
@@ -3166,7 +3228,8 @@ fn direct(
     opened: &BTreeSet<FaceId>,
     whole: &BTreeSet<FaceId>,
     inward: bool,
-) -> Option<Rims> {
+    (look, stop): (&mut Budget, &Stop),
+) -> Result<Option<Rims>, OffsetError> {
     let ch = &other.changes.faces;
     let kept = |f: FaceId| ch.split_of(f).is_none() && ch.removed.binary_search(&f).is_err();
     // A round the offset carried (taken off, the rest moved, made again: `blends`) is gone
@@ -3179,12 +3242,17 @@ fn direct(
     // The writer copies the offset in by the body's ids: every face kept or carried (a body
     // of planes offset by winding number is built afresh).
     if !body.faces().all(|f| kept(f.id()) || carried(&f)) {
-        return None;
+        return Ok(None);
     }
     let other = &other.body;
     let mut rims = Rims::new();
     for &o in opened {
-        let (own, top) = (body.face(o)?, other.face(o)?);
+        let (Some(own), Some(top)) = (body.face(o), other.face(o)) else {
+            return Ok(None);
+        };
+        let long =
+            |f: &scx_brep::Face<'_>| f.record().loops.iter().map(|l| l.uses.len()).sum::<usize>();
+        pay(look, long(&own) + long(&top), stop)?;
         // One loop, with no pole and no seam (an edge the face meets on both sides): the
         // other's loop as a hole would cut the pole off, or cross the seam.
         let plain = |f: &scx_brep::Face<'_>| {
@@ -3201,7 +3269,7 @@ fn direct(
                 .any(|f| f.face != o && opened.contains(&f.face))
         });
         if own.surface() != top.surface() || !alone {
-            return None;
+            return Ok(None);
         }
         let rim = if whole.contains(&o) && plain(&own) && plain(&top) {
             Rim::Whole
@@ -3212,10 +3280,21 @@ fn direct(
             // record, and only for the cavity's whole edge: one that runs past the face's, or an
             // arc written on another frame, is not, so finding none is no proof that the loops
             // are apart. Two caps are told apart by [`band`]; the seam they share bounds neither.
-            let edges: Vec<EdgeShape> = own.uses().map(|u| u.edge().shape().clone()).collect();
+            //
+            // Outward it is the open face's edge that lies whole along the grown one's, which runs on
+            // to the walls round the ends (#3424): both loops held that line, and the check found the
+            // rim's edges on each other.
+            let edges: Vec<EdgeId> = own.uses().map(|u| u.edge().id()).collect();
+            let round: Vec<EdgeId> = top.uses().map(|u| u.edge().id()).collect();
+            let (own, top) = (
+                (body, edges.iter().copied()),
+                (other, round.iter().copied()),
+            );
             let tol = body.resolution().zone().mm();
-            if top.uses().any(|u| runs_on(u.edge().shape(), &edges, tol)) {
-                return None;
+            if any_runs_on(top.clone(), own.clone(), tol, look, stop)?
+                || !inward && any_runs_on(own, top, tol, look, stop)?
+            {
+                return Ok(None);
             }
             Rim::Hole
         } else {
@@ -3226,11 +3305,106 @@ fn direct(
             } else {
                 ((other, o), (body, o))
             };
-            Rim::Band(band(outer, inner)?)
+            let Some(band) = band(outer, inner) else {
+                return Ok(None);
+            };
+            Rim::Band(band)
         };
         rims.insert(o, rim);
     }
-    Some(rims)
+    Ok(Some(rims))
+}
+
+/// How many stored values at most are read to see whether the edge `x` is on a curve the same as `curve`, over the look at the pair
+/// itself: none unless both are nets with as many knots, else each knot, pole and, of a rational one, weight and weighted pole.
+fn same_reads(curve: &Curve, x: &EdgeShape) -> usize {
+    let (Curve::Nurbs(a), EdgeShape::Curve { curve, .. }) = (curve, x) else {
+        return 0;
+    };
+    let Curve::Nurbs(b) = curve else {
+        return 0;
+    };
+    let (knots, poles) = (a.knots().len(), a.points().len());
+    if knots != b.knots().len() {
+        return 0;
+    }
+    knots + poles * if a.is_rational() { 3 } else { 1 }
+}
+
+/// Pays for what [`shared`] reads of the edge `e` and each of `by` stored apart, over the look at each pair: nothing where `e`
+/// is no net.
+fn pay_same_reads(
+    e: &EdgeShape,
+    by: &[&EdgeShape],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Nurbs(_),
+        ..
+    } = e
+    else {
+        return Ok(());
+    };
+    for x in by {
+        let reads = same_reads(curve, x);
+        if reads > 0 {
+            pay(budget, reads, stop)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether one of the edges `of` lies whole along the edges `by` ([`runs_on`]), each list on its body. All pairs are compared,
+/// [`BLOCK`] of them paid for and made between two looks at the stop.
+fn any_runs_on(
+    (a, of): (&Brep, impl Iterator<Item = EdgeId>),
+    (b, by): (&Brep, impl ExactSizeIterator<Item = EdgeId> + Clone),
+    tol: f64,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    const BLOCK: usize = 64;
+    for e in of.filter_map(|e| a.edge(e)) {
+        let (mut stretches, mut slack) = (Vec::new(), 0.0);
+        let mut rest = by.clone();
+        while rest.len() > 0 {
+            pay(look, rest.len().min(BLOCK), stop)?;
+            let some: Vec<_> = (rest.by_ref().take(BLOCK))
+                .filter_map(|x| b.edge(x))
+                .collect();
+            let shapes = some.iter().map(|x| x.shape());
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                let mut shapes = shapes;
+                if shapes.any(|x| matches!(x, EdgeShape::Collapsed)) {
+                    return Ok(true);
+                }
+                continue;
+            };
+            // a net is read against one other at a time, each paid for by its length
+            let step = if matches!(curve, Curve::Nurbs(_)) {
+                1
+            } else {
+                BLOCK
+            };
+            for part in some.chunks(step) {
+                let reads = part.iter().map(|x| same_reads(curve, x.shape())).sum();
+                if reads > 0 {
+                    pay(look, reads, stop)?;
+                }
+                let found = shared(curve, *interval, part.iter().map(|x| x.shape()), tol);
+                stretches.extend(found.0);
+                slack = found.1;
+            }
+        }
+        stretches.sort_by(|a: &[f64; 2], b| a[0].total_cmp(&b[0]));
+        if let EdgeShape::Curve { interval, .. } = e.shape()
+            && covered(&stretches, slack, *interval)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The faces of `opened` that go whole ([`Rim::Whole`]) where `cavity` is taken out of `body`. A face
@@ -6102,6 +6276,147 @@ mod tests {
         assert_eq!(look(whole).1, whole);
     }
 
+    /// A rim of 256 edges against one as long: 65,536 pairs, all paid for, none in the dark. A short grant ends the search
+    /// on the way as a spent budget, and a stop within a block of the pair it was set at.
+    #[test]
+    fn a_long_rim_is_compared_on_the_budget_and_stops_in_a_row() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let ring = |r: f64, cx: &mut Cx<'_>| {
+            let at = |k: u32| {
+                let a = f64::from(k) * core::f64::consts::PI / 128.0;
+                Point2::new(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a))
+            };
+            let sides = (0..256).map(|k| scx_planar::Segment::line(at(k), at(k + 1)));
+            let region =
+                scx_planar::Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+            let up = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+            let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            scx_make::extrude(&region, &at, up, cx).unwrap().body
+        };
+        let (a, b) = (ring(20.0, cx), ring(20.5, cx));
+        let rim = |b: &Brep| -> Vec<EdgeId> {
+            let top = b.faces().max_by_key(|f| f.uses().count()).unwrap();
+            top.uses().map(|u| u.edge().id()).collect()
+        };
+        let (own, other) = (rim(&a), rim(&b));
+        assert_eq!([own.len(), other.len()], [256; 2]);
+        let of = || (&a, own.iter().copied());
+        let stop = Stop::new();
+        let run = |grant: u64| {
+            let mut look = Budget::new(grant);
+            let by = (&b, other.iter().copied());
+            let found = any_runs_on(of(), by, 5e-6, &mut look, &stop);
+            (found, look.used())
+        };
+        let (found, whole) = run(u64::MAX);
+        assert_eq!((found.unwrap(), whole), (false, 65_536));
+        for grant in [0, 1, 63, 64, 100, 5_000, 65_535] {
+            assert!(
+                matches!(run(grant).0, Err(OffsetError::Exhausted)),
+                "{grant}"
+            );
+        }
+        for at in [1_usize, 100, 300, 40_000] {
+            let (stop, read) = (Stop::new(), AtomicUsize::new(0));
+            let by = other.iter().copied().inspect(|_| {
+                if read.fetch_add(1, Ordering::Relaxed) + 1 == at {
+                    stop.set();
+                }
+            });
+            let found = any_runs_on(of(), (&b, by), 5e-6, &mut Budget::unlimited(), &stop);
+            assert!(matches!(found, Err(OffsetError::Stopped)), "{at}");
+            let read = read.load(Ordering::Relaxed);
+            assert!((at..at + 64).contains(&read), "{at}: {read}");
+        }
+    }
+
+    /// Two long nets stored apart are the same only when read to their ends: each pair pays for its knots and poles, before it is read,
+    /// so the work grows with both the rim and the nets. Nets of other lengths cost a look.
+    #[test]
+    fn rims_of_long_nets_pay_for_what_is_read() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let size = [Length::from_mm(10.0); 3];
+        let plain = scx_make::block(&Frame::WORLD, size, cx).unwrap().body;
+        let e = plain.edges().next().unwrap().id();
+        // the edge as a net of degree 1 with a knot at each of `spans` steps
+        let long = |spans: u32| {
+            let g = plain.edge(e).unwrap();
+            let EdgeShape::Curve { curve, interval } = g.shape() else {
+                panic!("no curve");
+            };
+            let at = |k: u32| interval.min() + interval.length() * f64::from(k) / f64::from(spans);
+            let knots: Vec<f64> = [at(0)]
+                .into_iter()
+                .chain((0..=spans).map(at))
+                .chain([at(spans)])
+                .collect();
+            let poles = (0..=spans)
+                .map(|k| curve.point(at(k)))
+                .map(|p| [p.x, p.y, p.z]);
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let net = scx_nurbs::NurbsCurve::new(knots, poles.collect(), None).unwrap();
+            let interval = net.domain();
+            let mut d = plain.edit();
+            d.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(net.into()),
+                interval,
+            };
+            d.finish(&doc).unwrap().0
+        };
+        let run = |a: &Brep, b: &Brep, rim: usize, grant: u64| {
+            let (mut look, rim) = (Budget::new(grant), vec![e; rim]);
+            let by = (b, rim.iter().copied());
+            let found = any_runs_on((a, [e].into_iter()), by, 5e-6, &mut look, &Stop::new());
+            (found, look.used())
+        };
+        for spans in [100, 400] {
+            let (a, b) = (long(spans), long(spans));
+            for rim in [64, 256] {
+                // a look each, and the knots and poles of each
+                let want = u64::try_from(rim).unwrap() * u64::from(1 + (spans + 3) + (spans + 1));
+                let (found, work) = run(&a, &b, rim, u64::MAX);
+                assert_eq!((found.unwrap(), work), (true, want), "{spans} {rim}");
+                assert!(run(&a, &b, rim, want).0.unwrap());
+                for grant in [0, 63, 64, want / 2, want - 1] {
+                    let short = run(&a, &b, rim, grant).0;
+                    assert!(matches!(short, Err(OffsetError::Exhausted)), "{grant}");
+                }
+            }
+        }
+        // the looks at an opening's rim, which pay for the pairs themselves, pay as much for the nets
+        let (a, b) = (long(100), long(100));
+        let shape = |b: &Brep| b.edge(e).unwrap().shape().clone();
+        let (own, other, line) = (shape(&a), shape(&b), shape(&plain));
+        let paid = |e: &EdgeShape, grant: u64| {
+            let mut look = Budget::new(grant);
+            let done = pay_same_reads(e, &[&other, &line, &other], &mut look, &Stop::new());
+            (done, look.used())
+        };
+        assert!(matches!(paid(&own, 408), (Ok(()), 408)));
+        assert!(matches!(paid(&own, 407).0, Err(OffsetError::Exhausted)));
+        assert!(matches!(paid(&line, 0), (Ok(()), 0)));
+        let (a, b) = (long(100), long(101));
+        let (found, work) = run(&a, &b, 64, u64::MAX);
+        assert_eq!((found.unwrap(), work), (false, 64));
+        // a stop set while a block is gathered is heard before its nets are read
+        let (stop, read, rim) = (Stop::new(), AtomicUsize::new(0), [e; 256]);
+        let by = rim.iter().copied().inspect(|_| {
+            if read.fetch_add(1, Ordering::Relaxed) == 70 {
+                stop.set();
+            }
+        });
+        let mut look = Budget::unlimited();
+        let found = any_runs_on((&a, [e].into_iter()), (&a, by), 5e-6, &mut look, &stop);
+        assert!(matches!(found, Err(OffsetError::Stopped)));
+        assert_eq!(look.used(), 64 * (1 + 103 + 101) + 64);
+    }
+
     /// An opening is whole where it stays itself and no other goes into it, as `kept` says face by face,
     /// for a unit a record and a face, however many of either.
     #[test]
@@ -6390,7 +6705,15 @@ mod tests {
         // A block's cavity is gated as it stands.
         assert!(matches!(gated.passed, Some(Passed::Result)));
         let other = gated.done;
-        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
+        let rims = direct(
+            &body,
+            &other,
+            &opened,
+            &BTreeSet::new(),
+            true,
+            (&mut Budget::new(u64::MAX), &Stop::new()),
+        );
+        let rims = rims.unwrap().unwrap();
         let mut draft = body.edit();
         let copies = inward(
             &mut draft,
@@ -6490,7 +6813,15 @@ mod tests {
         let other = gated.done;
         let clear = crate::moved_round::beside_moved(&other.body, |_, _| true);
         assert_eq!(clear.len(), 16);
-        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
+        let rims = direct(
+            &body,
+            &other,
+            &opened,
+            &BTreeSet::new(),
+            true,
+            (&mut Budget::new(u64::MAX), &Stop::new()),
+        );
+        let rims = rims.unwrap().unwrap();
         let mut draft = body.edit();
         let copies = inward(
             &mut draft,
@@ -6739,7 +7070,15 @@ mod tests {
             &[seam(&body)],
             body.resolution().zone().mm()
         ));
-        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
+        let rims = direct(
+            &body,
+            &other,
+            &opened,
+            &BTreeSet::new(),
+            true,
+            (&mut Budget::new(u64::MAX), &Stop::new()),
+        );
+        let rims = rims.unwrap().unwrap();
         assert!(matches!(rims.get(&dome), Some(Rim::Band(_))));
     }
 
