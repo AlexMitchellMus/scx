@@ -14,7 +14,7 @@ use core::f64::consts::TAU;
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
-use scx_make::{Made, MakeError, Path, PathFrame, Piece, Shape, sweep};
+use scx_make::{Made, MakeError, Path, PathFrame, Piece, Shape, SweepFaces, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -275,7 +275,7 @@ fn bar(w: f64, splines: bool) -> Region {
     .unwrap()
 }
 
-fn made(go: &[Go], w: f64, splines: bool, back: bool) -> Result<Made, MakeError> {
+fn made(go: &[Go], w: f64, splines: bool, back: bool) -> Result<Made<SweepFaces>, MakeError> {
     let (pieces, frame) = path_of(go, back);
     let path = Path::new(&pieces, Document::default().resolution()).unwrap();
     let doc = Document::default();
