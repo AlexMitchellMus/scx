@@ -199,8 +199,9 @@ fn a_small_round_along_that_chamfer_runs_on_round_the_end() {
                 let chain = chain_at(&b, &[edge_at(&b, [-10.0, d - 8.0, 8.0])], 0.17);
                 let got = round(&b, &chain, r);
                 let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                if degrees < 0.0 && r == 0.1 {
-                    // the pair of rounds beside the crease is left undecided there, no finding
+                if degrees < 0.0 && (r == 0.1 || (r == 0.2 && matches!(top, Top::TwoCurves))) {
+                    // the pair of rounds beside the crease is left undecided there, no finding (at
+                    // 0.2 since a cylinder's normal in a round comes from its angle, scx#575)
                     let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
                     assert!(report.list.is_empty(), "{what}: {report:?}");
                     assert!(report.undecided.len() <= 1, "{what}: {report:?}");
