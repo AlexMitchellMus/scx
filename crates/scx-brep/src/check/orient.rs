@@ -835,8 +835,9 @@ fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option
     None
 }
 
-/// About how large a face is, not less: its trims' box on a plane, the control net's own area, a
-/// whole turn of a cylinder or cone. `None` for a kind not read here.
+/// An estimate of the scale of a face's area, for a rounding allowance, and no bound on it: its
+/// trims' box on a plane, the control net's own area, a whole turn of a cylinder or cone. `None`
+/// for a kind not read here.
 fn spread_area(rec: &FaceRecord) -> Option<f64> {
     let net = |net: &scx_nurbs_surface::NurbsSurface<3>| {
         let p = net.points();

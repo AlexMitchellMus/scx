@@ -12,7 +12,8 @@
 //! connected stretch along which the two stay within the tolerance of each other, so two roots
 //! with no more than that between the curves are one meeting (an arc that dips through a line by
 //! less than the resolution), and what is proved is that there is one run, not one root. Curves
-//! that touch meet once, where they come nearest. A run with some length is no one crossing.
+//! that touch meet once, at a place refined from the meeting found. A run with some length is no
+//! one crossing.
 
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_make::{PatchError, PatchRefusal, PatchSide};
@@ -49,7 +50,7 @@ pub(crate) struct Cut {
 /// In how many runs two sides are within the zone of each other.
 enum Crossed {
     Never,
-    /// In one run, nearest at this parameter of each; whether that is proved to be the only run.
+    /// In one run, met at this parameter of each, refined; whether that is proved to be the only run.
     Once([f64; 2], bool),
     /// In more than one.
     Times(usize),
@@ -216,10 +217,11 @@ fn apart_at(u: &PatchSide, v: &PatchSide, [a, b]: [f64; 2]) -> f64 {
     u.curve.point(a).distance(v.curve.point(b))
 }
 
-/// The most steps to where two sides come nearest ([`nearest_from`]).
+/// The most steps of a refinement ([`nearest_from`]).
 const NEARER: u32 = 100;
 
-/// The place where `u` and `v` come nearest, gone to from the meeting `t` by damped Newton steps.
+/// The meeting `t` of `u` and `v` refined by damped Newton steps, each of which brings the two closer.
+/// It is not shown to be the nearest place of their run.
 /// [`Curve::meetings`] gives a meeting beside an end of a range as that end, up to its reach from
 /// the crossing and on whichever curve it looks at first. Here the two sides count alike.
 fn nearest_from(

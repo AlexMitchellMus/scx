@@ -299,9 +299,8 @@ pub enum BridgeError {
         at: Point3,
     },
     /// The surface between the crossings of curves drawn on past them has a flaw the full check
-    /// ([`nurbs_health`]) would name: most often its two opposite sides lie within
-    /// [`scx_surface::SECTION_TOL`], two resolutions, of each other ([`Flaw::SidesOverlap`]). So a
-    /// strip wider than the resolution and not than two is refused here.
+    /// ([`nurbs_health`]) would name: most often it
+    /// finds the two opposite sides to overlap ([`Flaw::SidesOverlap`]).
     Unfit {
         /// The first flaw found.
         flaw: Flaw,
@@ -540,8 +539,8 @@ impl fmt::Display for BridgeError {
             Self::Unfit {
                 flaw: Flaw::SidesOverlap { .. },
             } => f.write_str(
-                "the surface between the crossings is a strip whose two sides run within two \
-                 resolutions of each other: move the curves further apart",
+                "the two sides of the surface between the crossings overlap: move the curves \
+                 further apart",
             ),
             Self::Unfit {
                 flaw: Flaw::Point | Flaw::Curve,
@@ -2115,9 +2114,10 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// runs from its first crossing to its last, and what lies outside counts for nothing. A u-curve
 /// and a v-curve that come within the resolution of each other more than once, or run together,
 /// have no one crossing and are refused ([`scx_make::PatchRefusal::Crossings`],
-/// [`scx_make::PatchRefusal::Touching`]). Of two each way that are cut so, a surface with a flaw
-/// is refused ([`BridgeError::Unfit`]), as a strip no wider than two resolutions. Two each way whose ends meet are the loop of their ends
-/// wherever else they cross. Two curves cross once where they are within the resolution along one
+/// [`scx_make::PatchRefusal::Touching`]). Of two each way that are cut so, a sheet
+/// that the health check finds to have overlapping sides, or another flaw, is refused
+/// ([`BridgeError::Unfit`]). Two each way whose ends meet are the loop of their ends wherever else
+/// they cross. Two curves cross once where they are within the resolution along one
 /// connected run, with however many roots in it. A crossing that is found where that run is not
 /// proved to be the only one, as where two sides touch, is on record ([`Owed::InnerMeetings`]).
 ///
