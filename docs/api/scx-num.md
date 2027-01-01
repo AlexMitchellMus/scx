@@ -726,7 +726,7 @@
 | `Vec2::length_and_unit` | `fn length_and_unit(self) -> Option<(f64, UnitVec2)>` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The length and the unit direction of a vector of any finite length, each correctly rounded (not upstream). |
 | `Vec2::cross` | `fn cross(self, o: Self) -> f64` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The z component of the 3-D cross product of the two vectors in the xy plane, `(x * o.y) - (y * o.x)`: positive when `o` turns counter-clockwise from `self`. |
 | `Vec2::perp` | `const fn perp(self) -> Self` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The vector turned a quarter turn counter-clockwise, `(-y, x)`: exact. |
-| `Vec2::angle` | `fn angle(self) -> f64` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The angle of the vector counter-clockwise from X, in radians from -pi to pi: `fmath::atan2``(y, x)`. 0 for the zero vector (atan2's rule). |
+| `Vec2::angle` | `fn angle(self) -> f64` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The angle of the vector counter-clockwise from X, in radians in `(-pi, pi]`: `fmath::atan2``(y, x)` with -pi as pi (`wrap_angle`). |
 | `Vec2::is_finite` | `fn is_finite(self) -> bool` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | Whether both components are finite. |
 | `Vec2::max_dimension` | `fn max_dimension(self) -> f64` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | Largest absolute coordinate (`GetMaxDimension`). |
 | `Vec2::swap_xy` | `const fn swap_xy(self) -> Self` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | The vector with `x` and `y` exchanged (`SwapXY`). |
