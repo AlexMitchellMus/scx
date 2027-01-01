@@ -287,6 +287,25 @@ pub(crate) fn fold_on(
         .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
 }
 
+/// Whether `surface` is read to bend tighter than `d` somewhere on the face's own part (`region`) of
+/// its box `regular`, by more than rounding ([`Offset::least_bend_read`]): its offset folds there, which
+/// a fold check stopped at its cap doesn't say. Read at samples, so `false` says nothing.
+///
+/// # Errors
+///
+/// The budget's and the stop's, and [`Offset::least_bend_read`]'s.
+pub(crate) fn read_to_fold(
+    surface: &Surface,
+    d: Length,
+    (regular, region): (Extent2d, &dyn FaceRegion),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetSurfaceError> {
+    Offset::least_bend_read(surface, d, (regular, region), budget, stop)
+        .map(|least| least < d.mm().abs() * (1.0 - 1e-9))
+        .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
+}
+
 /// A surface's refusal in this crate's terms: a collapse or fold named as a collapse.
 fn from_surface(e: OffsetError, d: f64) -> OffsetSurfaceError {
     match e {

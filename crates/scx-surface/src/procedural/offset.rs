@@ -508,6 +508,49 @@ impl Offset {
         })
     }
 
+    /// The least radius `base` bends with on the side `distance` moves it to, over the face's own
+    /// part (`region`) of `regular`, as read at samples and by a search from the least of them:
+    /// the room a fold's refusal names ([`ProceduralError::SelfIntersecting`]), for a caller whose
+    /// fold check ended undecided. Infinite where no sample bends that way. It proves nothing: a
+    /// bend between the samples may be tighter.
+    ///
+    /// perf: 81 readings for each piece between the base's breaks and at most 480 for the two
+    /// searches, paid before the first.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`], [`ProceduralError::Unbounded`] for breaks that cannot be
+    /// told, and the budget and stop as [`ProceduralError::Fit`].
+    pub fn least_bend_read(
+        base: &Surface,
+        distance: Length,
+        (regular, region): (Extent2d, &dyn FaceRegion),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, ProceduralError> {
+        let (base, poles, d) = fold_asked(base, distance, regular)?;
+        let cuts = |axis, lo: f64, hi: f64, along| {
+            let mut c = vec![lo];
+            c.extend(
+                breaks(&base, axis, along).ok_or(ProceduralError::Unbounded { cell: regular })?,
+            );
+            c.push(hi);
+            Ok::<_, ProceduralError>(c)
+        };
+        let (lo, hi) = (regular.min(), regular.max());
+        let cu = cuts(ParamAxis::U, lo.x, hi.x, regular.x_interval())?;
+        let cv = cuts(ParamAxis::V, lo.y, hi.y, regular.y_interval())?;
+        stop.check()
+            .map_err(|e| ProceduralError::Fit(ApproximateError::Stopped(e)))?;
+        let pieces = (cu.len() as u64 - 1) * (cv.len() as u64 - 1);
+        budget
+            .charge(pieces.saturating_mul(81).saturating_add(480))
+            .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
+        let mid = regular.mid();
+        let from = [mid.x, mid.y];
+        Ok(largest_wall(&base, &poles.factors, d, (&cu, &cv), region, from).0)
+    }
+
     /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
     /// the fold check stopped at `cap` pieces: the tests reach the cap without the time
     /// [`MAX_FOLD_PIECES`] takes in a debug build.

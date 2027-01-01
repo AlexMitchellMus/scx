@@ -1328,6 +1328,13 @@ pub(crate) fn meet_surface(
             Some(((base, over), cell)) => (base, over, Some(no_normal(cell))),
             None => (base, over, None),
         };
+        // The fold check may end undecided just past the least radius the face bends with. Nothing made
+        // of the shorter run-on stands there, but the fit would run to its cap twice before it is refused.
+        if let Some(whole) = &whole
+            && crate::surface::read_to_fold(s, along, (regular, &OnFace(face)), budget, stop)?
+        {
+            return Err(*whole);
+        }
         if let Err(e) = crate::surface::defined_past(&base, along, (over, regular), budget, stop) {
             // what is left is refused for the point it was cut short of
             return Err(match whole {

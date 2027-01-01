@@ -294,6 +294,33 @@ fn open_at_the_top_proved() {
     );
 }
 
+/// Just past the radius the side bends with, the fold check of the turned part ends at its cap undecided.
+/// The wall is refused from the bend as read then, and not after a fit that runs to its cap twice.
+#[test]
+fn a_wall_just_past_the_bend_is_refused_before_its_fit() {
+    let b = waisted(LoftRules::as_saved());
+    let top = cap(&b, TOP);
+    let turned = relations::moved(&b, &relations::turned()).unwrap();
+    let d = Document::default();
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_budget(150_000);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let made = shell(
+        &turned,
+        &top,
+        Length::from_mm(-2.4465),
+        Join::Extend,
+        &mut cx,
+    );
+    let made = made.map(|made| vol(&made.body));
+    assert!(
+        matches!(made, Err(OffsetError::ContinuationUndefined { .. })),
+        "{made:?}"
+    );
+}
+
 /// Past 2.42536 the walls meet below the open top, and that is no wall round an opening: refused as before,
 /// for the run-on that has no more to give, and not closed over there. From 2.44643 on the wall folds in the
 /// side's own bend.
