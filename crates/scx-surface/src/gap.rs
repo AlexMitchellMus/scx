@@ -89,7 +89,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down, round_up};
-use scx_num::jet::{CurveJet, Jet2, chord, norm, square as sq, vector_bound, vector_bound_kinked};
+use scx_num::jet::{CurveJet, Jet2, chord, norm, vector_bound, vector_bound_kinked};
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
 use scx_num::units::Length;
@@ -1976,7 +1976,7 @@ const THIN: f64 = 0.0625;
 fn by_both(l: &Loc, rho: &Jet2, major: f64) -> Jet2 {
     let across = *rho - Jet2::lift(major);
     let near = across * across + l.z * l.z;
-    let far = l.q - rho.scale(2.0 * major) + Jet2::lift_ivl(sq(Ivl::from(major)));
+    let far = l.q - rho.scale(2.0 * major) + Jet2::lift_ivl(Ivl::from(major).square());
     Jet2::new(
         near.f.narrowed(far.f),
         near.d1.narrowed(far.d1),
@@ -5404,7 +5404,7 @@ impl CurveCurve<'_> {
         let (s0, s1) = (sa.min(sb), sa.max(sb));
         if let Some((bp, b1, b2)) = jet2_over(self.b, s0, s1) {
             let k = (Ivl::from(sb) - Ivl::from(sa)) / (Ivl::from(tb) - Ivl::from(ta));
-            let k2 = sq(k);
+            let k2 = k.square();
             let b = jets3(bp, b1, b2).map(|j| Jet2::new(j.f, j.d1 * k, j.d2 * k2));
             best = best.min(vector_bound(minus(b), ends, h));
         }
@@ -5490,7 +5490,7 @@ impl CurveCurve<'_> {
             }
             let (_, _, d2) = jet2_over(self.b, lo, hi)?;
             let m = norm([d2.x, d2.y, d2.z].map(|c| Ivl::from(c.mag())));
-            Some((sq(Ivl::from(hi) - Ivl::from(lo)) * m / Ivl::from(8.0)).hi)
+            Some(((Ivl::from(hi) - Ivl::from(lo)).square() * m / Ivl::from(8.0)).hi)
         };
         if let Some(d) = plain(s0, s1) {
             return Some(d);
@@ -5600,7 +5600,7 @@ impl CurveCurve<'_> {
         }
         let (bp, bd1, bd2) = jet2_over(self.b, f.lo, f.hi)?;
         let (p, b1, b2) = (ivl3(bp), ivl3v(bd1), ivl3v(bd2));
-        let d1s = sq(d1);
+        let d1s = d1.square();
         let jet = |p, b1, b2| Jet2::new(p, b1 * d1, b2 * d1s + b1 * d2);
         let ([p0, p1, p2], [u0, u1, u2], [v0, v1, v2]) = (p, b1, b2);
         Some([jet(p0, u0, v0), jet(p1, u1, v1), jet(p2, u2, v2)])

@@ -1812,12 +1812,6 @@ fn v3(v: Vec3<Ivl>) -> V3 {
     [v.x, v.y, v.z]
 }
 
-/// `x^2`, its least value 0 where `x` holds 0.
-fn square(x: Ivl) -> Ivl {
-    let m = Ivl::new(x.mig(), x.mag());
-    m * m
-}
-
 fn sub(a: V3, b: V3) -> V3 {
     let [a0, a1, a2] = a;
     let [b0, b1, b2] = b;
@@ -1911,7 +1905,7 @@ fn width(x: Ivl) -> f64 {
 
 /// `m^-1 r` for a symmetric `m`, by Cramer's rule; `None` where its determinant may be 0.
 fn solved([[a, b], [_, d]]: [[Ivl; 2]; 2], [x, y]: [Ivl; 2]) -> Option<[Ivl; 2]> {
-    let det = a * d - square(b);
+    let det = a * d - b.square();
     excludes_zero(det).then(|| [(d * x - b * y) / det, (a * y - b * x) / det])
 }
 
@@ -2324,8 +2318,8 @@ struct Edge {
     /// Where `|delta|` is past this, the piece is farther than `tol` from the face. Negative
     /// where every `|delta|` is.
     far: f64,
-    /// Whether the feet's reach past the side is enclosed to a small part of `tol`
-    /// ([`EDGE_PARTS`]): cutting the piece tells no more.
+    /// Whether the feet's reach past the side is proved above 0 and enclosed to a small part of
+    /// `tol` ([`EDGE_PARTS`]): cutting the piece tells no more.
     narrow: bool,
 }
 
@@ -3248,12 +3242,12 @@ impl<'a> Search<'a> {
         let axis = |a: Vec3| [Ivl::from(a.x), Ivl::from(a.y), Ivl::from(a.z)];
         let [a, b, h] = [*f.x(), *f.y(), *f.z()].map(|d| dot(w, axis(d)));
         let r = k.radius().mm();
-        let rho = (square(a) + square(b)).sqrt();
+        let rho = (a.square() + b.square()).sqrt();
         let off = rho - Ivl::from(r);
         // the frame's axes are unit and square to the rounding: a few ulps of the lengths
         let reach = w.iter().map(|c| c.mag()).sum::<f64>() + r;
         let far = self.tol + 8.0 * f64::EPSILON * reach;
-        (square(off) + square(h)).lo > far * far * (1.0 + 4.0 * f64::EPSILON)
+        (off.square() + h.square()).lo > far * far * (1.0 + 4.0 * f64::EPSILON)
     }
 
     /// Whether the patch over the box `x` is proved farther than `tol` from the curve over its
@@ -3274,7 +3268,7 @@ impl<'a> Search<'a> {
         let turn = cross(back, d).map(|c| c * dt);
         let [a, b, c] = cross(sub(e.s, on), d);
         let [p, q, r] = turn;
-        let across = square(a + p) + square(b + q) + square(c + r);
+        let across = (a + p).square() + (b + q).square() + (c + r).square();
         across.lo > (self.tol_squared() * dot(d, d)).hi
     }
 
@@ -5653,8 +5647,8 @@ impl<'a> Search<'a> {
             let half = Ivl::from(0.5);
             let first = sum(times(fu, a), times(fv, b));
             let second = sum(
-                sum(times(suu, half * square(a)), times(suv, a * b)),
-                times(svv, half * square(b)),
+                sum(times(suu, half * a.square()), times(suv, a * b)),
+                times(svv, half * b.square()),
             );
             sub(first, second)
         };
@@ -5668,9 +5662,10 @@ impl<'a> Search<'a> {
         };
         let (g11, g12, g22) = (dot(su, su), dot(su, sv), dot(sv, sv));
         let (lu, lv) = (Ivl::from(du.lo), Ivl::from(dv.lo));
-        let mut least = square(lu * Ivl::from(hu))
+        let mut least = (lu * Ivl::from(hu))
+            .square()
             .lo
-            .max(square(lv * Ivl::from(hv)).lo);
+            .max((lv * Ivl::from(hv)).square().lo);
         if du.lo > 0.0 && dv.lo > 0.0 {
             let lean = g12 * Ivl::from(gu * gv);
             if (lean * lu + g22 * lv).lo >= 0.0 && (lean * lv + g11 * lu).lo >= 0.0 {
@@ -5691,7 +5686,7 @@ impl<'a> Search<'a> {
                 let rises = (dot(e, s) * g * Ivl::from(sign)).lo > 0.0;
                 let by = (dot(e, step) * g / dot(e, e).sqrt()).lo;
                 if rises && by > 0.0 {
-                    square(Ivl::from(by)).lo
+                    Ivl::from(by).square().lo
                 } else {
                     0.0
                 }
@@ -5735,7 +5730,7 @@ impl<'a> Search<'a> {
                     let rises = |s: V3, sign: f64| (dot(e, s) * Ivl::from(sign)).lo > 0.0;
                     let by = (dot(e, step) / dot(e, e).sqrt()).lo;
                     if by > 0.0 && rises(su, pu) && rises(sv, pv) {
-                        least = least.max(square(Ivl::from(by)).lo);
+                        least = least.max(Ivl::from(by).square().lo);
                     }
                     corners.push([a, b]);
                 }
@@ -5766,25 +5761,28 @@ impl<'a> Search<'a> {
         };
         let tol2 = self.tol_squared();
         // `x` with `x^2 + 2 x b = tol^2 - at^2`: from below with `b`, from above with `-b`
-        let up_to = |at: Ivl, b: f64| (tol2 - at + square(Ivl::from(b))).sqrt();
+        let up_to = |at: Ivl, b: f64| (tol2 - at + Ivl::from(b).square()).sqrt();
         let (mut out, mut near) = (f64::INFINITY, -1.0_f64);
         for [a, b] in corners.into_iter().chain([[a, b]]) {
             let by = long(a, b);
             out = out.min(by);
             if by <= self.tol {
                 let b = bend(a.mag(), b.mag());
-                near = near.max((up_to(square(Ivl::from(by)), b) - Ivl::from(b)).lo);
+                near = near.max((up_to(Ivl::from(by).square(), b) - Ivl::from(b)).lo);
             }
         }
         let far = most.map_or(self.tol, |[a, b]| {
             let b = bend(a, b);
-            if (Ivl::from(least) - square(Ivl::from(b))).lo > tol2.hi {
+            if (Ivl::from(least) - Ivl::from(b).square()).lo > tol2.hi {
                 -1.0
             } else {
                 (up_to(Ivl::from(least), b) + Ivl::from(b)).hi.min(self.tol)
             }
         });
-        let narrow = out - Ivl::from(least).sqrt().lo <= self.tol / EDGE_PARTS;
+        // With no least reach above 0 (feet on both sides of the side's line, or partials that
+        // give no height) the piece is cut on, however small the most is: its halves may lie on
+        // one side each.
+        let narrow = least > 0.0 && out - Ivl::from(least).sqrt().lo <= self.tol / EDGE_PARTS;
         let edge = (near.is_finite() && far.is_finite()).then_some(Edge { near, far, narrow });
         (edge, k)
     }
