@@ -2484,7 +2484,7 @@ impl Reading<'_> {
         let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
         let same = run.ok()?.same;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
-        if !self.asm.is_whole(edge) && self.asm.is_over_the_gap(&curve, [s, t], g, budget, stop) {
+        if !self.asm.is_whole(edge) && self.asm.is_over_the_gap(&curve, [s, t], g, budget, stop)? {
             return Some((s - t).length() <= zone);
         }
         Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
@@ -2628,7 +2628,8 @@ impl Reading<'_> {
         };
         let limit = 2.0 * (s - t).length();
         let mut short = |feet: [f64; 2], ends: [Point3; 2]| {
-            self.asm.over_the_gap(&curve, feet, ends)
+            // Cut short, it is no answer, and nor is the next: [`Self::rounds`] asks for both.
+            (self.asm.over_the_gap(&curve, feet, ends, budget, stop)).is_ok_and(|over| over)
                 || short_run(&curve, feet, limit, budget, stop) == Some(true)
         };
         let (own, rest) = (short([a, z], [s, t]), short([z, a], [t, s]));

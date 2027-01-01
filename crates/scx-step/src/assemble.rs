@@ -58,7 +58,7 @@ use scx_brep::{
     PcurveWriteError, RegionId, ShellId, ShellRecord, Tracked, UseProof, VertexId, VertexRecord,
     Written, pcurve,
 };
-use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_curve::{Curve, Curve2, CurveError, Line, Line2};
 use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
@@ -1022,19 +1022,96 @@ impl<'a> Assembler<'a> {
 
     /// Whether `curve` from `lo` to `hi` is only a rounding: next to nothing of its range, and proved no
     /// longer than the zone. The range alone does not tell: a side of any length may take as little of it.
-    fn is_rounding(&self, curve: &Curve, [lo, hi]: [f64; 2]) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn is_rounding(
+        &self,
+        curve: &Curve,
+        [lo, hi]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
         if hi <= lo {
-            return true;
+            return Ok(true);
         }
         let ParamDomain::Bounded(whole) = curve.domain() else {
-            return false;
+            return Ok(false);
         };
+        if hi - lo > 1e-9 * whole.length() {
+            return Ok(false);
+        }
         let zone = self.resolution().zone().mm();
-        hi - lo <= 1e-9 * whole.length()
-            && Extent1d::new(lo, hi).is_some_and(|piece| {
-                let short = curve.length_at_most(piece, zone, SEAM_PIECE_PIECES);
-                matches!(short, Ok(Some(true)))
-            })
+        Self::no_longer(curve, [lo, hi], zone, budget, stop)
+    }
+
+    /// Whether `curve` from `lo` to `hi` is proved no longer than `limit`, each piece of it charged
+    /// before it is made; not where that is left open.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`] where the question was cut short.
+    fn no_longer(
+        curve: &Curve,
+        [lo, hi]: [f64; 2],
+        limit: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let Some(piece) = Extent1d::new(lo, hi) else {
+            return Ok(false);
+        };
+        match curve.length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop) {
+            Ok(short) => Ok(short == Some(true)),
+            Err(CurveError::Exhausted(e)) => Err(BuildError::Exhausted(e)),
+            Err(CurveError::Stopped) => Err(BuildError::Cancelled),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// The knot of a spline that the vertex `p`, its foot at `t0`, stands at: the nearest on either
+    /// side of `t0` that is only a rounding away and whose point is the vertex within the allowance,
+    /// the nearer of two. `None` where there is none, and where `t0` is a knot itself.
+    ///
+    /// Only the next knot on each side is asked about. One beyond it is farther along the curve, so it
+    /// is no rounding where the next is none; where the next is one and its point is not the vertex,
+    /// the vertex is at no knot.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn knot_at(
+        &self,
+        curve: &Curve,
+        t0: f64,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>> {
+        let Curve::Nurbs(n) = curve else {
+            return Ok(None);
+        };
+        let knots = n.knots();
+        let (before, from) = knots.split_at(knots.partition_point(|&k| k < t0));
+        let (below, above) = (before.last().copied(), from.first().copied());
+        if above == Some(t0) {
+            return Ok(None);
+        }
+        let mut next = [below, above];
+        if let [Some(x), Some(y)] = next
+            && y - t0 < t0 - x
+        {
+            next.reverse();
+        }
+        for k in next.into_iter().flatten() {
+            if self.is_rounding(curve, [k.min(t0), k.max(t0)], budget, stop)?
+                && (curve.point(k) - p).length() <= self.allowance()
+            {
+                return Ok(Some(k));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether an edge from `ends[0]`, its foot at `t0`, to `ends[1]`, its foot at `t1`, is the gap
@@ -1045,26 +1122,29 @@ impl<'a> Assembler<'a> {
     /// that are read as the gap, as the file says, even where the gap is only a rounding.
     ///
     /// 0.8.0 did not ask: by its rules none is, and one that is now was read since.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
     pub(crate) fn over_the_gap(
         &mut self,
         curve: &Curve,
         [t0, t1]: [f64; 2],
         ends: [Point3; 2],
-    ) -> bool {
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
         let Some(whole) = self.gap_between(curve, ends).filter(|_| t1 < t0) else {
-            return false;
+            return Ok(false);
         };
         let zone = self.resolution().zone().mm();
-        let beside = |lo: f64, hi: f64| {
-            hi <= lo
-                || Extent1d::new(lo, hi).is_some_and(|piece| {
-                    let short = curve.length_at_most(piece, zone, SEAM_PIECE_PIECES);
-                    matches!(short, Ok(Some(true)))
-                })
-        };
-        let over = beside(t0, whole.max()) && beside(whole.min(), t1);
-        self.read_since_0_8 |= over;
-        over
+        for [lo, hi] in [[t0, whole.max()], [whole.min(), t1]] {
+            if hi > lo && !Self::no_longer(curve, [lo, hi], zone, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        self.read_since_0_8 = true;
+        Ok(true)
     }
 
     /// The domain of a bounded `curve` that closes within the allowance, where the two points are no
@@ -1082,7 +1162,8 @@ impl<'a> Assembler<'a> {
     }
 
     /// [`Self::over_the_gap`] of an edge from `ends[0]` to `ends[1]`, its feet charged to
-    /// `budget`: none is asked for where the curve or the two points already say no.
+    /// `budget`: none is asked for where the curve or the two points already say no. `None` where a
+    /// foot is not found or the question was cut short.
     pub(crate) fn is_over_the_gap(
         &mut self,
         curve: &Curve,
@@ -1090,13 +1171,13 @@ impl<'a> Assembler<'a> {
         curve_entity: u64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> bool {
+    ) -> Option<bool> {
         if self.gap_between(curve, ends).is_none() {
-            return false;
+            return Some(false);
         }
         let mut foot = |p| Self::foot(curve, p, curve_entity, budget, stop).ok();
-        let feet = foot(ends[0]).zip(foot(ends[1]));
-        feet.is_some_and(|(a, b)| self.over_the_gap(curve, [a, b], ends))
+        let feet = [foot(ends[0])?, foot(ends[1])?];
+        self.over_the_gap(curve, feet, ends, budget, stop).ok()
     }
 
     /// The edge `edge` is the whole of its curve, though it is written from the curve's end to its
@@ -1112,9 +1193,9 @@ impl<'a> Assembler<'a> {
 
     /// Whether `curve` from the foot of `ends[0]` to that of `ends[1]` (forward round a
     /// period; either way on an open curve) is certified no longer than `limit` (mm): the
-    /// feet charged to `budget`, the length settled within the pin's `SEAM_PIECE_PIECES`
-    /// pieces. `None` where a foot or the length is not settled. `curve_entity` names the
-    /// curve to a foot's error.
+    /// feet and the pieces of the length charged to `budget`, the length settled within the pin's
+    /// `SEAM_PIECE_PIECES` pieces, or those its knots cut where they are more. `None` where a foot or
+    /// the length is not settled. `curve_entity` names the curve to a foot's error.
     pub fn length_at_most(
         curve: &Curve,
         ends: [Point3; 2],
@@ -1130,7 +1211,7 @@ impl<'a> Assembler<'a> {
         }
         let piece = Extent1d::new(t0.min(t1), t0.max(t1))?;
         curve
-            .length_at_most(piece, limit, SEAM_PIECE_PIECES)
+            .length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop)
             .ok()
             .flatten()
     }
@@ -1237,22 +1318,12 @@ impl<'a> Assembler<'a> {
                 // A vertex at a knot (where the file's curve joins its pieces) starts the curve at
                 // the knot, not a rounding beside it, whose span would be a rounding long: only a
                 // knot whose point is the vertex within the allowance (the pin's rule).
-                let eps = 1e-9 * whole.length();
-                if let Curve::Nurbs(n) = &curve
-                    && let Some(k) = n
-                        .knots()
-                        .iter()
-                        .copied()
-                        .filter(|&k| (k - t0).abs() <= eps)
-                        .filter(|&k| self.is_rounding(&curve, [k.min(t0), k.max(t0)]))
-                        .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
-                        .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
-                {
+                if let Some(k) = self.knot_at(&curve, t0, s.1, budget, stop)? {
                     t0 = k;
                 }
                 if off
-                    && !self.is_rounding(&curve, [whole.min(), t0])
-                    && !self.is_rounding(&curve, [t0, whole.max()])
+                    && !self.is_rounding(&curve, [whole.min(), t0], budget, stop)?
+                    && !self.is_rounding(&curve, [t0, whole.max()], budget, stop)?
                     && let Curve::Nurbs(n) = &curve
                     && let Some(r) = restarted(n, t0, self.allowance())
                 {
@@ -1268,7 +1339,9 @@ impl<'a> Assembler<'a> {
                 // two passes through the vertex (the pin's `loop_on_open_curve`).
                 (t0, t1) = self.loop_on_open_curve(&curve, whole, s.1, [id, g], budget, stop)?;
             }
-        } else if !self.is_whole(id) && self.over_the_gap(&curve, [t0, t1], [s.1, t.1]) {
+        } else if !self.is_whole(id)
+            && self.over_the_gap(&curve, [t0, t1], [s.1, t.1], budget, stop)?
+        {
             // From the end of a curve that closes only within the allowance to its start: the
             // edge is the gap between them, which the curve does not run over.
             curve = Curve::Line(Line::through(s.1, t.1).map_err(|e| BuildError::Geometry {
@@ -1285,8 +1358,8 @@ impl<'a> Assembler<'a> {
             // its closing point: a vertex there stands at both ends of the domain, and the
             // piece runs forward from `t0` to the end or from the start to `t1`.
             let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= self.allowance();
-            let start_at_end = self.is_rounding(&curve, [t0, whole.max()]);
-            let end_at_start = self.is_rounding(&curve, [whole.min(), t1]);
+            let start_at_end = self.is_rounding(&curve, [t0, whole.max()], budget, stop)?;
+            let end_at_start = self.is_rounding(&curve, [whole.min(), t1], budget, stop)?;
             let (start_near, end_near) =
                 (start_at_end || at_close(s.1), end_at_start || at_close(t.1));
             // Two vertices near each other, one of them near the closing point and neither at its
@@ -2090,7 +2163,7 @@ impl<'a> Assembler<'a> {
                 edge.accuracy = rec;
             }
         }
-        self.collapse_within_accuracy(&recorded);
+        self.collapse_within_accuracy(&recorded, budget, stop)?;
         // Each vertex's entity and point, and each edge end at it.
         let at: BTreeMap<VertexId, (u64, Point3)> =
             self.vertices.iter().map(|&(s, v, p)| (v, (s, p))).collect();
@@ -2257,7 +2330,16 @@ impl<'a> Assembler<'a> {
     /// vertex pass that follows ([`Note::CollapsedWithinAccuracy`], row PF2030). An edge
     /// whose length is not settled, a closed one, or one a loop holds nothing but is left as
     /// it is: the finish names it.
-    fn collapse_within_accuracy(&mut self, recorded: &[(EdgeId, f64)]) {
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn collapse_within_accuracy(
+        &mut self,
+        recorded: &[(EdgeId, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
         for &(id, acc) in recorded {
             let Some(k) = self
                 .edges
@@ -2270,12 +2352,8 @@ impl<'a> Assembler<'a> {
                 continue;
             };
             let [a, z] = e.ends;
-            if a == z
-                || !matches!(
-                    e.curve.length_at_most(e.interval, acc, SEAM_PIECE_PIECES),
-                    Ok(Some(true))
-                )
-            {
+            let over = [e.interval.min(), e.interval.max()];
+            if a == z || !Self::no_longer(&e.curve, over, acc, budget, stop)? {
                 continue;
             }
             let alone = self
@@ -2347,6 +2425,7 @@ impl<'a> Assembler<'a> {
                 accuracy: acc,
             });
         }
+        Ok(())
     }
 
     /// The shells of the body's regions, one pair per plan shell.
