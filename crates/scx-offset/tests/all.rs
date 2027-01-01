@@ -81,6 +81,7 @@ mod flush_notch;
 mod flush_rib;
 mod fold_beside_an_inside_corner;
 mod fold_past_face;
+mod fold_through_corner;
 mod folding_form_wall;
 mod foot_come_under;
 mod foot_over_a_division;
