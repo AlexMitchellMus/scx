@@ -825,6 +825,76 @@ fn a_joint_of_rounded_numbers() {
     near(angle, atan2(1e-3, 1.0), 1e-3, "the corner");
 }
 
+/// A free curve and then arcs of `radius` one after another about the same axis, each of one of `turns`.
+/// Each starts `back` before the end of the one before, and goes on by `lean` off the way of that.
+fn many_arcs(radius: f64, turns: &[f64], [back, lean]: [f64; 2]) -> Chain {
+    let start = one_span(
+        2,
+        &[[radius, -2.0, 0.2], [radius, -1.0, 0.0], [radius, 0.0, 0.0]],
+    );
+    let mut parts = vec![(Part::Free(start), true)];
+    let (mut end, mut at) = ([radius, 0.0, 0.0], 0.0);
+    for &turn in turns {
+        let (s, c) = fmath::sin_cos(at);
+        let way = [-s, c, 0.0];
+        let from = std::array::from_fn(|i| end[i] - way[i] * back);
+        let arc = bend(from, way, [-c, -s, 0.0], radius, turn);
+        let last = arc.at(1.0)[0];
+        end = [last.x, last.y, last.z];
+        at += turn + lean;
+        parts.push((arc, true));
+    }
+    Chain {
+        what: "many arcs",
+        parts,
+        closed: false,
+    }
+}
+
+/// What each of many joints leaves is far less than the zone, and together it is too much to be taken out.
+/// Beside a bend hardly wider than the disc it is more than the disc goes forward, so sections of two arcs
+/// meet: there is no solid, either way along. So it is where the arcs are all as long, and where a short one
+/// between two long ones has both steps on it: the long ones go forward by enough, but not there. Without the
+/// steps there is a solid, and with them where the disc has room.
+#[test]
+fn what_many_joints_leave_adds_up() {
+    let text = |chain: &Chain, radius: f64, up: bool| {
+        let all = [0.0, chain.len()];
+        let span = if up { all } else { [all[1], all[0]] };
+        chain.text(span, (radius, None), PLAIN, Unit::Mm)
+    };
+    let leaning = |lean| many_arcs(1.00002, &[0.05; 14], [0.0, lean]);
+    let stepping = |back| many_arcs(1.00004, &[0.03; 60], [back, 0.0]);
+    let uneven = |back| {
+        let mut turns = [0.32; 9];
+        turns[1] = 0.01;
+        many_arcs(1.0001, &turns, [back, 0.0])
+    };
+    let wide = many_arcs(1.0, &[0.1; 40], [2e-7, 6e-7]);
+    for up in [true, false] {
+        for (bend, chain) in [
+            (1.00002, leaning(3e-6)),
+            (1.00004, stepping(2e-6)),
+            (1.0001, uneven(2e-6)),
+        ] {
+            fold_undecided(&text(&chain, 1.0, up), bend, "many joints");
+        }
+        for (chain, radius) in [
+            (&leaning(0.0), 1.0),
+            (&stepping(0.0), 1.0),
+            (&uneven(0.0), 1.0),
+            (&wide, 0.5),
+        ] {
+            let got = read(&text(chain, radius, up));
+            let [b] = &got.built[..] else {
+                panic!("{radius} {up}: {:?}", got.unbuilt)
+            };
+            assert!(b.findings.is_clean(), "{radius} {up}: {:?}", b.findings);
+            assert_eq!(b.body.faces().count(), chain.parts.len() + 2);
+        }
+    }
+}
+
 /// The tightest bend is the one that tells, on a free curve, an ellipse or an arc between others, and it is
 /// told at that curve. Just past it the disc is refused, and a little short of it built.
 #[test]

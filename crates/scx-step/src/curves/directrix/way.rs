@@ -224,17 +224,27 @@ pub(crate) struct Joint {
     pub(crate) gap: f64,
     /// The way before and after.
     pub(crate) ways: [UnitVec3; 2],
+    /// The most that the gap is, and the two ways are apart, each as long as one: these are proved.
+    pub(crate) most: [f64; 2],
 }
 
 impl Joint {
     /// `None` where either stands still.
     fn between(before: &Run, after: &Run, at: usize) -> Option<Self> {
-        let [p, v, _] = before.jet(before.span()[1])?;
-        let [q, w, _] = after.jet(after.span()[0])?;
+        let (end, start) = (before.span()[1], after.span()[0]);
+        let [p, v, _] = before.jet(end)?;
+        let [q, w, _] = after.jet(start)?;
+        let [a, x, _] = before.on(end)?.jet(Ivl::from(end));
+        let [b, y, _] = after.on(start)?.jet(Ivl::from(start));
+        let one = |v: Vec3<Ivl>| {
+            let length = v.norm();
+            v.map(|c| c / length)
+        };
         Some(Self {
             at,
             gap: (q - p).length(),
             ways: [v.normalized()?, w.normalized()?],
+            most: [(b - a).norm().hi, (one(y) - one(x)).norm().hi],
         })
     }
 }

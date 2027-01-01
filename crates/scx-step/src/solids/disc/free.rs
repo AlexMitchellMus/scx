@@ -4,7 +4,7 @@
 //!
 //! 0. **It has no corner**: where one run of the path ends the next goes on, as far as a disc so wide
 //!    tells, and where the path comes back to its start it goes on as it began. What rounded numbers
-//!    leave of a joint is taken out of it.
+//!    leave of a joint is taken out of it, or else the disc goes forward by more than that right beside it.
 //! 1. **No two sections meet** ([`clear`]): the path bends less than the disc is wide, wherever the
 //!    disc goes, and where it comes back it keeps clear of itself.
 //! 2. **The walls** ([`wall`]) are cylinders along lines and tori along arcs, and else cubics in the
@@ -74,7 +74,10 @@ pub(super) fn tube(
         let mut spend = |n| super::charge(n, stop, work);
         let cells = clear::regular(&way, radius, zone, &mut spend)?;
         let cells = cells.map_err(|(at, cause)| fault(at, cause))?;
-        for Joint { at, gap, ways } in way.joints() {
+        // Each looks at the path on both sides of it.
+        spend(2 * way.runs.len())?;
+        let joints: Vec<Joint> = way.joints().collect();
+        for &Joint { at, gap, ways, .. } in &joints {
             if gap > zone {
                 return Err(solid(FrameError::Gap { index: at, gap }.into()));
             }
@@ -83,13 +86,15 @@ pub(super) fn tube(
                 return Err(fault(at, DirectrixFault::Corner(super::angle(from, to))));
             }
         }
-        clear::keeps_clear(&cells, way.closed, [radius, zone], &mut spend)?.map_err(
+        let jumps = clear::joined(&way, &joints, &cells, [radius, zone], &mut spend)?;
+        let jumps = jumps.map_err(|(at, cause)| fault(at, cause))?;
+        clear::keeps_clear(&cells, &jumps, way.closed, [radius, zone], &mut spend)?.map_err(
             |[first, second]| {
                 let why = Refusal::MeetsItself { first, second };
                 solid(MakeError::Refused(why))
             },
         )?;
-        cells
+        cells.all
     };
     let mut tubes = Vec::new();
     for radius in std::iter::once(radius).chain(inner) {

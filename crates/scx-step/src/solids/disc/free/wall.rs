@@ -799,7 +799,7 @@ mod tests {
                 }
                 Ok(())
             };
-            let made = fit(&way, &cells, radius, [1e-6, 2.5e-6], &stop, &mut spend);
+            let made = fit(&way, &cells.all, radius, [1e-6, 2.5e-6], &stop, &mut spend);
             let is = made.map(|made| made.is_ok());
             (is, asked)
         };

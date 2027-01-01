@@ -7,18 +7,25 @@
 //! along without a twist, goes forward along the tangent, which leans from the normal of that
 //! plane by less than a right angle on both sides of it.
 //!
+//! **Over a joint** ([`joined`]) the next run may start a little beside the end of the one before, and
+//! lean from it, and that may take a point of the disc back. So each point is to go forward by more than
+//! that within one zone of the joint, on either side by itself. Two sections that are not both so near
+//! the same joint then have all of one side of each joint between them, and are apart where the path has
+//! them: what is left is at the circle between two walls.
+//!
 //! **Where it comes back** ([`keeps_clear`]) each other pair of sections is shown to have a plane
 //! between them. In a direction `e` a disc of radius `r` that faces along `T` reaches `r |T × e|`
 //! from its centre. The pairs are taken many at a time, by the boxes of long parts of the path and
 //! then by smaller and smaller pieces of it.
 
 use std::f64::consts::PI;
+use std::ops::Range;
 
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 
-use crate::curves::directrix::way::{Piece, Way, over};
+use crate::curves::directrix::way::{Joint, Piece, Way, over};
 use crate::import::DirectrixFault;
 
 /// The most pieces that a path is looked at in for its bend, and the most pairs of them for where it
@@ -33,7 +40,35 @@ pub(super) struct Cell<'a> {
     pub(super) span: [f64; 2],
     /// The most that the path turns on it, in radians.
     pub(super) turn: f64,
+    /// How long it is (mm) at least and at most.
+    length: Ivl,
+    /// How far each point of the disc goes forward on it at least, for each mm of its length.
+    ahead: f64,
 }
+
+/// The cells of a path ([`regular`]).
+pub(super) struct Cells<'a> {
+    pub(super) all: Vec<Cell<'a>>,
+    runs: Vec<Stretch>,
+}
+
+/// The cells of one run.
+struct Stretch {
+    cells: Range<usize>,
+    /// How long the run is (mm) at least.
+    length: f64,
+}
+
+impl<'a> Cells<'a> {
+    /// Those of the run `at`.
+    fn of(&self, at: usize) -> &[Cell<'a>] {
+        let cells = self.runs.get(at).map(|run| run.cells.clone());
+        cells.and_then(|of| self.all.get(of)).unwrap_or_default()
+    }
+}
+
+/// How many cells are paid for and the stop asked at once where they are gone through.
+const BLOCK: usize = 256;
 
 /// The pieces of `way`, one after another, on each of which its radius of curvature is proved to be
 /// more than `radius` by the document's `zone`, and it turns by no more than a sixteenth of a turn.
@@ -51,25 +86,32 @@ pub(super) fn regular<'a, E>(
     radius: f64,
     zone: f64,
     spend: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<Result<Vec<Cell<'a>>, (usize, DirectrixFault)>, E> {
-    let mut out = Vec::new();
+) -> Result<Result<Cells<'a>, (usize, DirectrixFault)>, E> {
+    let (mut all, mut runs) = (Vec::new(), Vec::with_capacity(way.runs.len()));
     for (at, run) in way.runs.iter().enumerate() {
+        let first = all.len();
+        let mut length = Ivl::from(0.0);
         for of in &run.pieces {
-            if let Err(why) = piece_regular((at, of), [radius, zone], &mut out, spend)? {
-                return Ok(Err((at, why)));
+            match piece_regular((at, of), [radius, zone], &mut all, spend)? {
+                Ok(more) => length = length + more,
+                Err(why) => return Ok(Err((at, why))),
             }
         }
+        runs.push(Stretch {
+            cells: first..all.len(),
+            length: length.lo,
+        });
     }
-    Ok(Ok(out))
+    Ok(Ok(Cells { all, runs }))
 }
 
-/// [`regular`] of one piece, whose cells are added to `out`.
+/// [`regular`] of one piece, whose cells are added to `out`; and how long it is.
 fn piece_regular<'a, E>(
     (run, of): (usize, &'a Piece),
     [radius, zone]: [f64; 2],
     out: &mut Vec<Cell<'a>>,
     spend: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<Result<(), DirectrixFault>, E> {
+) -> Result<Result<Ivl, DirectrixFault>, E> {
     if let Some(bend) = of.tightest().filter(|bend| radius >= bend - zone) {
         return Ok(Err(DirectrixFault::Tight(bend)));
     }
@@ -78,6 +120,7 @@ fn piece_regular<'a, E>(
     let mut best = f64::INFINITY;
     let mut todo = vec![of.span];
     let mut proved = true;
+    let mut long = Ivl::from(0.0);
     for _ in 0..MOST {
         let Some(span @ [lo, hi]) = todo.pop() else {
             break;
@@ -102,11 +145,24 @@ fn piece_regular<'a, E>(
             let clear = q * q * q - h.scale(Ivl::from(target).square());
             let turn = ((Ivl::from(hi) - Ivl::from(lo)) * h.range().sqrt() / speed).hi;
             if clear.range().lo > 0.0 && turn <= PI / 8.0 {
+                let width = Ivl::from(hi) - Ivl::from(lo);
+                let length = width * speed.sqrt();
+                long = long + length;
+                // A point goes on by 1 - x of that with x = r √(h / q³), and 1 - x is no less than half
+                // of 1 - x², which tells more where x is nearly 1.
+                let one = Ivl::from(1.0);
+                let x = Ivl::from(radius) * (h.range() / (speed * speed * speed)).sqrt();
+                let left = (q * q * q - h.scale(Ivl::from(radius).square())).range();
+                let half = Ivl::from(left.lo.max(0.0))
+                    / (Ivl::from(speed.hi) * Ivl::from(speed.hi).square() * Ivl::from(2.0));
+                let ahead = (one - x).lo.max(half.lo).max(0.0);
                 out.push(Cell {
                     run,
                     of,
                     span,
                     turn,
+                    length,
+                    ahead,
                 });
                 continue;
             }
@@ -125,10 +181,124 @@ fn piece_regular<'a, E>(
     Ok(if best <= limit {
         Err(DirectrixFault::Tight(best))
     } else if proved && todo.is_empty() {
-        Ok(())
+        Ok(long)
     } else {
         Err(DirectrixFault::Wall)
     })
+}
+
+/// What the joints of a path leave between its runs.
+pub(super) struct Jumps {
+    /// The most that a disc turns for it where each run starts, in radians.
+    turns: Vec<f64>,
+    /// How far (mm) all of them together take a point of the disc at most.
+    far: f64,
+}
+
+/// What the `joints` of `way` leave, where within one `zone` of each, and within half of either run, a
+/// disc of `radius` goes forward by enough to make up for it, before the joint and after it. Else why not
+/// and on which run. `spend` is asked before the cells there are looked at.
+///
+/// Two sections with up to 5/12 of a turn between them lean from the plane halfway by 75° at most, so a
+/// step of `d` takes a point back from it by no more than d (1 + tan 75°) < 5 d of what it goes forward.
+///
+/// # Errors
+///
+/// Those of `spend`. [`DirectrixFault::FoldUndecided`] has the tightest bend seen on the one of the two
+/// runs that has it.
+pub(super) fn joined<E>(
+    way: &Way,
+    joints: &[Joint],
+    cells: &Cells<'_>,
+    [radius, zone]: [f64; 2],
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Result<Jumps, (usize, DirectrixFault)>, E> {
+    let mut turns = vec![0.0; way.runs.len()];
+    let mut far = Ivl::from(0.0);
+    for joint in joints {
+        let (at, [gap, lean]) = (joint.at, joint.most);
+        let before = at.checked_sub(1).unwrap_or(way.runs.len() - 1);
+        let step = Ivl::from(gap) + Ivl::from(radius) * Ivl::from(lean);
+        let need = (step * Ivl::from(5.0)).hi;
+        for (run, last) in [(before, true), (at, false)] {
+            if ahead_beside(cells, (run, last), zone, need, spend)? {
+                continue;
+            }
+            let why = tightest_of(way, cells, [before, at], spend)?;
+            // A stop in the middle of that is no finding.
+            spend(0)?;
+            return Ok(Err(why));
+        }
+        if let Some(turn) = turns.get_mut(at) {
+            // An angle this small is no more than 5/4 of its chord.
+            *turn = 1.25 * lean;
+        }
+        far = far + step;
+    }
+    Ok(Ok(Jumps { turns, far: far.hi }))
+}
+
+/// Whether each point of the disc goes forward by more than `need` (mm) at the start of a run or at its
+/// `last` end, over no more than the `zone` and half of the run.
+fn ahead_beside<E>(
+    cells: &Cells<'_>,
+    (run, last): (usize, bool),
+    zone: f64,
+    need: f64,
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    let of = cells.of(run);
+    let half = cells.runs.get(run).map_or(0.0, |run| 0.5 * run.length);
+    let mut left = Ivl::from(zone.min(half));
+    let mut ahead = Ivl::from(0.0);
+    for k in 0..of.len() {
+        spend(1)?;
+        let Some(cell) = of.get(if last { of.len() - 1 - k } else { k }) else {
+            break;
+        };
+        let on = Ivl::from(left.lo.min(cell.length.lo));
+        ahead = ahead + on * Ivl::from(cell.ahead);
+        if ahead.lo > need {
+            return Ok(true);
+        }
+        left = left - Ivl::from(cell.length.hi);
+        if left.lo <= 0.0 {
+            break;
+        }
+    }
+    Ok(false)
+}
+
+/// The one of two runs that bends most where its cells start and end, and that bend as what is undecided.
+fn tightest_of<E>(
+    way: &Way,
+    cells: &Cells<'_>,
+    runs: [usize; 2],
+    spend: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(usize, DirectrixFault), E> {
+    let mut most = (runs[1], 0.0, 0.0);
+    for at in runs {
+        let Some(run) = way.runs.get(at) else {
+            continue;
+        };
+        for block in cells.of(at).chunks(BLOCK) {
+            spend(2 * block.len())?;
+            for t in block.iter().flat_map(|cell| cell.span) {
+                let bend = run.bend(t);
+                if bend > most.1 {
+                    most = (at, bend, t);
+                }
+            }
+        }
+    }
+    let (run, bend, parameter) = most;
+    let bend = bend.recip();
+    let why = if bend.is_finite() {
+        DirectrixFault::FoldUndecided { bend, parameter }
+    } else {
+        DirectrixFault::Wall
+    };
+    Ok((run, why))
 }
 
 /// The box around the path on some cells, and which those are.
@@ -150,24 +320,45 @@ fn goes_back(of: &Piece, [lo, hi]: [f64; 2]) -> Option<f64> {
 
 /// Whether each two sections of a disc of `radius` with half a turn or more between them are apart by
 /// more than `zone`, on the `cells` of a path; on a `closed` one they have as much between them either
-/// way round. Else two fractions of the path where that is not proved. `spend` is asked before so many
+/// way round. With `jumps` that are more than a part of the zone it is shown for those with 5/12 of a turn
+/// or more. Else two fractions of the path where that is not proved. `spend` is asked before so many
 /// pairs are looked at.
 ///
 /// # Errors
 ///
 /// Those of `spend`.
 pub(super) fn keeps_clear<E>(
-    cells: &[Cell<'_>],
+    cells: &Cells<'_>,
+    jumps: &Jumps,
     closed: bool,
     [radius, zone]: [f64; 2],
     spend: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<(), [f64; 2]>, E> {
     // How much it has turned at most where each cell starts, and at the end.
     let mut turned = vec![Ivl::from(0.0)];
-    for cell in cells {
-        let last = turned.last().map_or_else(Ivl::whole, |t| *t);
-        turned.push(last + Ivl::from(cell.turn));
+    for at in 0..cells.runs.len() {
+        for block in cells.of(at).chunks(BLOCK) {
+            spend(block.len())?;
+            for cell in block {
+                let last = turned.last().map_or_else(Ivl::whole, |t| *t);
+                turned.push(last + Ivl::from(cell.turn));
+            }
+        }
+        // With the joint at its end: that of the last one is the one with the start.
+        let next = if at + 1 < cells.runs.len() { at + 1 } else { 0 };
+        let joint = jumps.turns.get(next).copied().unwrap_or(0.0);
+        if let Some(last) = turned.last_mut() {
+            *last = *last + Ivl::from(joint);
+        }
     }
+    let cells = &cells.all[..];
+    // Where the two sections lean more than 75° from the plane halfway, each point has gone forward by
+    // more than (ρ - r) sin 75° to it, for the least radius ρ of the path, and that is over 0.9 zones.
+    let limit = if jumps.far <= 0.5 * zone {
+        PI
+    } else {
+        PI * (5.0 / 6.0)
+    };
     let turned_at = |k: usize| turned.get(k).copied().unwrap_or(Ivl::whole());
     // From the start of one cell to the end of another, and from the start of that one round to the end
     // of the one.
@@ -180,7 +371,7 @@ pub(super) fn keeps_clear<E>(
         };
         [(turned_at(to) - turned_at(from)).hi, round.hi]
     };
-    let little = |turn: [f64; 2]| turn.into_iter().any(|turn| turn < PI);
+    let little = |turn: [f64; 2]| turn.into_iter().any(|turn| turn < limit);
     if little([all.hi, f64::INFINITY]) {
         return Ok(Ok(()));
     }
@@ -188,6 +379,7 @@ pub(super) fn keeps_clear<E>(
     let bound = Bound {
         radius: Ivl::from(radius),
         zone: Ivl::from(zone),
+        limit,
     };
     // Each level has the boxes of twice as many cells.
     let mut levels: Vec<Vec<Part>> = vec![
@@ -278,6 +470,8 @@ fn hull(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
 struct Bound {
     radius: Ivl,
     zone: Ivl,
+    /// Two with less of a turn between them are apart as it is.
+    limit: f64,
 }
 
 impl Bound {
@@ -287,7 +481,7 @@ impl Bound {
         gap.norm().lo > (self.radius * Ivl::from(2.0) + self.zone).hi
     }
 
-    /// Whether the sections on two pieces are apart, wherever there is half a turn or more between
+    /// Whether the sections on two pieces are apart, wherever there is [`Self::limit`] or more between
     /// them: `on` is the most from the start of the first to the end of the second, and `round` from the
     /// start of the second to the end of the first.
     fn apart<E>(
@@ -306,7 +500,7 @@ impl Bound {
             let part = |rate: Ivl, from: f64, to: f64| rate * (Ivl::from(to) - Ivl::from(from));
             let less = part(rate_p, p.span[0], a[0]) + part(rate_q, b[1], q.span[1]);
             let more = part(rate_p, a[1], p.span[1]) + part(rate_q, q.span[0], b[0]);
-            if (Ivl::from(on) - less).hi < PI || (Ivl::from(round) - more).hi < PI {
+            if (Ivl::from(on) - less).hi < self.limit || (Ivl::from(round) - more).hi < self.limit {
                 continue;
             }
             *looked += 1;
