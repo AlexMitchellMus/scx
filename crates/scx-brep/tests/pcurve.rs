@@ -5060,3 +5060,80 @@ fn a_kept_loop_records_the_step_at_a_net_s_cut() {
         }
     }
 }
+
+/// [`cap`] with the seam of its ball's face `off` round from where its rim starts, as a stitch
+/// leaves it that took the rim of the face beside. The face spans more than a turn, so the writer
+/// straightens the seam's two uses and turns the uses beside them, the pole's too. With the face,
+/// its rim, its seam, the pole's edge and the pole's vertex.
+fn seam_off_its_rim(off: f64) -> (Draft, FaceId, [EdgeId; 3], VertexId) {
+    let mut d = cap(Frame::WORLD, 1.0, 0.3);
+    let face = d.faces().next().unwrap();
+    let f = face.id();
+    let edges: Vec<EdgeId> = face.uses().map(|u| u.edge().unwrap().id()).collect();
+    let pole = d.edge(edges[2]).unwrap().start().unwrap().id();
+    let seam = d.edge(edges[1]).unwrap();
+    let Some(EdgeShape::Curve { interval, .. }) = seam.shape() else {
+        panic!("the seam has a curve")
+    };
+    let (sin, cos) = (fmath::sin(off), fmath::cos(off));
+    let (x, z) = (Vec3::new(cos, sin, 0.0), Vec3::new(sin, -cos, 0.0));
+    let at = Frame::new(Point3::new(0.0, 0.0, 0.0), z, x).unwrap();
+    let meridian = Curve::Circle(Circle::new(at, mm(1.0), FWD).unwrap());
+    let interval = *interval;
+    d.attach_curve(edges[1], meridian, interval).unwrap();
+    (d, f, [edges[0], edges[1], edges[2]], pole)
+}
+
+/// The writer that puts a seam on one pair of lines turns the pole's edge beside it along, and
+/// that edge has no curve to be measured against (#4631). Only the pole's own edge is let
+/// through: one that has a length and no curve stops the write and changes nothing, whether its
+/// curve is still to come or it is called collapsed between two vertices.
+#[test]
+fn an_edge_with_a_length_and_no_curve_beside_a_seam_stops_the_writer() {
+    let (stop, within) = (Stop::new(), mm(1e-5));
+    let written = |d: &mut Draft, f: FaceId| {
+        d.write_pcurves_projecting(f, &doc(), within, &mut Budget::unlimited(), &stop)
+    };
+    let uses = |d: &Draft, f: FaceId| -> Vec<(EdgeId, UseGeom)> {
+        let face = d.face(f).unwrap();
+        let uses = face.record().loops.iter().flat_map(|l| &l.uses);
+        uses.map(|u| (u.edge, u.geom.clone())).collect()
+    };
+    for off in [3e-6, -3e-6, 6e-6] {
+        // The pole's own edge: the seam and the pole's use are moved, and the body is whole.
+        let (mut d, f, [rim, seam, pole], _) = seam_off_its_rim(off);
+        let given = uses(&d, f);
+        let out = written(&mut d, f).unwrap();
+        assert!(out.iter().all(|p| [rim, seam].contains(&p.edge)));
+        let now = uses(&d, f);
+        assert_eq!(now[2].0, pole);
+        for k in [1, 2, 3] {
+            assert_ne!(now[k].1, given[k].1, "use {k} is turned");
+        }
+        d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
+
+        // In its place an edge to a vertex beside the pole, its curve not there yet, or never.
+        for (to_come, beside) in [(true, 1.0), (true, 1e-3), (false, 1.0), (false, 1e-3)] {
+            let (mut d, f, [_, _, pole], north) = seam_off_its_rim(off);
+            let w = vertex(&mut d, Point3::new(beside, 0.0, 1.0));
+            let long = if to_come {
+                d.add_edge_pending([north, w]).unwrap()
+            } else {
+                d.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [north, w]))
+                    .unwrap()
+            };
+            d.edit_face(f, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == pole {
+                        u.edge = long;
+                    }
+                }
+            })
+            .unwrap();
+            let given = uses(&d, f);
+            let refused = written(&mut d, f).unwrap_err();
+            assert_eq!(refused, PcurveWriteError::Pending { edge: long });
+            assert_eq!(uses(&d, f), given, "a refused write changes nothing");
+        }
+    }
+}
