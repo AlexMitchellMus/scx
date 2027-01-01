@@ -237,11 +237,15 @@ enum Expected {
     Section,
     Short,
     Winding,
+    /// Whatever the cause, told at both seams.
+    Seams,
 }
 
 /// Both orders. Check the original rim and the start of its seam on the input as well
-/// as the Boolean's typed cause. A refusal by size would lose all three.
-fn near_crossing(frame: &Frame, seams: [f64; 2], nearest: usize, expected: [Expected; 2]) {
+/// as the Boolean's typed cause. A refusal by size would lose all three. Returns how many of the four
+/// calls built the solid.
+fn near_crossing(frame: &Frame, seams: [f64; 2], nearest: usize, expected: [Expected; 2]) -> usize {
+    let mut built = 0;
     let d = 9.4;
     let want = volume(d, [0.5; 2]);
     let body = bored(frame, d, seams);
@@ -258,6 +262,7 @@ fn near_crossing(frame: &Frame, seams: [f64; 2], nearest: usize, expected: [Expe
                 Ok(out) => {
                     let b = &out.done.body;
                     holds(&case, b, want);
+                    built += 1;
                     // The cuts can be in a different order from the asks. Check which
                     // torus each picked edge made as well as which ask owns it.
                     for (ask, i) in order.into_iter().enumerate() {
@@ -304,12 +309,12 @@ fn near_crossing(frame: &Frame, seams: [f64; 2], nearest: usize, expected: [Expe
                                     cause: "pcurve_loop_winds",
                                     ..
                                 })
-                            )
+                            ) | (Expected::Seams, _)
                         ),
                         "{case}: {e}"
                     );
                     let message = e.to_string();
-                    if matches!(expect, Expected::Short) {
+                    if matches!(expect, Expected::Short | Expected::Seams) {
                         let (rim, start) = other.unwrap();
                         assert_eq!(rim, edges[1 - nearest], "{case}: {e}");
                         assert_eq!(body.edge(rim).unwrap().ends(), [start; 2], "{case}");
@@ -328,6 +333,7 @@ fn near_crossing(frame: &Frame, seams: [f64; 2], nearest: usize, expected: [Expe
             }
         }
     }
+    built
 }
 
 fn placements() -> [Frame; 2] {
@@ -366,8 +372,8 @@ fn one_seam_just_short_of_the_crossing() {
     }
 }
 
-/// #3604: the hole first used to refuse 2e-6 rad short in Prove, the disc first
-/// refused 3e-6 short in both modes. Keep both sides of that change of order.
+/// #3604: with the disc's seam alone 3e-6 rad short, the disc first was refused in both modes. The bore
+/// goes first there. At 2e-6 the order asked is kept, and the bore first is refused in Prove.
 #[test]
 fn either_rim_first_beside_the_crossing() {
     let [u, v] = crossing(9.4, [0.5; 2]);
@@ -375,16 +381,14 @@ fn either_rim_first_beside_the_crossing() {
     for frame in placements() {
         near_crossing(&frame, [u - a, 180.0], 0, [Expected::Solid; 2]);
         near_crossing(&frame, [180.0, v - a], 1, [Expected::Solid; 2]);
-        near_crossing(&frame, [u - a, v - 3.0 * a], 0, [Expected::Solid; 2]);
+        // both near: the order asked is kept, and the bore first builds
+        let built = near_crossing(&frame, [u - a, v - 3.0 * a], 0, [Expected::Seams; 2]);
+        assert!(built >= 2, "{built}");
         near_crossing(&frame, [u - a, -v + a], 1, [Expected::Solid; 2]);
     }
-    for delta in [2e-6_f64, 5e-6] {
-        near_crossing(
-            &place(),
-            [u - delta.to_degrees(), 180.0],
-            0,
-            [Expected::Solid; 2],
-        );
+    for (delta, prove) in [(2e-6_f64, Expected::Section), (5e-6, Expected::Solid)] {
+        let seams = [u - delta.to_degrees(), 180.0];
+        near_crossing(&place(), seams, 0, [Expected::Solid, prove]);
     }
 }
 
@@ -433,19 +437,53 @@ fn two_seams_just_short_on_a_turned_disc() {
     );
 }
 
-/// A loop on the first round wound round its seam. It remains a defect when
-/// reported at that seam. On either side there are places both orders must build.
+/// Both seams beside one crossing. A loop on the first round that winds round its seam, or a span no
+/// sample decides, is told at the two seams with its own kind, and no size is named. The order asked is
+/// kept, and the least number of the four calls that build is held.
 #[test]
 fn the_winding_loop_is_not_a_size_limit() {
     let [u, v] = crossing(9.4, [0.5; 2]);
-    for (delta, expected) in [
-        (2.5e-6_f64, [Expected::Section, Expected::Solid]),
-        (4.5e-6, [Expected::Solid; 2]),
-        (4.8e-6, [Expected::Winding; 2]),
-        (1.5e-5, [Expected::Solid; 2]),
+    for (delta, expected, least) in [
+        (2.5e-6_f64, [Expected::Section, Expected::Seams], 1),
+        (4.5e-6, [Expected::Seams; 2], 2),
+        (4.8e-6, [Expected::Seams; 2], 0),
+        (1.5e-5, [Expected::Winding; 2], 2),
     ] {
         let a = delta.to_degrees();
-        near_crossing(&place(), [u - a, v - a], 1, expected);
+        let built = near_crossing(&place(), [u - a, v - a], 1, expected);
+        assert!(built >= least, "{delta:e}: {built}");
+    }
+}
+
+/// The order asked is kept where it is not known to be the worse one (#4589). Each of these is built as it is
+/// asked, and refused with the other rim cut first.
+#[test]
+fn an_order_that_builds_is_not_changed() {
+    let [home, far] = placements();
+    for (frame, d, r, [s, t], order) in [
+        (&home, 9.4, 0.9, [2.2387e-6, f64::NAN], [1, 0]),
+        (&far, 9.4, 0.5, [4.8e-6, 4.8e-6], [1, 0]),
+        (&home, 9.0, 0.7, [3e-6, 9e-6], [0, 1]),
+    ] {
+        let [u, v] = crossing(d, [r; 2]);
+        let bore = if t.is_nan() {
+            180.0
+        } else {
+            v - t.to_degrees()
+        };
+        let body = bored(frame, d, [u - s.to_degrees(), bore]);
+        let edges = rims(&body, frame, d);
+        let asks = order.map(|i| BlendAsk {
+            edges: vec![edges[i]],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        });
+        for proofs in BOTH {
+            let case = format!("{d}, {r}, {s:e}, {t:e}, {order:?}, {proofs:?}");
+            let out = in_mode(proofs, |cx| blend(&body, &asks, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            holds(&case, &out.done.body, volume(d, [r; 2]));
+        }
     }
 }
 

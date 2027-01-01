@@ -3417,13 +3417,20 @@ fn order_at_ridge(
 }
 
 /// The two round faces could not be intersected, or the loop on the first wound round
-/// its seam. Check the faces against the tools: a torus elsewhere on the part, a stop
-/// or a spent budget keeps the Boolean's own cause.
+/// its seam. Check the faces against the tools: a torus elsewhere on the part keeps the
+/// Boolean's own cause. With both seams at the crossing any cause is told at them. A stop
+/// or a spent budget never is.
 fn ridge_pair(ridge: Ridge, e: &BooleanError, changes: Option<&Changes>, tools: &[Tool]) -> bool {
-    use scx_boolean::{BooleanDefect, BooleanRefusal, BooleanUnsupported};
+    use scx_boolean::{BooleanDefect, BooleanUnsupported};
     use scx_ssi::SsiError;
     use scx_surface::SurfaceKind::Torus;
 
+    // Both seams cut the ridge at this crossing: the span between them can be shorter than its own
+    // recorded accuracy, or left undecided (#4243), and the Boolean names no edge there. The rails
+    // cross and leave flat between them, so the size is not the reason, whatever the cause is.
+    if ridge.other.is_some() {
+        return !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted);
+    }
     let [first, second] = tools else { return false };
     let on_first = |face| {
         let Some(from) = changes.and_then(|c| c.faces.origins(face)) else {
@@ -3445,10 +3452,6 @@ fn ridge_pair(ridge: Ridge, e: &BooleanError, changes: Option<&Changes>, tools: 
             face,
             cause: "pcurve_loop_winds",
         }) => operand.index() == 0 && on_first(*face),
-        // The ridge between the two seam cuts can be shorter than its own recorded
-        // accuracy (#4243). The Boolean gives no edge id here. Name both seams only
-        // for this configuration and keep the refusal, including its kind.
-        BooleanError::Refused(BooleanRefusal::ShorterThanResolution) => ridge.other.is_some(),
         _ => false,
     }
 }
