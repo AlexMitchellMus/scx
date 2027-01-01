@@ -305,11 +305,38 @@ fn stop_ends_on_a_leaning_end_carried_on() {
     }
 }
 
+/// The plate's end and the underside both run on by 3 over 14 across the step's foot, both styles on planes and
+/// nets. By hand, `y` into the step from the foot and `z` up: the blend's section times its length at the
+/// section's centroid, `30 + 3/14 y`, and `z` more for a run-on.
+#[test]
+fn both_styles_end_on_their_own_plane_at_a_skew_end() {
+    let part = Part { skew: 3.0, ..PLAIN };
+    let b = part.body();
+    gains(
+        "skew chamfer",
+        &b,
+        chamfer_ask,
+        [134.035_714_286, 138.535_714_286],
+    );
+    gains(
+        "skew round",
+        &b,
+        round_ask,
+        [57.665_156_685, 58.959_406_273],
+    );
+}
+
 /// An end that leans back over the blend by more than 10 degrees would end it short of the picked edge's
 /// end. There every style goes on to the underside, as down a rib's sloping end, and no choice is offered.
 #[test]
 fn an_end_that_leans_back_over_the_blend_has_no_choice() {
-    for (degrees, choice) in [(9.99, true), (10.01, false)] {
+    for (degrees, choice) in [
+        (9.99, true),
+        (9.999_99, true),
+        (10.0, true),
+        (10.000_01, false),
+        (10.01, false),
+    ] {
         let part = Part {
             under: 10.0 * fmath::tan(f64::to_radians(degrees)),
             ..PLAIN

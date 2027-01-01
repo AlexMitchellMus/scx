@@ -6947,7 +6947,7 @@ fn corner_edges(
         if matches!(e.shape(), EdgeShape::Collapsed) {
             continue;
         }
-        if blended.iter().all(|b| b.0 != id) && !others.contains(&id) {
+        if blended.iter().all(|b| b.0 != id) {
             others.push(id);
         }
     }

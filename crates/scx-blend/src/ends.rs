@@ -1123,11 +1123,17 @@ impl End<'_> {
         stop: &Stop,
     ) -> Result<Option<Foot>, PlanError> {
         let (body, e, v) = (self.body, self.e, self.v);
-        stop.check().map_err(|_| PlanError::Stopped)?;
-        let star = body.vertex(v).map_or(0, |x| x.edges().count());
-        budget
-            .charge(1 + star as u64)
-            .map_err(PlanError::Exhausted)?;
+        // a unit before each edge of the star is asked for, the end of them included
+        let mut star = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        loop {
+            #[cfg(test)]
+            crate::trace::sets_the_stop(stop, budget.used());
+            stop.check().map_err(|_| PlanError::Stopped)?;
+            budget.charge(1).map_err(PlanError::Exhausted)?;
+            if star.next().is_none() {
+                break;
+            }
+        }
         let others = crate::plan::others_at(body, v, &[(e, Reach::of_ask(self.ask))])?;
         if others.len() != 3 {
             return Ok(None);
@@ -1917,6 +1923,77 @@ mod tests {
         // the half with no other corner; the drum's seam ends on the other
         assert_eq!(faces.iter().map(corners).min(), Some(2));
         assert!(!one_surface(&cut, e, &mut Boxes::new()));
+    }
+
+    /// The edges that meet at an end are paid for one by one as they are read: where many lines run out from a
+    /// block's corner over its top, a short grant ends the count and a stop is heard within it.
+    #[test]
+    fn the_edges_at_an_end_are_paid_for_as_they_are_read() {
+        use scx_curve::Line;
+        let doc = Document::default();
+        let block = prism(
+            &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            &Frame::WORLD,
+            10.0,
+        );
+        let corner = Point3::new(0.0, 0.0, 10.0);
+        let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 9.0);
+        let top = block.faces().find(top).unwrap().id();
+        for lines in [16_u32, 64, 256] {
+            let cuts: Vec<scx_boolean::Cut> = (0..lines)
+                .map(|i| {
+                    let turn = core::f64::consts::FRAC_PI_2 * (f64::from(i) + 0.4);
+                    let (y, x) = scx_num::fmath::sin_cos(turn / f64::from(lines));
+                    let line = Line::new(corner, Vec3::new(x, y, 0.0)).unwrap();
+                    let over = scx_num::extent1d::Extent1d::new(0.0, 20.0).unwrap();
+                    scx_boolean::Cut::over(Curve::Line(line), over)
+                })
+                .collect();
+            let mut plain = PlainCx::new();
+            let made = scx_boolean::imprint_curves(&block, top, &cuts, &mut plain.cx(&doc));
+            let b = made.unwrap().done.body;
+            let at = |v: &scx_brep::Vertex<'_>| (v.point() - corner).length() < 1e-9;
+            let v = b.vertices().find(at).unwrap();
+            assert_eq!(v.edges().count(), lines as usize + 3);
+            let down = |e: &scx_brep::Edge<'_>| e.start().point().z.min(e.end().point().z) < 1.0;
+            let e = v.edges().find(down).unwrap();
+            let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            let faces = <[FaceId; 2]>::try_from(faces).unwrap();
+            let ask = BlendAsk {
+                edges: vec![e.id()],
+                size: Size::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+            };
+            let end = End {
+                body: &b,
+                e: e.id(),
+                v: v.id(),
+                ask: &ask,
+                keeps: false,
+                direction: Vec3::ZERO,
+            };
+            let read = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let got = end.under_overhang(faces, &mut budget, stop);
+                (got, budget.used())
+            };
+            // a unit for each edge, and one for their end
+            let work = u64::from(lines) + 4;
+            let (got, used) = read(u64::MAX, &Stop::new());
+            assert!(got.unwrap().is_none());
+            assert_eq!(used, work);
+            assert!(read(work, &Stop::new()).0.is_ok());
+            let set = Stop::new();
+            set.set();
+            assert!(matches!(read(work, &set), (Err(PlanError::Stopped), 0)));
+            for units in [0, work / 2, work - 1] {
+                let short = read(units, &Stop::new()).0;
+                assert!(matches!(short, Err(PlanError::Exhausted(_))), "{units}");
+                let (got, used) = crate::trace::stops_after(units, |stop| read(u64::MAX, stop));
+                assert!(matches!(got, Err(PlanError::Stopped)), "{units}");
+                assert_eq!(used, units);
+            }
+        }
     }
 
     /// A wall parted by a line, the planes of its two halves moved apart along their normal: one surface where
