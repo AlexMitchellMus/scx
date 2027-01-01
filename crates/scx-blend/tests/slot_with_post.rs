@@ -10,7 +10,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Blended, GeomError, InsertError};
+use scx_blend::{
+    BesideWhy, BlendAsk, BlendOptions, Blended, GeomError, InsertError, OverOpeningWhy,
+};
+use scx_boolean::{BooleanDefect, BooleanError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::budget::Stop;
@@ -186,23 +189,44 @@ fn a_post_a_hair_out_of_reach_changes_nothing() {
     }
 }
 
-/// One that stands over the top and begins exactly the resolution past the blend may be refused, by a
-/// step that fails (a limit, not a wish): never is the wedge under the floor left without a word.
+/// What a chamfer and a round take across the slot, by hand: the second as
+/// [`a_round_crosses_the_slot_too`] works it out.
+const BY_HAND: [(bool, f64); 2] = [(false, ACROSS), (true, 78.271_283_84)];
+
+/// A post that begins exactly the resolution past the blend is passed where it ends level with the top.
+/// Over one that stands out over the top a Boolean of the route loses its way, a known defect: no other
+/// failure may take its place, and a body that comes out all the same has the volume worked out by hand.
 #[test]
-fn a_post_over_the_top_by_the_resolution_is_never_wrong() {
-    let b = union(&slotted(), &square(2.5 + 1e-5, 3.0));
-    for round in [false, true] {
+fn a_post_by_the_resolution_is_passed_or_the_known_defect() {
+    for (round, truth) in BY_HAND {
+        let level = union(&slotted(), &square(2.5 + 1e-5, 1.0));
+        takes(
+            "level",
+            &level,
+            &[asked(&level, &[LEFT, RIGHT], round)],
+            truth,
+        );
+        let b = union(&slotted(), &square(2.5 + 1e-5, 3.0));
         for proofs in MODES {
             match blended(&b, &[asked(&b, &[LEFT, RIGHT], round)], proofs) {
                 Ok(d) => {
                     sound("by the resolution", &d.done.body);
                     let v = vol(&b) - vol(&d.done.body);
-                    assert!(v > on_walls(round) + 0.4, "{round} {proofs:?}: {v}");
+                    assert!((v - truth).abs() < 1e-6, "{round} {proofs:?}: {v}");
                 }
-                Err(e) => assert!(
-                    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Defect),
-                    "{round} {proofs:?}: {e:?}"
-                ),
+                Err(e) => {
+                    let InsertError::OverOpening { cause, .. } = &e else {
+                        panic!("{round} {proofs:?}: {e:?}");
+                    };
+                    let known = matches!(
+                        **cause,
+                        OverOpeningWhy::Boolean(BooleanError::Defect(BooleanDefect::Trace {
+                            operand,
+                            ..
+                        })) if operand.raw() == 1
+                    );
+                    assert!(known, "{round} {proofs:?}: {e:?}");
+                }
             }
         }
     }
@@ -246,39 +270,32 @@ fn a_g2_round_crosses_the_slot_too() {
     }
 }
 
-/// Where a blend ends does not depend on its section: a round of continuous curvature ends on the slot's
-/// walls where a post is in its reach, as a circular one does, also where the post stands out over the
-/// top and the round could be led round it. Where that end is not built it is refused by name.
+/// Where a blend ends does not depend on its section: a post in reach of a round of continuous curvature
+/// stops it at the slot's walls as it does a circular one. That end is not built for such a round, which
+/// says so, also where the post stands out over the top: it is never led round the post and on.
 #[test]
-fn a_g2_round_ends_on_the_walls_before_a_post_in_reach() {
-    let ask = |b: &Brep, at: &[[f64; 3]]| [g2_ask(edges_at(b, at), SIZE)];
-    // what it takes of an edge 60 long with nothing in it
-    let whole = block([0.0; 3], [60.0, 30.0, 20.0]);
-    let done = blended(&whole, &ask(&whole, &[[30.0, 0.0, 20.0]]), Proofs::Prove).unwrap();
-    let walls = 58.0 / 60.0 * (vol(&whole) - vol(&done.done.body));
-    for from in [0.5, 1.0, 2.0, 2.4] {
-        let b = union(&slotted(), &square(from, 3.0));
-        takes(
-            &format!("G2, {from}, tall"),
-            &b,
-            &ask(&b, &[LEFT, RIGHT]),
-            walls,
-        );
-    }
-    for high in [0.99, 1.0] {
-        let b = union(&slotted(), &square(1.0, high));
+fn a_g2_round_with_a_post_in_reach_is_refused_by_name() {
+    for (from, high) in [
+        (0.5, 3.0),
+        (1.0, 3.0),
+        (2.0, 3.0),
+        (2.4, 3.0),
+        (1.0, 1.0),
+        (1.0, 0.99),
+    ] {
+        let b = union(&slotted(), &square(from, high));
+        stays("a circular round", &b, true);
         for proofs in MODES {
-            let refused = blended(&b, &ask(&b, &[LEFT, RIGHT]), proofs);
-            assert!(
-                matches!(
-                    refused,
-                    Err(InsertError::Geom {
-                        cause: GeomError::RibNeedsGeneral { .. },
-                        ..
-                    })
-                ),
-                "{high} {proofs:?}: {refused:?}"
+            let ask = g2_ask(edges_at(&b, &[LEFT, RIGHT]), SIZE);
+            let refused = blended(&b, &[ask], proofs);
+            let named = matches!(
+                refused,
+                Err(InsertError::Geom {
+                    cause: GeomError::RibNeedsGeneral { .. },
+                    ..
+                })
             );
+            assert!(named, "{from}, {high} {proofs:?}: {refused:?}");
         }
     }
 }
@@ -657,6 +674,22 @@ fn a_slot_across_a_disc_s_rim_is_crossed_past_a_post() {
                     let b = union(&slotted, &post);
                     let case = format!("{long}, {from} behind, {high} high");
                     takes(&case, &b, &[ask(rim(&b), SIZE)], truth);
+                }
+            }
+            // in reach, also one over the top that the blend could be led round and on: the end on the
+            // slot's walls is not built here, and the blend says no
+            for (from, high) in [(1.0, 1.0), (0.5, 3.0), (1.5, 3.0), (2.4, 3.0)] {
+                let square = block([-0.5, 19.0 - from, 8.0], [1.0, 1.0, 1.0 + high]);
+                let round = cylinder([0.0, 19.5 - from, 8.0], [0.0, 0.0, 1.0], 0.5, 1.0 + high);
+                for post in [square, round] {
+                    let b = union(&slotted, &post);
+                    for proofs in MODES {
+                        let refused = blended(&b, &[ask(rim(&b), SIZE)], proofs);
+                        assert!(
+                            refused.as_ref().is_err_and(by_name),
+                            "{long}, {from} behind, {high} high, {proofs:?}: {refused:?}"
+                        );
+                    }
                 }
             }
         }

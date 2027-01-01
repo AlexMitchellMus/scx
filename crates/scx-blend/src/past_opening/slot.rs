@@ -27,7 +27,8 @@
 //! the blend's section is filled round where the blend takes nothing of it. Else it is in the blend's
 //! way, and each piece ends on its wall. Where the blend ends does not depend on its section: of one
 //! that is neither a chamfer nor a circular round the triangle from the edge to the rails is asked,
-//! which holds it, and what is not shown to stand clear of that as a whole is in the way ([`Takes`]).
+//! which holds it, and what is not shown to stand clear of that as a whole is in the way ([`Takes`]). The
+//! built blend alone does not tell: it may have been led round what stands out over the top, and on.
 //!
 //! **Beside a foot** an opening in which something stands is not filled, and the ends lie on the walls.
 //! That leaves out what goes on over a ceiling lower than the blend, a window's: where the borders of
@@ -739,32 +740,59 @@ impl Wedge {
 }
 
 /// What tells whether a blend takes something of what stands in its slot ([`Slot::cuts`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Takes {
     /// A chamfer's or a round's own section between flat faces: asked at points here, and between them of
     /// the blend once it is built.
     Section(Wedge),
-    /// Of any other section between flat faces the two rails: the triangle to them holds it. A blend of
-    /// such a section may give way to what it meets and leave that whole, so the built one does not tell.
+    /// Of any other section between flat faces the two rails: the triangle to them holds it.
     Within([Vec3; 2]),
-    /// A chamfer or a round between other faces: the built blend tells.
-    Built,
-    /// Any other section there: not told.
+    /// Between other faces: what the blend takes, as a solid of its own.
+    Swept(Swept),
+    /// Not told.
     Untold,
 }
 
 impl Takes {
-    /// Of the `ask`, whose `rails` are given between flat faces.
-    fn of(ask: &BlendAsk, rails: Option<[Vec3; 2]>) -> Self {
-        match (Wedge::is_round(ask), rails) {
-            (Some(round), Some(rails)) => Self::Section(Wedge { rails, round }),
-            (None, Some(rails)) => Self::Within(rails),
-            (Some(_), None) => Self::Built,
-            (None, None) => Self::Untold,
+    /// Of the `ask`, of the size `reach`, by the outline of its section: the `corners` [`about`] gives at
+    /// `sides`, along `way`. Between two `flat` faces along a line the triangle alone is asked.
+    fn of(
+        ask: &BlendAsk,
+        (sides, corners, reach): (&[Side; 2], &[Vec3], f64),
+        (way, flat): (Way, bool),
+    ) -> Self {
+        let Some(rails) = rails(sides, corners) else {
+            return Self::Untold;
+        };
+        match Wedge::is_round(ask) {
+            Some(round) if flat => Self::Section(Wedge { rails, round }),
+            None if flat => Self::Within(rails),
+            round => {
+                let to = if matches!(sides[0], Side::Flat(_)) {
+                    2
+                } else {
+                    3
+                };
+                let (first, second) = corners.split_at(to.min(corners.len()));
+                let centre = if round == Some(true) {
+                    let Some(out) = sides[0].out(rails[0]) else {
+                        return Self::Untold;
+                    };
+                    Some(rails[0] - out * reach)
+                } else {
+                    None
+                };
+                Self::Swept(Swept {
+                    way,
+                    first: first.to_vec(),
+                    second: second.to_vec(),
+                    centre,
+                })
+            }
         }
     }
 
-    /// The section, or the triangle that holds it, where the rails are known.
+    /// The section, or the triangle that holds it, between flat faces.
     fn wedge(&self) -> Option<Wedge> {
         match *self {
             Self::Section(wedge) => Some(wedge),
@@ -772,7 +800,74 @@ impl Takes {
                 rails,
                 round: false,
             }),
-            Self::Built | Self::Untold => None,
+            Self::Swept(_) | Self::Untold => None,
+        }
+    }
+}
+
+/// What a blend takes along its edge, or more where its section is neither a chord nor a circle: the
+/// outline from the edge to both rails, swept along the edge's line or turned about its circle's axis.
+#[derive(Debug, Clone)]
+struct Swept {
+    way: Way,
+    /// From the edge along one side to its rail, and from there on along the other side to its rail, the
+    /// edge left out: places seen from the edge, of a polygon that holds both sides.
+    first: Vec<Vec3>,
+    second: Vec<Vec3>,
+    /// The middle of a round's circle; `None` for the chord.
+    centre: Option<Vec3>,
+}
+
+impl Swept {
+    /// The solid, where the edge passes `at`, and along a line as `far` as what it is asked about; `None`
+    /// where it is not made.
+    fn solid(&self, at: Point3, far: f64, meter: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
+        // along a line its normal; about an axis outward from it, and along it
+        let frame = match self.way {
+            Way::Line(d) => {
+                let out = self.first.last().and_then(|r| r.normalized());
+                out.and_then(|x| Frame::new(at, d, x.into()))
+            }
+            Way::Turn { centre, axis, .. } => {
+                let (_, arm, _) = Way::arms(at, centre, axis);
+                Frame::new(centre, arm.cross(axis), arm)
+            }
+        };
+        let Some(frame) = frame else {
+            return Ok(None);
+        };
+        let (o, x, y) = (frame.origin(), frame.x().into(), frame.y().into());
+        let flat = |v: Vec3| {
+            let v = at + v - o;
+            Point2::new(v.dot(x), v.dot(y))
+        };
+        let there: Vec<Point2> = self.first.iter().map(|v| flat(*v)).collect();
+        let mut back: Vec<Point2> = self.second.iter().rev().map(|v| flat(*v)).collect();
+        back.extend(there.first());
+        let (Some(&from), Some(&to)) = (there.last(), back.first()) else {
+            return Ok(None);
+        };
+        let lines = |of: &[Point2]| -> Vec<Segment> {
+            let pairs = of.iter().zip(of.iter().skip(1));
+            pairs.map(|(a, b)| Segment::line(*a, *b)).collect()
+        };
+        let mut outline = lines(&there);
+        outline.push(match self.centre.map(flat) {
+            Some(c) => {
+                let turn = (from - c).cross(to - c);
+                let sense = if turn > 0.0 {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                Segment::arc(c, from, to, sense)
+            }
+            None => Segment::line(from, to),
+        });
+        outline.extend(lines(&back));
+        match self.way {
+            Way::Line(_) => meter.prism(&frame, outline, Vec::new(), [-far, far], cx),
+            Way::Turn { .. } => meter.ring(&frame, outline, cx),
         }
     }
 }
@@ -1415,7 +1510,11 @@ impl Reader<'_> {
                 && matches!(way, Way::Line(_))
                 && matches!(sides, [Side::Flat(_), Side::Flat(_)])
         });
-        let takes = Takes::of(a.ask, flat_rails);
+        let takes = Takes::of(
+            a.ask,
+            (&sides, &corners, reach),
+            (way, flat_rails.is_some()),
+        );
         self.takes = takes.wedge().map(|wedge| (a.at, wedge));
         for &(e, _) in &starts {
             let Some(run) = self.straight(e, near) else {
@@ -1455,7 +1554,10 @@ impl Reader<'_> {
             // what the first reading tells of the opening holds: the others are for one in which
             // something stands
             told.get_or_insert((self.under, self.guessed));
-            readings.push(Slot { takes, ..read });
+            readings.push(Slot {
+                takes: takes.clone(),
+                ..read
+            });
         }
         if let Some((under, guessed)) = told {
             (self.under, self.guessed) = (under, guessed);
@@ -2988,9 +3090,10 @@ fn meet((p, a, b): (Point2, f64, f64), (q, c, d): (Point2, f64, f64)) -> Option<
 }
 
 impl Slot {
-    /// Whether `stood`, that stands in the filling, is in the blend's way: a chamfer or a round is seen to
-    /// take something of it at a corner of it or at one of the points read of its edges, each edge paid
-    /// for first; and of another section it is not shown to be clear ([`Self::is_clear`]).
+    /// Whether `stood`, that stands in the filling, is in the blend's way. Between flat faces a chamfer or
+    /// a round is seen to take something of it at a corner of it or at one of the points read of its edges,
+    /// each edge paid for first; and of another section it is not shown to be clear ([`Self::is_clear`]).
+    /// Between others a Boolean tells whether what the blend takes meets it. What is not told is in the way.
     ///
     /// # Errors
     ///
@@ -3001,20 +3104,51 @@ impl Slot {
         meter: &mut Meter,
         cx: &mut Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let wedge = match self.takes {
-            Takes::Section(wedge) => wedge,
-            Takes::Within(rails) => return Ok(!self.is_clear(stood, rails, meter, cx)?),
-            Takes::Built => return Ok(false),
+        let clear = match &self.takes {
+            Takes::Section(wedge) => {
+                for e in stood.edges() {
+                    meter.pay(POINTS, cx)?;
+                    let mut points = points_of(stood, e.id()).into_iter();
+                    if points.any(|p| wedge.takes(p - self.at, self.fine, self.fine)) {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            Takes::Within(rails) => self.is_clear(stood, *rails, meter, cx),
+            Takes::Swept(swept) => self.is_apart(stood, swept, meter, cx),
             Takes::Untold => return Ok(true),
         };
-        for e in stood.edges() {
-            meter.pay(POINTS, cx)?;
-            let mut points = points_of(stood, e.id()).into_iter();
-            if points.any(|p| wedge.takes(p - self.at, self.fine, self.fine)) {
-                return Ok(true);
-            }
+        match clear {
+            // a step that fails here tells nothing of the post
+            Err(InsertError::OverOpening { .. }) => Ok(true),
+            clear => Ok(!clear?),
         }
-        Ok(false)
+    }
+
+    /// Whether `stood` and what the blend takes have nothing in common, by a Boolean.
+    fn is_apart(
+        &self,
+        stood: &Brep,
+        swept: &Swept,
+        meter: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Some(held) = stood.bounding_box() else {
+            return Ok(false);
+        };
+        let far = held
+            .min()
+            .distance(self.at)
+            .max(held.max().distance(self.at))
+            + held.min().distance(held.max());
+        // perf: #3597: per slot in which something stands between faces that are not both flat, a solid
+        // and a Boolean
+        let Some(taken) = swept.solid(self.at, far, meter, cx)? else {
+            return Ok(false);
+        };
+        let met = meter.op(stood, &taken, scx_boolean::BooleanOp::Intersect, cx)?;
+        Ok(met.is_some_and(|m| m.body.faces().len() == 0))
     }
 
     /// Whether the whole of `stood` is shown to lie past the chord between the `rails`, or before it by no
@@ -3360,7 +3494,7 @@ mod tests {
         }
     }
 
-    /// Four times as many posts cost four times as much there.
+    /// Eight posts more cost the same there, whatever stands in the slot already.
     #[test]
     fn a_row_of_posts_told_clear_costs_what_it_has() {
         let work = |posts| {
@@ -3373,9 +3507,12 @@ mod tests {
             assert!(!cut.unwrap(), "{posts}");
             work
         };
-        let [four, sixteen] = [4, 16].map(work);
-        assert!(sixteen >= 4 * four - 8, "{four} {sixteen}");
-        assert!(sixteen <= 5 * four, "{four} {sixteen}");
+        let [four, twelve, twenty] = [4, 12, 20].map(work);
+        assert!(twelve > 2 * four, "{four} {twelve} {twenty}");
+        assert!(
+            (twenty - twelve).abs_diff(twelve - four) <= 8,
+            "{four} {twelve} {twenty}"
+        );
     }
 
     /// A wall on a plate of 400 sides, its window open at the wall's end, 3 high; the plate's top.

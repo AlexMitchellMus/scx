@@ -563,6 +563,23 @@ impl Meter {
         }
     }
 
+    /// The `outline` turned all the way about `frame`'s y axis, metered.
+    fn ring(&mut self, frame: &Frame, outline: Vec<Segment>, cx: &mut Cx<'_>) -> Step<Brep> {
+        self.pay(outline.len() as u64, cx)?;
+        let Ok(region) = Region::new(outline, Vec::new(), cx.doc.resolution()) else {
+            return Ok(None);
+        };
+        let r = self.run(
+            cx,
+            |cx| scx_make::revolve(&region, frame, Turn::Full, cx),
+            |_| 0,
+        )?;
+        match r {
+            Ok(made) => Ok(Some(made.body)),
+            Err(e) => self.failed(e.kind(), || crate::insert::OverOpeningWhy::Make(e), cx),
+        }
+    }
+
     /// Where `p` lies in `body`, on the balance.
     fn class(&mut self, body: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step<PointClass> {
         let before = self.budget.used();

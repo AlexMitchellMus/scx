@@ -33,6 +33,7 @@
 //! reaches it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use scx_bodyq::{OpeningWall, PastEnd};
@@ -536,7 +537,7 @@ impl Side {
     }
 
     /// The outward normal at the point `p` of the side.
-    fn out(&self, p: Vec3) -> Option<Vec3> {
+    pub(super) fn out(&self, p: Vec3) -> Option<Vec3> {
         match *self {
             Self::Flat(n) => Some(n),
             Self::Arc(c, _, s) => Some(Vec3::from((p - c).normalized()?) * s),
@@ -3133,13 +3134,9 @@ fn filled_round(
     )
 }
 
-/// What one start of [`on_quadrics`] comes to.
-enum Start {
-    /// Its answer.
-    Done(Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>),
-    /// The blend takes something of what stands in the slots at these places.
-    Cut(BTreeSet<usize>),
-}
+/// What one start of [`on_quadrics`] comes to: its answer, or the places of the slots in which the blend
+/// takes something of what stands there, to go on without.
+type Start = ControlFlow<Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>, BTreeSet<usize>>;
 
 /// [`beside_openings`] on a body whose faces about the openings are planes, cylinders and cones;
 /// `None` as there; the inner error, the end that is not built and why.
@@ -3159,8 +3156,8 @@ fn on_quadrics(
     // walls, and the rest is built again. So there is one start more than slots at most
     loop {
         match with_slots(body, asks, opts, (ends, slots, &crossed), meter, cx)? {
-            Start::Done(answer) => return Ok(answer),
-            Start::Cut(cut) => {
+            Start::Break(answer) => return Ok(answer),
+            Start::Continue(cut) => {
                 drop(cx.scratch.take_owed(mark));
                 meter.pay(crossed.len() as u64, cx)?;
                 crossed.retain(|i| !cut.contains(i));
@@ -3219,12 +3216,12 @@ fn with_slots(
             read = r.other();
         }
         if !made && failed {
-            return Ok(Start::Done(Err((s.edge, s.wall, BesideWhy::NotBuilt))));
+            return Ok(Start::Break(Err((s.edge, s.wall, BesideWhy::NotBuilt))));
         }
         if !made && s.over {
             // over a window's ceiling the ordinary blend would leave out what it cuts off there
             if !s.round {
-                return Ok(Start::Done(Err((s.edge, s.wall, BesideWhy::NotClear))));
+                return Ok(Start::Break(Err((s.edge, s.wall, BesideWhy::NotClear))));
             }
             left = left.or(Some((s.edge, s.wall)));
         }
@@ -3233,11 +3230,11 @@ fn with_slots(
     let first = crossed.first().and_then(|i| slots.get(*i));
     let slot = first.filter(|_| !run_on.is_empty());
     let Some((edge, wall)) = lone.or_else(|| slot.map(|s| (s.edge, s.wall))) else {
-        return Ok(Start::Done(Ok(None)));
+        return Ok(Start::Break(Ok(None)));
     };
     // round a circle the ordinary blend is asked first, but it is not asked here
     if let Some((edge, wall)) = left {
-        return Ok(Start::Done(Err((edge, wall, BesideWhy::NotClear))));
+        return Ok(Start::Break(Err((edge, wall, BesideWhy::NotClear))));
     }
     let mut asked: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
     for a in asks {
@@ -3264,7 +3261,7 @@ fn with_slots(
             .and_then(|[a, b]| Some(body.vertex(a)?.point().distance(body.vertex(b)?.point())))
             .unwrap_or(0.0);
         let Some(notch) = l.notch(length) else {
-            return Ok(Start::Done(Err((l.edge, l.wall, BesideWhy::PastThePart))));
+            return Ok(Start::Break(Err((l.edge, l.wall, BesideWhy::PastThePart))));
         };
         if l.level {
             blocks.push(notch);
@@ -3272,7 +3269,7 @@ fn with_slots(
         }
         notches.push(notch);
         if l.fill && !bends_one_way(&mut bends, l.wall, l.bend) {
-            return Ok(Start::Done(Err((l.edge, l.wall, BesideWhy::MixedBends))));
+            return Ok(Start::Break(Err((l.edge, l.wall, BesideWhy::MixedBends))));
         }
         if !l.fill || filled.contains(&l.wall) {
             continue;
@@ -3289,7 +3286,7 @@ fn with_slots(
                     }
                 }
             }
-            Err(why) => return Ok(Start::Done(Err((l.edge, l.wall, why)))),
+            Err(why) => return Ok(Start::Break(Err((l.edge, l.wall, why)))),
         }
     }
     // an opening with both its pieces picked alike beside these ends is filled too: one blend
@@ -3330,7 +3327,7 @@ fn with_slots(
             Err(e) => meter.failed(e.kind(), || crate::insert::OverOpeningWhy::Plan(e), cx)?,
         };
         let Some(bend) = bend.filter(|b| bends_one_way(&mut bends, at.wall, *b)) else {
-            return Ok(Start::Done(Err((edge, at.wall, BesideWhy::MixedBends))));
+            return Ok(Start::Break(Err((edge, at.wall, BesideWhy::MixedBends))));
         };
         if filled.contains(&at.wall) {
             continue;
@@ -3347,13 +3344,13 @@ fn with_slots(
     let mut columns = match columns(body, &plans, true, meter, cx)? {
         Columns::Made(c) => c,
         Columns::Inapplicable => {
-            return Ok(Start::Done(Err((edge, wall, BesideWhy::NotClear))));
+            return Ok(Start::Break(Err((edge, wall, BesideWhy::NotClear))));
         }
-        Columns::Failed => return Ok(Start::Done(Err((edge, wall, BesideWhy::NotBuilt)))),
+        Columns::Failed => return Ok(Start::Break(Err((edge, wall, BesideWhy::NotBuilt)))),
     };
     // perf: PF12383: per end on a step, a prism, a cut and the two Booleans of a filling
     for block in &blocks {
-        let not_built = Ok(Start::Done(Err((
+        let not_built = Ok(Start::Break(Err((
             block.edge,
             block.wall,
             BesideWhy::NotBuilt,
@@ -3397,14 +3394,14 @@ fn with_slots(
             for (i, stood) in &standing {
                 let lost = meter.op(stood, &d.done.body, scx_boolean::BooleanOp::Subtract, cx)?;
                 let Some(lost) = lost else {
-                    return Ok(Start::Done(Err((edge, wall, BesideWhy::NotBuilt))));
+                    return Ok(Start::Break(Err((edge, wall, BesideWhy::NotBuilt))));
                 };
                 if lost.body.faces().len() > 0 {
                     cut.insert(*i);
                 }
             }
             if !cut.is_empty() {
-                return Ok(Start::Cut(cut));
+                return Ok(Start::Continue(cut));
             }
             d.done.report.work = d.done.report.work.saturating_add(meter.used() - before);
             let before = meter.used();
@@ -3412,15 +3409,15 @@ fn with_slots(
             let spent = meter.used().saturating_sub(before);
             cx.scratch.note_charged(spent);
             d.done.report.work = d.done.report.work.saturating_add(spent);
-            Ok(Start::Done(if named? {
+            Ok(Start::Break(if named? {
                 Ok(Some(d))
             } else {
                 Err((edge, wall, BesideWhy::NotBuilt))
             }))
         }
-        Ok(None) => Ok(Start::Done(Err((edge, wall, BesideWhy::NotBuilt)))),
+        Ok(None) => Ok(Start::Break(Err((edge, wall, BesideWhy::NotBuilt)))),
         Err(InsertError::BesideOpening { edge, wall, why }) => {
-            Ok(Start::Done(Err((edge, wall, why))))
+            Ok(Start::Break(Err((edge, wall, why))))
         }
         Err(e) => Err(e),
     }
