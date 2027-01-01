@@ -13,7 +13,7 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EndStyle, InsertError, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
@@ -331,31 +331,209 @@ fn a_ledge_before_a_flat_wall_or_a_round_post() {
 
 /// The slope ends the slanted face's top edge alone: the other pick meets that one at the corner and turns away, the
 /// back edge onto an upright block, or the block's own back edge, which shares the corner's vertex and not the face.
-/// The slope holds no blend but the top edge's. Blends shallower than the slope falls in all.
+/// The slope holds no blend but the top edge's, and that on its whole plane, also where the plane is less deep under
+/// the corner than the blends are high (row `PF13923`), and on the part turned over.
 #[test]
 fn a_slope_holds_no_pick_that_ends_elsewhere() {
     let mut wrong = Vec::new();
-    let corner = 42.0 + 24.0 * 6.0 / 34.0;
-    for degrees in [1.0, 3.0, 5.0, 12.0] {
-        let part = Part::new(degrees, false);
-        let [_, cut_off, sloped] = part.bodies();
-        let [top, _] = part.picks();
-        let block = boxed([60.0, 30.0, 0.0], [96.0, 36.0, 30.0]);
-        let down = 28.0 * part.fall * (50.0 - corner) / (66.0 - corner);
-        let back = Point3::new(50.0, 36.0, 18.0 - down);
-        let behind = Point3::new(20.0, 36.0, 18.0);
-        for set in SIZES {
-            for (what, other, block) in [("block", back, Some(&block)), ("behind", behind, None)] {
-                // (a blend as deep as the slope falls there runs out over the slope itself, or takes too much at
-                // the corner, here as before this rule: not asked)
-                if set.0 > 24.0 * part.fall {
-                    continue;
+    for degrees in [1.0, 2.0, 3.0, 5.0, 12.0] {
+        for turned in [false, true] {
+            let beside = Beside::new(degrees, turned);
+            for set in SIZES {
+                for (what, other, block) in beside.others() {
+                    // (beside the block's own back edge these are refused, here as before this rule: an edge at
+                    // the corner can't be trimmed back)
+                    let refused = [
+                        (1.0, (0.5, true)),
+                        (1.0, (1.0, false)),
+                        (2.0, (1.0, true)),
+                        (2.0, (1.0, false)),
+                        (3.0, (2.0, true)),
+                    ];
+                    if block.is_none() && refused.contains(&(degrees, set)) {
+                        continue;
+                    }
+                    let picks = [(beside.top, true), (other, false)];
+                    let [_, cut_off, sloped] = &beside.bodies;
+                    let got = beside_a_wall(cut_off, (sloped, block), &picks, set);
+                    wrong
+                        .extend(got.map(|got| format!("{what} {degrees} {turned} {set:?}: {got}")));
                 }
-                let picks = [(top, true), (other, false)];
-                let got = beside_a_wall(&cut_off, (&sloped, block), &picks, set);
-                wrong.extend(got.map(|got| format!("{what} {degrees} {set:?}: {got}")));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A slanted face beside a slope, and an upright block on the back edge's end.
+struct Beside {
+    bodies: [Brep; 3],
+    block: Brep,
+    top: Point3,
+    back: Point3,
+    behind: Point3,
+}
+
+impl Beside {
+    fn new(degrees: f64, turned: bool) -> Self {
+        let part = Part::new(degrees, turned);
+        let corner = 42.0 + 24.0 * 6.0 / 34.0;
+        let down = 28.0 * part.fall * (50.0 - corner) / (66.0 - corner);
+        let x = if turned { [0.0, 36.0] } else { [60.0, 96.0] };
+        Self {
+            bodies: part.bodies(),
+            block: boxed([x[0], 30.0, 0.0], [x[1], 36.0, 30.0]),
+            top: part.picks()[0],
+            back: part.at(50.0, 36.0, 18.0 - down),
+            behind: part.at(20.0, 36.0, 18.0),
+        }
+    }
+
+    /// The other picks at the corner, each with what stands on its end.
+    fn others(&self) -> [(&'static str, Point3, Option<&Brep>); 2] {
+        [
+            ("block", self.back, Some(&self.block)),
+            ("behind", self.behind, None),
+        ]
+    }
+
+    /// The part with the block.
+    fn part(&self) -> Brep {
+        let [_, cut_off, sloped] = &self.bodies;
+        union(&union(cut_off, sloped), &self.block)
+    }
+}
+
+/// `body` with the picks blended in turn, every size its own ask, under `style`; what is left of it.
+fn blended(
+    body: &Brep,
+    picks: &[(Point3, f64)],
+    round: bool,
+    (style, proofs): (EndStyle, Proofs),
+) -> Result<Brep, InsertError> {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let one = picks.iter().all(|p| p.1 == picks[0].1);
+    let ask = |on: &[(Point3, f64)]| {
+        let edges = on.iter().map(|p| edge_at(body, p.0)).collect();
+        if round {
+            round_ask(edges, on[0].1)
+        } else {
+            chamfer_ask(edges, on[0].1)
+        }
+    };
+    let asks: Vec<BlendAsk> = if one {
+        vec![ask(picks)]
+    } else {
+        picks.chunks(1).map(ask).collect()
+    };
+    let opts = BlendOptions {
+        ends: style,
+        ..BlendOptions::default()
+    };
+    let made = blend_with(body, &asks, &opts, &mut cx)?;
+    sound("blended", &made.done.body);
+    Ok(made.done.body)
+}
+
+/// The top edge ends on the slope, the back edge on an upright block: the volumes of issue 4642.
+#[test]
+fn a_slight_slope_holds_the_top_edge_and_a_block_the_back_edge() {
+    let old = EndStyle::AsBefore;
+    for (degrees, size, round, want) in [
+        (1.0, 0.5, true, 64_640.302_5),
+        (1.0, 1.0, true, 64_636.709_4),
+        (1.0, 2.0, true, 64_620.264_4),
+        (1.0, 1.0, false, 64_628.152_3),
+        (2.0, 2.0, true, 64_465.191_7),
+        (3.0, 2.0, true, 64_308.744_7),
+        (3.0, 2.0, false, 64_273.482_0),
+    ] {
+        let beside = Beside::new(degrees, false);
+        let part = beside.part();
+        let nets = scx_bodyq::nurbs_twin(&part, &[]).unwrap().body;
+        for (what, body, how) in [
+            ("sample", &part, (old, Proofs::Sample)),
+            ("prove", &part, (old, Proofs::Prove)),
+            ("square", &part, (EndStyle::Square, Proofs::Sample)),
+            ("nets", &nets, (old, Proofs::Sample)),
+        ] {
+            // (a chamfer of the two on nets is refused at the corner, here as before this rule)
+            if what == "nets" && !round {
+                continue;
+            }
+            for picks in [[beside.top, beside.back], [beside.back, beside.top]] {
+                let got = blended(body, &picks.map(|p| (p, size)), round, how);
+                let got = match got {
+                    Ok(got) => vol(&got),
+                    Err(e) => panic!("{what} {degrees} {size} {round}: {e}"),
+                };
+                assert!(
+                    (got - want).abs() < 1e-4,
+                    "{what} {degrees} {size} {round}: {got}"
+                );
+            }
+        }
+    }
+}
+
+/// With the block's own back edge picked too, the back edge's blend runs through the corner, and nothing goes on past
+/// it for the slope to hold: the three build as they did.
+#[test]
+fn three_picks_at_the_corner_build() {
+    let beside = Beside::new(1.0, false);
+    let [_, cut_off, sloped] = &beside.bodies;
+    let picks = [
+        (beside.top, true),
+        (beside.back, false),
+        (beside.behind, false),
+    ];
+    for set in SIZES {
+        let got = beside_a_wall(cut_off, (sloped, Some(&beside.block)), &picks, set);
+        assert!(got.is_none(), "{set:?}: {got:?}");
+    }
+}
+
+/// The top edge in two pieces, both picked, is held as the whole one is, and so is one of another size than the back
+/// edge.
+#[test]
+fn a_parted_edge_and_unlike_sizes_are_held_too() {
+    let old = (EndStyle::AsBefore, Proofs::Sample);
+    let beside = Beside::new(1.0, false);
+    let [_, cut_off, sloped] = &beside.bodies;
+    let part = beside.part();
+    let whole = blended(&part, &[(beside.top, 2.0), (beside.back, 2.0)], true, old).unwrap();
+
+    let e = edge_at(&part, beside.top);
+    let Some(scx_brep::EdgeShape::Curve { interval, .. }) = part.edge(e).map(scx_brep::Edge::shape)
+    else {
+        panic!("the top edge has no curve")
+    };
+    let at = interval.evaluate(0.4);
+    let (doc, mut draft) = (Document::default(), part.clone().into_draft());
+    draft.split_edge(e, at).unwrap();
+    let parted = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let (corner, foot) = (
+        Point3::new(46.235_294, 36.0, 18.0),
+        Point3::new(66.0, 8.0, 18.0),
+    );
+    let along = |s: f64| (corner + (foot - corner) * s, 2.0);
+    for picks in [
+        [along(0.05), along(0.95), (beside.back, 2.0)],
+        [(beside.back, 2.0), along(0.95), along(0.05)],
+    ] {
+        let got = blended(&parted, &picks, true, old).unwrap();
+        assert!((vol(&got) - vol(&whole)).abs() < 1e-4, "{}", vol(&got));
+    }
+
+    let (top, back) = ((beside.top, 0.6), (beside.back, 1.0));
+    let all = blended(cut_off, &[top, back], false, old).unwrap();
+    let one = blended(cut_off, &[back], false, old).unwrap();
+    let kept = union(&cut(sloped, cut_off), &common(sloped, &one));
+    let want = vol(&union(&union(&all, &kept), &beside.block));
+    for picks in [[top, back], [back, top]] {
+        let got = blended(&part, &picks, false, old).unwrap();
+        assert!((vol(&got) - want).abs() < 1e-4, "{} for {want}", vol(&got));
+    }
 }
