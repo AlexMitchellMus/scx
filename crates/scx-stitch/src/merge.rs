@@ -606,13 +606,23 @@ impl Round {
 }
 
 /// The first edge of face `f` that no face on a plane has: one it uses both ways (a seam), or a
-/// collapsed one.
-fn seam_or_pole(body: &Brep, f: FaceId) -> Option<EdgeId> {
+/// collapsed one. A unit of the budget for each use, paid before it is read.
+fn seam_or_pole(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, StitchError> {
     let mut met = BTreeSet::new();
-    let mut edges = body.face(f)?.uses().map(scx_brep::Use::edge);
-    edges
-        .find(|e| !met.insert(e.id()) || matches!(e.shape(), EdgeShape::Collapsed))
-        .map(scx_brep::Edge::id)
+    for used in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+        budget.charge(UNIT)?;
+        stop.check()?;
+        let e = used.edge();
+        if !met.insert(e.id()) || matches!(e.shape(), EdgeShape::Collapsed) {
+            return Ok(Some(e.id()));
+        }
+    }
+    Ok(None)
 }
 
 /// Step 3 for one group: each member moved onto the group's surface where it is proved on it
@@ -659,7 +669,7 @@ fn settle(
             return Ok(true);
         }
         if !matches!(own, Some(Surface::Plane(_))) {
-            let proved = match seam_or_pole(body, m) {
+            let proved = match seam_or_pole(body, m, budget, stop)? {
                 Some(edge) => Err(NotOneSurface::SeamOrPole(edge)),
                 None => cover_against(body, m, &rep_surface, approx, budget, stop)?,
             };
@@ -1161,7 +1171,8 @@ mod tests {
         let ball = made::sphere(&Frame::WORLD, one, &doc).unwrap().body;
         let found = |b: &Brep| -> Vec<(bool, Option<bool>)> {
             let of = |f: scx_brep::Face<'_>| {
-                let edge = seam_or_pole(b, f.id()).and_then(|e| b.edge(e));
+                let edge = seam_or_pole(b, f.id(), &mut Budget::unlimited(), &Stop::new());
+                let edge = edge.unwrap().and_then(|e| b.edge(e));
                 let collapsed = edge.map(|e| matches!(e.shape(), EdgeShape::Collapsed));
                 (matches!(f.surface(), Surface::Plane(_)), collapsed)
             };
@@ -1171,6 +1182,28 @@ mod tests {
         of_bar.sort_unstable();
         assert_eq!(of_bar, [(false, Some(false)), (true, None), (true, None)]);
         assert_eq!(found(&ball), [(false, Some(true))]);
+    }
+
+    /// Each use read for a seam is paid for first, and the stop is read at each.
+    #[test]
+    fn the_look_for_a_seam_pays_for_each_use() {
+        let (doc, one) = (Document::default(), Length::from_mm(1.0));
+        let bar = made::cylinder(&Frame::WORLD, one, one, &doc).unwrap().body;
+        let flat = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
+        for f in bar.faces() {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let seam = seam_or_pole(&bar, f.id(), &mut budget, &stop).unwrap();
+            assert_eq!(seam.is_none(), flat(&f));
+            let used = budget.used();
+            assert!(used >= if flat(&f) { f.uses().count() as u64 } else { 2 });
+            let exact = seam_or_pole(&bar, f.id(), &mut Budget::new(used), &stop);
+            assert_eq!(exact.unwrap(), seam);
+            let short = seam_or_pole(&bar, f.id(), &mut Budget::new(used - 1), &stop);
+            assert!(matches!(short, Err(StitchError::Exhausted { .. })));
+            stop.set();
+            let stopped = seam_or_pole(&bar, f.id(), &mut Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(StitchError::Cancelled)));
+        }
     }
 
     /// A stop set while one member is proved ends the walk before the next is asked for.
