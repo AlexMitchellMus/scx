@@ -192,6 +192,43 @@ fn bend(from: [f64; 3], way: [f64; 3], side: [f64; 3], radius: f64, turn: f64) -
     }
 }
 
+/// A line shorter than the zone before or after a free curve has no wall of its own. The cap is then that
+/// much off, and the note says so; between two curves that stay, the later one is moved by as much.
+#[test]
+fn a_short_line_that_is_left_out_is_told() {
+    let parabola = || Part::Free(one_span(2, &[[0.0; 3], [5.0, 0.0, 0.0], [10.0, 5.0, 0.0]]));
+    for short in [2e-6, 5e-6, 8e-6] {
+        let line = || Part::Line([-short, 0.0, 0.0], [0.0; 3]);
+        let long = || Part::Line([-9.0, 0.0, 0.0], [-short, 0.0, 0.0]);
+        for (what, parts, walls) in [
+            ("before", vec![(line(), true), (parabola(), true)], 1),
+            ("after", vec![(parabola(), false), (line(), false)], 1),
+            (
+                "between",
+                vec![(long(), true), (line(), true), (parabola(), true)],
+                2,
+            ),
+        ] {
+            let chain = Chain {
+                what,
+                closed: false,
+                parts,
+            };
+            let text = chain.text([0.0, chain.len()], (1.0, Some(0.5)), PLAIN, Unit::Mm);
+            let got = read(&text);
+            let [b] = got.built.as_slice() else {
+                panic!("{what}, {short}: {:?}", got.unbuilt)
+            };
+            assert!(b.findings.is_clean(), "{what}, {short}: {:?}", b.findings);
+            assert_eq!(b.body.faces().len(), 2 * walls + 2, "{what}, {short}");
+            let [Note::DirectrixMoved { solid: 40, by }] = b.notes[..] else {
+                panic!("{what}, {short}: {:?}", b.notes)
+            };
+            assert!(short <= by && by <= 1e-5, "{what}, {short}: {by}");
+        }
+    }
+}
+
 /// The cubic from `a` to `b` that starts and ends as far along two ways as these are long.
 fn joins(a: [f64; 3], along: [f64; 3], b: [f64; 3], ends: [f64; 3]) -> Part {
     let first = std::array::from_fn(|k| a[k] + along[k]);

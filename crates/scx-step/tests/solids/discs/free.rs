@@ -1345,6 +1345,34 @@ pub(super) fn tells_its_work(text: &str, what: &str) {
     assert!(matches!(why, BuildError::Cancelled), "{what}: {why:?}");
 }
 
+/// The least budget that is enough is enough each time, and one less is told as spent.
+#[test]
+fn the_exact_work_of_a_tube_is_enough() {
+    let ring = (1.5, Some(1.0));
+    let text = along(&one_span(2, &BOW), [2.0, 6.0], ring, PLAIN, Unit::Mm);
+    let is_enough = |budget: u64| match within_work(&text, budget, false) {
+        Ok(_) => true,
+        Err(why) => {
+            assert_eq!(why.kind(), ErrorKind::Exhausted, "{budget}: {why:?}");
+            false
+        }
+    };
+    let mut enough = 1_u64;
+    while !is_enough(enough) {
+        enough *= 2;
+    }
+    let mut short = enough / 2;
+    while enough - short > 1 {
+        let mid = short.midpoint(enough);
+        if is_enough(mid) {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+    }
+    assert!(is_enough(enough) && !is_enough(enough - 1), "{enough}");
+}
+
 /// The disc may be as wide as the part it is swept along lets it, which is wider than the whole
 /// ellipse does: nearly up to the tightest bend there, and no farther. That bend is at an end of the long axis where the path comes by one, else at the end of the path closer to one.
 #[test]
