@@ -9947,7 +9947,10 @@ fn blend_or_retried(
             // section built there is cut off on the wall's plane, short of the wall
             let reached = match wall_stopped(asks, &refused, opts) {
                 Some(reached) => Some(reached),
-                None => round_draws_back(body, asks, &refused, cx)?,
+                None => match round_draws_back(body, asks, &refused, cx)? {
+                    Some(reached) => Some(reached),
+                    None => round_by_end_wall(body, asks, &refused, opts, cx)?,
+                },
             };
             if let Some(reached) = reached {
                 let reached = all_judged(body, asks, opts.wall_foot, reached, cx)?;
@@ -10220,6 +10223,83 @@ fn round_draws_back(
     }
     cx.scratch.note_charged(budget.uncounted());
     found
+}
+
+/// The contact of a constant round refused as too large or as running into the material (`e`),
+/// where its band holds the foot of a wall that hangs on the one its edge ends at (#4657, a rib
+/// in the corner): under [`WallFoot::Stop`] the round goes into the walls, as a chamfer does.
+/// `None` for any other refusal or round.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+fn round_by_end_wall(
+    body: &Brep,
+    asks: &[BlendAsk],
+    e: &InsertError,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
+    let Some((ask, edge)) = round_too_large(asks, e) else {
+        return Ok(None);
+    };
+    if opts.wall_foot != WallFoot::Stop {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let mut flats = crate::flat::Flats::default();
+    let mut on = FeetOn::default();
+    let found = hung_foot(body, edge, ask, &mut on, &mut flats, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    found
+}
+
+/// The first foot the band of `ask` along `edge` holds on either face whose run goes on to the
+/// foot of a wall the edge ends at ([`crate::round_into_wall::run_ends_pick`]).
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+fn hung_foot(
+    body: &Brep,
+    edge: EdgeId,
+    ask: &BlendAsk,
+    on: &mut FeetOn,
+    flats: &mut crate::flat::Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
+    let size = ask.size.scale().mm();
+    for side in body
+        .edge(edge)
+        .into_iter()
+        .flat_map(|e| e.fins().map(|f| f.face))
+    {
+        let held = on.held(body, (edge, side), ask, size, flats, budget, cx)?;
+        // the feet of one run are walked once
+        let mut walked = BTreeSet::new();
+        for foot in held.feet {
+            if !walked.contains(&foot)
+                && crate::round_into_wall::run_ends_pick(
+                    body,
+                    side,
+                    [foot, edge],
+                    size,
+                    &mut walked,
+                    &mut flats.loops,
+                    budget,
+                    cx,
+                )?
+            {
+                return Ok(Some(crate::round_into_wall::Reached {
+                    pick: edge,
+                    side,
+                    foot,
+                }));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The contact a blend's refusal `e` judges, where it is the judgement of a chamfer's band
@@ -22384,7 +22464,227 @@ pub(crate) fn into_material(
             });
         }
     }
+    passed_feet(body, plan, asks, opts, budget, cx)?;
     Ok((owed, floors))
+}
+
+/// The walls' feet on the faces of one body asked for so far ([`Self::held`]): each face's edges
+/// walked once, and found by their boxes, so that a face with a pick at each of its edges is not
+/// read as often as it has pairs of them.
+#[derive(Default)]
+struct FeetOn(BTreeMap<FaceId, FaceFeet>);
+
+/// The edges of one face that may be a wall's foot, by their boxes.
+struct FaceFeet {
+    edges: Vec<EdgeId>,
+    tree: scx_algo::box_tree::BoxTree<Extent3d>,
+}
+
+impl FeetOn {
+    /// The edges of `face` with two faces and a box. Of a net only the concave ones: it is proved
+    /// a plane only where it has one ([`WallBand::of`]).
+    fn on(
+        &mut self,
+        body: &Brep,
+        face: FaceId,
+        size: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<&FaceFeet, InsertError> {
+        spend(budget, cx.stop)?;
+        let place = match self.0.entry(face) {
+            std::collections::btree_map::Entry::Occupied(x) => return Ok(x.into_mut()),
+            std::collections::btree_map::Entry::Vacant(x) => x,
+        };
+        let (mut edges, mut boxes) = (Vec::new(), Vec::new());
+        if let Some(f) = body.face(face) {
+            let net = matches!(f.surface(), Surface::Nurbs(_));
+            for u in f.uses() {
+                spend(budget, cx.stop)?;
+                let g = u.edge();
+                if g.uses().len() != 2
+                    || net
+                        && crate::carry_on::concave_edge(body, g.id(), size, budget, cx)?
+                            == Some(false)
+                {
+                    continue;
+                }
+                if let Some(b) = g.bounding_box() {
+                    edges.push(g.id());
+                    boxes.push(b);
+                }
+            }
+        }
+        // the tree is built over them
+        for _ in &boxes {
+            spend(budget, cx.stop)?;
+        }
+        let tree = scx_algo::box_tree::BoxTree::new(&boxes);
+        Ok(place.insert(FaceFeet { edges, tree }))
+    }
+
+    /// The walls' feet on `face` inside the band `ask` lays on it along the straight edge `edge`,
+    /// each sharp and concave and apart from the edge's ends (what starts there is the end's).
+    /// Empty where no band is read in closed form, and for a rim, whose inner feet are kept
+    /// beforehand ([`crate::keep_features`]).
+    ///
+    /// # Errors
+    ///
+    /// A spent budget, a stop, or a bend not read.
+    #[allow(clippy::too_many_arguments)]
+    fn held(
+        &mut self,
+        body: &Brep,
+        (edge, face): (EdgeId, FaceId),
+        ask: &BlendAsk,
+        size: f64,
+        flats: &mut crate::flat::Flats,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Held, InsertError> {
+        let mut held = Held::default();
+        let Some(asked) = body
+            .edge(edge)
+            .filter(|e| e.start().id() != e.end().id() && e.uses().len() == 2)
+        else {
+            return Ok(held);
+        };
+        let on = self.on(body, face, size, budget, cx)?;
+        if on.edges.is_empty() {
+            return Ok(held);
+        }
+        let read = WallBand::of(body, edge, face, ask, size, flats, budget, cx)?;
+        let Some(band) = read.value else {
+            return Ok(held);
+        };
+        let Some(over) = band.boxed() else {
+            return Ok(held);
+        };
+        let tol = cx.doc.resolution().approx().mm();
+        let ends = asked.ends();
+        for i in on.tree.overlapping(&over, tol) {
+            spend(budget, cx.stop)?;
+            let Some(g) = on.edges.get(i).and_then(|&g| body.edge(g)) else {
+                continue;
+            };
+            if g.id() == edge || g.ends().iter().any(|v| ends.contains(v)) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = g.shape() else {
+                continue;
+            };
+            let of_g = [g.start().point(), g.end().point()];
+            let inside = band.holds(curve, *interval, of_g, tol);
+            if inside == Some(false)
+                || inside.is_none() && band.clear((curve, *interval), tol, budget, cx.stop)?
+            {
+                continue;
+            }
+            let concave = crate::carry_on::concave_edge(body, g.id(), size, budget, cx)?;
+            if concave == Some(false) {
+                continue;
+            }
+            if inside.is_some() && concave.is_some() {
+                held.feet.push(g.id());
+            } else {
+                held.unread.push(g.id());
+            }
+        }
+        held.band = Some(band);
+        Ok(held)
+    }
+}
+
+/// What [`FeetOn::held`] finds.
+#[derive(Default)]
+struct Held {
+    /// The feet inside the band.
+    feet: Vec<EdgeId>,
+    /// Those not told: curved ones that are not proved clear of it, and any whose bend is not
+    /// read.
+    unread: Vec<EdgeId>,
+    /// The band.
+    band: Option<WallBand>,
+}
+
+/// [`into_material`] for a rail that is on its face: the band between it and the edge may hold
+/// the whole foot of a wall, a rib's that hangs on the wall the edge ends at (#4657). The rail
+/// passes such a foot by, so nothing overflows, and the foot is part of the outer loop, so no
+/// feature is kept there ([`crate::keep_features`]): the blend took the material under it, and
+/// the full check has nothing to find. Under [`WallFoot::Stop`] it goes into the wall as one
+/// whose rail the foot stops does, or is refused as that is.
+///
+/// # Errors
+///
+/// [`InsertError::IntoMaterial`] where a foot is in the band; [`unread_foot`]'s for a curved one;
+/// a spent budget, a stop, or a bend not read.
+// perf: #4657: each face beside a convex straight pick has its edges' boxes read once, and each
+// pick its wedge on both faces
+fn passed_feet(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), InsertError> {
+    if opts.wall_foot != WallFoot::Stop {
+        return Ok(());
+    }
+    // the faces a rail is off are judged already ([`off_into_material`])
+    let mut off = BTreeSet::new();
+    for o in plan.overflows() {
+        spend(budget, cx.stop)?;
+        if let Overflow::Off { edge, face, .. } = *o {
+            off.insert((edge, face));
+        }
+    }
+    let mut flats = crate::flat::Flats::default();
+    let mut on = FeetOn::default();
+    for (chain, planned) in plan.chains().iter().enumerate() {
+        spend(budget, cx.stop)?;
+        let Some(ask) = asks.get(planned.ask()) else {
+            continue;
+        };
+        let Some(size) = wall_judged(ask, opts.wall_foot) else {
+            continue;
+        };
+        if planned.bend() != Bend::Convex {
+            continue;
+        }
+        for edge in planned
+            .chain()
+            .links()
+            .iter()
+            .flat_map(|l| l.pieces().iter())
+        {
+            for face in body
+                .edge(edge)
+                .into_iter()
+                .flat_map(|e| e.fins().map(|f| f.face))
+            {
+                spend(budget, cx.stop)?;
+                if off.contains(&(edge, face)) {
+                    continue;
+                }
+                let held = on.held(body, (edge, face), ask, size, &mut flats, budget, cx)?;
+                if let Some(&across) = held.feet.first() {
+                    return Err(InsertError::IntoMaterial { edge, across, face });
+                }
+                for foot in held.unread {
+                    let u = UnreadFoot {
+                        chain,
+                        edge,
+                        face,
+                        foot,
+                        band: held.band.clone(),
+                    };
+                    unread_foot(body, plan, asks, &u, budget, cx)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// [`into_material`] for a rail off its face ([`Overflow::Off`], no trace to leave from: the
@@ -22825,7 +23125,17 @@ fn all_judged(
     let picks = asks
         .iter()
         .flat_map(|a| a.edges.iter().map(move |&e| (a, e)));
+    let mut on = FeetOn::default();
     let mut read = |ask: &BlendAsk, edge: EdgeId| -> Result<(), InsertError> {
+        // a round beside a wall that hangs on the one its edge ends at (#4657)
+        if ask.section != Section::Chord
+            && matches!(ask.size, crate::Size::Radius(_))
+            && wall_foot == WallFoot::Stop
+            && let Some(hung) = hung_foot(body, edge, ask, &mut on, &mut flats, &mut budget, cx)?
+        {
+            out.push(hung);
+            return Ok(());
+        }
         // a chamfer as judged on its own; a round only where a foot draws back
         // ([`round_draws_back`])
         let held = match (&ask.size, ask.section) {
@@ -22844,6 +23154,20 @@ fn all_judged(
                 continue;
             };
             if !band.off(body, side, &mut budget, cx)? {
+                // the rail is past the foot (#4657, [`passed_feet`])
+                if held && wall_foot == WallFoot::Stop {
+                    let at = (edge, side);
+                    let held = on.held(body, at, ask, size, &mut flats, &mut budget, cx)?;
+                    out.extend(
+                        held.feet
+                            .first()
+                            .map(|&foot| crate::round_into_wall::Reached {
+                                pick: edge,
+                                side,
+                                foot,
+                            }),
+                    );
+                }
                 continue;
             }
             // (no floor: only a rim's chamfer has one, and no band is read on an open arc)
@@ -23539,6 +23863,27 @@ impl WallBand {
             left.extend([[a, m], [m, b]]);
         }
         Ok(true)
+    }
+
+    /// The box of a straight edge's band; `None` for a rim's.
+    fn boxed(&self) -> Option<Extent3d> {
+        let Self::Strip {
+            start,
+            along,
+            into,
+            length,
+            back,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let (end, deep) = (along * length, into * back);
+        let mut hull = scx_num::extent3d::Hull3d::EMPTY;
+        for p in [start, start + end, start + deep, start + end + deep] {
+            hull.add(p);
+        }
+        hull.finish()
     }
 
     /// Pieces of an edge [`Self::clear`] reads at most.

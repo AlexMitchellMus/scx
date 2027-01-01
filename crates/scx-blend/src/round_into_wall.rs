@@ -1627,6 +1627,46 @@ fn beside(
     Ok(next?)
 }
 
+/// Whether the run of walls' feet that `foot` of `face` is part of goes on, either way round the
+/// face's loop, to a foot that starts where the edge `pick` ends: a rib that hangs on the wall the
+/// pick ends at (#4657). The feet of the run are added to `walked`.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a defect of a bend's reading.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_ends_pick(
+    body: &Brep,
+    face: FaceId,
+    [foot, pick]: [EdgeId; 2],
+    size: f64,
+    walked: &mut BTreeSet<EdgeId>,
+    loops: &mut opening::Loops,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    walked.insert(foot);
+    for ahead in [false, true] {
+        let mut at = foot;
+        loop {
+            let next = loops.of(body, face, budget, cx.stop)?.beside(at);
+            let Some(g) = next.map(|[a, b]| if ahead { b } else { a }) else {
+                break;
+            };
+            if g == pick {
+                return Ok(true);
+            }
+            // round the whole loop, or a foot of a run read before
+            if walked.contains(&g) || concave_edge(body, g, size, budget, cx)? != Some(true) {
+                break;
+            }
+            walked.insert(g);
+            at = g;
+        }
+    }
+    Ok(false)
+}
+
 /// The picks `on` of `face` beside each edge of its loops that stands next to one: for each such edge its picks in
 /// the order given. So a run asks for the picks its feet end and not each foot of each pick.
 ///
