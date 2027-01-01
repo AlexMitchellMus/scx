@@ -211,3 +211,35 @@ fn two_edges_blended_together_each_keep_their_rib() {
         }
     }
 }
+
+/// A half-round rib of radius 2 about (6, 0): its foot is an arc from the wall to the wall.
+#[test]
+fn a_half_round_rib_is_kept() {
+    let post = cylinder([6.0, 0.0, 12.0], [0.0, 0.0, 1.0], 2.0, 14.0);
+    let b = union(&part(false, &[]), &post);
+    let edge = [edge_at(&b, [0.0, 12.0, 12.0])];
+    // the foot in strips along the edge, each as deep as the arc at its middle
+    let strips = 20_000;
+    let feet: Vec<Foot> = (0..strips)
+        .map(|k| {
+            let at = |k: f64| 4.0 + 4.0 * k / f64::from(strips);
+            let (k, x) = (f64::from(k), at(f64::from(k) + 0.5) - 6.0);
+            ([at(k), at(k + 1.0)], [0.0, (4.0 - x * x).sqrt()])
+        })
+        .collect();
+    for s in [5.0, 7.0, 9.0] {
+        for (kind, cut, got) in [
+            ("chamfer", Cut::Chamfer(s, s), chamfer(&b, &edge, s)),
+            ("round", Cut::Round(s), round(&b, &edge, s)),
+        ] {
+            let got = got.unwrap_or_else(|e| panic!("{kind} {s}: {e:?}"));
+            sound(kind, &got);
+            let took = vol(&b) - vol(&got);
+            let right = cut.takes(&feet);
+            assert!(
+                (took - right).abs() < 1e-4,
+                "{kind} {s}: {took}, not {right}"
+            );
+        }
+    }
+}

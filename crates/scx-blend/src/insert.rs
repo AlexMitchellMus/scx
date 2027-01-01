@@ -10278,7 +10278,8 @@ fn hung_foot(
         let held = on.held(body, (edge, side), ask, size, flats, budget, cx)?;
         // the feet of one run are walked once
         let mut walked = BTreeSet::new();
-        for foot in held.feet {
+        // (of a curved foot, not told in closed form, the route's plan decides)
+        for foot in held.feet.into_iter().chain(held.unread) {
             if !walked.contains(&foot)
                 && crate::round_into_wall::run_ends_pick(
                     body,
@@ -23193,15 +23194,12 @@ fn all_judged(
                 if held && wall_foot == WallFoot::Stop {
                     let at = (edge, side);
                     let held = on.held(body, at, ask, size, &mut flats, &mut budget, cx)?;
-                    out.extend(
-                        held.feet
-                            .first()
-                            .map(|&foot| crate::round_into_wall::Reached {
-                                pick: edge,
-                                side,
-                                foot,
-                            }),
-                    );
+                    let foot = held.feet.iter().chain(&held.unread).next();
+                    out.extend(foot.map(|&foot| crate::round_into_wall::Reached {
+                        pick: edge,
+                        side,
+                        foot,
+                    }));
                 }
                 continue;
             }
