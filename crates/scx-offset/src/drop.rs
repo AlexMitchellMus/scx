@@ -905,7 +905,8 @@ fn delete(
     Ok(step.then(next))
 }
 
-/// [`source_offset`] past the deletion, the `ends` left in place and cut after.
+/// [`source_offset`] past the deletion, the `ends` left in place and cut after: on what the deletion
+/// leaves of the grant, whose work no report carries where this fails.
 fn offset_source(
     source: Done<scx_local::Deleted>,
     opened: &BTreeSet<FaceId>,
@@ -913,18 +914,23 @@ fn offset_source(
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
-    let asks: Vec<(FaceId, Length)> = source
-        .body
-        .faces()
-        .map(Face::id)
-        .filter(|f| !opened.contains(f) && ends.iter().all(|e| !e.faces.contains(f)))
-        .map(|f| (f, distance))
-        .collect();
-    let other = offset_body_by(&source.body, &asks, Join::Extend, cx)?;
-    // The source's cone apexes take the ball about them, as on the shell's direct route (the
-    // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
-    let other = crate::apex::capped(&source.body, &asks, Join::Extend, other, cx)?;
-    let other = crate::law_end::cut(other, ends, cx)?;
+    let report = &source.report;
+    let deleted = report.work;
+    let other = crate::shell::on_the_rest(deleted, cx, |cx| {
+        let asks: Vec<(FaceId, Length)> = source
+            .body
+            .faces()
+            .map(Face::id)
+            .filter(|f| !opened.contains(f) && ends.iter().all(|e| !e.faces.contains(f)))
+            .map(|f| (f, distance))
+            .collect();
+        let other = offset_body_by(&source.body, &asks, Join::Extend, cx)?;
+        // The source's cone apexes take the ball about them, as on the shell's direct route (the
+        // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
+        let other = crate::apex::capped(&source.body, &asks, Join::Extend, other, cx)?;
+        crate::law_end::cut(other, ends, cx)
+    })
+    .inspect_err(|_| cx.scratch.note_unreported(deleted))?;
     Ok(after(source, other))
 }
 
@@ -1109,7 +1115,7 @@ mod tests {
 
     use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_brep::op::{Cx, Done, Event, NoTrace, Proofs, Report, Scratch, Settings, Trace};
     use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
     use scx_make::{Span, Turn};
@@ -1834,6 +1840,119 @@ mod tests {
                 stop.set();
                 let stopped = read(false, &mut Budget::unlimited(), &stop);
                 assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+            }
+        }
+    }
+
+    /// Keeps the names of the phases come to.
+    #[derive(Default)]
+    struct Phases(std::sync::Mutex<Vec<&'static str>>);
+
+    impl Trace for Phases {
+        fn event(&self, event: Event) {
+            if let Event::Phase(name) = event {
+                self.0.lock().unwrap().push(name);
+            }
+        }
+    }
+
+    /// A block 50 x 30 x 20, its edge at x = 0, z = 20 rounded by radius 3 at y = 0, evenly to 3.5 at 0.9,
+    /// 3.5 to 28.55 and evenly to 3 at 30: moved in by 1.5 the first piece goes whole, and the hollow is
+    /// cut at the far end.
+    fn one_piece_gone_and_one_end_cut() -> Brep {
+        with_cx(|cx| {
+            let size = [50.0, 30.0, 20.0].map(Length::from_mm);
+            let b = scx_make::block(&at([0.0; 3]), size, cx).unwrap().body;
+            let along = |e: &scx_brep::Edge<'_>| {
+                let ends = [e.start(), e.end()].map(|v| v.point());
+                ends.iter().all(|p| p.x == 0.0 && p.z == 20.0)
+            };
+            let e = b.edges().find(along).unwrap();
+            let from = [e.start(), e.end()]
+                .into_iter()
+                .find(|v| v.point().y == 0.0)
+                .unwrap();
+            let law = scx_blend::EdgeLaw::bspline(
+                scx_surface::blend::Measure::Radius,
+                scx_surface::blend::LawRound::RollingBall,
+                1,
+                &[0.0, 0.0, 0.9 / 30.0, 28.55 / 30.0, 1.0, 1.0],
+                &[3.0, 3.5, 3.5, 3.0].map(Length::from_mm),
+                from.id(),
+            );
+            let ask = BlendAsk {
+                edges: vec![e.id()],
+                size: Size::law(law.unwrap()),
+                section: Section::Circle,
+            };
+            blend(&b, &[ask], cx).unwrap().done.body
+        })
+    }
+
+    /// The offset and the cut run on what the deletion leaves: whatever the deletion took, each phase
+    /// of them is come to on a grant larger by that much, not only the whole told at the end. Where
+    /// they run short the deletion's work is in no report, once.
+    #[test]
+    fn the_deletion_is_off_the_grant_of_the_offset_and_of_the_cut() {
+        let b = one_piece_gone_and_one_end_cut();
+        let by = Length::from_mm(-1.5);
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), by)).collect();
+        let (dropped, source) = with_cx(|cx| {
+            let dropped = super::dropped(&b, &asks, cx).unwrap();
+            let source = super::delete(&b, &dropped, cx).unwrap();
+            (dropped, source)
+        });
+        assert_eq!((dropped.faces.len(), dropped.ends.len()), (1, 1));
+        let took = source.report.work;
+        assert!(took > 0);
+        let doc = Document::default();
+        // what is told or the error's kind, how many phases were come to, and what no report carries
+        let run = |deleted: u64, grant: Option<u64>| {
+            let source = Done::new(
+                source.body.clone(),
+                source.changes.clone(),
+                Report::empty(deleted),
+            );
+            let set = Settings::new();
+            let set = grant.map_or(set, |g| set.with_budget(g));
+            let (mut scratch, stop, phases) = (Scratch::new(), Stop::new(), Phases::default());
+            let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &phases);
+            let made = super::offset_source(source, &BTreeSet::new(), &dropped.ends, by, &mut cx);
+            let made = made.map(|(_, d)| d.report.work).map_err(|e| e.kind());
+            let names = phases.0.into_inner().unwrap();
+            (made, names, scratch.unreported())
+        };
+        let (alone, names, lost) = run(0, None);
+        let alone = alone.unwrap();
+        assert_eq!(lost, 0);
+        let cut = (names.iter())
+            .position(|n| *n == "offset: the cut at a moved end")
+            .unwrap();
+        assert!(cut + 1 < names.len(), "{names:?}");
+        // the least grant on which the phase of this number is come to
+        let least = |deleted: u64, phase: usize| {
+            let (mut short, mut enough) = (0, alone + deleted);
+            while short + 1 < enough {
+                let mid = short.midpoint(enough);
+                if run(deleted, Some(mid)).1.len() > phase {
+                    enough = mid;
+                } else {
+                    short = mid;
+                }
+            }
+            enough
+        };
+        let free: Vec<u64> = (cut..names.len()).map(|i| least(0, i)).collect();
+        for deleted in [took, 1000] {
+            assert_eq!(run(deleted, None).0, Ok(alone + deleted));
+            assert_eq!(run(deleted, Some(alone + deleted)).0, Ok(alone + deleted));
+            for (i, &free) in (cut..names.len()).zip(&free) {
+                let name = names[i];
+                assert_eq!(least(deleted, i), free + deleted, "{deleted} before {name}");
+                let (made, _, lost) = run(deleted, Some(free + deleted - 1));
+                assert_eq!(made, Err(ErrorKind::Exhausted), "{deleted} before {name}");
+                let (_, _, other) = run(0, Some(free - 1));
+                assert_eq!(lost, other + deleted, "{deleted} before {name}");
             }
         }
     }

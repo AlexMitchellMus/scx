@@ -688,8 +688,15 @@ impl Trace for StopAt<'_> {
 #[test]
 fn the_look_and_the_cut_are_on_the_balance() {
     let doc = Document::default();
-    for (at, cut) in [(15.0, false), (28.4, false), (28.55, true), (29.1, false)] {
-        let b = part(at, PEAK);
+    let both = |near: f64| rounded_by(&plain(), [0.0, 20.0], &[near, 28.55], &[3.0, 3.5, 3.5, 3.0]);
+    for (at, b, cuts) in [
+        ("15", part(15.0, PEAK), 0),
+        ("28.4", part(28.4, PEAK), 0),
+        ("28.55", part(28.55, PEAK), 1),
+        ("29.1", part(29.1, PEAK), 0),
+        ("1.45 and 28.55", both(1.45), 2),
+        ("0.9 and 28.55", both(0.9), 1),
+    ] {
         let open = face_at(&b, OPEN);
         let run = |limit: Option<u64>, stop: &Stop, trace: &dyn Trace| {
             let set = Settings::new();
@@ -711,15 +718,127 @@ fn the_look_and_the_cut_are_on_the_balance() {
             assert_eq!(made, Err(ErrorKind::Exhausted), "{at}: {short} short");
         }
         let phases = all.2.into_inner().unwrap();
-        assert_eq!(
-            phases.contains(&"offset: the cut at a moved end"),
-            cut,
-            "{at}"
-        );
+        let made = phases
+            .iter()
+            .filter(|p| **p == "offset: the cut at a moved end");
+        assert_eq!(made.count(), cuts, "{at}");
         for (i, name) in phases.iter().enumerate() {
             let stop = Stop::new();
             let made = run(None, &stop, &StopAt(&stop, i, Mutex::default())).0;
             assert_eq!(made, Err(ErrorKind::Cancelled), "{at}: at {name}");
         }
     }
+}
+
+/// The shell of `b` with the walls at `ends` along y open.
+fn opened(b: &Brep, ends: &[f64]) -> Result<Brep, OffsetError> {
+    let open: Vec<_> = ends.iter().map(|&y| [25.0, y, 10.0]).collect();
+    shelled(b, &open, 1.5)
+}
+
+/// A radius that grows and then stays, and one that grows, stays and falls: the two curves the cone and
+/// the cylinder meet in both run through the corner's ends, and the edge keeps to its own. With the
+/// floor open, all closed, and with the walls at the round's ends open, one or both.
+#[test]
+fn a_round_that_grows_to_an_even_radius_is_shelled() {
+    for (at, radii, floor, hollow) in [
+        (
+            vec![15.0],
+            vec![3.0, 3.5, 3.5],
+            6_470.773_139_8,
+            21_552.238_222,
+        ),
+        (
+            vec![15.0],
+            vec![3.5, 3.5, 3.0],
+            6_470.773_139_8,
+            21_552.238_222,
+        ),
+        (
+            vec![10.0, 20.0],
+            vec![3.0, 3.5, 3.5, 3.0],
+            6_472.110_698_1,
+            0.0,
+        ),
+    ] {
+        let case = format!("{radii:?} at {at:?}");
+        let b = rounded_by(&plain(), [0.0, 20.0], &at, &radii);
+        is(&case, &shelled(&b, &[OPEN], 1.5).unwrap(), floor);
+        if hollow > 0.0 {
+            is(&case, &inset(&b).unwrap(), hollow);
+        }
+    }
+    for (at, radii, ends, want) in [
+        (vec![15.0], vec![3.0, 3.5, 3.5], vec![0.0], 7_176.521_557_6),
+        (
+            vec![10.0],
+            vec![3.0, 3.5, 3.5],
+            vec![0.0, 30.0],
+            5_978.508_843_7,
+        ),
+        (
+            vec![20.0],
+            vec![3.0, 3.5, 3.5],
+            vec![0.0, 30.0],
+            5_980.111_711_4,
+        ),
+        (
+            vec![10.0, 20.0],
+            vec![3.0, 3.5, 3.5, 3.0],
+            vec![0.0, 30.0],
+            5_980.131_642_0,
+        ),
+        (
+            vec![10.0, 20.0],
+            vec![3.0, 3.5, 3.49, 3.0],
+            vec![0.0, 30.0],
+            5_980.195_476_7,
+        ),
+    ] {
+        let case = format!("{radii:?} at {at:?}, open at {ends:?}");
+        let b = rounded_by(&plain(), [0.0, 20.0], &at, &radii);
+        is(&case, &opened(&b, &ends).unwrap(), want);
+    }
+}
+
+/// One round that changes its slope in both end walls: the hollow is cut at both, or a piece comes off at
+/// one and it is cut at the other. Shelled, and every face moved in.
+#[test]
+fn a_round_is_cut_at_both_its_ends() {
+    for (near, r, s, floor, hollow) in [
+        (1.45, 3.1, 3.1, 6_476.663_606_6, 21_558.166_721_1),
+        (1.45, 3.25, 3.25, 6_473.796_509_4, 21_555.255_116_9),
+        (1.45, 3.3, 3.3, 6_472.849_612_4, 21_554.226_679_8),
+        (1.45, 3.4, 3.4, 6_470.970_130_6, 21_552.083_136_4),
+        (1.45, 3.5, 3.5, 6_469.110_615_2, 21_549.824_312_0),
+        (1.45, 3.6, 3.6, 6_467.271_763_6, 21_547.450_616_4),
+        (1.45, 3.7, 3.7, 6_465.453_887_1, 21_544.962_540_4),
+        (1.45, 3.5, 3.49, 6_469.203_132_0, 21_549.939_939_4),
+        (1.45, 3.5, 3.51, 6_469.018_205_4, 21_549.708_306_0),
+        (1.45, 3.5, 3.500_001, 6_469.110_606_0, 21_549.824_300_4),
+        (0.9, 3.5, 3.5, 6_469.000_360_7, 21_549.823_656_8),
+    ] {
+        let case = format!("3, {r}, {s}, 3 at {near} and 28.55");
+        let b = rounded_by(&plain(), [0.0, 20.0], &[near, 28.55], &[3.0, r, s, 3.0]);
+        is(&case, &shelled(&b, &[OPEN], 1.5).unwrap(), floor);
+        is(&case, &inset(&b).unwrap(), hollow);
+        // and the other way along
+        let b = rounded_by(
+            &plain(),
+            [0.0, 20.0],
+            &[1.45, 30.0 - near],
+            &[3.0, s, r, 3.0],
+        );
+        is(&case, &shelled(&b, &[OPEN], 1.5).unwrap(), floor);
+    }
+}
+
+/// Two rounds, each with its change in the other end wall: one cut at each end.
+#[test]
+fn two_rounds_are_cut_at_an_end_each() {
+    let part = rounded(&part(28.55, PEAK), [50.0, 20.0], 1.45, PEAK);
+    let want = 2.0 * 6_473.610_725_1 - SHARP;
+    is("shelled", &shelled(&part, &[OPEN], 1.5).unwrap(), want);
+    let hollow = vol(&part) - want - 47.0 * 27.0 * 1.5;
+    is("moved in", &inset(&part).unwrap(), hollow);
 }

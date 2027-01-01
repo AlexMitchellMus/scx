@@ -467,7 +467,7 @@ fn farthest(
         }
         let still = asked.get(&f.id()) != Some(&d);
         if still && plane.is_none_or(|p| p.outward.dot(n) > 64.0 * f64::EPSILON) {
-            read(budget, boxed(f), stop)?;
+            pay_box(f, budget, stop)?;
             if !short(f.surface_box(), moved) {
                 return Ok(false);
             }
@@ -479,7 +479,7 @@ fn farthest(
                 (top - end.origin).dot(n) <= tol || off_face(body, f, top, budget, stop)?
             }
             _ => {
-                read(budget, boxed(f), stop)?;
+                pay_box(f, budget, stop)?;
                 short(f.surface_box(), end)
             }
         };
@@ -489,7 +489,7 @@ fn farthest(
     }
     let mut held = BTreeSet::new();
     for e in body.edges() {
-        read(budget, 1 + e.fins().count(), stop)?;
+        read(budget, 1 + e.fins().len(), stop)?;
         if e.fins().any(|u| on_end.contains(&u.face)) {
             held.extend([e.start().id(), e.end().id()]);
             continue;
@@ -520,13 +520,22 @@ fn farthest(
     Ok(true)
 }
 
-/// What the box about the face `f` is read from: its uses, and the poles of a net.
-fn boxed(f: Face<'_>) -> usize {
-    let poles = match f.surface() {
-        Surface::Nurbs(net) => net.points().points().len(),
-        _ => 0,
-    };
-    f.uses().count().saturating_add(poles)
+/// Pays for what the box about the face `f` is read from: its uses, and the poles of a net.
+fn pay_box(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    pay_uses(f, budget, stop)?;
+    match f.surface() {
+        Surface::Nurbs(net) => read(budget, net.points().points().len(), stop),
+        _ => Ok(()),
+    }
+}
+
+/// Pays for a walk over the uses of `f`, a unit for each loop and each use: loop by loop, so a face of
+/// many holes is not gone over before it is paid for.
+fn pay_uses(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    for lp in &f.record().loops {
+        read(budget, 1 + lp.uses.len(), stop)?;
+    }
+    Ok(())
 }
 
 /// Whether the place `p` of the surface of `f` is proved to lie outside the face.
@@ -541,7 +550,7 @@ fn off_face(
         return OffsetError::of_spent(e.kind()).map_or(Ok(false), Err);
     }
     // the look for the side goes over the uses once
-    read(budget, f.uses().count(), stop)?;
+    pay_uses(f, budget, stop)?;
     match scx_bodyq::face_uv(body, f.id(), p, budget, stop) {
         Ok(at) => Ok(at.side == Some(UvSide::Outside)),
         Err(e) => OffsetError::of_spent(e.kind()).map_or(Ok(false), Err),
@@ -622,4 +631,69 @@ fn room_past(plane: Halfspace, b: Extent3d) -> Option<(Frame, [Length; 3])> {
         Frame::new(at, plane.outward, across)?,
         size.map(Length::from_mm),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Brep, Document, FaceId};
+    use scx_make::Span;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment};
+
+    use super::pay_uses;
+    use crate::error::OffsetError;
+
+    /// A plate with `n` square holes, and its face below.
+    fn holed(n: u32) -> (Brep, FaceId) {
+        let square = |x: f64, y: f64, side: f64| -> Vec<Segment> {
+            let at = [[x, y], [x + side, y], [x + side, y + side], [x, y + side]];
+            let at = at.map(|[x, y]| Point2::new(x, y));
+            (0..4)
+                .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+                .collect()
+        };
+        let holes = (0..n).map(|i| square(1.0 + 3.0 * f64::from(i), 1.0, 1.0));
+        let outer = square(0.0, 0.0, 3.0 * f64::from(n) + 3.0);
+        let doc = Document::default();
+        let region = Region::new(outer, holes.collect(), doc.resolution()).unwrap();
+        let (set, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+        let on = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
+        let b = scx_make::extrude(&region, &on, span, &mut cx).unwrap().body;
+        let low = b.faces().find(|f| f.loops().count() > 1).unwrap().id();
+        (b, low)
+    }
+
+    /// The walk over a face of many holes is paid loop by loop: all of it on its exact grant, a unit less
+    /// runs out, and a stop set is seen at once.
+    #[test]
+    fn a_face_of_many_holes_is_paid_for_as_it_is_gone_over() {
+        for n in [5_u32, 20] {
+            let (b, low) = holed(n);
+            let f = b.face(low).unwrap();
+            let all = u64::from(n + 1) * 5;
+            let (mut budget, stop) = (Budget::new(all), Stop::new());
+            pay_uses(f, &mut budget, &stop).unwrap();
+            assert_eq!(budget.used(), all, "{n}");
+            let short = pay_uses(f, &mut Budget::new(all - 1), &stop);
+            assert!(matches!(short, Err(OffsetError::Exhausted)), "{n}");
+            // what is left runs out in the first loop, and nothing past it is gone over
+            let mut little = Budget::new(3);
+            assert!(pay_uses(f, &mut little, &stop).is_err());
+            assert!(little.used() <= 5, "{n}: {}", little.used());
+            stop.set();
+            let mut budget = Budget::new(all);
+            let stopped = pay_uses(f, &mut budget, &stop);
+            assert!(matches!(stopped, Err(OffsetError::Stopped)), "{n}");
+            assert_eq!(budget.used(), 0, "{n}");
+        }
+    }
 }
