@@ -21,6 +21,10 @@
 //! floor is refused by name. Over a hole in the floor or a step down that the blend does not reach the
 //! filling lies and leaves it as it is; one that it reaches is that refusal.
 //!
+//! **Which chamfers are one** is told by what each takes on each side of the edge, not by how it was
+//! asked: two lengths are the same from either piece where each lies on the face that the two pieces
+//! share ([`super::BySide`]). How far a blend reaches is its larger length.
+//!
 //! **Where something stands in it** (a post on the floor, #3597), what counts at a convex edge is
 //! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
 //! blend, by the points read of it, the filling stops, whatever that is. What stands beside or over
@@ -61,10 +65,10 @@ use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
-use super::lone_piece::{BesideWhy, Feet, Forms, Side, about, allowance, resolved};
+use super::lone_piece::{BesideWhy, Feet, Forms, Side, about, allowance, resolved, widest};
 use super::{
-    FIND, MARGIN, Meter, PastOpening, Quadric, Step, alike, constant, end_onward, faces_of,
-    free_ends,
+    FIND, MARGIN, Meter, PastOpening, Quadric, Step, alike_across, end_onward, faces_of, free_ends,
+    reach_of,
 };
 use crate::carry_on::{stopped, stops};
 use crate::insert::InsertError;
@@ -222,6 +226,12 @@ struct End<'a> {
 }
 
 impl End<'_> {
+    /// Whether the two ask one blend, the first face of one going on as the first of the other, or,
+    /// `turned`, as its second.
+    fn alike(&self, o: &Self, turned: bool) -> bool {
+        alike_across((self.ask, self.faces), (o.ask, o.faces), turned)
+    }
+
     /// How far `p` lies from the edge in the section through it: across a line, or outward from a
     /// circle's axis there and along the axis.
     fn away(&self, p: Point3) -> Option<Vec3> {
@@ -1012,7 +1022,7 @@ fn pairs<'e, 'a>(
     let mut out = Vec::new();
     let mut seen: BTreeSet<[usize; 2]> = BTreeSet::new();
     for (i, a) in ends.iter().enumerate() {
-        let Some(reach) = constant(&a.ask.size) else {
+        let Some(reach) = reach_of(&a.ask.size) else {
             continue;
         };
         // the next end along the line, or round the circle the way `a` runs on, whoever asked it
@@ -1036,7 +1046,7 @@ fn pairs<'e, 'a>(
         if let Some((_, j, b, way)) = next
             && (b.edge != a.edge || matches!(way, Way::Turn { .. }))
             && b.wall != a.wall
-            && alike(a.ask, b.ask)
+            && [false, true].into_iter().any(|t| a.alike(b, t))
             && seen.insert([i.min(j), i.max(j)])
         {
             out.push((a, b, way));
@@ -1059,7 +1069,7 @@ fn read_pairs(
 ) -> Result<Pairs, InsertError> {
     let (mut found, mut high) = Pairs::default();
     for &(a, b, way) in pairs {
-        let Some(reach) = constant(&a.ask.size) else {
+        let Some(reach) = reach_of(&a.ask.size) else {
             continue;
         };
         let mut reader = Reader::new(body, forms, budget);
@@ -1127,7 +1137,7 @@ fn open_end(
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     let d = end.onward;
-    let Some(reach) = constant(&end.ask.size).filter(|_| !matches!(end.on, Carrier::Other)) else {
+    let Some(reach) = reach_of(&end.ask.size).filter(|_| !matches!(end.on, Carrier::Other)) else {
         return Ok(());
     };
     let near = allowance(body, end.at, reach, cx);
@@ -1461,6 +1471,10 @@ impl Reader<'_> {
         if !(in_order || (one(f0, g1)? && one(f1, g0)?)) {
             return Ok(None);
         }
+        // the same lengths on the other sides are another blend, which ends on its wall
+        if !a.alike(b, !in_order) {
+            return Ok(None);
+        }
         // one surface to a millionth of the gap, and no step between the pieces that is seen
         let steps = faces.iter().any(|(q, n)| {
             let [lo, hi] = out_of(q, (a.at, *n), &[b.at]);
@@ -1483,6 +1497,7 @@ impl Reader<'_> {
         let Some(corners) = about(&sides, a.onward, size, bend) else {
             return Ok(None);
         };
+        let reach = widest(size, &corners);
         // what goes on over a ceiling is left out by a blend that ends on the walls
         if bend == Bend::Concave
             && matches!(way, Way::Line(_))
@@ -1779,7 +1794,7 @@ impl Reader<'_> {
         (near, fine): (f64, f64),
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let Some(reach) = constant(&end.ask.size) else {
+        let Some(reach) = reach_of(&end.ask.size) else {
             return Ok(false);
         };
         let [f, g] = end.faces;

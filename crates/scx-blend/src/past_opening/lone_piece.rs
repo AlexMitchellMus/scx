@@ -57,9 +57,9 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    Column, Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike,
-    built, columns, constant, end_onward, faces_at, faces_of, free_ends, one_surface, opened_at,
-    pay, plan_over_at, slot::Slot, support,
+    Column, Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, built,
+    columns, constant, end_onward, faces_at, faces_of, free_ends, one_surface, opened_at, pay,
+    plan_over_at, slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError, NoItems};
@@ -634,7 +634,7 @@ impl Feet {
 
 /// How far the blend of `size` reaches, about whose section `about` stands: at an angle its other foot
 /// may lie many times its distance off.
-fn widest((feet, reach): (Feet, f64), about: &[Vec3]) -> f64 {
+pub(super) fn widest((feet, reach): (Feet, f64), about: &[Vec3]) -> f64 {
     match feet {
         Feet::Angled { .. } => about.iter().map(|c| c.length()).fold(reach, f64::max),
         _ => reach,
@@ -3294,17 +3294,27 @@ fn with_slots(
     let mut across: Vec<Opened> = Vec::new();
     let mut reaches: Vec<f64> = Vec::new();
     for &e in &picked {
-        let Some((ask, reach)) = ask_of(e).and_then(|a| Some((a, constant(&a.size)?))) else {
+        let Some((ask, reach)) = ask_of(e).and_then(|a| Some((a, super::reach_of(&a.size)?)))
+        else {
             continue;
         };
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
             if ends.iter().any(|l| l.edge == e && l.v == v) {
                 continue;
             }
+            let one = |o: EdgeId, a: &BlendAsk| {
+                let (Ok(x), Ok(y)) = (faces_of(body, e).try_into(), faces_of(body, o).try_into())
+                else {
+                    return false;
+                };
+                [false, true]
+                    .into_iter()
+                    .any(|turned| super::alike_across((ask, x), (a, y), turned))
+            };
             let shared = |w: FaceId| {
                 picked.iter().any(|&o| {
                     o != e
-                        && ask_of(o).is_some_and(|a| alike(a, ask))
+                        && ask_of(o).is_some_and(|a| one(o, a))
                         && body.edge(o).is_some_and(|x| {
                             x.ends().into_iter().any(|v| faces_at(body, v).contains(&w))
                         })
