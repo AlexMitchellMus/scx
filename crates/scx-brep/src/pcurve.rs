@@ -84,7 +84,7 @@ use scx_surface::{
     spline_pcurve, standing_of, standing_rounding,
 };
 
-use crate::check::{Corner, dog_legs, jumps};
+use crate::check::{Corner, clear_corner, dog_legs, jumps};
 use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
@@ -1736,6 +1736,11 @@ fn place_items(
     // Whether the use before is a collapsed edge placed as a point (no pole for it): a pole
     // joint after it is not one another collapsed edge would turn ([`off_pole`]).
     let mut after_point = false;
+    // The vertex the use `k` starts at, where the loop's corners beside it are clear of it.
+    let corner = |k: usize| {
+        let of = |k: usize| items.get(k % n).and_then(|i| i.start_vertex);
+        clear_corner(of(k + n - 1), of(k), of(k + 1))
+    };
     for j in 0..n {
         let k = (first + j) % n;
         let Some(item) = items.get(k) else { continue };
@@ -1755,7 +1760,7 @@ fn place_items(
                         end,
                         start,
                         budget + item.start_budget,
-                        item.start_vertex,
+                        corner(k),
                         (lp, k),
                     )
                     .map_err(|e| off_pole(e, after_point))?;
@@ -1882,8 +1887,7 @@ fn place_items(
                 .ok_or(PcurveWriteError::Winds { lp })??;
         }
         let b = items.get(first).map_or(zone, |i| i.start_budget);
-        let held = items.get(first).and_then(|i| i.start_vertex);
-        joint(surface, end, start, budget + b, held, (lp, first))
+        joint(surface, end, start, budget + b, corner(first), (lp, first))
             .map_err(|e| off_pole(e, after_point))?;
     }
     // A NURBS loop, or one across an inferred seam of a procedural face's exact net, is put
@@ -2741,6 +2745,7 @@ impl Item {
             start_budget: budget(start),
             end_budget: budget(end),
             start_vertex: start.map(|v| Corner {
+                id: v.id(),
                 point: v.point(),
                 reach: reach(v.accuracy(), zone),
                 zone,

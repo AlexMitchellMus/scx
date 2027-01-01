@@ -45,7 +45,7 @@ use scx_surface::{Definition, Pole, Surface};
 
 use super::{Sel, each};
 use crate::finish::GeometryCause;
-use crate::id::{EdgeId, FaceId};
+use crate::id::{EdgeId, FaceId, VertexId};
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
@@ -188,9 +188,30 @@ pub(crate) fn along_collapsed(surface: &Surface, end: Point2, start: Point2, bud
 /// The vertex at a loop's joint: its point, its reach and the body's zone.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Corner {
+    pub id: VertexId,
     pub point: Point3,
     pub reach: f64,
     pub zone: f64,
+}
+
+/// The corner `at` of a loop where it stands clear of the corners `before` and `after` it, each
+/// farther from it than the larger of their two reaches; `None` where one is not known. Two
+/// corners within that are one place to the full check, and a turn from one to the other there is
+/// no corner's own: [`joint_beside_pole`] is not asked of it. A loop's closed edge has one vertex
+/// at both its ends, which is no neighbour of itself.
+///
+/// A Boolean beside a cone's tip joined two places into a corner of reach 1.35e-5 and left the
+/// next corner 1.29e-5 from it: the joint there went by the tip, and the body it closed had two
+/// corners in one place.
+pub(crate) fn clear_corner(
+    before: Option<Corner>,
+    at: Option<Corner>,
+    after: Option<Corner>,
+) -> Option<Corner> {
+    let (c, beside) = (at?, [before?, after?]);
+    (beside.iter())
+        .all(|b| b.id == c.id || dist(b.point, c.point) > b.reach.max(c.reach))
+        .then_some(c)
 }
 
 /// Whether a loop's joint from `end` to `start` beside a pole of `surface` stays on its side of
@@ -204,7 +225,8 @@ pub(crate) struct Corner {
 /// ends stand on one side of every pole's line (a horn torus runs on past its pole) is asked of
 /// their parameters, which is exact. The turn is asked on its own: on a narrow cone a whole turn is shorter than the
 /// two distances. A vertex that reaches the pole is at it, and the turn there is the collapsed
-/// edge's; so is any joint whose vertex is not known.
+/// edge's; so is any joint whose vertex is not known, or not clear of the loop's next one
+/// ([`clear_corner`]).
 ///
 /// Two corners that stand apart by less than the tolerance are one vertex, and beside a pole the
 /// uses that meet there end at angles far apart: a cylinder's cut 1.5e-5 from a ball's pole
@@ -2091,6 +2113,10 @@ fn closure(
             0.0
         };
         let budget = a.end_budget + b.start_budget;
+        let corner = || {
+            let after = joints.get((i + 2) % n).and_then(|c| c.start_vertex);
+            clear_corner(a.start_vertex, b.start_vertex, after)
+        };
         // Beside a pole the ends' turn parameter is read to within its rounding only
         // ([`crate::pcurve::turn_rounded`]), as the writer reads the joint.
         let rounded = || {
@@ -2101,7 +2127,7 @@ fn closure(
             || (gap > allowed
                 && !joint_off_pole(surface, a.end, b.start, budget)
                 && !rounded()
-                && !joint_beside_pole(surface, a.end, b.start, budget, b.start_vertex))
+                && !joint_beside_pole(surface, a.end, b.start, budget, corner()))
         {
             return Err(GeometryCause::LoopOpenInUv {
                 face: id,
@@ -2169,6 +2195,7 @@ fn use_check(
         Ok(())
     };
     let start_vertex = vertex(first).map(|(point, reach)| Corner {
+        id: first,
         point,
         reach,
         zone: res.zone().mm(),
@@ -2987,6 +3014,7 @@ mod tests {
             let joints: Vec<Joint> = (0..n)
                 .map(|k| {
                     let start = Point2::new(f64::from(k) * (own + turn), v);
+                    // the corners are one vertex here, so that each joint is asked on its own
                     Joint {
                         start,
                         end: Point2::new(start.x + own, v),
@@ -3019,9 +3047,39 @@ mod tests {
         }
     }
 
+    /// A corner is clear where both its neighbours stand farther from it than either's reach,
+    /// whichever of them is the wider one and on whichever side it is; its own vertex again is no
+    /// neighbour, and one not known is not clear.
+    #[test]
+    fn a_corner_within_its_neighbours_reach_is_not_clear() {
+        let at = |id: u32, x: f64, reach: f64| {
+            Some(Corner {
+                id: VertexId::from_raw(id),
+                point: Point3::new(x, 0.0, 0.0),
+                reach,
+                zone: 1e-5,
+            })
+        };
+        let (c, far) = (at(1, 0.0, 1e-5), at(2, 1.0, 1e-5));
+        let clear = |b, c, a| clear_corner(b, c, a).is_some();
+        assert!(clear(far, c, far));
+        assert!(clear(far, c, at(3, 1.3e-5, 1.2e-5)));
+        assert!(clear(c, c, c));
+        for (c, near) in [
+            (c, at(3, 1.3e-5, 1.35e-5)),
+            (at(1, 0.0, 1.35e-5), at(3, 1.3e-5, 1e-5)),
+            (c, at(3, 1e-5, 1e-5)),
+            (c, None),
+        ] {
+            assert!(!clear(far, c, near));
+            assert!(!clear(near, c, far));
+        }
+    }
+
     /// The vertex at `uv` of `s`, of the given reach, in a body with a zone of 1e-5.
     fn corner(s: &Surface, uv: Point2, reach: Option<f64>) -> Option<Corner> {
         reach.map(|reach| Corner {
+            id: VertexId::from_raw(0),
             point: s.point(uv),
             reach,
             zone: 1e-5,

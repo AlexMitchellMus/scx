@@ -23,7 +23,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder, sphere};
+use scx_testkit::bodies::made::{block, cone, cylinder, sphere};
 
 /// The ball's radius in every case.
 const BALL: f64 = 5.0;
@@ -139,6 +139,43 @@ fn a_ball_on_the_edge_of_a_turned_cube_is_cut_out_of_it_at_every_turn_of_its_sea
                 if let Some(why) = wrong(&cube, &ball, want, 1e-7, proofs) {
                     bad.push(format!("{proofs:?}, axis {axis}, seam {seam}: {why}"));
                 }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A cone of radius 5 and height 10 cut by a block whose upright edge, at `(x, y)`, passes its tip a
+/// hair off. The block takes a quarter of it, less a strip of half the cone's upright section (25
+/// square mm) along each side; the strips' crossing is under 1e-8.
+#[test]
+fn a_cone_is_cut_by_an_edge_a_hair_off_its_tip_clean_or_not_at_all() {
+    let mm = Length::from_mm;
+    let whole = PI * 250.0 / 3.0;
+    let mut bad = Vec::new();
+    for (seam, x, y, builds) in [
+        (1.9, 2e-5, 6e-6, true),
+        (1.226, 1.5e-5, 4.5e-6, true),
+        (0.3, -1e-5, 1.5e-5, true),
+        // two places near the tip are one corner here, and the next corner stands within its reach
+        (0.6131, 1.1e-5, 1.65e-5, false),
+        (0.6131, 2.5e-5, 7.5e-6, false),
+    ] {
+        let dir = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
+        let foot = Frame::new(Point3::ORIGIN, Vec3::Z, dir).unwrap();
+        let cone = cone(&foot, [mm(5.0), mm(0.0)], mm(10.0), &Document::default())
+            .unwrap()
+            .body;
+        let low = Frame::new(Point3::new(x, y, -5.0), Vec3::Z, Vec3::X).unwrap();
+        let block = block(&low, [mm(20.0), mm(40.0), mm(20.0)], &Document::default())
+            .unwrap()
+            .body;
+        let want = whole * 0.75 + 25.0 * (x + y);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let why = wrong(&cone, &block, want, 1e-7, proofs);
+            let named = |w: &String| w.contains("pcurve_pole_needs_edge");
+            if why.as_ref().is_some_and(|w| builds || !named(w)) {
+                bad.push(format!("{proofs:?}, seam {seam}, {x:e} {y:e}: {why:?}"));
             }
         }
     }
