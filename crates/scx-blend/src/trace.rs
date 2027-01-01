@@ -14607,8 +14607,8 @@ struct Last {
 enum Sampled<'a> {
     /// It meets none its support turns across: the step as asked.
     Uncrossed,
-    /// It crosses one, but the span to the crossing passes the tolerance: the step ends
-    /// here, before the line.
+    /// It crosses one, but the span to the crossing passes the tolerance and the step ends
+    /// here, before the line; or the run ends beside the crossing and the step ends there.
     Before(f64),
     /// It crossed one: the tracer on the far piece.
     Crossed(Box<Tracer<'a>>),
@@ -17141,8 +17141,9 @@ impl<'a> Tracer<'a> {
             ..*self
         };
         let mut cur = *k0;
-        // the leg's end at a vertex the chain goes on from: no sliver of a span before it
-        let end = join.map(|_| limit);
+        // the leg's end at a vertex the chain goes on from, or where a closed edge's other leg
+        // does: no sliver of a span before it
+        let end = (join.is_some() || self.runs_on_round(join)).then_some(limit);
         // the knot the leg's last span started at, while that span ends at `cur` on this
         // piece (a valley's change-over behind `cur` cuts it back, row PF5338)
         let mut last: Option<RailKnot> = None;
@@ -17457,7 +17458,7 @@ impl<'a> Tracer<'a> {
                     open,
                     t1,
                     seen,
-                    dir,
+                    (dir, end),
                     budget,
                     stop,
                 )? {
@@ -18186,6 +18187,9 @@ impl<'a> Tracer<'a> {
     /// step meets no such line, or the near span leaves an open rail's face (the march meets
     /// the exit on this piece).
     ///
+    /// A crossing beside `end`, where the run ends ([`Blend::sliver_to`]), is not joined: the
+    /// step goes to the end on the near piece.
+    ///
     /// In a valley whose change-over the march passed (row PF5338): the leg's last span,
     /// from `back` to `cur`, is cut back to the change-over station, and the far piece starts
     /// there.
@@ -18199,7 +18203,7 @@ impl<'a> Tracer<'a> {
         open: [bool; 2],
         t1: f64,
         seen: Option<[f64; 4]>,
-        dir: f64,
+        (dir, end): (f64, Option<f64>),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Sampled<'a>, TraceError> {
@@ -18229,6 +18233,17 @@ impl<'a> Tracer<'a> {
         else {
             return Ok(Sampled::Uncrossed);
         };
+        // a crossing a rounding short of the run's end: a span from it to the end would be a
+        // sliver whose curves the check reads as sharp, so the run ends on the near piece
+        if let Some(end) = end
+            && (end - joint.t) * dir >= 0.0
+            && joint.t != cur.t()
+        {
+            budget.charge(2)?;
+            if self.blend.sliver_to(joint.t, joint.near_knot.near().uv, end) {
+                return Ok(Sampled::Before(end));
+            }
+        }
         // The near piece's station at the joint and the far piece's, where they are two
         // balls: in a valley (the far piece's foot past the line at `cur` already; one ball at
         // the change-over station, row PF5338, the feet on the kinked support apart) and at a

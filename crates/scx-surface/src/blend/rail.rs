@@ -1201,6 +1201,24 @@ impl Blend {
             .min_by(|a, b| (a - pt.mid()).abs().total_cmp(&(b - pt.mid()).abs()))
     }
 
+    /// Whether a span of the net between the station at `t`, its feet near `at`, and the run's
+    /// end `end` would be a sliver, by the feet as [`Blend::rail_joint_to`] asks it of a proved
+    /// crossing. Read without a proof: it only chooses where a sampled march's span ends.
+    #[must_use]
+    pub fn sliver_to(&self, t: f64, at: [Point2; 2], end: f64) -> bool {
+        self.is_one_station(end, t, 0.0)
+            && self
+                .feet_from(t, at)
+                .ok()
+                .zip(self.feet_from(end, at).ok())
+                .is_some_and(|(p, q)| {
+                    p.feet
+                        .iter()
+                        .zip(&q.feet)
+                        .any(|(p, q)| p.closer_than(INNER_POLE_ZONE, *q))
+                })
+    }
+
     /// The rails' crossing of `line` met by a march along `dir` (`1` or `-1` in `t`) as a
     /// [`RailJoint`]: [`Blend::knot_crossing`]'s box from Newton started at `t` and `seed`,
     /// both pieces' rates over it, and each piece's knot at its middle.
