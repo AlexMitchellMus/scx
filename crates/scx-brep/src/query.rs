@@ -331,7 +331,7 @@ impl UseGeom {
     /// at most [`READ_AT_ONCE`] and one more; its error ends the read. A chart's spline whose knots
     /// crowd on the pcurve's parameter, so that a part of it takes in more, is not read and not said to
     /// stay.
-    fn stays_by<E>(
+    pub(crate) fn stays_by<E>(
         &self,
         axis: ParamAxis,
         knot: f64,
