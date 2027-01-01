@@ -10267,9 +10267,9 @@ fn hung_foot(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
-    let faces = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
-    for side in faces.map(|f| f.face) {
-        if let Some(Hung { foot, .. }) = hung_at(body, (edge, side), ask, flats, budget, cx)? {
+    for (side, next) in next_edges(body, edge, budget, cx)?.into_iter().flatten() {
+        if let Some(Hung { foot, .. }) = hung_at(body, (edge, side, next), ask, flats, budget, cx)?
+        {
             return Ok(Some(crate::round_into_wall::Reached {
                 pick: edge,
                 side,
@@ -22455,13 +22455,64 @@ struct Hung {
     passed: bool,
 }
 
+/// A face beside an edge, with the edge it goes on to at that one's start and at its end.
+type NextOn = (FaceId, [Option<EdgeId>; 2]);
+
+/// The two faces beside `edge`, each with the edge it goes on to at `edge`'s start and at its end; none for
+/// an edge that closes on itself or has not two uses. Each edge at a vertex is paid for, once for both faces.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn next_edges(
+    body: &Brep,
+    edge: EdgeId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<[NextOn; 2]>, InsertError> {
+    let Some(e) = body
+        .edge(edge)
+        .filter(|e| e.start().id() != e.end().id() && e.uses().len() == 2)
+    else {
+        return Ok(None);
+    };
+    let mut fins = e.fins().map(|f| f.face);
+    let (Some(a), Some(b)) = (fins.next(), fins.next()) else {
+        return Ok(None);
+    };
+    let mut out = [a, b].map(|f| (f, [None; 2]));
+    for (at, v) in [e.start(), e.end()].into_iter().enumerate() {
+        for g in v.edges().filter(|g| g.id() != edge) {
+            spend(budget, cx.stop)?;
+            if g.uses().len() == 2 {
+                for (face, next) in &mut out {
+                    if let Some(next) = next.get_mut(at)
+                        && next.is_none()
+                        && g.fins().any(|f| f.face == *face)
+                    {
+                        *next = Some(g.id());
+                    }
+                }
+            }
+            if out
+                .iter()
+                .all(|(_, next)| next.get(at).is_some_and(Option::is_some))
+            {
+                break;
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 /// The rib on `face` that hangs on a wall the straight edge `edge` ends at (#4657), inside the band
 /// `ask` lays there: from the foot the edge ends at, the run of walls' feet comes forward of that
 /// foot's line, over the face beside the edge, and holds the contact line or comes back to the foot's
 /// line before it. A vertex that only parts a foot changes nothing ([`runs_behind`]). A run that stays on the line or goes behind it, also after a piece that steps in, is
 /// the end's own, which the blend's end rule decides ([`WallBand::follows`]), and one that ends with
 /// the face before the contact line leaves a blend too large. `None` where there is none, where the
-/// foot the edge ends at is no straight line, or where the band is not read in closed form.
+/// foot the edge ends at is no straight line, or where the band is not read in closed form. `next` are the
+/// edges `face` goes on to at the edge's ends ([`next_edges`]).
 ///
 /// # Errors
 ///
@@ -22470,16 +22521,13 @@ struct Hung {
 // and where that is a wall's foot, the band and the run's bends as far as the contact line
 fn hung_at(
     body: &Brep,
-    (edge, face): (EdgeId, FaceId),
+    (edge, face, next): (EdgeId, FaceId, [Option<EdgeId>; 2]),
     ask: &BlendAsk,
     flats: &mut crate::flat::Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Hung>, InsertError> {
-    let Some(asked) = body
-        .edge(edge)
-        .filter(|e| e.start().id() != e.end().id() && e.uses().len() == 2)
-    else {
+    let Some(asked) = body.edge(edge) else {
         return Ok(None);
     };
     let size = ask.size.scale().mm();
@@ -22488,16 +22536,9 @@ fn hung_at(
         crate::carry_on::concave_edge(body, g, size, budget, cx).map(|c| c == Some(true))
     };
     let mut band = None;
-    for (v, other) in [(asked.start(), asked.end()), (asked.end(), asked.start())] {
-        let mut first = None;
-        for g in v.edges() {
-            spend(budget, cx.stop)?;
-            if g.id() != edge && g.uses().len() == 2 && g.fins().any(|f| f.face == face) {
-                first = Some(g);
-                break;
-            }
-        }
-        let Some(first) = first else {
+    let ends = [(asked.start(), asked.end()), (asked.end(), asked.start())];
+    for ((v, other), first) in ends.into_iter().zip(next) {
+        let Some(first) = first.and_then(|g| body.edge(g)) else {
             continue;
         };
         let Some((_, along, faces)) = crate::carry_on::straight(body, first.id(), tol) else {
@@ -22635,10 +22676,9 @@ fn passed_feet(
             .flat_map(|l| l.pieces().iter())
         {
             cx.stop.check()?;
-            let faces = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
-            for face in faces.map(|f| f.face) {
+            for (face, next) in next_edges(body, edge, budget, cx)?.into_iter().flatten() {
                 if let Some(Hung { foot, passed: true }) =
-                    hung_at(body, (edge, face), ask, &mut flats, budget, cx)?
+                    hung_at(body, (edge, face, next), ask, &mut flats, budget, cx)?
                 {
                     return Err(InsertError::IntoMaterial {
                         edge,
@@ -23119,8 +23159,14 @@ fn all_judged(
             };
             if !band.off(body, side, &mut budget, cx)? {
                 // the rail is past the foot (#4657, [`passed_feet`])
-                if held && wall_foot == WallFoot::Stop {
-                    let hung = hung_at(body, (edge, side), ask, &mut flats, &mut budget, cx)?;
+                let next = if held && wall_foot == WallFoot::Stop {
+                    next_edges(body, edge, &mut budget, cx)?
+                } else {
+                    None
+                };
+                if let Some((_, next)) = next.into_iter().flatten().find(|(f, _)| *f == side) {
+                    let at = (edge, side, next);
+                    let hung = hung_at(body, at, ask, &mut flats, &mut budget, cx)?;
                     out.extend(hung.map(|h| crate::round_into_wall::Reached {
                         pick: edge,
                         side,
