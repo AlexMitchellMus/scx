@@ -181640,7 +181640,8 @@ A conic chamfer whose two leaning ends meet in a point is still refused at exact
   it had a notch. A hollow edge stays where no face at it moves out of the solid, a convex one where none moves into it: a
   bar's end wall under a roof that gets steeper has the same corners as such a groove, and there the faces part. What is solid
   is read from which edges at the corner are convex; a face that touches another along its edge is told by how the two
-  bend. Where the two faces part, the edge flips as before. Ends that just meet make one corner.
+  bend. Where the two faces part, the edge flips as before. Ends that just meet make one corner. Since PF13874 only a
+  body offset inward whole is asked, and only at a hollow edge.
 - **Now, the terms:** a term that keeps both sides of a concave pair is tried too. It joins the cavity where it adds to it and
   is proved inside the body; where a Boolean leaves that open the reading is given up. This cures a chamfer under
   a cylinder that hangs over by 1.3, walls 1.2 and 2 (17404.479 for 17381.688), which the edge's rule doesn't reach.
@@ -181821,3 +181822,48 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Cost**, build plus Full check, instructions, on b8ab11d29e4 over 43f17deb8bf, compared with 59431e369b4 (0.10.0) and 6a39924916 (0.9.0), the corpus case counted again on the rebase, 14.914 G on main 493fba0be02 and 1.310 G with the seam readers' change too. 0.9.0 / 0.10.0 / now: the corpus case `15858-round-spline-loft-equal-sections-rim` 1.326 G / 14.944 G / 1.307 G; four more rims 1.145 / 10.64 / 1.109, 1.435 / 15.5 / 1.416, 3.432 / 17.5 / 3.407, 1.534 / 17.1 / 1.516. The 1,047 cases of the cost list: 0.999 of 0.9.0 in all, every status as on 0.10.0; against 0.10.0 two move by more than 2 %, both down.
 - **Left.** A body that 0.10.0 made and that was saved keeps the bound it was given, and its check stays slow. `wall_copy` and `foot_copy` add their distance to the support's use in the same way; not looked into.
 - Tests: scx-blend `tests/rail_on_own_net_line.rs`: five rims, both ways up; the bounds under Sample and Prove, the volume by hand, the check within 20,000 units. `insert/seam_rail/tests.rs`: both rails above, the grant and the stop, the end reach. `insert/seam_foot/tests.rs`: on a cylinder and on a spline tube, a rail across the seam and one along it with the pcurve beside, another link's passage in both orders, a rail clear of the seam in space, the grant and the stop. `tests/split_seam.rs`, `a_seam_ends_at_one_rail_with_another_beside_it`: the post above. sampled: none new. retries: none. slow-downs: where a seam's foot goes, one gap search and one more reading for a rail its own gap leaves open, and one search in space where that does not decide it.
+
+## PF13512 as built (12-31), first part: the joints between a pyramid and a disc wider than its corners
+
+- **The case** (scx issue 4219). A pyramid through a disc, all edges between them rounded or chamfered. Below the disc the walls lean out, so the bands of two walls meet farther out than the pyramid's corner, past the disc's rim. Refused as `Unrolled`, `Concave`: a disc 0.001 to 1.03 wider than the corners at a round of 0.5.
+- **Cause.** `past_rims::Floors` (PF10771) kept such bands behind the flat sides of a plate only. A disc's side was no wall to it, so the bands hung over the rim and `sides::lips` refused them.
+- **Built.** A floor's wall may be a cylinder or cone about the floor's normal with the material inside (`Side::Round`), carried on past the rim, if the whole floor lies inside it. Of rims that are no lines, a circle is read against it; any other but its own rim leaves the wall out.
+- **The other foot may stand outside a round side carried on**: the pyramid widens past the disc, and is bare there. Only the edge itself must lie behind. The same is said of turned rounds in `fill_walls`. A flat side keeps the old condition: past a short side that bends away the flat of a chamfer lands on the next face (`side_shorter_than_chamfer.rs`), and is not to be cut there.
+- **A piece of the carried-on side may stand apart** from the side's own face, where the round comes between (disc 17.78 to 17.82 at 0.5). `lips` took it for an overhang; it passes a face that such a wall cut. Which faces of a region its walls cut is read off the Booleans that cut them and followed into the tool (`sides::Walled`), never off where a face lies: a side of another region close to the wall is asked as any other, and so is a face that is partly another region's, also where the cut face was parted and the rest of it is let off. A side that an end wall carried on past a joint cuts again is asked as any other too.
+- **`plate`** asks only the chains on the floor in question to lie along it, so rings on both sides of a disc can be asked in one call.
+- **The pin** (ad0b97bd24, fixes on) builds five sides at 17.83, 17.9, 18 and from 18.4, with the same volumes; it refuses 17.334 to 17.8, 18.2 and 18.36.
+- **Left.** (1) A disc a little narrower than the corners (17.3; at 17.33 the corners stand flush). (2) Spline copies of the body: the floor and its walls are read as stored planes and cylinders, as in PF10771. (3) Cured since: a size whose round lies wholly past the disc is refused as too large (it came out as a fault, `NoRound`) and names the size whose contact on the wall still comes 0.005 within the disc's side (`past_rims::share_behind`). The size is read at points and named only where it builds; a larger one may build. (4) A rail that grazes the rim. (5) A flat-sided plate so little wider than the pyramid that the walls would stand bare past its side.
+- **Rounds and chamfers of 2 and 3** (3 to 8 sides, 12 discs from 17.2 to 24, above and below; five sides with both kinds of proof, the others sampled): of 672 rows main d15e41b913 and 0.10.0 build 322, each with the integral's volume and a clean full check. This builds those with the same volume and 290 more, also right; 60 stay refused, 48 of them at 17.2 and 17.3 and 12 as in (3).
+- **A disc off the axis, or with a leaning side,** is trimmed the same way: 0.3 off, and a side leaning in or out by 1 in 4, five discs at 0.5.
+- Tests: `pyramid_disc.rs`, each volume by an integral over the band's height, and the budget of a whole trimmed ring; `past_rims/tests.rs`, the reading of a round side on short grants and stops, and a circle that leans off it; `sides.rs`, a side close to the wall, a cut side in two pieces, and one whose one piece runs on into another region's. sampled: none new. retries: none. slow-downs: where a wall cuts a region, each later Boolean of its tool is read once more for the faces it cut.
+
+## PF13504 as built (12-31): a flat end is cut out round a notch that ends within it
+
+- **Was.** A blend that stops at a picked edge's end, in the plane of a notch's ceiling or floor, has a flat end of its own there. PF2525
+  cut the notch's flat face back by the blend's line only where that line crosses the notch's edge at the picked edge's end. Where the
+  notch is no deeper than the blend reaches, the line crosses a later edge, and the two flat faces lay over each other: the right volume,
+  a body that fails the full check, and no word of it. Where the line ran through the notch's inner corner the blend was refused (`blend_rib`).
+- **Now** (`Insert::step_wall`, `cut_step`): the notch's face is followed from the edge's end along its outline to the first edge the line
+  crosses. The edges before it bound the flat end whole. So too where the blend ends at the notch's far end (`SpokeKind::Whole`).
+- **Refused by name** (`InsertError::EndFaceCrossed`): the line crosses the notch's face at a second place, or another flat face in the same
+  plane lies in the section (`flush_alone`: a second notch of the same height in the other face). The second built a body that fails the full check.
+- pin-shape: none. The pin's `find_step_wall_crossing` asks the edge at the vertex alone (docs/12, `flat-end-covers-a-notch-that-ends-within-it`).
+- **Work** (`insert/flat_end.rs`): the notch's outline, the search for faces near the flat end and a net's own plane (`own_plane::flush_paid`) are
+  paid for before they are read, what is passed over too; the boxes of the body's faces once for a blend with a flat end.
+- Tests: scx-blend `step_face_in_cap` and `insert::flat_end`. sampled: none. retries: none. slow-downs: a flat end reads the faces near it once more, and a notch's outline.
+
+## PF13874 as built (01-01): faces moved past a fold run on over each other again (#3857)
+
+- **Was:** PF13144's rule (`replace/ear.rs`) kept an edge whose ends passed each other, turned over, for every offset. Where
+  two faces of a bar are moved, a slanted run of its wall and one of its roof, the edge between the runs beside them
+  can be gone: one run goes on under the other's next run. What they enclose was left open. Wall (-15, 8) (0, 8) (10, 9.5), roof
+  (-15, 10) (-1, 10) (1, 5) (10, 5), the wall's first and the roof's second run out by 0.3: 1697.389677 for 1697.409060,
+  silent. 0.10.0 had it right.
+- **Why the planes do not tell it:** the four planes round that edge are those of PF13144's notch with solid and air changed about, so
+  no look at where three of them meet the fourth tells the two apart. What was asked for does.
+- **Now:** the rule is asked only for a body offset inward whole (`Offsetting::Body` with `inset`, kept in `Moves::inset`), at a hollow
+  edge whose two faces go equally far, the faces at its ends as far or not at all. A point behind both moved faces is then as deep
+  below all four as the wall is thick, and belongs to the cavity. Moved faces and outward offsets go the way they went before PF13144.
+- sampled: none. retries: none. slow-downs: none expected (the rule is asked less often); not measured.
+- Tests: `scx-offset/tests/slanted_runs.rs`: ten pairs of moves, on a bar and a pocket, flat and on nets, both modes, either order,
+  volumes and corners by hand. `shell_under_bevel.rs` and `wall_past_round_under_post.rs` hold PF13144's shells.

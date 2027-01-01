@@ -411,7 +411,8 @@ pub enum ReplaceUnsupported {
         vertex: VertexId,
     },
     /// A closed edge whose new curve is a traced section with no period that does not close
-    /// on the edge's vertex (a seam cut it short).
+    /// on the edge's vertex (a seam cut it short), or that is one loop with another edge's (the two
+    /// edges became one).
     ClosedTraced {
         /// The edge.
         edge: EdgeId,
@@ -836,6 +837,8 @@ pub fn replace_faces_walled(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let fits = Fit::read(fits, cx.settings.proofs);
+    let mut moves = Moves::new(alongs);
+    moves.inset = matches!(offsetting, Offsetting::Body { inset: true, .. });
     let opening = match offsetting {
         Offsetting::Faces => (BTreeSet::new(), false, Pinches::Part, reaches, walls),
         Offsetting::Body { open, inset } => (
@@ -850,7 +853,7 @@ pub fn replace_faces_walled(
         body,
         with,
         (given, images),
-        (records, fits, definitions, Moves::new(alongs)),
+        (records, fits, definitions, moves),
         (Finish::Crossing, Stage::Final),
         opening,
         cx,
@@ -8312,6 +8315,60 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
+    /// Whether another edge between the two `faces` of the closed edge `e` ends on `whole`, a loop of
+    /// their section, once its vertices are where `vertices` puts them: the two edges became one (a
+    /// leaning plane moved up till it clears the low side of a ring it cut in two circles, the outer one
+    /// in pieces where the ring's seam crosses it), and the loop is not `e`'s alone. A vertex of `e` is
+    /// passed over. Both faces are walked side by side, as far as the one with fewer edges goes: a unit
+    /// a step, and for each place one more and what its search on `whole` costs. No place is asked
+    /// twice, so the searches are not kept ([`Feet`] would be read from its start for each). At a
+    /// capped vertex each edge ends in a place of its own.
+    fn also_on(
+        &mut self,
+        e: EdgeId,
+        faces: &[FaceId],
+        whole: &Curve,
+        vertices: &dyn Placed,
+    ) -> Result<bool, LocalError> {
+        let &[a, b] = faces else {
+            return Ok(false);
+        };
+        let body = self.body;
+        let face = |f: FaceId| body.face(f).ok_or_else(|| absent(f.into()));
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let own = edge.ends();
+        // the vertex, with the edge where it is capped
+        let mut seen: BTreeSet<(VertexId, Option<EdgeId>)> = BTreeSet::new();
+        for (u, w) in face(a)?.uses().zip(face(b)?.uses()) {
+            shared_corner::pay(self.budget, self.stop)?;
+            for (edge, across) in [(u.edge(), b), (w.edge(), a)] {
+                if edge.id() == e || !edge.fins().any(|n| n.face == across) {
+                    continue;
+                }
+                for v in edge.ends() {
+                    let ends = self.sampled.as_ref().map(|s| &s.ends);
+                    let capped = ends.and_then(|ends| ends.get(&(edge.id(), v)).copied());
+                    if own.contains(&v) || !seen.insert((v, capped.map(|_| edge.id()))) {
+                        continue;
+                    }
+                    let at = capped
+                        .or_else(|| vertices.place(v))
+                        .or_else(|| Some(body.vertex(v)?.point()))
+                        .ok_or_else(|| absent(v.into()))?;
+                    shared_corner::pay(self.budget, self.stop)?;
+                    match whole.invert_within(at, None, self.budget, self.stop) {
+                        Ok(i) if i.foot().distance <= self.tol => return Ok(true),
+                        Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
+                            return Err(e.into());
+                        }
+                        Ok(_) | Err(_) => {}
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The new curve and interval of edge `e`.
     pub(crate) fn edge(
         &mut self,
@@ -8463,6 +8520,13 @@ impl Work<'_, '_> {
                     Some(pc) if !closed && sure.len() > 1 => {
                         self.other_arc_nearer(sure, &pc.curve, [p0, p1], old.point(old_ivl.mid()))?
                     }
+                    // A closed edge's section that a surface's seam cuts (a leaning plane's across a
+                    // ring's outer equator, issue 2828) is the loop joined from its pieces. Where the
+                    // section branches, the first piece that goes on is taken: nothing here tells the
+                    // ways apart.
+                    Some(pc) if closed && sure.len() > 1 && !shut(&pc.curve, self.tol) => self
+                        .across_joint(sure, [p0, p1])?
+                        .filter(|(joint, _)| shut(joint, self.tol)),
                     _ => None,
                 };
                 let found = if let Some((joint, dev)) = other {
@@ -8521,6 +8585,13 @@ impl Work<'_, '_> {
                     }
                     return Err(gap(faces, GapCause::NoCurve { edge: e }).into());
                 };
+                if closed
+                    && matches!(curve, Curve::Nurbs(_))
+                    && shut(&curve, self.tol)
+                    && self.also_on(e, &faces, &curve, vertices)?
+                {
+                    return Err(ReplaceUnsupported::ClosedTraced { edge: e }.into());
+                }
                 // A tangent meet's piece is its edge's curve as a crossing's is: its vertices
                 // were placed by a crossing where one was found (`vertex`).
                 (curve, true)
@@ -8889,6 +8960,11 @@ pub(crate) fn closure(c: &Curve, tol: f64) -> Option<Extent1d> {
         ParamDomain::Bounded(d) if c.point(d.min()).distance(c.point(d.max())) <= tol => Some(d),
         _ => None,
     }
+}
+
+/// Whether `c` comes back to where it starts, by its period or on a point.
+fn shut(c: &Curve, tol: f64) -> bool {
+    c.domain().period().is_some() || closure(c, tol).is_some()
 }
 
 /// How many section tolerances apart the end of one piece of a section and an end of another

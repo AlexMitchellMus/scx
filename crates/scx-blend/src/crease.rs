@@ -4131,16 +4131,49 @@ fn prepare(
             };
             // a law's or a net's fill is not kept behind its walls, as before (row PF11822 reads
             // them for a region taken away)
-            let walls = if fill && r.taper.is_some() {
-                &[][..]
-            } else {
-                walls.as_slice()
-            };
+            let walls = if fill { &[][..] } else { walls.as_slice() };
             region(r, &[c0, c1], walls, foot, body, budget, cx)
+        };
+        // a line round's fill is kept behind them here, and what they cut of it is known ([`sides::lips`])
+        let mut walled = sides::Walled::default();
+        let made = match made {
+            Ok(Ok(made))
+                if fill && r.turned.is_none() && r.taper.is_none() && !walls.is_empty() =>
+            {
+                match line_behind(made, r, walls, body, budget, cx) {
+                    Ok(Ok((w, Some(round), cut))) => {
+                        walled = cut;
+                        Ok(Ok((w, round)))
+                    }
+                    // the whole round lies past them: a size too large, named by the one that does not
+                    Ok(Ok((_, None, _))) => {
+                        let share = past_rims::share_behind(r, &cuts, walls, tol, budget, cx.stop)?;
+                        let asked = asks.get(r.ask).map(|a| a.size.scale().mm());
+                        let fits = asked.zip(share).map_or(0.0, |(size, share)| size * share);
+                        // (of several walls it is not told which leaves nothing)
+                        let site = match walls.as_slice() {
+                            [w] => Some(crate::FitSite {
+                                face: w.face,
+                                at: None,
+                                from: None,
+                            }),
+                            _ => None,
+                        };
+                        return Err(InsertError::too_large_at(r.edge, fits, site));
+                    }
+                    Ok(Err(why)) => Ok(Err(why)),
+                    Err(cause) => Err(cause),
+                }
+            }
+            made => made,
         };
         let over = past_joints.ends.get(i).map_or(&[][..], Vec::as_slice);
         let made = match made {
-            Ok(Ok(made)) if !over.is_empty() => walls_past::end(made, over, (r, body), budget, cx),
+            Ok(Ok(made)) if !over.is_empty() => {
+                // (what these leave of a side a wall cut is asked as any other)
+                walled = sides::Walled::default();
+                walls_past::end(made, over, (r, body), budget, cx)
+            }
             made => made,
         };
         // a region that is not made, run on or not, answers its own cause (row PF1965: a
@@ -4157,7 +4190,7 @@ fn prepare(
         };
         let shared = [0, 1].map(|k| pairs.contains_key(&(i, k)));
         let own = sides::sections(&made.0, r, (&cuts, shared), tol, budget, cx.stop)?;
-        sections.push(own);
+        sections.push((own, walled));
         regions.push(made);
         let mut pasts = [None; 2];
         for ((slot, v), c) in pasts.iter_mut().zip(r.ends).zip(cuts) {
@@ -4308,7 +4341,15 @@ fn prepare(
 }
 
 /// A part of a [`Tool`] and the round each of its faces belongs to ([`Tool::faces`]).
-type Part = (Brep, BTreeMap<FaceId, (usize, bool)>, sides::Sides);
+type Part = (
+    Brep,
+    BTreeMap<FaceId, (usize, bool)>,
+    (sides::Sides, sides::Walled),
+);
+
+/// The faces of a round's region told apart by what cut them: its shared sections, and what the walls it
+/// was kept behind cut.
+type Told = (sides::Marked, sides::Walled);
 
 /// A corner piece and the two rounds (indices) whose turn it fills ([`corner_piece`]).
 type Piece = (usize, usize, Brep);
@@ -4330,6 +4371,8 @@ struct Tool {
     faces: BTreeMap<FaceId, (usize, bool)>,
     /// The sections of its regions that another round's shares.
     sides: sides::Sides,
+    /// Its faces that the walls its regions were kept behind cut.
+    walled: sides::Walled,
 }
 
 impl Tool {
@@ -4369,7 +4412,7 @@ impl Tool {
 /// rounds' edges, so the union does not follow the order the edges were picked in.
 fn tools_of(
     rounds: &[Round],
-    (regions, sections): (Vec<(Brep, FaceId)>, Vec<sides::Marked>),
+    (regions, mut sections): (Vec<(Brep, FaceId)>, Vec<Told>),
     pieces: Vec<Piece>,
     tol: f64,
     budget: &mut Budget,
@@ -4424,7 +4467,7 @@ fn tools_of(
                     (f.id(), owner)
                 })
                 .collect();
-            (p, faces, sides::Sides::default())
+            (p, faces, Default::default())
         };
         // each region in the body's order of the edges, after the pieces that join it to the
         // regions before it: a region meets the rest through its pieces, so each union is of
@@ -4445,10 +4488,11 @@ fn tools_of(
             };
             let faces = w.faces().map(|f| (f.id(), (m, f.id() == round))).collect();
             let mut own = sides::Sides::default();
-            for (f, k) in sections.get(m).into_iter().flatten() {
-                own.insert(*f, (m, *k));
+            let (marked, walled) = sections.get_mut(m).map_or_default(core::mem::take);
+            for (f, k) in marked {
+                own.insert(f, (m, k));
             }
-            parts.push((w, faces, own));
+            parts.push((w, faces, (own, walled)));
             taken.push(m);
         }
         let mut parts = parts.into_iter();
@@ -4456,7 +4500,7 @@ fn tools_of(
             continue;
         };
         let chain = rounds.get(k).map_or(0, |r| r.chain);
-        let (body, faces, sides) =
+        let (body, faces, (sides, walled)) =
             parts.try_fold(first, |a, b| united(a, b, rounds, chain, budget, cx))?;
         members.sort_unstable();
         tools.push(Tool {
@@ -4464,6 +4508,7 @@ fn tools_of(
             body,
             faces,
             sides,
+            walled,
         });
     }
     Ok(tools)
@@ -4473,8 +4518,8 @@ fn tools_of(
 /// from (a round face where any of them is one; between two rounds, the one of the lower body
 /// edge, so the owner does not follow the plan's order).
 fn united(
-    (a, of_a, mut sides): Part,
-    (b, of_b, sides_b): Part,
+    (a, of_a, (mut sides, mut walled)): Part,
+    (b, of_b, (sides_b, walled_b)): Part,
     rounds: &[Round],
     chain: usize,
     budget: &mut Budget,
@@ -4510,7 +4555,10 @@ fn united(
     faces.retain(|f, _| done.body.face(*f).is_some());
     // a section run together with another face is no section any more
     sides.follow(&done.changes, &done.body, &sides_b, budget, cx.stop)?;
-    Ok((done.body, faces, sides))
+    if !(walled.is_empty() && walled_b.is_empty()) {
+        walled.follow(&done.changes, &done.body, &walled_b, budget, cx.stop)?;
+    }
+    Ok((done.body, faces, (sides, walled)))
 }
 
 /// The tangent contacts of region `w` (its round face `round`, a blend net) with `at`, the
@@ -4801,6 +4849,10 @@ fn short_of_walls(
                     budget,
                     cx.stop,
                 )?;
+                if !tool.walled.is_empty() {
+                    let none = sides::Walled::default();
+                    (tool.walled).follow(&done.changes, &done.body, &none, budget, cx.stop)?;
+                }
                 tool.faces = faces;
                 tool.body = done.body;
             }
@@ -13714,7 +13766,7 @@ fn in_one_piece(w: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, Crea
 }
 
 /// `w`, the region of the straight round `r`, kept behind each of `walls`, each Boolean on the
-/// crease's own budget.
+/// crease's own budget, and its faces that they cut.
 fn region_behind(
     r: &Round,
     mut w: Brep,
@@ -13722,9 +13774,10 @@ fn region_behind(
     body: &Brep,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Check<Brep>, CreaseError> {
+) -> Result<Check<(Brep, sides::Walled)>, CreaseError> {
+    let mut walled = sides::Walled::default();
     for wall in walls {
-        w = match wall.wall {
+        let done = match wall.wall {
             Continued::Plane { at, normal } => {
                 ceiling::pay_box(&w, budget, cx.stop).map_err(|h| match h {
                     Halt::Exhausted(e) => CreaseError::Exhausted(e),
@@ -13763,7 +13816,7 @@ fn region_behind(
                 // (read off the wall's own plane, whose origin may lie far off along it)
                 let level = past_rims::Level::of(body, wall.face, (at, normal));
                 let foot = c - normal * level.height(c).mid();
-                paid(budget, cx, |cx| half_of(&w, foot, n, e1, big, cx))?
+                paid_whole(budget, cx, |cx| half_of(&w, foot, n, e1, big, cx))?
             }
             Continued::Cone {
                 origin,
@@ -13771,10 +13824,48 @@ fn region_behind(
                 radius,
                 tan,
                 inside,
-            } => keep_in_cone(&w, r.start, origin, axis, (radius, tan), inside, cx)?,
+            } => match cut_by_cone(&w, r.start, origin, axis, (radius, tan), inside, cx)? {
+                Some(done) => done,
+                None => continue,
+            },
         };
+        walled
+            .cut(&done.changes, &done.body, budget, cx.stop)
+            .map_err(|h| match h {
+                Halt::Exhausted(e) => CreaseError::Exhausted(e),
+                Halt::Stopped => CreaseError::Stopped,
+            })?;
+        w = done.body;
     }
-    Ok(Ok(w))
+    Ok(Ok((w, walled)))
+}
+
+/// A region kept behind walls with its face on the round, if they leave any, and its faces that they cut.
+type Behind = (Brep, Option<FaceId>, sides::Walled);
+
+/// `made`, the region of the line round `r` and its face on the round, kept behind `walls`
+/// ([`region_behind`]), and its faces that they cut; no face on the round where they leave none of it.
+fn line_behind(
+    (w, _): (Brep, FaceId),
+    r: &Round,
+    walls: &[FillWall],
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Check<Behind>, CreaseError> {
+    let (w, walled) = match region_behind(r, w, walls, body, budget, cx)? {
+        Ok(kept) => kept,
+        Err(why) => return Ok(Err(why)),
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    cx.stop.check().map_err(|_| CreaseError::Stopped)?;
+    let faces = w.faces().len() as u64;
+    budget.charge(faces).map_err(CreaseError::Exhausted)?;
+    let round = w
+        .faces()
+        .find(|f| on_round(r, f.surface(), tol))
+        .map(scx_brep::Face::id);
+    Ok(Ok((w, round, walled)))
 }
 
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.
@@ -13823,7 +13914,7 @@ fn region(
                 Err(why) => return Ok(Err(why)),
             };
             let w = match region_behind(r, w, walls, body, budget, cx)? {
-                Ok(w) => w,
+                Ok((w, _)) => w,
                 Err(why) => return Ok(Err(why)),
             };
             // not the face a band's solid left on its band's surface ([`band_cap`])
@@ -14032,7 +14123,7 @@ fn region(
     // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458,
     // [`past_rims`]), and the plane a rail leaves its support through (row PF11822)
     w = match region_behind(r, w, walls, body, budget, cx)? {
-        Ok(w) => w,
+        Ok((w, _)) => w,
         Err(why) => return Ok(Err(why)),
     };
     let round = w
@@ -14508,7 +14599,7 @@ fn cone_region(
         .map_err(CreaseError::Boolean)?
         .body;
     let w_body = match region_behind(r, w_body, walls, body, budget, cx)? {
-        Ok(w) => w,
+        Ok((w, _)) => w,
         Err(why) => return Ok(Err(why)),
     };
     let round = w_body
@@ -14774,9 +14865,24 @@ fn keep_in_cone(
     inside: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, CreaseError> {
+    let cut = cut_by_cone(w, centre, origin, axis, size, inside, cx)?;
+    Ok(cut.map_or_else(|| w.clone(), |d| d.body))
+}
+
+/// [`keep_in_cone`] with what the Boolean changed, the solid cone its second operand. `None` for a
+/// region without a box, which stays as it is.
+fn cut_by_cone(
+    w: &Brep,
+    centre: Point3,
+    origin: Point3,
+    axis: Vec3,
+    size: (f64, f64),
+    inside: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<NoItems>>, CreaseError> {
     let (radius, tan) = size;
     let Some(b) = w.bounding_box() else {
-        return Ok(w.clone());
+        return Ok(None);
     };
     // the box's extent along the axis, from `origin`
     let mut lo = f64::INFINITY;
@@ -14822,9 +14928,9 @@ fn keep_in_cone(
     } else {
         BooleanOp::Subtract
     };
-    Ok(boolean(w, &solid, op, cx)
-        .map_err(CreaseError::Boolean)?
-        .body)
+    boolean(w, &solid, op, cx)
+        .map(Some)
+        .map_err(CreaseError::Boolean)
 }
 
 /// A wall a concave turned round's rail runs past ([`fill_walls`]): its surface continued past
@@ -20083,8 +20189,8 @@ mod tests {
             let top = flat(&a, 2, 0.0, x(3.0));
             assert_ne!(top, flat(&a, 2, 0.0, x(17.0)));
             let (body, faces, _) = united(
-                (a, BTreeMap::from([(top, owner)]), sides::Sides::default()),
-                (tool, BTreeMap::new(), sides::Sides::default()),
+                (a, BTreeMap::from([(top, owner)]), Default::default()),
+                (tool, BTreeMap::new(), Default::default()),
                 &[],
                 0,
                 &mut Budget::unlimited(),

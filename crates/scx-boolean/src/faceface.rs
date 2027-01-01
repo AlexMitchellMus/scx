@@ -2697,7 +2697,12 @@ pub(crate) enum RunProof {
 /// [`RunProof::Apart`] where the piece of `curve` over `t` is proved to stand farther than
 /// `allowance` somewhere from every point of `edge` over `interval`, else
 /// [`RunProof::Unproved`]: the gap's bracket ([`Aim::near`] of the allowance) straddling it,
-/// or the search ending on the budget or the geometry, proves nothing either way.
+/// or the search ending on the geometry, proves nothing either way, and the edge owes the proof.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`] where the budget or the stop ended
+/// the search.
 // perf: one curve-curve gap search per piece the paired path left unproved, to `Aim::near`
 // of the allowance (measured on the thread ops of PF2895 in docs/88).
 fn proved_apart(
@@ -2719,12 +2724,13 @@ fn proved_apart(
         stop,
     ) {
         Ok(gap) => Some(gap),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => return Err(BooleanError::Cancelled),
-        Err(GapError::Undecided { reached, .. }) => Some(reached),
-        Err(_) => None,
+        Err(e) => {
+            crate::returning::unproved(&e)?;
+            match e {
+                GapError::Undecided { reached, .. } => Some(reached),
+                _ => None,
+            }
+        }
     };
     Ok(
         if reached.is_some_and(|gap| gap.exceeds(allowance) == Some(true)) {

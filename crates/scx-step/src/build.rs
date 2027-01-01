@@ -25,7 +25,9 @@ use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Owed, Proofs};
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -455,6 +457,16 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         .map_or((body, &[][..]), |l| (&l.body, l.notes.as_slice()));
     let sheets = exploded(body, |_| true);
     let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work)?;
+    // Two vertices a face keeps apart ([`Reading::rounds`]) stay two in the sewing: at half their
+    // distance none is within reach of both.
+    cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+    (work.charge(parts.notes.len() as u64)).map_err(BuildError::Exhausted)?;
+    let reach = parts.notes.iter().filter_map(|n| match n {
+        Note::EndsKeptApart { apart, .. } => Some(0.5 * apart),
+        _ => None,
+    });
+    let zone = cx.doc.resolution().zone().mm();
+    let join = reach.fold(join, f64::min).max(zone);
     let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
     parts.notes.splice(0..0, idle.iter().copied());
     parts.notes.extend(voids_not_held(body));
@@ -2114,6 +2126,11 @@ struct Joins {
     /// The closed `EDGE_CURVE`s at the ends of walls left out ([`Reading::hairpins`]): left
     /// out of every loop, except an outer bound of nothing else, which stays whole.
     cut: BTreeSet<u64>,
+    /// The `EDGE_CURVE`s that are only the short piece of a closed curve between two vertices near
+    /// each other ([`Reading::rounds`]): no edge of a face that makes the two one.
+    short: BTreeSet<u64>,
+    /// Those of [`Self::short`] a face lost ([`Reading::lost_in_join`]), each noted once.
+    lost: BTreeSet<u64>,
     /// Whether the faces joined to each loop asked about leave no border, by the loop's place in
     /// the body's ([`slivers::FileFaces`]).
     closed: BTreeMap<usize, bool>,
@@ -2146,6 +2163,60 @@ impl Joins {
     fn join(&mut self, a: u64, z: u64) -> bool {
         self.root.join(a, z)
     }
+}
+
+/// What an edge is of its closed curve, cut at two vertices near each other.
+enum Round {
+    /// Proved at most twice as long as the two are apart, and the rest of the curve is not.
+    Short,
+    /// The rest is proved that short, and the edge is not.
+    Whole,
+    /// Neither, or both.
+    Unproved,
+}
+
+/// How narrow the length of a piece is asked, as a part of its limit.
+const LENGTH_WIDTH: f64 = 1.0 / 1_048_576.0;
+
+/// Whether `curve`, which closes, is proved at most `limit` long from `from` forward to `to`: its
+/// pieces before and after its joint together, with what the joint leaves open. `None` where the
+/// question was cut short or a length cannot be read.
+fn short_run(
+    curve: &Curve,
+    [from, to]: [f64; 2],
+    limit: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<bool> {
+    let (pieces, open) = match curve.domain() {
+        ParamDomain::Periodic { period, .. } => {
+            let run = (to - from).rem_euclid(period);
+            ([Some((from, from + run)), None], 0.0)
+        }
+        ParamDomain::Bounded(whole) if from > to => {
+            let open = (curve.point(whole.min()) - curve.point(whole.max())).length();
+            (
+                [Some((from, whole.max())), Some((whole.min(), to))],
+                open.next_up(),
+            )
+        }
+        ParamDomain::Bounded(_) => ([Some((from, to)), None], 0.0),
+        _ => return None,
+    };
+    // Each piece gets what those before it left of the limit.
+    let mut left = limit - open;
+    for (lo, hi) in pieces.into_iter().flatten().filter(|(lo, hi)| lo < hi) {
+        if left <= 0.0 {
+            return Some(false);
+        }
+        let piece = Extent1d::new(lo, hi)?;
+        let width = limit * LENGTH_WIDTH;
+        let Some(length) = curve.length_up_to(piece, left, width, budget, stop).ok()? else {
+            return Some(false);
+        };
+        left = (left - length.upper).next_down();
+    }
+    Some(left >= 0.0)
 }
 
 impl Reading<'_> {
@@ -2200,7 +2271,7 @@ impl Reading<'_> {
         if !body.source.is_as_in_0_8() {
             self.whole_rims(&edges, budget, stop)?;
         }
-        for (edge, [a, z], same) in edges {
+        for &(edge, [a, z], same) in &edges {
             if a == z {
                 if no_length::on_line(self.ex, edge) {
                     self.joins.no_length.insert(edge);
@@ -2239,10 +2310,17 @@ impl Reading<'_> {
         let allowance = self.asm.allowance();
         self.lenses(&faces, allowance, zone, budget, stop);
         self.hairpins(&faces, allowance, budget, stop);
-        if !body.source.is_as_in_0_8() {
+        if body.source.is_as_in_0_8() {
+            // A search above that ended early only kept its face.
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            budget.charge(0).map_err(BuildError::Exhausted)?;
+        } else {
             self.chained_slivers(&faces, zone, budget, stop)?;
         }
         self.no_length(body);
+        if !body.source.is_as_in_0_8() {
+            self.rounds(&edges, budget, stop)?;
+        }
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
@@ -2412,10 +2490,164 @@ impl Reading<'_> {
         let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
         let same = run.ok()?.same;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
-        if !self.asm.is_whole(edge) && self.asm.is_over_the_gap(&curve, [s, t], g, budget, stop) {
+        if !self.asm.is_whole(edge) && self.asm.is_over_the_gap(&curve, [s, t], g, budget, stop)? {
             return Some((s - t).length() <= zone);
         }
         Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
+    }
+
+    /// What each edge of `edges` is on a curve that closes, where face by face its two vertices may
+    /// be made one ([`Round`]). Read after that join, an edge from a vertex to itself is the whole
+    /// curve, and the short piece of a rim covered the rim a second time. So it is read from where
+    /// the file has its two vertices. Where neither of the two pieces they cut the curve into is
+    /// proved short, or both are, the two are kept apart in every face, and the edge as the file
+    /// trims it.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`] where the question was cut short.
+    fn rounds(
+        &mut self,
+        edges: &[(u64, [u64; 2], bool)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
+        if !self.asm.joins_near() {
+            return Ok(());
+        }
+        let near = self.asm.allowance();
+        // Two vertices are made one with a third that lies within the allowance of both.
+        let reach = 2.0 * near;
+        // The others each vertex is that near to, along such an edge.
+        let mut beside: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        let mut ones = Vec::new();
+        for &(edge, ends, same) in edges {
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            budget.charge(1).map_err(BuildError::Exhausted)?;
+            let [v1, v2] = ends.map(|v| self.joins.find(v));
+            let (Some(pa), Some(pz)) = (self.vertex_at(v1), self.vertex_at(v2)) else {
+                continue;
+            };
+            if v1 == v2 || pa == pz || (pa - pz).length() > reach {
+                continue;
+            }
+            let round = self.round(edge, [pa, pz], same, budget, stop);
+            // An answer cut short is none.
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            budget.charge(1).map_err(BuildError::Exhausted)?;
+            match round {
+                Some(Round::Short) => {
+                    self.asm.read_since_0_8();
+                    self.joins.short.insert(edge);
+                    if (pa - pz).length() <= near {
+                        ones.push([v1, v2]);
+                    }
+                }
+                Some(Round::Unproved) => {
+                    self.asm.read_since_0_8();
+                    self.asm.keep_apart(edge, [v1, v2]);
+                }
+                Some(Round::Whole) | None => continue,
+            }
+            beside.entry(v1).or_default().insert(v2);
+            beside.entry(v2).or_default().insert(v1);
+        }
+        // Two that every face makes one are one in the body, so that the faces on both sides of the
+        // rim start it at the same one. Not where a third is near one of them: which of the three
+        // are one is then each face's.
+        for [a, z] in ones {
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            budget.charge(1).map_err(BuildError::Exhausted)?;
+            let only = |v: u64| beside.get(&v).map_or(0, BTreeSet::len) == 1;
+            if only(a) && only(z) && self.asm.kept_from(a) == 0 && self.asm.kept_from(z) == 0 {
+                self.joins.join(a, z);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `edge` is no edge of the face being read: only the short piece of its closed curve
+    /// between two vertices that are one there ([`Self::rounds`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::vertex`]; [`BuildError::Exhausted`] and [`BuildError::Cancelled`].
+    fn lost_in_join(&mut self, edge: u64, rec: &mut geom::Recognize<'_>) -> Result<bool> {
+        if !self.asm.joins_near() {
+            return Ok(false);
+        }
+        let Some([v1, v2]) = self.ends_of(edge) else {
+            return Ok(false);
+        };
+        // What making its two vertices reads.
+        rec.stop.check().map_err(|_| BuildError::Cancelled)?;
+        let kept = self.asm.kept_from(v1) + self.asm.kept_from(v2);
+        (rec.budget.charge(kept as u64)).map_err(BuildError::Exhausted)?;
+        if !self.joins.short.contains(&edge) {
+            return Ok(false);
+        }
+        if self.vertex(v1)?.id() != self.vertex(v2)?.id() {
+            return Ok(false);
+        }
+        if self.joins.lost.insert(edge) {
+            let vertices = self.file_ends(edge).unwrap_or([v1, v2]);
+            self.asm.note(Note::EdgeCollapsed { edge, vertices });
+        }
+        Ok(true)
+    }
+
+    /// What `edge`, from `ends[0]` to `ends[1]` the way `same` says, is of its curve; `None` where
+    /// that curve cannot be read here or does not close within the allowance.
+    fn round(
+        &mut self,
+        edge: u64,
+        ends: [Point3; 2],
+        same: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Round> {
+        let g = (self.ex.get(edge)?.record("EDGE_CURVE")?)
+            .get(3)?
+            .as_ref_id()?;
+        let read = self.curve(g, budget, stop)?;
+        let (curve, _) = geom::edge_curve(&read).ok()?;
+        let near = self.asm.allowance();
+        match curve.domain() {
+            ParamDomain::Periodic { .. } => {}
+            ParamDomain::Bounded(whole) => {
+                let [first, last] = [whole.min(), whole.max()].map(|x| curve.point(x));
+                if (first - last).length() > near {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        if self.asm.is_whole(edge) {
+            return Some(Round::Whole);
+        }
+        let Ok(run) = geom::trims::run(&read, &curve, ends, same, near, budget, stop) else {
+            return Some(Round::Unproved);
+        };
+        let [s, t] = if run.same { ends } else { [ends[1], ends[0]] };
+        let mut foot = |q: Point3| {
+            let foot = curve.invert_within(q, None, budget, stop).ok()?;
+            Some(foot.foot().at)
+        };
+        let (Some(a), Some(z)) = (foot(s), foot(t)) else {
+            return Some(Round::Unproved);
+        };
+        let limit = 2.0 * (s - t).length();
+        let mut short = |feet: [f64; 2], ends: [Point3; 2]| {
+            // Cut short, it is no answer, and nor is the next: [`Self::rounds`] asks for both.
+            (self.asm.over_the_gap(&curve, feet, ends, budget, stop)).is_ok_and(|over| over)
+                || short_run(&curve, feet, limit, budget, stop) == Some(true)
+        };
+        let (own, rest) = (short([a, z], [s, t]), short([z, a], [t, s]));
+        Some(match (own, rest) {
+            (true, false) => Round::Short,
+            (false, true) => Round::Whole,
+            _ => Round::Unproved,
+        })
     }
 
     fn vertex(&mut self, id: u64) -> Result<Corner> {
@@ -2861,6 +3093,10 @@ impl Reading<'_> {
                 for (k, (ec, against)) in stands.into_iter().enumerate() {
                     geom::poll(k, rec.stop).map_err(|_| BuildError::Cancelled)?;
                     let forward = forward != against;
+                    if self.lost_in_join(ec, rec)? {
+                        dropped.get_or_insert(ec);
+                        continue;
+                    }
                     // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
                     // runs against the entity.
                     let (edge, way) = self.edge(ec, rec)?;

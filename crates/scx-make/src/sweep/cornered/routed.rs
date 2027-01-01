@@ -391,7 +391,7 @@ impl<'j, 'a> Router<'j, 'a> {
         let (planned, mut routed) = loop {
             // (sections cut short by a stop must not send it round again)
             job.stop.check()?;
-            let planned = job.planned(&c)?;
+            let planned = job.planned(&c, asks)?;
             let mut routed = planned
                 .iter()
                 .map(|p| self.routed(p, &known, asks))
@@ -908,7 +908,16 @@ impl<'j, 'a> Router<'j, 'a> {
         };
         let whole_cut = prism(&c.frame, &c.cut, c.height);
         for (k, piece) in p.given.iter().enumerate() {
-            let own = k == end.own;
+            let own = (end.parts.0..=end.parts.1).contains(&k);
+            // its own arc is asked once, whole, wherever the path divides it
+            if own && k != end.own {
+                continue;
+            }
+            let (piece, from) = if own {
+                (&end.piece, end.parts.0)
+            } else {
+                (piece, k)
+            };
             // a cutter kept short of its own arc's far end takes none of its sweep
             // ([`Section::short_of_far_end`](super::Section::short_of_far_end))
             if own && (c.short || matches!(piece, Piece::Line { .. })) {
@@ -935,8 +944,7 @@ impl<'j, 'a> Router<'j, 'a> {
                 }
                 _ => (Some(whole_cut.clone()), None),
             };
-            let i = p.piece(k);
-            let sec = self.job.placed(i)?;
+            let sec = self.job.placed(p.piece(from))?;
             // an arc's sweep, its own included: one turning back past the plane
             // square to it at its joint (a sector of more than a half turn) comes
             // back into its own lead's strip (sweep-seg-1: the 300 degree sector); a
@@ -985,7 +993,7 @@ impl<'j, 'a> Router<'j, 'a> {
                     let radius = out.length();
                     let reach = sec.reach(start, -out / radius);
                     Some(Refusal::TightArc {
-                        piece: i,
+                        piece: p.piece(k),
                         radius,
                         reach,
                     })

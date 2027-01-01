@@ -11228,7 +11228,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **A round rim whose spline closes only within the file's uncertainty, with a second edge on it over the gap, is read as two whole rims.**
 - Input: a disk of radius 3 in a ring of radius 6, uncertainty 0.01 mm. The rim between them is one spline from (3, 0) round to (3, -0.005), and a second edge on the same spline runs from its end to its start.
 - Truth: 9 pi and 27 pi mm2. The second edge is the gap, 0.005 mm long.
-- solidcore (ad0b97bd24, by reading, not run): `topology.rs` `open_or_closed` moves a foot at the spline's end to its start and one at its start to its end, so the second edge is the whole spline too.
+- solidcore (ad0b97bd24, run with gaps of 0.0005, 0.005 and 0.0099): one face of 113.10 mm2, the disk gone and the ring without its hole, no failure told. By reading, `topology.rs` `open_or_closed` moves a foot at the spline's end to its start and one at its start to its end, so the second edge is the whole spline too. On a circle, or a spline that closes, it reads both faces.
 - scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
 - Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
 - Row: none.
@@ -11282,3 +11282,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #4224): the part once, in a list of its own (`Sides::clear`). A sheet that reaches no part is refused, `DoesNotDivide`.
 - Evidence: scx-boolean `tests/split.rs` `the_parts_a_sheet_does_not_reach_are_given_apart` and `a_loose_block_in_a_hollow_one_is_clear_where_the_sheet_passes_it`.
 - Row: PF13615.
+
+### `flat-end-covers-a-notch-that-ends-within-it`
+
+**A blend that ends flat in the plane of a notch's ceiling covers the ceiling where the notch ends within the blend's section.**
+- Input: a block 20 x 10 x 10, its end cut by the upright plane through (18, 0) and (23, 10), and a notch 4 long, 0.5 deep, z 7 to 8.5 in the front up to the corner edge at (18, 0). A chamfer of 1 on that edge above the notch.
+- Truth: the chamfer's line runs through (17.809, 0.5, 8.5), where the ceiling ends and the flat end begins. The volume taken is 0.670820.
+- solidcore (ad0b97bd24, own probe, every fix on): takes 0.670820 and its check says valid, but there is no vertex at that point at 1, nor at 2 where it would be (16.809, 0.5, 8.5). At 0.5, where the line crosses the notch's side at the edge, there is one. `find_step_wall_crossing` asks only the notch's edge at the picked edge's end; at 1 and above the line crosses the next one, so the ceiling and the flat end lie over each other (the last by reading).
+- scx (PF13504): the same fault up to 0.10.0, found by its full check; now the ceiling is followed to the edge the line crosses.
+- Row: PF13504. Evidence: scx-blend `tests/step_face_in_cap.rs`.

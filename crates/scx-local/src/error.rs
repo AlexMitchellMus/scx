@@ -1254,7 +1254,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::Section { cause, .. } => write!(f, "an edge's section is not made: {cause}"),
             Self::Undecided { .. } => f.write_str("no curve at a vertex was found to meet a surface there, and the intersection was not decided"),
             Self::NodeRunPastLimit { .. } => f.write_str("a vertex at a crossing node would need an accuracy past the ratio limit to hold the node run"),
-            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
+            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close, or closes together with another edge's"),
             Self::KeptEdgeUnproved { .. } => f.write_str("a recorded edge kept on its curve is not proved within the ratio limit of its faces over its new run"),
             Self::EdgeMoves { .. } => f.write_str("an edge that must stay where it is would leave its curve past the tolerance"),
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
