@@ -596,17 +596,10 @@ pub(crate) fn pinch_vertices<E>(
         }
         within.insert((rank(ea.p.y), a));
     }
-    let mut groups: std::collections::BTreeMap<usize, Vec<End>> =
-        std::collections::BTreeMap::default();
-    for (k, e) in ends.iter().enumerate() {
-        groups
-            .entry(union_find::root(&mut parent, k))
-            .or_default()
-            .push(*e);
-    }
+    let groups = union_find::groups(&mut parent, ends.iter().copied().enumerate());
     let mut made = Vec::new();
     let mut to: Vec<[Point2; 2]> = segments.iter().map(|s| [s.start(), s.end()]).collect();
-    for group in groups.values() {
+    for group in &groups {
         let degree: usize = group
             .iter()
             .map(|e| if e.tail.is_none() { 2 } else { 1 })

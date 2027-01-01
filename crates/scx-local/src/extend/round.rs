@@ -679,12 +679,10 @@ impl Contacts {
             }
             near.push((k, c));
         }
-        let mut out: BTreeMap<usize, Vec<Contact>> = BTreeMap::new();
-        for (k, c) in side.iter().enumerate() {
-            let set = union_find::root(&mut sets, k);
-            out.entry(set).or_default().push(*c);
-        }
-        Ok(out.into_values().collect())
+        Ok(union_find::groups(
+            &mut sets,
+            side.iter().copied().enumerate(),
+        ))
     }
 
     /// What room `all`, one of [`Contacts::runs`], leaves. Where each is the same as the next but

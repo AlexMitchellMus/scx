@@ -250,7 +250,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 
 | Crate | Layer | Purpose | Public items |
 |---|---:|---|---:|
-| [`scx-base`](api/scx-base.md) | base | solidcorex base layer: shared non-numeric helpers used across the workspace: the shared error kinds and chain formatter (`error`), the one fixed hash and seeded random generator (`hash`), and disjoint sets of indices or keys (`union_find`). | 21 |
+| [`scx-base`](api/scx-base.md) | base | solidcorex base layer: shared non-numeric helpers used across the workspace: the shared error kinds and chain formatter (`error`), the one fixed hash and seeded random generator (`hash`), and disjoint sets of indices or keys (`union_find`). | 23 |
 | [`scx-cadir-model`](api/scx-cadir-model.md) | 0 | scx's neutral CAD model: plain data types and their JSON form, with no kernel and no dependencies. | 82 |
 | [`scx-fmath`](api/scx-fmath.md) | base | solidcorex's own elementary functions, correctly rounded, with the same bits on every platform (`fmath`), and the error-free transformations they stand on (`eft`). | 40 |
 | [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1120 |

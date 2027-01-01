@@ -2380,6 +2380,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "scx-base",
  "scx-brep",
  "scx-curve",
  "scx-lab",
