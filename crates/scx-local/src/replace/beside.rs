@@ -31,8 +31,10 @@
 //! vertex is refused ([`keep`]). One crossing alone
 //! is taken without asking beside a plane, if the round is no net. Else it is asked too, at a standing round's rim
 //! and at a ruling: the wall's net may end short of the crossing on the round's side, and the one it still
-//! reaches is then the wrong one, however shallow the wall stands in the round (issue 3968). Of sections joined through a crossing node
-//! the one that runs along the old edge is chosen among all of them (`Work::along`).
+//! reaches is then the wrong one, however shallow the wall stands in the round (issue 3968). A round and
+//! a wall that moved together and still touch may read a hair off that side: the touch is kept where the wall is
+//! proved to leave the round again within the zone ([`Side::leaves`]), and refused where that is not told. Of
+//! sections joined through a crossing node the one that runs along the old edge is chosen among all of them (`Work::along`).
 //!
 //! The old edge may stand beside the line the plane touches the round along (row `PF8594`: a
 //! conic corner a hair off a circle, held as the cylinder that touches both its sides 2.4e-5 past
@@ -48,6 +50,7 @@ use scx_brep::{EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
@@ -71,6 +74,11 @@ pub(super) struct Into {
     /// The side of the round's new axis its face lies on.
     pub(super) side: Side,
 }
+
+/// How many steps along a wall [`Side::leaves`] takes, and their length in zones: all of them, with the lean,
+/// just under one.
+const STEPS: usize = 8;
+const STEP: f64 = 0.12;
 
 /// The side of a round's axis that its face lies on, along a wall tangent to it.
 #[derive(Debug, Clone)]
@@ -614,7 +622,7 @@ impl Side {
             return Ok(Some(true));
         }
         if let Some(d) = self.past(p, tol, budget, stop)? {
-            return Ok(self.on(p, d, tol));
+            return self.on(p, d, tol, budget, stop);
         }
         if let Way::Net {
             wall: Front::Flat(_),
@@ -633,32 +641,162 @@ impl Side {
     /// The size of a negative `d` doesn't tell how far apart they are. It is read from the wall's normal, and a wall
     /// that bends almost like the round turns with it: at 0.01 off the axis `d` can be 0.0000025. They mirror each
     /// other about the plane through the axes of two parallel cylinders, and about the round's own ruling beside a
-    /// plane. Beside any other wall there is no such bound: `None` where `d` is less than `tol`.
-    fn on(&self, p: Point3, d: f64, tol: f64) -> Option<bool> {
+    /// plane. Beside any other wall a cylinder crosses, how far the wall turns from `p` on bounds it
+    /// ([`Self::leaves`]). `None` where `d` is less than `tol` and no bound holds.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::leaves`].
+    fn on(
+        &self,
+        p: Point3,
+        d: f64,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<bool>, LocalError> {
         if d >= 0.0 {
-            return Some(true);
+            return Ok(Some(true));
         }
         if self.rim.is_some() {
-            return Some(d > -tol);
+            return Ok(Some(d > -tol));
         }
         match &self.way {
             Way::Flat(_)
             | Way::Net {
                 wall: Front::Flat(_),
                 ..
-            } => return Some(2.0 * -d <= tol),
+            } => return Ok(Some(2.0 * -d <= tol)),
             Way::Bent {
                 axis,
                 wall: Surface::Cylinder(c),
             } if axis.cross(*c.frame().z()).length() <= SAME_DIRECTION => {
                 let across = |v: Vec3| v - *axis * v.dot(*axis);
                 if let Some(line) = across(c.frame().origin() - self.at).normalized() {
-                    return Some(2.0 * across(p - self.at).cross(*line).length() <= tol);
+                    let off = across(p - self.at).cross(*line).length();
+                    return Ok(Some(2.0 * off <= tol));
                 }
+            }
+            Way::Bent { axis, wall } if d > -tol => {
+                let leaves = self.leaves((*axis, wall), p, tol, budget, stop)?;
+                return Ok(leaves.then_some(true));
             }
             Way::Bent { .. } | Way::Net { .. } => {}
         }
-        (d <= -tol).then_some(false)
+        Ok((d <= -tol).then_some(false))
+    }
+
+    /// Whether the `wall` is proved to leave the round about `axis` on this side within `tol` of `p`, where the two
+    /// cross, square to the axis.
+    ///
+    /// Square to the axis the round is a circle and the wall a curve. From `p`'s foot on the wall the curve goes this
+    /// way, and leans off the way it starts by no more than its normals allow. They are enclosed over a box of the
+    /// wall's parameters for each of [`STEPS`], so how far the curve can have sunk into the round by then is a sum,
+    /// and where even that depth is outside the circle the wall has left it. Each box holds the curve that
+    /// far: along the box's sides the wall is proved farther from the foot than the curve is long (the mean
+    /// value form of its partials). Past a net's border the box reads the net run on.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Surface::invert`] and [`meter`], a unit for each piece of the net each box meets.
+    // perf: a foot and at most eight boxes of partials, for a crossing read less than `tol` off its side
+    fn leaves(
+        &self,
+        (axis, wall): (Vec3, &Surface),
+        p: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LocalError> {
+        let inv = wall.invert(p, None, None, budget, stop)?;
+        let foot = inv.foot();
+        let jet = wall.jet::<1>(foot.at, SIDES);
+        let (Some(su), Some(sv), Some(normal)) =
+            (jet.get(1, 0), jet.get(0, 1), wall.normal(foot.at, SIDES))
+        else {
+            return Ok(false);
+        };
+        let Some(way) = axis.cross(*normal).normalized() else {
+            return Ok(false);
+        };
+        let exact = |v: Vec3| v.map(Ivl::from);
+        let between = |a: Point3, b: Point3| {
+            Vec3::new(
+                Ivl::difference(a.x, b.x),
+                Ivl::difference(a.y, b.y),
+                Ivl::difference(a.z, b.z),
+            )
+        };
+        let (along, up) = (exact(*way), exact(way.cross(axis)));
+        let (f, q) = (between(foot.point, self.at), between(p, self.at));
+        let off = between(foot.point, p);
+        let (x, y) = (f.dot(along), f.dot(up));
+        // the foot's square less the circle's, which goes through `p`
+        let out = off.dot(along) * (x + q.dot(along)) + off.dot(up) * (y + q.dot(up));
+        // each reads one parameter of a step on the wall, to first order
+        let (cu, cv) = (sv.cross(*normal), su.cross(*normal));
+        let (cu, cv) = (cu * (1.0 / su.dot(cu)), cv * (1.0 / sv.dot(cv)));
+        let here = Patch::at_from(wall, foot.at, SIDES)
+            .and_then(|patch| patch.jet1(foot.at.x.into(), foot.at.y.into()))
+            .map(|j| j.su.cross(j.sv));
+        let (mut s, mut sunk) = (Ivl::from(0.0), Ivl::from(0.0));
+        for _ in 0..STEPS {
+            let to = s + Ivl::from(STEP * tol);
+            // the curve's length to there, as it leans by a tenth at most
+            let long = (to * Ivl::from(1.005)).hi;
+            if (off.norm() + Ivl::from(long)).hi > tol {
+                return Ok(false);
+            }
+            let (h, k) = (1.05 * long * cu.length(), 1.05 * long * cv.length());
+            let u = Ivl::from(foot.at.x) + Ivl::new(-h, h);
+            let v = Ivl::from(foot.at.y) + Ivl::new(-k, k);
+            if !(u.is_finite() && v.is_finite()) {
+                return Ok(false);
+            }
+            meter(1, budget, stop)?;
+            let spent = |e| LocalError::from(SurfaceError::Exhausted(e));
+            // Square to both partials over the box: where they are continuous, what it is at the foot and how far
+            // the second partials turn it, which stays as narrow far from the origin; across a crease as it is.
+            let bends = Patch::jet_over_pieces(wall, u, v, budget).map_err(spent)?;
+            let (partials, square) = if let Some((j, n)) = bends.zip(here) {
+                let over_u = j.suu.cross(j.sv) + j.su.cross(j.suv);
+                let over_v = j.suv.cross(j.sv) + j.su.cross(j.svv);
+                let turned = over_u * Ivl::new(-h, h) + over_v * Ivl::new(-k, k);
+                ([j.su, j.sv], n + turned)
+            } else {
+                meter(1, budget, stop)?;
+                let jet = Patch::jet1_tight_over_pieces(wall, u, v, budget).map_err(spent)?;
+                let Some(j) = jet else {
+                    return Ok(false);
+                };
+                ([j.su, j.sv], j.su.cross(j.sv))
+            };
+            let holds = |c: Vec3, [own, other]: [Vec3<Ivl>; 2], [h, k]: [f64; 2]| {
+                let c = exact(c);
+                let least = Ivl::from(h) * Ivl::from(c.dot(own).lo);
+                let less = Ivl::from(k) * Ivl::from(c.dot(other).mag());
+                (least - less - c.norm() * Ivl::from(long)).lo > 0.0
+            };
+            let [su, sv] = partials;
+            if !(holds(cu, [su, sv], [h, k]) && holds(cv, [sv, su], [k, h])) {
+                return Ok(false);
+            }
+            let run = exact(axis).cross(square);
+            let (on, rise) = (run.dot(along).mig(), run.dot(up).mag());
+            let lean = Ivl::from(rise) / Ivl::from(on);
+            if !(on > 0.0 && lean.hi <= 0.1) {
+                return Ok(false);
+            }
+            sunk = sunk + (to - s) * Ivl::from(lean.hi);
+            s = to;
+            let deepest = Ivl::from(2.0) * Ivl::from(y.mag()) * sunk;
+            if (s.square() + Ivl::from(2.0) * x * s + out - deepest).lo >= 0.0 {
+                // a net that closes steps at its cut by what its ends are apart
+                let uv = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi);
+                return Ok(uv.and_then(|uv| wall.step_over(uv)) == Some(0.0));
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `p` lies further than twice the zone `tol` off the round's net or off a wall that is no
@@ -739,7 +877,10 @@ pub(super) fn keep(
                 } => Some(past.is_some_and(|d| d > tol)),
                 // The round and a wall that bends moved together still touch, on neither side:
                 // that crossing stands beside one further on, and the nearer is taken.
-                Way::Bent { .. } | Way::Net { .. } => past.map_or(Some(false), |d| s.on(p, d, tol)),
+                Way::Bent { .. } | Way::Net { .. } => match past {
+                    Some(d) => s.on(p, d, tol, budget, stop)?,
+                    None => Some(false),
+                },
             };
             if is != Some(true) {
                 told &= past.is_some() || s.off_either(p, tol, budget, stop)?;
@@ -1762,7 +1903,7 @@ mod tests {
             Length::from_mm(1.),
             Sense::Forward,
         );
-        let whole = scx_num::extent2d::Extent2d::from_bounds(0., 0., 1., 1.).unwrap();
+        let whole = Extent2d::from_bounds(0., 0., 1., 1.).unwrap();
         let net = Surface::from(ring.unwrap()).to_nurbs(&whole).unwrap();
         for axis in [ParamAxis::U, ParamAxis::V] {
             let d = net.knot_vector(axis).domain();
@@ -2460,8 +2601,163 @@ mod tests {
         }
     }
 
-    /// The same wall as a net has no such bound: a crossing a little off the side is not told, alone or beside the
-    /// right one.
+    /// A wall through `line`, points across a round of 4 about Y, run 10 along it, as a net straight between them;
+    /// and the side on which x grows.
+    fn beside_line(line: &[(f64, f64)], flip: bool) -> Side {
+        let n = line.len();
+        let mut knots = vec![line[0].0];
+        knots.extend(line.iter().map(|p| p.0));
+        knots.push(line[n - 1].0);
+        let points = line
+            .iter()
+            .flat_map(|&(x, z)| [-5., 5.].map(|y| [x, if flip { -y } else { y }, z]))
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![-5., -5., 5., 5.]).unwrap(),
+            Net::new(n, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(net));
+        Side {
+            vertex: VertexId::from_raw(0),
+            at: Point3::ORIGIN,
+            rim: None,
+            way: Way::Bent {
+                axis: if flip { -Vec3::Y } else { Vec3::Y },
+                wall,
+            },
+        }
+    }
+
+    /// Issue 3968: a round and a flat wall on a net that moved together still touch, and the touch may be read a hair
+    /// off the side. It is taken, alone and beside a crossing further on, where the net is proved to leave the round
+    /// again within the zone: not where that is farther, nor where the net bends into the round past it.
+    #[test]
+    fn a_touch_of_a_round_and_a_flat_net_read_a_hair_off_its_side_is_taken() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let far = Point3::new(3., 0., sqrt(7.));
+        for (off, taken) in [(1e-7, true), (1e-6, true), (4e-6, true), (6e-6, false)] {
+            let p = Point3::new(-off, 0., sqrt(16. - off * off));
+            // flat on past the touch, with a line of knots at it or none, its end at it, and down to the far crossing
+            let walls = [
+                vec![(-5., p.z), (5., p.z)],
+                vec![(-5., p.z), (0., p.z), (5., p.z)],
+                vec![(-5., p.z), (-off, p.z)],
+                vec![(-5., p.z), (1., p.z), (3., far.z), (4., 1.5 * far.z - 2.)],
+            ];
+            for (i, line) in walls.iter().enumerate() {
+                for flip in [false, true] {
+                    let side = beside_line(line, flip);
+                    let case = format!("{off} {i} {flip}");
+                    let mut kept = |ps: &[Point3]| keep(ps, &[&side], ZONE, &mut budget, &stop);
+                    let one = kept(&[p]);
+                    if taken {
+                        assert_eq!(one.unwrap(), [true], "{case}");
+                    } else {
+                        let e = one.unwrap_err();
+                        assert!(format!("{e:?}").contains("Undecided"), "{case}: {e:?}");
+                    }
+                    if i < 3 {
+                        continue;
+                    }
+                    for ps in [[p, far], [far, p]] {
+                        let both = kept(&ps);
+                        assert_eq!(both.ok(), taken.then(|| vec![true; 2]), "{case}");
+                    }
+                }
+            }
+            // a thousandth down from the touch on, the net meets the round again 0.008 further
+            let side = beside_line(&[(-5., p.z), (0., p.z), (5., p.z - 0.005)], false);
+            let e = keep(&[p], &[&side], ZONE, &mut budget, &stop).unwrap_err();
+            assert!(format!("{e:?}").contains("Undecided"), "{off}: {e:?}");
+        }
+    }
+
+    /// The same touch on every budget up to the least it is told on, and with the stop set.
+    #[test]
+    fn a_touch_read_a_hair_off_its_side_short_of_budget_says_so() {
+        let p = Point3::new(-1e-6, 0., sqrt(16. - 1e-12));
+        let side = beside_line(&[(-5., p.z), (0., p.z), (5., p.z)], false);
+        let least = (0..10_000)
+            .find(|&limit| {
+                match keep(&[p], &[&side], ZONE, &mut Budget::new(limit), &Stop::new()) {
+                    Ok(on) => {
+                        assert_eq!(on, [true]);
+                        true
+                    }
+                    Err(e) => {
+                        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                        false
+                    }
+                }
+            })
+            .unwrap();
+        // the boxes meet two pieces each, and are paid
+        assert!(least >= 4, "{least}");
+        let stop = Stop::new();
+        stop.set();
+        let e = keep(&[p], &[&side], ZONE, &mut Budget::unlimited(), &stop);
+        assert!(matches!(e, Err(LocalError::Stopped)), "{e:?}");
+    }
+
+    /// A cylinder that touches the round from either side is told where it stands as a net too, if it is read a
+    /// little less off the side: the bound counts its bend against it on both sides of the foot. At 4e-6 the
+    /// cylinder is taken, its crossings 8e-6 apart, and the net refused.
+    #[test]
+    fn a_touch_with_a_bent_wall_is_told_on_its_net_or_refused() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let cases = [
+            (10., 1e-6, 1., true),
+            (10., 3e-6, 1., true),
+            (6., 1e-7, 1., true),
+            (10., 1e-6, -1., true),
+            (10., 4e-6, -1., false),
+        ];
+        let places = cases.into_iter().flat_map(|c| [0., 300.].map(|x| (c, x)));
+        for ((r, off, sense, told), x) in places {
+            // within the round's bend or on the other side of the touch
+            let z = sqrt(16. - off * off);
+            let mid = z - sense * sqrt(r * r - off * off);
+            let frame = Frame::new(Point3::new(x, 0., mid), Vec3::Y, Vec3::X).unwrap();
+            let wall = Surface::Cylinder(
+                Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap(),
+            );
+            let p = Point3::new(x - off, 0., z);
+            let at = wall.invert(p, None, None, &mut budget, &stop).unwrap();
+            let at = at.foot().at;
+            let over = Extent2d::spanning(
+                Point2::new(at.x - 0.1, at.y - 1.),
+                Point2::new(at.x + 0.1, at.y + 1.),
+            );
+            let net = Surface::Nurbs(Arc::new(wall.to_nurbs(&over.unwrap()).unwrap()));
+            for (wall, told) in [(wall, true), (net, told)] {
+                let normal = wall.invert(p, None, None, &mut budget, &stop).unwrap();
+                let normal = wall.normal(normal.foot().at, SIDES).unwrap();
+                let side = Side {
+                    vertex: VertexId::from_raw(0),
+                    at: Point3::new(x, 0., 0.),
+                    rim: None,
+                    way: Way::Bent {
+                        axis: Vec3::Y * Vec3::Y.cross(*normal).x.signum(),
+                        wall,
+                    },
+                };
+                let got = keep(&[p], &[&side], ZONE, &mut budget, &stop);
+                let case = format!("{r} {off} {sense} {x} {:?}", side.way);
+                if told {
+                    assert_eq!(got.unwrap(), [true], "{case}");
+                } else {
+                    let e = got.unwrap_err();
+                    assert!(format!("{e:?}").contains("Undecided"), "{case}: {e:?}");
+                }
+            }
+        }
+    }
+
+    /// The wall of the test above that bends almost like the round, as a net: a crossing a little off
+    /// the side is not told, alone or beside the right one.
     #[test]
     fn a_net_that_bends_like_the_round_leaves_the_wrong_crossing_untold() {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -2481,7 +2777,7 @@ mod tests {
             foot.unwrap().foot().at
         };
         let (p, q) = (at(-1., -1.), at(1., 1.));
-        let over = scx_num::extent2d::Extent2d::spanning(p, q).unwrap();
+        let over = Extent2d::spanning(p, q).unwrap();
         let net = Surface::Nurbs(Arc::new(wall.to_nurbs(&over).unwrap()));
         let [off, on] = [-x, x].map(|x| Point3::new(x, 0., z));
         let foot = net.invert(on, None, None, &mut budget, &stop).unwrap();

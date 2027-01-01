@@ -181809,8 +181809,12 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
   - One crossing alone beside a wall that is no plane is taken only where it lies on the round's side of its axis, or
     where the round's two crossings are one place (`replace/beside.rs::keep`). How shallow the side stands in the round
     says nothing: 0.00003 deep in a round of 10 the two are 0.049 apart. Nor does how far off the side it reads, where
-    the wall bends almost like the round: that they are one place is worked out for parallel cylinders and planes, and
-    a small negative reading beside any other wall is not told. Beside a plane a round's net is asked too. Where the side is not told, and where
+    the wall bends almost like the round: that they are one place is worked out for parallel cylinders and planes.
+    Beside any other wall a cylinder meets, a flat side on a net among them, it is proved from the wall's normals,
+    enclosed in eight steps of 0.12 of the zone each: the crossing is kept where the wall has left the round by then
+    (`Side::leaves`), so a round and a side that moved together and still touch stay a touch. Else a small
+    negative reading is not told. The bound is short of the truth beside a bent net: a cylinder of 10 that touches a round of 4
+    from outside and crosses it 8e-6 apart is taken as a cylinder and refused as a net. Beside a plane a round's net is asked too. Where the side is not told, and where
     several crossings all lie off it, the vertex is refused. The estimate that sizes the net has no part in it.
   - Two pieces of one cylinder, and its two sides at the seam, have no side: they never cross.
   - A net that is not run on, such as one of a higher degree, reaches the wrong crossing alone and is refused.
