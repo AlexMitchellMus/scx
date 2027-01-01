@@ -51,7 +51,9 @@
 //! No conic segment turns by more than a quarter (the pin's `QUARTER_TURN`); a NURBS segment's turn is bounded only when the spec asks for an angle,
 //! since its enclosure of the turn is too loose to be a free floor (research 72 §14.15).
 
+use core::cmp::Reverse;
 use core::convert::Infallible;
+use std::collections::BinaryHeap;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
@@ -319,7 +321,7 @@ pub fn sample_curve(
         least: if closed { 3 } else { 1 },
         zone: spec.resolution().zone().mm(),
     };
-    samples(curve, lo, hi, &need, budget)
+    samples(curve, lo, hi, &need, budget, stop)
 }
 
 /// [`sample_edge`] for many edges of one body under one spec: each NURBS face's grid
@@ -561,6 +563,7 @@ pub(crate) fn sample_edge_for(
         hi,
         &need,
         budget,
+        stop,
         wires.as_mut().map(|w| (w, id)),
         |params| {
             let (cache, rank) = previous.as_mut()?;
@@ -1127,15 +1130,47 @@ fn halve(
     )
 }
 
-/// The least of `steps` over any part of `[lo, hi]`, infinite for none.
-fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
-    steps
-        .iter()
-        .filter(|s| s.lo < hi && lo < s.hi)
-        .fold(f64::INFINITY, |m, s| m.min(s.most))
+/// `steps` as neighbours in order, cut at every end of theirs: over each the least of the steps
+/// that hold there, infinite where none does. Several faces' steps overlap; here each place is
+/// read once.
+fn cells(
+    steps: &[Step],
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+) -> Result<Vec<Step>, CurveSampleError> {
+    let mut order = steps.to_vec();
+    order.sort_unstable_by(|a, b| a.lo.total_cmp(&b.lo));
+    let mut ends: Vec<f64> = steps.iter().flat_map(|s| [s.lo, s.hi]).collect();
+    ends.sort_unstable_by(f64::total_cmp);
+    ends.dedup();
+    let mut coming = order.into_iter().peekable();
+    // The steps begun and, at the top, not over, the least first. A step is no less than 0, where
+    // the bits are in the numbers' order.
+    let mut open = BinaryHeap::new();
+    let mut out = Vec::with_capacity(ends.len());
+    for w in ends.windows(2) {
+        let &[lo, hi] = w else {
+            continue;
+        };
+        poll()?;
+        while let Some(s) = coming.next_if(|s| s.lo <= lo) {
+            open.push(Reverse((s.most.max(0.0).to_bits(), s.hi.to_bits())));
+        }
+        while open
+            .peek()
+            .is_some_and(|Reverse((_, end))| f64::from_bits(*end) <= lo)
+        {
+            open.pop();
+        }
+        let most = open
+            .peek()
+            .map_or(f64::INFINITY, |Reverse((most, _))| f64::from_bits(*most));
+        out.push(Step { lo, hi, most });
+    }
+    Ok(out)
 }
 
-/// `p` with steps no longer than `steps` allow, to `out` (PF2649). Uniform at the least step
+/// `p` with steps no longer than `cells` ([`cells`]) allow, to `out` (PF2649), each part with the
+/// least of them over it ([`Piece::most`]). Uniform at the least step
 /// anywhere on it, as before, unless cutting it where the steps' intervals end inside it, each
 /// part given its share of `p`'s count or more as its own steps ask, needs fewer segments: a
 /// face fine only near one end of a long edge asked for its finest step all along it.
@@ -1144,36 +1179,59 @@ fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
 /// the steps' intervals are a pcurve's, cut by rounded arithmetic, so one meant to end at a knot
 /// can land a few ulps inside the piece that ends there, and a part that short holds two samples
 /// at one point, which a planar face's boundary refuses as a duplicate. Dropping such a cut
-/// joins the sliver to its neighbour, whose step is the least over both (`least_step` reads
-/// every step meeting the part), so every step still holds.
+/// joins the sliver to its neighbour, whose step is the least over both (every cell meeting the
+/// part is read), so every step still holds.
+///
+/// A cell is read twice for a piece at most, and once more for each cut inside it; pieces that lie
+/// in order share no cell but the one they meet in. So the work of an edge grows with its pieces
+/// and its cells together, not with their product.
 fn stepped(
     p: Piece,
-    steps: &[Step],
+    cells: &[Step],
     near: f64,
     out: &mut Vec<Piece>,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
 ) -> Result<(), CurveSampleError> {
     let len = p.hi - p.lo;
-    let n = whole(len / least_step(steps, p.lo, p.hi))?;
+    let from = cells.partition_point(|c| c.hi <= p.lo);
+    let (mut upto, mut most) = (from, f64::INFINITY);
+    while let Some(c) = cells.get(upto).filter(|c| c.lo < p.hi) {
+        poll()?;
+        most = most.min(c.most);
+        upto += 1;
+    }
+    let n = whole(len / most)?;
     if p.count >= n {
-        out.push(p);
+        out.push(Piece { most, ..p });
         return Ok(());
     }
-    let mut cuts: Vec<f64> = steps
+    let over = cells.get(from..upto).unwrap_or_default();
+    // In order, as the cells are.
+    let mut cuts: Vec<f64> = over
         .iter()
-        .flat_map(|s| [s.lo, s.hi])
+        .flat_map(|c| [c.lo, c.hi])
         .filter(|&t| p.lo + near < t && t < p.hi - near)
         .collect();
-    cuts.sort_unstable_by(f64::total_cmp);
     cuts.dedup_by(|t, kept| *t - *kept <= near);
     let mut parts = Vec::with_capacity(cuts.len() + 1);
     let mut lo = p.lo;
+    let mut left = over.iter().peekable();
     for hi in cuts.into_iter().chain([p.hi]) {
         let share = whole(p.count as f64 * (hi - lo) / len)?;
-        let own = whole((hi - lo) / least_step(steps, lo, hi))?;
+        let mut own = f64::INFINITY;
+        while let Some(c) = left.peek().filter(|c| c.lo < hi) {
+            poll()?;
+            own = own.min(c.most);
+            if c.hi > hi {
+                break;
+            }
+            left.next();
+        }
         parts.push(Piece {
             lo,
             hi,
-            count: share.max(own),
+            count: share.max(whole((hi - lo) / own)?),
+            most: own,
             ..p
         });
         lo = hi;
@@ -1181,7 +1239,11 @@ fn stepped(
     if parts.iter().map(|q| q.count).sum::<u64>() < n {
         out.extend(parts);
     } else {
-        out.push(Piece { count: n, ..p });
+        out.push(Piece {
+            count: n,
+            most,
+            ..p
+        });
     }
     Ok(())
 }
@@ -1193,16 +1255,19 @@ fn samples(
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<EdgeSamples, CurveSampleError> {
-    samples_with(curve, lo, hi, need, budget, None, |_| None)
+    samples_with(curve, lo, hi, need, budget, stop, None, |_| None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn samples_with(
     curve: &Curve,
     lo: f64,
     hi: f64,
     need: &Need,
     budget: &mut Budget,
+    stop: &Stop,
     memo: Option<(&mut Wires, EdgeId)>,
     previous: impl FnOnce(&[f64]) -> Option<Vec<Point3>>,
 ) -> Result<EdgeSamples, CurveSampleError> {
@@ -1236,57 +1301,18 @@ fn samples_with(
     };
     let (plan, stamp) = est.into_parts();
     let basis = stamp.into_basis();
-    let mut plan = plan?;
-    // A cut within a billionth of the curve's span of a cut already made (another face's
-    // crossing, a piece's end) is that cut: two samples there would be one point in `uv`.
-    let span = match (plan.pieces.first(), plan.pieces.last()) {
-        (Some(a), Some(b)) => b.hi - a.lo,
-        _ => 0.0,
-    };
-    let near = 1e-9 * span;
-    if !need.param_steps.is_empty() {
-        // More segments than the curve's own need: its chord bound still holds, each step
-        // inside one it holds for.
-        let mut pieces = Vec::with_capacity(plan.pieces.len());
-        for p in plan.pieces {
-            stepped(p, &need.param_steps, near, &mut pieces)?;
-        }
-        plan.pieces = pieces;
-    }
-    // Each break a sample: its piece cut there, each part's count its share, rounded up.
-    let mut cut = f64::NEG_INFINITY;
-    for &t in &need.breaks {
-        if t - cut <= near {
-            continue;
-        }
-        let at = plan
-            .pieces
-            .iter()
-            .position(|p| p.lo + near < t && t < p.hi - near);
-        if let Some(k) = at
-            && let Some(p) = plan.pieces.get(k).copied()
-        {
-            let f = (t - p.lo) / (p.hi - p.lo);
-            let n = p.count as f64;
-            let a = Piece {
-                hi: t,
-                count: whole(n * f)?,
-                ..p
-            };
-            let b = Piece {
-                lo: t,
-                count: whole(n * (1.0 - f))?,
-                ..p
-            };
-            plan.pieces.splice(k..=k, [a, b]);
-            cut = t;
-        }
-    }
-    let (params, worst) = emitted(&plan.pieces, &need.param_steps, budget)?;
+    let plan = plan?;
+    let (params, worst) = placed(plan.pieces, need, budget, &mut || Ok(stop.check()?))?;
     let points = if params.is_empty() {
         Vec::new()
     } else {
-        previous(&params).unwrap_or_else(|| params.iter().map(|&t| curve.point(t)).collect())
+        match previous(&params) {
+            Some(points) => points,
+            None => params
+                .iter()
+                .map(|&t| stop.check().map(|()| curve.point(t)))
+                .collect::<Result<_, _>>()?,
+        }
     };
     Ok(EdgeSamples {
         params,
@@ -1295,6 +1321,79 @@ fn samples_with(
         basis,
         short: false,
     })
+}
+
+/// The parameters of a plan's `pieces`, which lie in order, once the faces' steps and breaks
+/// have cut them, and the most any step leaves the curve ([`emitted`]).
+///
+/// Charges a unit a face's step and a break before it reads them, and polls before each thing it
+/// reads; the work grows with the two and the segments together.
+fn placed(
+    mut pieces: Vec<Piece>,
+    need: &Need,
+    budget: &mut Budget,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+) -> Result<(Vec<f64>, f64), CurveSampleError> {
+    budget.charge((need.param_steps.len() + need.breaks.len()) as u64)?;
+    // A cut within a billionth of the curve's span of a cut already made (another face's
+    // crossing, a piece's end) is that cut: two samples there would be one point in `uv`.
+    let span = match (pieces.first(), pieces.last()) {
+        (Some(a), Some(b)) => b.hi - a.lo,
+        _ => 0.0,
+    };
+    let near = 1e-9 * span;
+    if !need.param_steps.is_empty() {
+        // More segments than the curve's own need: its chord bound still holds, each step
+        // inside one it holds for.
+        let cells = cells(&need.param_steps, poll)?;
+        let mut out = Vec::with_capacity(pieces.len());
+        for p in pieces {
+            poll()?;
+            stepped(p, &cells, near, &mut out, poll)?;
+        }
+        pieces = out;
+    }
+    if !need.breaks.is_empty() {
+        pieces = broken(pieces, &need.breaks, near, poll)?;
+    }
+    emitted(&pieces, budget, poll)
+}
+
+/// `pieces` with each of `breaks` a sample: its piece cut there, each part's count its share,
+/// rounded up. Both lie in order, and are read once.
+fn broken(
+    pieces: Vec<Piece>,
+    breaks: &[f64],
+    near: f64,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+) -> Result<Vec<Piece>, CurveSampleError> {
+    let mut out = Vec::with_capacity(pieces.len() + breaks.len());
+    let mut left = breaks.iter().copied().peekable();
+    let mut cut = f64::NEG_INFINITY;
+    for mut p in pieces {
+        poll()?;
+        while let Some(t) = left.next_if(|&t| t - cut <= near || t < p.hi - near) {
+            poll()?;
+            if t - cut <= near || t <= p.lo + near {
+                continue;
+            }
+            let f = (t - p.lo) / (p.hi - p.lo);
+            let n = p.count as f64;
+            out.push(Piece {
+                hi: t,
+                count: whole(n * f)?,
+                ..p
+            });
+            p = Piece {
+                lo: t,
+                count: whole(n * (1.0 - f))?,
+                ..p
+            };
+            cut = t;
+        }
+        out.push(p);
+    }
+    Ok(out)
 }
 
 /// The Prove arm of the edge chord's bound site: each kind's count by its closed form, a
@@ -1433,6 +1532,9 @@ struct Piece {
     /// parameter from an origin of their own, so its rounding moves a point by no more than
     /// the point's own, where a NURBS curve's knots may lie anywhere, a few roundings apart.
     hold: Option<Hold>,
+    /// The longest step the faces allow anywhere on the piece ([`stepped`]), infinite for none.
+    /// A part cut off it keeps it.
+    most: f64,
 }
 
 /// The limits a step of a NURBS piece keeps, and the bounds they are read by.
@@ -1451,13 +1553,84 @@ struct Hold {
 }
 
 impl Piece {
-    /// Whether the step from `a` to `b`, as rounded, keeps the piece's limits and `steps`.
-    fn holds(&self, h: &Hold, steps: &[Step], a: f64, b: f64) -> bool {
-        let w = width(a, b);
-        sag(self.m2, self.kink, w) <= h.chord
-            && w * h.speed <= h.len
-            && w * h.rate <= h.angle
-            && w <= least_step(steps, a, b)
+    /// Where the `i`-th of `n` equal steps ends, as rounded.
+    fn end(&self, i: u64, n: u64) -> f64 {
+        if i == n {
+            self.hi
+        } else {
+            self.lo + (self.hi - self.lo) * (i as f64 / n as f64)
+        }
+    }
+
+    /// The most a step `w` wide leaves the curve, where it keeps every limit of the piece.
+    fn held(&self, h: &Hold, w: f64) -> Option<f64> {
+        let sag = sag(self.m2, self.kink, w);
+        (sag <= h.chord && w * h.speed <= h.len && w * h.rate <= h.angle && w <= self.most)
+            .then_some(sag + h.gap)
+    }
+
+    /// `n` equal steps: their parameters strictly inside to `params`, and the most any leaves the
+    /// curve; `None`, and `params` as it was, where one is over as rounded.
+    fn even(
+        &self,
+        h: &Hold,
+        n: u64,
+        params: &mut Vec<f64>,
+        poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+    ) -> Result<Option<f64>, CurveSampleError> {
+        let from = params.len();
+        let (mut a, mut worst) = (self.lo, 0.0_f64);
+        for i in 1..=n {
+            poll()?;
+            let b = self.end(i, n);
+            let Some(off) = self.held(h, width(a, b)).filter(|_| a < b) else {
+                params.truncate(from);
+                return Ok(None);
+            };
+            worst = worst.max(off);
+            if i < n {
+                params.push(b);
+            }
+            a = b;
+        }
+        Ok(Some(worst))
+    }
+
+    /// The piece's own equal steps, each that is over as rounded halved until its parts hold;
+    /// else as [`Self::even`].
+    fn halved(
+        &self,
+        h: &Hold,
+        params: &mut Vec<f64>,
+        budget: &mut Budget,
+        poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
+    ) -> Result<f64, CurveSampleError> {
+        let (mut a, mut worst) = (self.lo, 0.0_f64);
+        let mut stack = Vec::new();
+        for i in 1..=self.count {
+            stack.push(self.end(i, self.count));
+            while let Some(&b) = stack.last() {
+                poll()?;
+                if let Some(off) = self.held(h, width(a, b)) {
+                    if a < b {
+                        worst = worst.max(off);
+                        if b < self.hi {
+                            params.push(b);
+                        }
+                    }
+                    a = b;
+                    stack.pop();
+                    continue;
+                }
+                let m = a + 0.5 * (b - a);
+                if !(a < m && m < b) {
+                    return Err(CurveSampleError::NoBound);
+                }
+                budget.charge(1)?;
+                stack.push(m);
+            }
+        }
+        Ok(worst)
     }
 }
 
@@ -1479,13 +1652,15 @@ fn width(a: f64, b: f64) -> f64 {
 /// held to the piece's limits as it came out. Where one is over, the piece takes one segment
 /// more, and where that is not enough each step over is halved.
 ///
+/// Charges a unit a step before it is laid, again for each further try, and polls before each.
+///
 /// # Errors
 ///
 /// [`CurveSampleError::NoBound`] where a step is over and no number lies inside it.
 fn emitted(
     pieces: &[Piece],
-    steps: &[Step],
     budget: &mut Budget,
+    poll: &mut impl FnMut() -> Result<(), CurveSampleError>,
 ) -> Result<(Vec<f64>, f64), CurveSampleError> {
     let segments = pieces.iter().map(|p| p.count).sum::<u64>();
     budget.charge(segments)?;
@@ -1495,55 +1670,25 @@ fn emitted(
         if k > 0 {
             params.push(p.lo);
         }
-        let inside = |n: u64| (1..n).map(move |i| p.lo + (p.hi - p.lo) * (i as f64 / n as f64));
         let Some(h) = &p.hold else {
-            params.extend(inside(p.count));
+            for i in 1..p.count {
+                poll()?;
+                params.push(p.end(i, p.count));
+            }
             continue;
         };
-        let from = params.len();
-        // The steps of `n` equal ones, as rounded: whether all hold, and how wide they get.
-        let lay = |n: u64, params: &mut Vec<f64>| {
-            let (mut a, mut all) = (p.lo, true);
-            for b in inside(n).chain([p.hi]) {
-                all &= a < b && p.holds(h, steps, a, b);
-                a = b;
-            }
-            params.truncate(from);
-            params.extend(inside(n));
-            all
+        let mut laid = p.even(h, p.count, &mut params, poll)?;
+        if laid.is_none() {
+            budget.charge(p.count + 1)?;
+            laid = p.even(h, p.count + 1, &mut params, poll)?;
+        }
+        let off = if let Some(off) = laid {
+            off
+        } else {
+            budget.charge(p.count)?;
+            p.halved(h, &mut params, budget, poll)?
         };
-        if !lay(p.count, &mut params) {
-            budget.charge(1)?;
-            if !lay(p.count + 1, &mut params) {
-                lay(p.count, &mut params);
-                let wide: Vec<f64> = params.drain(from..).chain([p.hi]).collect();
-                let mut a = p.lo;
-                for end in wide {
-                    let mut stack = vec![end];
-                    while let Some(&b) = stack.last() {
-                        if p.holds(h, steps, a, b) {
-                            if a < b && b < p.hi {
-                                params.push(b);
-                            }
-                            a = b;
-                            stack.pop();
-                            continue;
-                        }
-                        let m = a + 0.5 * (b - a);
-                        if !(a < m && m < b) {
-                            return Err(CurveSampleError::NoBound);
-                        }
-                        budget.charge(1)?;
-                        stack.push(m);
-                    }
-                }
-            }
-        }
-        let mut a = p.lo;
-        for &b in params.get(from..).unwrap_or_default().iter().chain([&p.hi]) {
-            worst = worst.max(sag(p.m2, p.kink, width(a, b)) + h.gap);
-            a = b;
-        }
+        worst = worst.max(off);
     }
     Ok((params, worst))
 }
@@ -1573,6 +1718,7 @@ fn line(length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleE
             m2: 0.0,
             kink: 0.0,
             hold: None,
+            most: f64::INFINITY,
         }],
         chord: 0.0,
     })
@@ -1638,6 +1784,7 @@ fn conic(x: f64, y: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSam
             m2: 0.0,
             kink: 0.0,
             hold: None,
+            most: f64::INFINITY,
         }],
         chord: sag(count),
     })
@@ -1802,6 +1949,7 @@ fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSa
             m2,
             kink: 0.0,
             hold: None,
+            most: f64::INFINITY,
         });
     }
     // The edge's least: the widest piece takes what is short.
@@ -2031,6 +2179,7 @@ fn spans_cached(
                 m2: run.m2,
                 kink: run.kink,
                 hold: Some(run.hold(need)),
+                most: f64::INFINITY,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -2787,6 +2936,7 @@ mod sampled {
                 m2: 0.0,
                 kink: 0.0,
                 hold: None,
+                most: f64::INFINITY,
             }],
             chord: 0.0,
         }))
@@ -2918,6 +3068,7 @@ mod sampled {
                 m2: 0.0,
                 kink: 0.0,
                 hold: None,
+                most: f64::INFINITY,
             };
             let mut pieces: Vec<Piece> = Vec::new();
             let mut worst: f64 = 0.0;
@@ -3163,7 +3314,7 @@ mod tests {
     }
 
     fn run(curve: &Curve, lo: f64, hi: f64, need: &Need) -> Result<EdgeSamples, CurveSampleError> {
-        samples(curve, lo, hi, need, &mut Budget::unlimited())
+        samples(curve, lo, hi, need, &mut Budget::unlimited(), &Stop::new())
     }
 
     /// The polyline through the curve's ends and `s`.
@@ -4324,13 +4475,29 @@ mod tests {
     #[test]
     fn the_budget_is_charged_per_segment_and_per_enclosure() {
         let mut b = Budget::new(1000);
-        let s = samples(&circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap();
+        let s = samples(
+            &circle(10.0),
+            0.0,
+            TWO_PI,
+            &need(0.01, 3),
+            &mut b,
+            &Stop::new(),
+        )
+        .unwrap();
         assert_eq!(b.used(), s.segments() as u64);
         let mut b = Budget::new(5);
-        let e = samples(&circle(10.0), 0.0, TWO_PI, &need(0.01, 3), &mut b).unwrap_err();
+        let e = samples(
+            &circle(10.0),
+            0.0,
+            TWO_PI,
+            &need(0.01, 3),
+            &mut b,
+            &Stop::new(),
+        )
+        .unwrap_err();
         assert_eq!(e, CurveSampleError::Exhausted { limit: 5 });
         let mut b = Budget::new(3);
-        let e = samples(&cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b).unwrap_err();
+        let e = samples(&cubic(), 0.0, 1.0, &need(1e-3, 2), &mut b, &Stop::new()).unwrap_err();
         assert_eq!(e, CurveSampleError::Exhausted { limit: 3 });
     }
 
@@ -4363,6 +4530,73 @@ mod tests {
         assert!(total(&tilted) >= total(&plain));
     }
 
+    /// The least of `steps` over any part of `[lo, hi]`, read one by one: what [`cells`] and
+    /// [`stepped`] must come to.
+    fn least_step(steps: &[Step], lo: f64, hi: f64) -> f64 {
+        steps
+            .iter()
+            .filter(|s| s.lo < hi && lo < s.hi)
+            .fold(f64::INFINITY, |m, s| m.min(s.most))
+    }
+
+    fn cut_by(
+        p: Piece,
+        steps: &[Step],
+        near: f64,
+        out: &mut Vec<Piece>,
+    ) -> Result<(), CurveSampleError> {
+        let mut poll = || Ok(());
+        stepped(p, &cells(steps, &mut poll)?, near, out, &mut poll)
+    }
+
+    /// Steps of several faces, overlapping, in any order and with gaps: every part has the least
+    /// step of all that meet it.
+    #[test]
+    fn a_part_has_the_least_step_of_every_face_over_it() {
+        let mut seed = 7_u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        let mut cut = 0;
+        for _ in 0..400 {
+            let mut steps: Vec<Step> = (0..=next(12))
+                .map(|_| {
+                    let lo = next(60) as f64 / 4.0;
+                    Step {
+                        lo,
+                        hi: lo + (1 + next(20)) as f64 / 4.0,
+                        most: (1 + next(40)) as f64 / 64.0,
+                    }
+                })
+                .collect();
+            let lo = next(20) as f64 / 8.0;
+            let p = Piece {
+                lo,
+                hi: lo + (1 + next(100)) as f64 / 8.0,
+                count: 1 + next(6),
+                m2: 0.0,
+                kink: 0.0,
+                hold: None,
+                most: f64::INFINITY,
+            };
+            let mut out = Vec::new();
+            cut_by(p, &steps, 0.0, &mut out).unwrap();
+            cut += usize::from(out.len() > 1);
+            assert_eq!((out[0].lo, out[out.len() - 1].hi), (p.lo, p.hi));
+            for q in &out {
+                let most = least_step(&steps, q.lo, q.hi);
+                assert_eq!(q.most, most, "{q:?} of {steps:?}");
+                assert!((q.hi - q.lo) / q.count as f64 <= most);
+            }
+            steps.reverse();
+            let mut back = Vec::new();
+            cut_by(p, &steps, 0.0, &mut back).unwrap();
+            assert_eq!(format!("{out:?}"), format!("{back:?}"));
+        }
+        assert!(cut > 50, "{cut}");
+    }
+
     #[test]
     fn a_step_fine_only_near_the_ends_cuts_the_piece_there_and_holds_every_step() {
         // A face's grid fine only in the first and last sixteenth of the edge (PF2649): the
@@ -4376,6 +4610,7 @@ mod tests {
             m2: 0.0,
             kink: 0.0,
             hold: None,
+            most: f64::INFINITY,
         };
         let steps: Vec<Step> = (0..16)
             .map(|k| Step {
@@ -4385,7 +4620,7 @@ mod tests {
             })
             .collect();
         let mut out = Vec::new();
-        stepped(p, &steps, 0.0, &mut out).unwrap();
+        cut_by(p, &steps, 0.0, &mut out).unwrap();
         assert_eq!(out.first().unwrap().lo, p.lo);
         assert_eq!(out.last().unwrap().hi, p.hi);
         for w in out.windows(2) {
@@ -4401,7 +4636,7 @@ mod tests {
         // Steps alike all along: the piece stays one, at the least of them.
         let even: Vec<Step> = steps.iter().map(|s| Step { most: 0.5, ..*s }).collect();
         let mut out = Vec::new();
-        stepped(p, &even, 0.0, &mut out).unwrap();
+        cut_by(p, &even, 0.0, &mut out).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].count, 32);
     }
@@ -4420,6 +4655,7 @@ mod tests {
             m2: 0.0,
             kink: 0.0,
             hold: None,
+            most: f64::INFINITY,
         };
         let steps = [
             Step {
@@ -4445,7 +4681,7 @@ mod tests {
         ];
         let near = 1e-9 * 16.0;
         let mut out = Vec::new();
-        stepped(p, &steps, near, &mut out).unwrap();
+        cut_by(p, &steps, near, &mut out).unwrap();
         assert_eq!(out.first().unwrap().lo, p.lo);
         assert_eq!(out.last().unwrap().hi, p.hi);
         for w in out.windows(2) {
@@ -4458,8 +4694,132 @@ mod tests {
         }
         // Without the allowance the same steps cut both slivers.
         let mut out = Vec::new();
-        stepped(p, &steps, 0.0, &mut out).unwrap();
+        cut_by(p, &steps, 0.0, &mut out).unwrap();
         assert!(out.iter().any(|q| q.hi - q.lo < 1e-13));
+    }
+
+    /// The work of placing `n` segments under `n` face steps, by how the two lie: the pieces, the
+    /// steps and the breaks.
+    fn crowded(shape: u32, n: u32) -> (Vec<Piece>, Need) {
+        let m = f64::from(n);
+        let piece = |lo: f64, hi: f64, count: u64| Piece {
+            lo,
+            hi,
+            count,
+            m2: 1.0,
+            kink: 0.0,
+            hold: Some(Hold {
+                chord: 0.01,
+                gap: 0.0,
+                len: 1.0,
+                speed: m,
+                angle: f64::INFINITY,
+                rate: 0.0,
+            }),
+            most: f64::INFINITY,
+        };
+        let step = |lo: f64, hi: f64, most: f64| Step { lo, hi, most };
+        let at = |i: u32| f64::from(i) / m;
+        let even = |most: f64| (0..n).map(move |i| step(at(i), at(i + 1), most));
+        let whole = vec![piece(0.0, 1.0, u64::from(n))];
+        let (pieces, steps, breaks) = match shape {
+            // One piece whose own count is enough.
+            0 => (whole, even(1.0 / m).collect(), vec![]),
+            // Cut at every other step, two faces' steps one over the other.
+            1 => {
+                let fine = |i: u32| if i.is_multiple_of(2) { 0.1 } else { 1.0 } / m;
+                let steps = (0..n).map(|i| step(at(i), at(i + 1), fine(i)));
+                (whole, steps.chain(even(0.5 / m)).collect(), vec![])
+            }
+            // As many pieces as steps, and a break in each.
+            2 => (
+                (0..n).map(|i| piece(at(i), at(i + 1), 1)).collect(),
+                even(0.5 / m).collect(),
+                (0..n).map(|i| (f64::from(i) + 0.4) / m).collect(),
+            ),
+            // Every step of one face over the whole edge.
+            3 => (
+                whole,
+                (0..n).map(|_| step(0.0, 1.0, 0.5 / m)).collect(),
+                vec![],
+            ),
+            // So few numbers inside that the equal steps are over, then one more, then halved.
+            _ => {
+                let end = 1.0 + 1.5 * m * f64::EPSILON;
+                let mut p = piece(1.0, end, u64::from(n));
+                if let Some(h) = &mut p.hold {
+                    h.len = 1.0;
+                    h.speed = 1.0 / (1.5 * f64::EPSILON);
+                }
+                (vec![p], vec![step(1.0, end, 1.0)], vec![])
+            }
+        };
+        let need = Need {
+            param_steps: steps,
+            breaks,
+            ..need(0.01, 2)
+        };
+        (pieces, need)
+    }
+
+    /// The charge grows as the input does, four times for four times as much, and what is read
+    /// is no more than a few times the charge. It grows by four and a little, not sixteen: a try
+    /// ends at its first step over, and where that is depends on the rounding.
+    #[test]
+    fn placing_reads_each_face_step_a_few_times_and_charges_for_it() {
+        for shape in 0..5 {
+            let run = |n: u32| {
+                let (pieces, need) = crowded(shape, n);
+                let (mut seen, mut budget) = (0_u64, Budget::unlimited());
+                let (params, _) = placed(pieces, &need, &mut budget, &mut || {
+                    seen += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert!(params.windows(2).all(|w| w[0] < w[1]), "shape {shape}");
+                (seen, budget.used())
+            };
+            let (few, many) = (run(1024), run(4096));
+            assert!(many.0 <= 5 * few.0, "shape {shape}: {few:?} {many:?}");
+            assert!(many.1 <= 4 * few.1 + 64, "shape {shape}: {few:?} {many:?}");
+            assert!(many.0 <= 4 * many.1, "shape {shape}: {many:?}");
+        }
+    }
+
+    /// A stop seen at any read ends the placing as a stop, the further tries included; an exact
+    /// grant is enough and one unit less runs out.
+    #[test]
+    fn a_stop_or_a_short_grant_while_placing_comes_out_as_itself() {
+        for shape in 0..5 {
+            let run = |grant: u64, until: u64| {
+                let (pieces, need) = crowded(shape, 16);
+                let (mut seen, mut budget) = (0_u64, Budget::new(grant));
+                let got = placed(pieces, &need, &mut budget, &mut || {
+                    seen += 1;
+                    if seen > until {
+                        Err(CurveSampleError::Cancelled)
+                    } else {
+                        Ok(())
+                    }
+                });
+                (got.map(|(p, _)| p), seen, budget.used())
+            };
+            let (all, seen, used) = run(u64::MAX, u64::MAX);
+            for until in 0..seen {
+                let (got, _, _) = run(u64::MAX, until);
+                assert_eq!(got, Err(CurveSampleError::Cancelled), "shape {shape}");
+            }
+            assert_eq!(run(used, seen).0, all);
+            for grant in 0..used {
+                let (got, _, _) = run(grant, u64::MAX);
+                assert_eq!(got, Err(CurveSampleError::Exhausted { limit: grant }));
+            }
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (_, need) = crowded(0, 16);
+        let got = samples(&cubic(), 0.0, 1.0, &need, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(CurveSampleError::Cancelled)), "{got:?}");
     }
 
     #[test]
@@ -5336,7 +5696,8 @@ mod equal_cubic_tests {
                         let mut budget = Budget::unlimited();
                         let plan = spans(&c, 0.0, 1.0, &need(chord), &mut budget).unwrap();
                         joined += plan.pieces.iter().filter(|p| p.kink > 0.0).count();
-                        let (params, worst) = emitted(&plan.pieces, &[], &mut budget).unwrap();
+                        let (params, worst) =
+                            emitted(&plan.pieces, &mut budget, &mut || Ok(())).unwrap();
                         assert!(worst <= chord);
                         let mut lo = 0.0;
                         for hi in params.into_iter().chain([1.0]) {
@@ -5452,6 +5813,7 @@ mod equal_cubic_tests {
                 m2,
                 kink: 0.0,
                 hold: Some(hold),
+                most,
             };
             // Whole, and cut at a break 23 roundings in.
             let at = 1.0 + 23.0 * unit;
@@ -5459,13 +5821,8 @@ mod equal_cubic_tests {
                 vec![piece(1.0, end, 9)],
                 vec![piece(1.0, at, 4), piece(at, end, 6)],
             ] {
-                let steps = [Step {
-                    lo: 1.0,
-                    hi: end,
-                    most,
-                }];
                 let mut spent = Budget::unlimited();
-                let (params, _) = emitted(&pieces, &steps, &mut spent).unwrap();
+                let (params, _) = emitted(&pieces, &mut spent, &mut || Ok(())).unwrap();
                 let mut a = 1.0;
                 for &b in params.iter().chain([&end]) {
                     assert!(a < b && b - a <= w, "{} over {w}", b - a);
@@ -5473,8 +5830,9 @@ mod equal_cubic_tests {
                 }
                 assert!(pieces.len() == 1 || params.contains(&at));
                 let used = spent.used();
-                assert!(emitted(&pieces, &steps, &mut Budget::new(used)).is_ok());
-                let short = emitted(&pieces, &steps, &mut Budget::new(used - 1));
+                let granted = |units| emitted(&pieces, &mut Budget::new(units), &mut || Ok(()));
+                assert!(granted(used).is_ok());
+                let short = granted(used - 1);
                 assert!(
                     matches!(short, Err(CurveSampleError::Exhausted { .. })),
                     "{short:?}"
