@@ -574,7 +574,9 @@ fn cover_against(
     }
 }
 
-/// [`on_plane`] over face `f`'s uv box, the box [`cover_against`] samples.
+/// [`on_plane`] over a box that holds all of face `f` ([`scx_brep::Face::uv_reach_by`]). The uv box
+/// [`cover_against`] samples is cut to the surface's domain, and a face may run on past an open end,
+/// or past the cut of a closed net, by less than is told from rounding.
 fn face_on_plane(
     body: &Brep,
     f: FaceId,
@@ -586,12 +588,16 @@ fn face_on_plane(
     let Some(face) = body.face(f) else {
         return Ok(Err(NotOneSurface::NoBox));
     };
-    let uv = face.uv_box_by(|n| {
+    let mut paid = |n| {
         stop.check()?;
         budget.charge(n)?;
         Ok::<_, StitchError>(())
-    })?;
-    match uv {
+    };
+    // The boundary is paid for first: the reach reads it untold.
+    if face.uv_box_by(&mut paid)?.is_none() {
+        return Ok(Err(NotOneSurface::NoBox));
+    }
+    match face.uv_reach_by(paid)? {
         Some(uv) => on_plane(face.surface(), uv, plane, approx, budget, stop),
         None => Ok(Err(NotOneSurface::NoBox)),
     }
@@ -1355,6 +1361,81 @@ mod tests {
                 assert!(d.mm() > approx && d.mm() <= 1.25 * approx, "{d:?}");
                 // no reading tells which side of the limit it is on, so the parts run out
                 assert_eq!(told(1.0), Err(NotOneSurface::Undecided));
+            }
+        }
+    }
+
+    /// The flat ring from a quarter of its turn to 1/64 past the cut of its net, which rises by `rise` on that 1/64, its
+    /// knots from `base` on.
+    fn ring_past_its_cut(base: f64, rise: f64) -> (Brep, FaceId) {
+        use scx_brep::iso_face::{box_loops, iso_sheet};
+        use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+        use std::sync::Arc;
+        let net = |knots: &[f64], ring: &[[f64; 3]]| {
+            let (first, last) = (knots[0], knots[knots.len() - 1]);
+            let u = [&[first], knots, &[last]].concat();
+            let u = scx_nurbs::KnotVector::new(1, u).unwrap();
+            let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let across = |&[x, y, z]: &[f64; 3]| [1.0, 2.0].map(|r| [r * x, r * y, z]);
+            let points = Net::new(ring.len(), 2, ring.iter().flat_map(across).collect()).unwrap();
+            NurbsSurface::new(u, v, points, None).unwrap()
+        };
+        let past = 1.0 / 64.0;
+        let [e, n, w, s] =
+            [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]].map(|[x, y]| [x, y, 0.0]);
+        let out = [1.0, 0.1, rise];
+        let at = |t: f64| base + t;
+        let held = net(
+            &[0.25, 0.5, 0.75, 1.0, 1.0 + past].map(at),
+            &[n, w, s, e, out],
+        );
+        let wall = net(
+            &[0.0, past, 0.25, 0.5, 0.75, 1.0].map(at),
+            &[e, out, n, w, s, e],
+        );
+        let wall = wall.with_period(ParamAxis::U).unwrap();
+        let (doc, budget) = (Document::default(), &mut Budget::unlimited());
+        let over = Extent2d::from_bounds(at(0.25), 0.0, at(1.0 + past), 1.0).unwrap();
+        let on = Surface::Nurbs(Arc::new(held.clone()));
+        let (sheet, id) =
+            iso_sheet(&on, &held, box_loops(&over).unwrap(), false, budget, doc).unwrap();
+        let mut d = sheet.into_draft();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(wall));
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, id)
+    }
+
+    /// With the knots at 2^45 the uv box takes the 1/64 past the cut for a rounding. The distance from the plane is
+    /// told of it all the same, paid for and with the stop asked.
+    #[test]
+    fn what_a_face_has_past_the_cut_of_a_closed_net_counts() {
+        let plane = Plane::new(Frame::WORLD);
+        for base in [0.0, f64::from(1 << 15) * f64::from(1 << 30)] {
+            // in parts of what is allowed: the strip read to its middle alone would pass the last, and tell half of
+            // the second
+            for part in [0.0, 0.5, 1.2] {
+                let rise = part * 1e-5;
+                let (body, f) = ring_past_its_cut(base, rise);
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    face_on_plane(&body, f, &plane, 1e-5, budget, stop)
+                };
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let told = ask(&mut budget, &stop).unwrap();
+                match told {
+                    Ok(most) => assert!(part < 1.0 && most >= rise, "{base}, {part}: {most}"),
+                    Err(_) => assert!(part > 1.0, "{base}, {part}: {told:?}"),
+                }
+                let face = body.face(f).unwrap();
+                let end = face.uv_box().unwrap().x_max();
+                assert_eq!(end < base + 1.0 + 1.0 / 64.0, base > 0.0, "{end}");
+                let used = budget.used();
+                assert_eq!(ask(&mut Budget::new(used), &stop).unwrap(), told);
+                for short in [0, 1, used / 2, used - 1] {
+                    let got = ask(&mut Budget::new(short), &stop);
+                    assert!(matches!(got, Err(StitchError::Exhausted { .. })), "{short}");
+                }
+                stop.set();
+                let got = ask(&mut Budget::unlimited(), &stop);
+                assert!(matches!(got, Err(StitchError::Cancelled)), "{got:?}");
             }
         }
     }

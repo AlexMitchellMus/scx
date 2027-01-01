@@ -28,6 +28,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -475,6 +476,90 @@ fn a_rise_between_the_samples_within_the_resolution_is_merged_and_bounded() {
         assert_eq!(covered(&m), [b.faces[1]], "{what}");
         let far = m.report.covered[0].max.mm();
         assert!((high * rise..=approx()).contains(&far), "{what}");
+    }
+}
+
+/// The net over y in 0..1 whose last span in u, 2^-17 wide, ends a little short of x = 2. Along y = 1/2 it rises there
+/// by `rise` t^2 (1 - t)^2, t from 0 at that span's start to 1 at x = 2, so its continuation is back at z = 1 there,
+/// with its slope. `mirrored` is the same about x = 3/2, its first span the short one. With the net, where it is highest.
+fn short_of_its_end(rise: f64, mirrored: bool) -> (Surface, Point2) {
+    let (long, r) = (1.0 / 131_072.0, 1.0 / 16.0);
+    let start = 2.0 - long;
+    let end = start + r * long;
+    let mut u = [[0.0; 5].as_slice(), &[start; 3], &[end; 5]].concat();
+    let up = [
+        r * r / 6.0,
+        r * r * (1.0 - r) / 2.0,
+        r * r * (1.0 - r) * (1.0 - r),
+    ];
+    let up: Vec<f64> = [0.0; 5].into_iter().chain(up).collect();
+    let row = |i: usize| {
+        let x = u[i + 1..i + 5].iter().sum::<f64>() / 4.0;
+        [(0.0, 0.0), (0.5, 2.0 * rise * up[i]), (1.0, 0.0)].map(|(y, z)| [x, y, 1.0 + z])
+    };
+    let mut points: Vec<[[f64; 3]; 3]> = (0..up.len()).map(row).collect();
+    let mut top = start + long / 2.0;
+    if mirrored {
+        u = u.iter().rev().map(|k| 3.0 - k).collect();
+        points.reverse();
+        for p in points.iter_mut().flatten() {
+            p[0] = 3.0 - p[0];
+        }
+        top = 3.0 - top;
+    }
+    let v = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    (spline((4, &u), (2, &v), &points), Point2::new(top, 0.5))
+}
+
+/// A face may run on past the open end of its net. What rises on that stretch counts as the rest of the face does, and
+/// so for the distance the report gives: the net stays, where a flat one is merged.
+#[test]
+fn a_net_that_rises_past_its_open_end_stays_beside_a_plane() {
+    let flat = || {
+        block(
+            [Some(level(0.0)), Some(net([1.0, 2.0])), Some(level(0.0))],
+            0.0,
+        )
+    };
+    for (rise, mirrored) in [1.0 / 2048.0, 1.0 / 8192.0, 0.0]
+        .into_iter()
+        .flat_map(|rise| [(rise, false), (rise, true)])
+    {
+        let (surface, top) = short_of_its_end(rise, mirrored);
+        let high = surface.point(top).z - 1.0;
+        assert!((high - rise / 16.0).abs() < 1e-10, "{rise}: {high}");
+        assert!(rise == 0.0 || high > approx(), "{rise}: {high}");
+        let mut b = flat();
+        // the trim stays as it was: u is x on both nets
+        let mut d = b.body.edit();
+        d.edit_face(b.faces[1], |rec| rec.surface = surface);
+        b.body = d
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0;
+        assert_clean(&b.body, "before the merge");
+        let whole = vol(&b.body);
+        // the neighbour at the net's long end: past the short one the net would have to be grown
+        let (beside, edge) = if mirrored { (2, (4, 5)) } else { (0, (2, 3)) };
+        for picks in [[beside, 1], [1, beside]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let faces = picks.map(|k| b.faces[k]);
+                let settings = Settings::new().with_proofs(proofs);
+                let m = run_under(settings, |cx| merge_faces(&b.body, &faces, cx)).unwrap();
+                let what = format!("{rise}, {mirrored}, {picks:?}, {proofs:?}: {:?}", m.report);
+                assert_clean(&m.done.body, &what);
+                if rise == 0.0 {
+                    assert_eq!(m.done.body.faces().len(), 7, "{what}");
+                    assert_eq!(covered(&m), [b.faces[1]], "{what}");
+                    assert!(m.report.covered[0].max.mm() <= approx(), "{what}");
+                } else {
+                    assert_counts(&m, [8, 18], whole, &what);
+                    assert!(m.report.covered.is_empty(), "{what}");
+                    assert_eq!(apart(&m), [b.edges[&edge]], "{what}");
+                }
+            }
+        }
     }
 }
 
