@@ -168,8 +168,8 @@ impl Work<'_> {
     }
 }
 
-/// A product past `scx_algo::bernstein::MAX_DEGREE`: the degrees of a network's patches keep
-/// the check's products far below it.
+/// A product past [`MAX_DEGREE`]: a surface whose products would come to that is never asked
+/// ([`readable`]).
 fn algebra(_: scx_num::NumError) -> PatchError {
     super::defect("a fold check's product degrees")
 }
@@ -459,6 +459,9 @@ pub(super) fn check_folds(
             },
         ))
     };
+    if !readable(s) {
+        return not_proved(first, 1.0);
+    }
     let mut work = Work { left: extra, stop };
     // At the requested strengths alone: a surface shown regular on every cell builds.
     let mut stack = patches(s, 0.0)?;
@@ -621,6 +624,19 @@ fn readable(s: &NurbsSurface<3>) -> bool {
     most <= MAX_DEGREE / times
 }
 
+/// [`patches`] of `s`, one unit of `budget` each, paid before the first is made.
+fn paid_patches(
+    s: &NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Cell>, PatchError> {
+    stop.check().map_err(|_| PatchError::Stopped)?;
+    let spans = |a: ParamAxis| s.knot_vector(a).breakpoints().count().saturating_sub(1) as u64;
+    let count = spans(ParamAxis::U).saturating_mul(spans(ParamAxis::V));
+    budget.charge(count).map_err(PatchError::Exhausted)?;
+    patches(s, 0.0)
+}
+
 /// Whether the loft `s` is shown regular everywhere, read on its own, whatever its strengths. Its
 /// cells are quartered as [`check_folds`]' are, up to the first of the last ones that isn't shown
 /// regular. `tol` is the fields' fitting tolerance. A surface of too high a degree to be read
@@ -638,7 +654,7 @@ pub(super) fn regular(
     if !readable(s) {
         return Ok(false);
     }
-    let mut stack = patches(s, 0.0)?;
+    let mut stack = paid_patches(s, budget, stop)?;
     let mut work = Work {
         left: FOLD_EXTRA_CELLS.saturating_add(stack.len()),
         stop,
@@ -684,12 +700,13 @@ pub(super) fn turns(
         return Ok(found);
     }
     for level in [PLACE_LEVEL, FOLD_LEVELS] {
-        let mut stack = patches(s, 0.0)?;
+        let mut stack = paid_patches(s, budget, stop)?;
         let mut work = Work {
             left: FOLD_EXTRA_CELLS.saturating_add(stack.len()),
             stop,
         };
         while let Some(cell) = stack.pop() {
+            stop.check().map_err(|_| PatchError::Stopped)?;
             let [_, _, lo, hi] = cell.rect;
             let at = (f64::midpoint(lo, hi) - first) / (last - first);
             let place = usize::from(at >= 1.0 / 3.0) + usize::from(at > 2.0 / 3.0);
@@ -733,8 +750,8 @@ pub(super) enum Doubled {
 }
 
 /// Whether the full check names `s` as folded, `zone` its resolution. The proof is asked first.
-/// The net's test, asked only where that finds no fold, takes no stop and no budget: it runs to
-/// its own cap.
+/// The net's test, asked only where that finds no fold, takes no stop and no budget: one unit a
+/// control point is paid before it, and it runs to its own cap.
 ///
 /// # Errors
 ///
@@ -760,6 +777,9 @@ pub(super) fn doubled(
         Ok(false) | Err(_) => {}
     }
     stop.check().map_err(|_| PatchError::Stopped)?;
+    budget
+        .charge(s.points().points().len() as u64)
+        .map_err(PatchError::Exhausted)?;
     Ok(if nurbs_health(s).flaws.contains(&Flaw::Folds) {
         Doubled::Net
     } else {
@@ -837,11 +857,11 @@ fn largest_fit(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use scx_num::budget::Stop;
+    use scx_num::budget::{Budget, Stop};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
-    use super::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
+    use super::{FOLD_EXTRA_CELLS, FoldCheck, check_folds, doubled, regular, turns};
     use crate::patch::{PatchError, PatchRefusal, PatchUnsupported};
 
     /// The loft of the pin's `a_strength_that_would_fold_a_loft_is_refused` as its closed
@@ -931,5 +951,46 @@ mod tests {
         stop.set();
         let r = check_folds(&loft(3.0), &check(3.0), &mut one, FOLD_EXTRA_CELLS, &stop);
         assert!(matches!(r, Err(PatchError::Stopped)), "{r:?}");
+    }
+
+    /// Each reading of a loft on its own gives the same with exactly the work it takes, goes up as
+    /// spent with one unit less, and a stop set before it goes up as a stop.
+    #[test]
+    fn the_readings_are_paid_and_stopped() {
+        type Reading = fn(&NurbsSurface<3>, &mut Budget, &Stop) -> Result<String, PatchError>;
+        let readings: [(&str, Reading); 3] = [
+            ("regular", |s, b, stop| {
+                regular(s, 1e-3, b, stop).map(|r| format!("{r:?}"))
+            }),
+            ("turns", |s, b, stop| {
+                turns(s, 1e-3, b, stop).map(|r| format!("{r:?}"))
+            }),
+            ("doubled", |s, b, stop| {
+                doubled(s, 1e-5, b, stop).map(|r| format!("{r:?}"))
+            }),
+        ];
+        for (name, read) in readings {
+            for sigma in [1.0, 2.5] {
+                let s = loft(sigma);
+                let mut all = Budget::unlimited();
+                let want = read(&s, &mut all, &Stop::new()).unwrap();
+                let work = all.charged();
+                assert!(work > 0, "{name} at {sigma}");
+                let exact = read(&s, &mut Budget::new(work), &Stop::new()).unwrap();
+                assert_eq!(exact, want, "{name} at {sigma}");
+                let short = read(&s, &mut Budget::new(work - 1), &Stop::new());
+                assert!(
+                    matches!(short, Err(PatchError::Exhausted(_))),
+                    "{name} at {sigma}: {short:?}"
+                );
+                let stop = Stop::new();
+                stop.set();
+                let stopped = read(&s, &mut Budget::unlimited(), &stop);
+                assert!(
+                    matches!(stopped, Err(PatchError::Stopped)),
+                    "{name} at {sigma}: {stopped:?}"
+                );
+            }
+        }
     }
 }

@@ -21,7 +21,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_curve::{Circle, Curve, Line};
-use scx_make::{EndOrder, MIN_STRENGTH, PatchError, PatchRefusal, PatchSide, STRENGTH_STEP};
+use scx_make::{
+    EndOrder, MIN_STRENGTH, PatchError, PatchRefusal, PatchSide, PatchUnsupported, STRENGTH_STEP,
+};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -43,6 +45,12 @@ const WAVE: Points = [[0.0, -80.0], [80.0, -20.0], [-80.0, 20.0], [0.0, 80.0]];
 
 /// A flat sheet at `z` beside the curve `c`: to its left (`side` -1) or its right (1).
 fn sheet(c: &Points, side: f64, z: f64) -> Brep {
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    sheet_in(c, side, frame)
+}
+
+/// [`sheet`] in the plane of `frame`.
+fn sheet_in(c: &Points, side: f64, frame: Frame) -> Brep {
     let top = c[3][1];
     let doc = Document::default();
     let [p0, p1, p2, p3] = c.map(|[x, y]| Point2::new(x, y));
@@ -56,7 +64,6 @@ fn sheet(c: &Points, side: f64, z: f64) -> Brep {
         Segment::line(far0, far1),
         Segment::line(far1, p0),
     ];
-    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
     let region = Region::new(around, vec![], doc.resolution()).unwrap();
     scx_make::sheet(&[region], &frame, &mut PlainCx::new().cx(&doc))
         .unwrap()
@@ -71,7 +78,11 @@ fn at(c: &Points, t: f64) -> [f64; 2] {
 
 fn edge_of(b: &Brep, c: &Points, z: f64) -> EdgeId {
     let [x, y] = at(c, 0.5);
-    let mid = Point3::new(x, y, z);
+    edge_at(b, Point3::new(x, y, z))
+}
+
+/// The edge whose middle is at `mid`.
+fn edge_at(b: &Brep, mid: Point3) -> EdgeId {
     b.edges()
         .find(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => {
@@ -349,6 +360,26 @@ fn a_surface_of_too_high_a_degree_is_not_decided() {
     assert_eq!(face.unfolded, Some(true));
 }
 
+/// A strength above 1 under a curve of such a degree can't be checked, and is refused as not proved.
+#[test]
+fn a_strength_above_1_at_too_high_a_degree_is_not_proved() {
+    let mut case = Case::new(BOW, 20.0, [1.0, 1.0], EndOrder::G1);
+    case.strengths = [Some(1.2), None];
+    let [lower, _] = case.curves();
+    let r = built(&[lower, bow_at(20.0, 20)]);
+    assert!(
+        matches!(
+            r,
+            Err(BridgeError::Patch(PatchError::Unsupported(
+                PatchUnsupported::StrengthNotProved { curve: 0, .. }
+            )))
+        ),
+        "{r:?}"
+    );
+    let [lower, _] = case.curves();
+    assert!(built(&[lower, bow_at(20.0, 3)]).is_ok());
+}
+
 /// The size changes nothing: at a tenth and at ten times it the bow starts to fold at a tenth and
 /// at ten times the height, and is shortened to the same strengths.
 #[test]
@@ -368,6 +399,68 @@ fn the_size_changes_nothing() {
             "{size}: {upper:?}, not {one:?}"
         );
     }
+}
+
+/// A shortened surface is one the full check has nothing against ([`built`]), also where it is
+/// shown regular at a strength the check still calls folded: a wave 8 long, 7.5 high, held G2.
+#[test]
+fn a_shortened_surface_passes_the_full_check() {
+    let c = WAVE.map(|p| p.map(|x| 0.05 * x));
+    let mut case = Case::new(c, 7.5, [1.0, -1.0], EndOrder::G2);
+    case.strengths = [Some(0.4), None];
+    let (face, _) = case.made().unwrap();
+    let [None, Some(upper)] = face.shortened else {
+        panic!("{:?}", face.shortened);
+    };
+    assert!(upper < 1.0, "{upper}");
+    assert_eq!(face.unfolded, Some(true));
+}
+
+/// Two sheets beside one bow, the upper sheet on edge: the surface folds at any one strength of both ends,
+/// and not where the upper tangent alone is short. That end is the one a refusal names, or the one
+/// shortened, in either order.
+#[test]
+fn the_end_that_helps_alone_is_found() {
+    let bow: Points = [[0.0, -80.0], [-60.0, -30.0], [-60.0, 30.0], [0.0, 80.0]];
+    let upright = Frame::new(Point3::new(0.0, 0.0, 400.0), -Vec3::X, Vec3::Z).unwrap();
+    let curves = |strength: Option<f64>| {
+        let flat = sheet(&bow, -1.0, 0.0);
+        let up = sheet_in(&bow, -1.0, upright);
+        let mid = upright.to_world(Point3::new(-45.0, 0.0, 0.0));
+        let lower = edge_of(&flat, &bow, 0.0);
+        let upper = edge_at(&up, mid);
+        [(flat, lower, EndOrder::G1), (up, upper, EndOrder::G2)].map(|(body, edge, order)| {
+            BoundaryCurve {
+                source: CurveSource::Edge { body, edge },
+                order,
+                strength,
+            }
+        })
+    };
+    let [a, b] = curves(None);
+    let (face, size) = built(&[a.clone(), b.clone()]).unwrap();
+    let [None, Some(upper)] = face.shortened else {
+        panic!("{:?}", face.shortened);
+    };
+    let (turned, other) = built(&[b, a]).unwrap();
+    let [Some(same), None] = turned.shortened else {
+        panic!("{:?}", turned.shortened);
+    };
+    assert!((upper - same).abs() < 1e-9, "{upper} and {same}");
+    assert!((size - other).abs() < 1e-7 * size, "{size} and {other}");
+
+    let r = built(&curves(Some(1.0)));
+    let Err(BridgeError::Patch(PatchError::Refused(PatchRefusal::StrengthFolds {
+        curve: 1,
+        largest,
+        ..
+    }))) = r
+    else {
+        panic!("{r:?}");
+    };
+    let [a, mut b] = curves(Some(1.0));
+    b.strength = Some(largest);
+    assert_eq!(built(&[a, b]).unwrap().0.shortened, [None; 2]);
 }
 
 /// The straight edge along x at y = 80 of the sheet to the left of the bow, 200 long, the sheet
@@ -515,6 +608,29 @@ fn a_strength_given_is_kept_or_refused() {
     assert_eq!(refused(&case).0, 1);
     case.strengths = [None, Some(MIN_STRENGTH)];
     assert!(case.made().is_ok());
+}
+
+/// Where both ends fold, the strength a refusal names for one fits with the other brought down to
+/// it: a user who follows the message gets the surface, whether the other was given or not.
+#[test]
+fn the_strength_named_fits_where_both_ends_fold() {
+    for h in [400.0, 600.0] {
+        let mut case = Case::new(WAVE, h, [-1.0, 1.0], EndOrder::G1);
+        let want = case.largest([true; 2]);
+        for given in [[Some(1.0), None], [None, Some(1.0)], [Some(1.0); 2]] {
+            case.strengths = given;
+            let (curve, strength, largest) = refused(&case);
+            assert_eq!(strength.to_bits(), 1.0_f64.to_bits());
+            assert!(given[curve].is_some(), "{given:?}: curve {curve}");
+            assert!(
+                (largest - want).abs() < 2.0 * STRENGTH_STEP,
+                "{given:?}: {largest}, by hand {want}"
+            );
+            case.strengths = given.map(|s| s.map(|_| largest));
+            let (face, _) = case.made().unwrap();
+            assert_eq!(face.unfolded, Some(true), "{given:?}");
+        }
+    }
 }
 
 /// A stop goes up as a stop, not as a fold: from the reading of the curves, which comes first, or

@@ -640,7 +640,8 @@ pub enum PatchRefusal {
         strength: f64,
         /// The largest strength found to fit there: above 1 an estimate, the other strengths
         /// above 1 brought toward 1 in the same proportion; else found by building the surface
-        /// at it ([`STRENGTH_STEP`](across::STRENGTH_STEP)). 0 where none was found.
+        /// at it ([`STRENGTH_STEP`](across::STRENGTH_STEP)), and where none fits beside the other
+        /// curve's tangent, with that one brought down to it too. 0 where none was found.
         largest: f64,
     },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
@@ -785,8 +786,9 @@ pub enum PatchUnsupported {
         v: usize,
     },
     /// A tangent strength above 1 that the fold check could not decide: the surface is not
-    /// shown regular there nor shown to fold while strength 1 is shown regular, or the check's
-    /// work ran out (the pin's `StrengthNotProved`, #24168).
+    /// shown regular there nor shown to fold while strength 1 is shown regular, the check's
+    /// work ran out, or the surface's degree is too high for the check to read (above 32, above 16
+    /// with weights) (the pin's `StrengthNotProved`, #24168).
     StrengthNotProved {
         /// The held curve.
         curve: usize,
