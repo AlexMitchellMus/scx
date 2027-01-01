@@ -3686,7 +3686,15 @@ impl Beside<'_> {
                 && x.rail[1] - x.rail[0] <= near
                 && own.any(|y| y.place.is_some() && y.d <= self.tol)
             {
-                meets = Some(first_of(x));
+                // two that only touch meet over a stretch: where they are nearest in it
+                let [a, b] = x.rail;
+                let way = if sign > 0.0 { [a, b] } else { [b, a] };
+                let t = match self.least_in(way, 0.5 * (x.curve[0] + x.curve[1]), budget, stop) {
+                    Ok(t) => t,
+                    Err(Missed::Unread) => first_of(x),
+                    Err(m) => return Err(m),
+                };
+                meets = Some(t);
             }
         }
         // where the way along the curve starts and ends: its points beside the ends of the rail's way, the edge's own
@@ -3891,7 +3899,36 @@ impl Beside<'_> {
         Err(Missed::Unread)
     }
 
+    /// The rail's point at `t` from the curve's beside it, without the part along the curve, how far it is, the
+    /// curve's parameter there, and the rail's own way there, likewise without the part along the curve. Its point
+    /// is gone on to from `s` over `step` of the rail.
+    fn beside(
+        &self,
+        t: f64,
+        (s, step): (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec3, f64, f64, Vec3), Missed> {
+        let (at, d) = self.follow(t, s, step, budget, stop)?;
+        let a = self.rail.jet::<1>(t, Approach::Above);
+        let b = self.curve.jet::<1>(at, Approach::Above);
+        let along = b.d[0];
+        let inside = along.dot(along) > 0.0 && at > self.whole.min() && at < self.whole.max();
+        // the foot's own rounding, along the curve, is no part of it
+        let across = |w: Vec3| {
+            if inside {
+                w - along * (w.dot(along) / along.dot(along))
+            } else {
+                w
+            }
+        };
+        Ok((across(a.point - b.point), d, at, across(a.d[0])))
+    }
+
     /// Where from `first` to `last` the rail first stops nearing the curve, whose point beside them is about `s`.
+    ///
+    /// Where the two touch, the distance says nothing of its own slope but rounding. What still tells the place is
+    /// the side of the curve the rail makes for: that changes over where the two run alike.
     fn least_in(
         &self,
         [mut first, mut last]: [f64; 2],
@@ -3901,23 +3938,27 @@ impl Beside<'_> {
     ) -> Result<f64, Missed> {
         let sign = self.sign();
         let fine = self.over(0.01 * self.tol, None);
+        if (last - first).abs() <= fine {
+            return Ok(0.5 * (first + last));
+        }
+        let wide = (self.rail.point(last) - self.rail.point(first)).length();
+        let (.., before) = self.beside(first, (s, wide), budget, stop)?;
+        let (.., behind) = self.beside(last, (s, wide), budget, stop)?;
+        let turns = before.dot(behind) < 0.0;
         while (last - first).abs() > fine {
             let mid = 0.5 * (first + last);
             if mid == first || mid == last {
                 break;
             }
             let step = (self.rail.point(mid) - self.rail.point(first)).length();
-            let (at, d) = self.follow(mid, s, step, budget, stop)?;
-            let a = self.rail.jet::<1>(mid, Approach::Above);
-            let b = self.curve.jet::<1>(at, Approach::Above);
-            // the foot's own rounding, along the curve, is no part of it
-            let (w, along) = (a.point - b.point, b.d[0]);
-            let w = if along.dot(along) > 0.0 && at > self.whole.min() && at < self.whole.max() {
-                w - along * (w.dot(along) / along.dot(along))
+            let (w, d, at, way) = self.beside(mid, (s, step), budget, stop)?;
+            let nears = if turns && d <= self.tol {
+                way.dot(before) > 0.0
             } else {
-                w
+                let speed = self.rail.jet::<1>(mid, Approach::Above).d[0].length();
+                sign * w.dot(way) < -1e-12 * d * speed
             };
-            if sign * w.dot(a.d[0]) < -1e-12 * d * a.d[0].length() {
+            if nears {
                 (first, s) = (mid, at);
             } else {
                 last = mid;
@@ -5133,6 +5174,43 @@ mod tests {
                     "{tilt} {back}: {got:?}"
                 );
             }
+        }
+    }
+
+    /// Two circles that touch from outside: the rail ends at the touch to 1e-7, from either side and however far it is
+    /// asked on, though the distance about it is nothing but rounding.
+    #[test]
+    fn a_rail_that_touches_its_edge_ends_at_the_touch() {
+        let tol = Document::default().resolution().approx().mm();
+        let about = |x: f64, y: f64, r: f64| {
+            let frame = Frame::new(Point3::new(x, y, 40.0), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let to = 1.2_f64;
+        let rail = about(0.0, 0.0, 49.5);
+        let edge = about(55.0 * fmath::cos(to), 55.0 * fmath::sin(to), 5.5);
+        for way in [
+            [to - 0.04, to + 0.9],
+            [to - 0.013, to + 3.5],
+            [to + 0.04, to - 0.9],
+            [to + 0.021, to - 3.5],
+        ] {
+            let got = comes_near(
+                &rail,
+                (&edge, Extent1d::new(0.0, TAU).unwrap()),
+                way,
+                tol,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let Ok(Some(ComesTo::At { t, .. })) = got else {
+                panic!("{way:?}: no place")
+            };
+            assert!(
+                (t - to).abs() * 49.5 < 1e-7,
+                "{way:?}: {:e}",
+                (t - to) * 49.5
+            );
         }
     }
 
