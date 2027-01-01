@@ -19,8 +19,10 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
     VertexId, VertexRecord,
 };
+use scx_check::{Contacts, contract};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -212,13 +214,52 @@ fn pieces_of_one_plane_are_one_face_wherever_their_frames_lie() {
     }
 }
 
+/// The net of the degrees and knots `u` and `v` through the rows `points`, a row for each point along u.
+fn spline<const N: usize>(
+    u: (usize, &[f64]),
+    v: (usize, &[f64]),
+    points: &[[[f64; 3]; N]],
+) -> Surface {
+    let knots = |(degree, knots): (usize, &[f64])| KnotVector::new(degree, knots.to_vec()).unwrap();
+    let points = Net::new(points.len(), N, points.concat()).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(knots(u), knots(v), points, None).unwrap(),
+    ))
+}
+
 /// The flat net over x in `span` and y in 0..1 at z = 1.
 fn net([from, to]: [f64; 2]) -> Surface {
-    let knots = |lo, hi| KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
     let points = [from, to].map(|x| [[x, 0.0, 1.0], [x, 1.0, 1.0]]);
-    let points = Net::new(2, 2, points.concat()).unwrap();
-    let net = NurbsSurface::new(knots(from, to), knots(0.0, 1.0), points, None);
-    Surface::Nurbs(Arc::new(net.unwrap()))
+    spline(
+        (1, &[from, from, to, to]),
+        (1, &[0.0, 0.0, 1.0, 1.0]),
+        &points,
+    )
+}
+
+/// The same `up` above z = 1 and over 0..1 both ways, its first corner `turn` corners on from the one at the
+/// least x and y. Its normal points up all the same.
+fn ruled([from, to]: [f64; 2], up: f64, turn: usize) -> Surface {
+    let round = [[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]];
+    let [a, b, c, d] = [0, 1, 2, 3].map(|k| {
+        let [x, y] = round[(turn + k) % 4];
+        [x, y, 1.0 + up]
+    });
+    let unit = [0.0, 0.0, 1.0, 1.0];
+    spline((1, &unit), (1, &unit), &[[a, d], [b, c]])
+}
+
+/// The net over x in 0..3 and y in 0..1 that is flat at z = 1 outside x in 1..2. There it rises by `bulge` at
+/// x = 4/3, falls by as much at x = 5/3, and is on z = 1 in the middle and along the sides.
+fn wavy(bulge: f64) -> Surface {
+    let u = [0.0, 0.0, 0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 3.0, 3.0];
+    let along = [0.0, 0.5, 1.125, 1.375, 1.625, 1.875, 2.5, 3.0];
+    // a raised point gives a third of its height
+    let up = [0.0, 0.0, 0.0, 3.0, -3.0, 0.0, 0.0, 0.0].map(|k| k * bulge);
+    let row =
+        |i: usize| [(0.0, 0.0), (0.5, up[i]), (1.0, 0.0)].map(|(y, z)| [along[i], y, 1.0 + z]);
+    let points: Vec<[[f64; 3]; 3]> = (0..along.len()).map(row).collect();
+    spline((2, &u), (2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), &points)
 }
 
 /// A net ends, so the first piece's is grown over the pieces that go onto it. Every piece that was on it takes the
@@ -241,6 +282,187 @@ fn pieces_of_nets_that_run_on_from_each_other_are_one_face() {
         let covered: Vec<FaceId> = m.report.covered.iter().map(|c| c.face).collect();
         let want: Vec<FaceId> = moved.iter().map(|&i: &usize| b.faces[i]).collect();
         assert_eq!(covered, want);
+    }
+}
+
+/// The whole body is checked in full.
+fn assert_clean(b: &Brep, what: &str) {
+    run(|cx| contract(b, cx, Contacts::Refused)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+}
+
+/// The faces `m` moved onto another's surface by the drop grid, in order of their ids.
+fn covered(m: &Merged) -> Vec<FaceId> {
+    let mut faces: Vec<FaceId> = m.report.covered.iter().map(|c| c.face).collect();
+    faces.sort_unstable();
+    faces
+}
+
+/// A piece of the top on a flat net is one with the pieces on planes beside it, wherever it is among them and
+/// however its net runs. The plane is the top's.
+#[test]
+fn a_flat_net_beside_a_plane_is_one_face_with_it() {
+    for nets in [&[0][..], &[1], &[2], &[0, 1], &[0, 2], &[1, 2]] {
+        for turn in 0..4 {
+            let tops = [0, 1, 2].map(|i| {
+                let x = i as f64;
+                let on = nets.contains(&i);
+                // the planes' frames are not one either
+                Some(if on {
+                    ruled([x, x + 1.0], 0.0, turn)
+                } else {
+                    level(-x)
+                })
+            });
+            let b = block(tops, 0.0);
+            let m = merged(&b, &b.faces);
+            let what = format!("nets {nets:?} turned {turn}: {:?}", m.report.left);
+            assert_counts(&m, [6, 12], 3.0, &what);
+            assert_clean(&m.done.body, &what);
+            assert!(m.report.left.is_empty(), "{what}");
+            let moved: Vec<FaceId> = nets.iter().map(|&i| b.faces[i]).collect();
+            assert_eq!(covered(&m), moved, "{what}");
+            for c in &m.report.covered {
+                assert!(c.max.mm() < 1e-12, "{what}: {c:?}");
+                assert_eq!(c.basis.owed(), Some(Owed::SurfaceCover), "{what}");
+            }
+            let flat = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
+            assert!(m.done.body.faces().all(flat), "{what}");
+        }
+    }
+}
+
+/// A net that stands off the plane by less than the resolution between its sides goes onto it, and the report says
+/// how far off the samples were. That is less than the farthest point, which no sample hits. One that stands off
+/// by more stays, and is named as apart.
+#[test]
+fn a_wavy_net_beside_planes_is_merged_within_the_resolution_and_named_past_it() {
+    let top = |bulge: f64| block([Some(level(0.0)), Some(wavy(bulge)), Some(level(0.0))], 0.0);
+    let bulge = 0.7 * approx();
+    let b = top(bulge);
+    let m = merged(&b, &b.faces);
+    let what = format!("{:?}", m.report);
+    assert_counts(&m, [6, 12], 3.0, &what);
+    assert_clean(&m.done.body, &what);
+    assert!(m.report.left.is_empty(), "{what}");
+    let [c] = m.report.covered[..] else {
+        panic!("{what}");
+    };
+    assert_eq!(c.face, b.faces[1]);
+    assert!((0.75..0.85).contains(&(c.max.mm() / bulge)), "{what}");
+    assert_eq!(c.basis.owed(), Some(Owed::SurfaceCover));
+
+    let b = top(10.0 * approx());
+    let m = merged(&b, &b.faces);
+    let what = format!("{:?}", m.report);
+    assert_counts(&m, [8, 18], 3.0, &what);
+    assert!(m.report.covered.is_empty(), "{what}");
+    assert_eq!(apart(&m), [b.edges[&(2, 3)], b.edges[&(4, 5)]], "{what}");
+    let far = |l: &MergeLeft| match l {
+        MergeLeft::Surfaces {
+            why: NotOneSurface::Apart(d),
+            ..
+        } => d.mm() > approx(),
+        _ => false,
+    };
+    assert!(m.report.left.iter().all(far), "{what}");
+}
+
+/// Reading a net as the plane beside it is geometry promotion. With that off the net stays, and goes on merging
+/// with the net beside it.
+#[test]
+fn a_flat_net_stays_beside_a_plane_with_geometry_promotion_off() {
+    let tops = [
+        ruled([0.0, 1.0], 0.0, 0),
+        ruled([1.0, 2.0], 0.0, 0),
+        level(0.0),
+    ];
+    let b = block(tops.map(Some), 0.0);
+    let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let m = merge_faces(&b.body, &b.faces, &mut cx).unwrap();
+    assert_eq!(m.done.body.faces().len(), 7);
+    assert!((vol(&m.done.body) - 3.0).abs() < 1e-9);
+    assert!(m.done.body.edge(b.edges[&(4, 5)]).is_some());
+    assert!(apart(&m).is_empty(), "{:?}", m.report.left);
+    assert_eq!(covered(&m), [b.faces[1]]);
+}
+
+/// A piece whose surface faces into the block bounds the two sides the other way round from its neighbours. It is
+/// no candidate, on a net as on a plane.
+#[test]
+fn a_piece_turned_over_stays_on_a_net_as_on_a_plane() {
+    let down = Frame::new(Point3::new(1.0, 0.0, 1.0), -Vec3::Z, Vec3::X).unwrap();
+    let unit = [0.0, 0.0, 1.0, 1.0];
+    let points = [0.0, 1.0].map(|y| [[1.0, y, 1.0], [2.0, y, 1.0]]);
+    let doc = Document::default();
+    for over in [
+        Surface::Plane(Plane::new(down)),
+        spline((1, &unit), (1, &unit), &points),
+    ] {
+        let b = block([0.0; 3].map(|x| Some(level(x))), 0.0);
+        let mut d = b.body.edit();
+        d.edit_face(b.faces[1], |rec| {
+            rec.surface = over.clone();
+            rec.sides.reverse();
+            for l in &mut rec.loops {
+                l.uses.reverse();
+                for u in &mut l.uses {
+                    u.sense = u.sense.reversed();
+                }
+            }
+        });
+        d.write_pcurves(b.faces[1], &doc).unwrap();
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let m = run(|cx| merge_faces(&body, &b.faces, cx)).unwrap();
+        assert_counts(&m, [8, 18], 3.0, "turned over");
+        assert!(m.report.left.is_empty(), "{:?}", m.report.left);
+    }
+}
+
+/// A flat net that runs round a square and meets itself has a seam, which would be a slit in the plane. It stays,
+/// and the planes round it are one face.
+#[test]
+fn a_flat_net_with_a_seam_stays_beside_planes() {
+    // the corners in the order of the net's u, the one on the seam with the highest number: its edges run with u
+    let round = [[1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]];
+    let square = |half: f64, z: f64| round.map(|[x, y]| [half * x, half * y, z]);
+    let points = [(1.0, 1.0), (0.75, 1.0), (1.2, 1.0), (1.2, 0.0)].map(|(half, z)| square(half, z));
+    let points = points.concat();
+    let rows: Vec<[[f64; 3]; 3]> = [3, 0, 1, 2, 3]
+        .map(|k| [1.0, 0.875, 0.75].map(|half| square(half, 1.0)[k]))
+        .to_vec();
+    let ring = spline(
+        (1, &[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+        (2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        &rows,
+    );
+    let sides = [[3, 0], [0, 1], [1, 2], [2, 3]];
+    let tops = sides.map(|[a, b]| [8 + a, 8 + b, b, a]);
+    let walls = sides.map(|[a, b]| [12 + a, 12 + b, 8 + b, 8 + a]);
+    let mut rings: Vec<Ring<'_>> = vec![
+        (&[3, 0, 1, 2, 3, 7, 6, 5, 4, 7], Some(ring)),
+        (&[7, 4, 5, 6], None),
+        (&[12, 15, 14, 13], None),
+    ];
+    rings.extend(tops.iter().chain(&walls).map(|c| (&c[..], None)));
+    let b = solid(&points, &rings, |lo, hi| {
+        // the edge back to the seam has the net's own parameter, as its end is at 0 and at 4
+        let [p, q] = [lo, hi].map(|k| Point3::from_array(points[k]));
+        let line = || Line::new(p - (q - p) * 3.0, q - p).unwrap();
+        [(2, 3), (6, 7)]
+            .contains(&(lo, hi))
+            .then(|| (Curve::Line(line()), [3.0, 4.0]))
+    });
+    let m = merged(&b, &b.faces);
+    let what = format!("{:?}", m.report);
+    // the net, the square in it, the plane round it, four walls and the bottom
+    assert_eq!(m.done.body.faces().len(), 8, "{what}");
+    let why = NotOneSurface::SeamOrPole(b.edges[&(3, 7)]);
+    for rim in [(0, 3), (0, 1), (1, 2), (2, 3)] {
+        let edge = b.edges[&rim];
+        let left = MergeLeft::Surfaces { edge, why };
+        assert!(m.report.left.contains(&left), "{rim:?}: {what}");
     }
 }
 
@@ -374,7 +596,6 @@ fn apart(m: &Merged) -> Vec<EdgeId> {
 fn the_pieces_a_group_leaves_are_merged_among_themselves() {
     let lean = 0.8 * approx();
     let at = |x: f64| Some(level(x));
-    let on = |span: [f64; 2]| Some(net(span));
     let cases: Vec<(&str, Built, &[usize])> = vec![
         // the first piece leans, and its plane has the least frame: only the second is on it
         (
@@ -395,20 +616,19 @@ fn the_pieces_a_group_leaves_are_merged_among_themselves() {
             bar([None, at(9.0), at(10.0), at(11.0)], &[-lean]),
             &[2],
         ),
-        // a net is not moved onto a plane
+        // the third net is on the plane, the two before it are not
         (
-            "nets beside a plane",
+            "nets that step down to a plane",
             bar(
                 [
-                    on([0.0, 1.0]),
-                    on([1.0, 2.0]),
-                    on([2.0, 4.0]),
-                    on([2.0, 4.0]),
+                    Some(ruled([0.0, 1.0], 1.2 * approx(), 0)),
+                    Some(ruled([1.0, 2.0], 1.2 * approx(), 0)),
+                    Some(ruled([2.0, 3.0], 0.6 * approx(), 0)),
                     at(0.0),
                 ],
-                &[],
+                &[1.2, 1.2, 0.9, 0.3, 0.0].map(|k| k * approx()),
             ),
-            &[4],
+            &[2],
         ),
     ];
     // a piece that is on the group's surface stays with its neighbours if they are not

@@ -29,17 +29,21 @@
 //!    [`Owed::SurfaceCover`](scx_num::cert::Owed::SurfaceCover): the samples are proved, the
 //!    surface between them is not. A pair whose middle already misses (a crease) is not
 //!    reported, as for planes. A face whose drops land past the other's reach is left
-//!    ([`NotOneSurface::Outside`]).
+//!    ([`NotOneSurface::Outside`]). One plane and another kind are compared only where
+//!    geometry promotion is on ([`Settings::promotes`](scx_brep::op::Settings::promotes)).
 //! 3. **Groups.** Pairs that pass, and those that need no proof, are joined in a union-find.
 //!    From the face whose surface the group takes on, each member beside one that has it is
 //!    proved against that surface alone, so a chain of small differences never adds up. A
 //!    member that passes gets that surface and
 //!    its pcurves written afresh (all or nothing; a face the writer refuses keeps its
-//!    surface and is left). A group of planes takes its least plane by geometry; a group
-//!    with no plane takes its first analytic surface, else its first face's, by face id,
-//!    and a member moved onto it has its pcurves projected
+//!    surface and is left). A group with a plane takes its least plane by geometry; a group
+//!    with no plane takes its first analytic surface, else its first face's, by face id.
+//!    A member is proved against it as a pair is (step 2): a plane against a plane by the
+//!    bound, any other by the drop grid. One proved by the grid has its pcurves projected
 //!    ([`Draft::write_pcurves_projecting`], each gap certified) and is reported
-//!    [`MergeReport::covered`]. That surface is first grown over the feet of every member
+//!    [`MergeReport::covered`]. On a plane there is no seam and no pole, so a face with
+//!    either is left ([`NotOneSurface::SeamOrPole`]). Where the group has no plane, its
+//!    surface is first grown over the feet of every member
 //!    proved ([`Surface::grown_over`], the pin's `adjust_step_uv_domain` to the union), and
 //!    the faces on it as it was take the grown one with their pcurves as they are; where the
 //!    growth over them all folds, the members that needed it are left
@@ -126,11 +130,12 @@ pub struct MergeReport {
     pub edges: Vec<EdgeJoin>,
     /// The candidates left as they are, with why.
     pub left: Vec<MergeLeft>,
-    /// The faces moved onto a group's surface that is not a plane, in the order made.
+    /// The faces moved onto a group's surface by the drop grid, in the order made: all but a
+    /// plane moved onto a plane.
     pub covered: Vec<Covered>,
 }
 
-/// A face [`merge_faces`] moved onto another face's surface that is not a plane.
+/// A face [`merge_faces`] moved onto another face's surface, the two not both planes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Covered {
@@ -197,6 +202,9 @@ pub enum NotOneSurface {
     Folds,
     /// The nearest-point search of a drop failed inside.
     Undecided,
+    /// The group's surface is a plane, and the face has this edge, which no face on a plane
+    /// has: a seam, a slit there, or one collapsed at a pole.
+    SeamOrPole(EdgeId),
 }
 
 /// Why two lines that meet are not made one curve.
@@ -300,8 +308,13 @@ fn merged_on(
     for (&(a, b), &edge) in &pairs {
         budget.charge(UNIT)?;
         cx.stop.check()?;
+        let by_grid = match on_planes(body, [a, b]) {
+            0 => true,
+            1 => cx.promotes(),
+            _ => false,
+        };
         let proved = match plane_pair(body, a, b, approx, &mut boxes) {
-            Err(NotOneSurface::Kind) if !both_planes(body, a, b) => {
+            Err(NotOneSurface::Kind) if by_grid => {
                 cover_pair(body, a, b, approx, budget, cx.stop)?.map(|_| ())
             }
             r => r,
@@ -475,12 +488,12 @@ fn plane_against(
     }
 }
 
-/// Whether both faces lie on planes.
-fn both_planes(body: &Brep, a: FaceId, b: FaceId) -> bool {
-    [a, b].iter().all(|&f| {
-        body.face(f)
-            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
-    })
+/// How many of the two faces lie on planes.
+fn on_planes(body: &Brep, pair: [FaceId; 2]) -> usize {
+    let surfaces = pair
+        .iter()
+        .filter_map(|&f| body.face(f).map(scx_brep::Face::surface));
+    surfaces.filter(|s| matches!(s, Surface::Plane(_))).count()
 }
 
 /// Whether faces `a` and `b` lie on one surface by the drop grid, each against the other's
@@ -581,9 +594,20 @@ impl Round {
     }
 }
 
+/// The first edge of face `f` that no face on a plane has: one it uses both ways (a seam), or a
+/// collapsed one.
+fn seam_or_pole(body: &Brep, f: FaceId) -> Option<EdgeId> {
+    let mut met = BTreeSet::new();
+    let mut edges = body.face(f)?.uses().map(scx_brep::Use::edge);
+    edges
+        .find(|e| !met.insert(e.id()) || matches!(e.shape(), EdgeShape::Collapsed))
+        .map(scx_brep::Edge::id)
+}
+
 /// Step 3 for one group: each member moved onto the group's surface where it is proved on it
 /// and beside one that is there, else left. A group with a plane takes its least plane by
-/// geometry (not by id, so the result does not depend on the order the body was built in).
+/// geometry (not by id, so the result does not depend on the order the body was built in),
+/// whatever its other members are: a plane has no end, so it is never grown.
 #[allow(clippy::too_many_arguments)]
 fn settle(
     draft: &mut Draft,
@@ -619,8 +643,26 @@ fn settle(
     let rep_surface = Surface::Plane(rep);
     let settled = Round::spread(&round.near, rep_id, stop, |m| {
         budget.charge(UNIT)?;
-        if body.face(m).is_some_and(|f| *f.surface() == rep_surface) {
+        let own = body.face(m).map(scx_brep::Face::surface);
+        if own == Some(&rep_surface) {
             return Ok(true);
+        }
+        if !matches!(own, Some(Surface::Plane(_))) {
+            let proved = match seam_or_pole(body, m) {
+                Some(edge) => Err(NotOneSurface::SeamOrPole(edge)),
+                None => cover_against(body, m, &rep_surface, approx, budget, stop)?,
+            };
+            let moved = match proved {
+                Ok((max, _)) => {
+                    let on = (&rep_surface, rep_id, max);
+                    move_covered(draft, m, on, approx, doc, budget, stop, report)?
+                }
+                Err(why) => Err(why),
+            };
+            if let Err(why) = moved {
+                round.left.insert(m, why);
+            }
+            return Ok(moved.is_ok());
         }
         if let Err(why) = plane_against(body, m, &rep_surface, approx, boxes) {
             round.left.insert(m, why);
@@ -721,25 +763,12 @@ fn cover_group(
         let Some(&(max, _)) = proved.get(&m) else {
             return Ok(false);
         };
-        budget.charge(UNIT)?;
-        let old = draft.face(m).ok_or_else(defect)?.surface().clone();
-        draft.edit_face(m, |rec| rec.surface = onto.clone());
-        if let Err(e) =
-            draft.write_pcurves_projecting(m, &doc, Length::from_mm(approx), budget, stop)
-        {
-            draft.edit_face(m, |rec| rec.surface = old);
-            round.left.insert(m, NotOneSurface::Pcurves(e));
+        let on = (&onto, rep_id, max);
+        if let Err(why) = move_covered(draft, m, on, approx, doc, budget, stop, report)? {
+            round.left.insert(m, why);
             return Ok(false);
         }
         moved = true;
-        report.covered.push(Covered {
-            face: m,
-            onto: rep_id,
-            max: Length::from_mm(max),
-            basis: Basis::Sampled {
-                owed: scx_num::cert::Owed::SurfaceCover,
-            },
-        });
         Ok(true)
     })?;
     // The group's surface grown, once a face is moved onto it: the faces on it as it was
@@ -752,6 +781,38 @@ fn cover_group(
     }
     round.settled.extend(settled);
     Ok(())
+}
+
+/// Face `m` moved onto a surface it is proved on ([`cover_against`]), given with the face it is of
+/// and the largest distance found: its pcurves projected, the move reported. All or nothing: a
+/// face the writer refuses stays as it was, with why.
+#[allow(clippy::too_many_arguments)]
+fn move_covered(
+    draft: &mut Draft,
+    m: FaceId,
+    (surface, onto, max): (&Surface, FaceId, f64),
+    approx: f64,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    report: &mut MergeReport,
+) -> Result<Result<(), NotOneSurface>, StitchError> {
+    budget.charge(UNIT)?;
+    let old = draft.face(m).ok_or_else(defect)?.surface().clone();
+    draft.edit_face(m, |rec| rec.surface = surface.clone());
+    if let Err(e) = draft.write_pcurves_projecting(m, &doc, Length::from_mm(approx), budget, stop) {
+        draft.edit_face(m, |rec| rec.surface = old);
+        return Ok(Err(NotOneSurface::Pcurves(e)));
+    }
+    report.covered.push(Covered {
+        face: m,
+        onto,
+        max: Length::from_mm(max),
+        basis: Basis::Sampled {
+            owed: scx_num::cert::Owed::SurfaceCover,
+        },
+    });
+    Ok(Ok(()))
 }
 
 /// A key that orders planes by their frame.
@@ -1079,7 +1140,30 @@ fn flip_edge_uses(draft: &mut Draft, edge: EdgeId, faces: &[FaceId]) {
 
 #[cfg(test)]
 mod tests {
+    use scx_num::frame::Frame;
+    use scx_testkit::bodies::made;
+
     use super::*;
+
+    /// A bar's wall has a seam and a ball a seam and two poles; a bar's caps have neither.
+    #[test]
+    fn a_face_with_a_seam_or_a_pole_is_told_from_one_without() {
+        let (doc, one) = (Document::default(), Length::from_mm(1.0));
+        let bar = made::cylinder(&Frame::WORLD, one, one, &doc).unwrap().body;
+        let ball = made::sphere(&Frame::WORLD, one, &doc).unwrap().body;
+        let found = |b: &Brep| -> Vec<(bool, Option<bool>)> {
+            let of = |f: scx_brep::Face<'_>| {
+                let edge = seam_or_pole(b, f.id()).and_then(|e| b.edge(e));
+                let collapsed = edge.map(|e| matches!(e.shape(), EdgeShape::Collapsed));
+                (matches!(f.surface(), Surface::Plane(_)), collapsed)
+            };
+            b.faces().map(of).collect()
+        };
+        let mut of_bar = found(&bar);
+        of_bar.sort_unstable();
+        assert_eq!(of_bar, [(false, Some(false)), (true, None), (true, None)]);
+        assert_eq!(found(&ball), [(false, Some(true))]);
+    }
 
     /// A stop set while one member is proved ends the walk before the next is asked for.
     #[test]
