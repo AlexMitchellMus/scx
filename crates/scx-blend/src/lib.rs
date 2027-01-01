@@ -174,6 +174,7 @@ mod groove_rim;
 mod groove_ring;
 mod groove_tip;
 mod handoff;
+mod held_corner;
 mod insert;
 mod join_gap;
 pub mod keep_edge;
