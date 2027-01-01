@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerAt, CornerChoice, EdgeOverflow, InsertError,
-    Size, blend, blend_with,
+    Overflow, Size, blend, blend_with,
 };
 use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document};
@@ -704,8 +704,8 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
                         let asks = asked(b, &turned(pair(up, under)));
                         let got = in_mode(proofs, |cx| blend_with(b, &asks, &opts, cx));
                         let got = got.map(|m| vol(&m.done.body));
-                        // the limit is named on planes; on nets the edge alone. An inside one too
-                        // long is refused by other names under Prove
+                        // the limit is named on planes; on nets the edge alone, by another name
+                        // under Prove, as an inside one too long is
                         let right = match &got {
                             Err(e) if up > under => {
                                 matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
@@ -715,6 +715,10 @@ fn two_chamfers_at_a_kink_are_refused_where_the_outside_one_is() {
                             }
                             Err(InsertError::NoRoom { edge, .. }) => {
                                 walls == "nets" && *edge == outside
+                            }
+                            Err(InsertError::Unrolled { overflow, .. }) => {
+                                walls == "nets"
+                                    && matches!(&**overflow, Overflow::Off { edge, .. } if *edge == outside)
                             }
                             _ => false,
                         };
