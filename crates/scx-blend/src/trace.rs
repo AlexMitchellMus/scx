@@ -18593,8 +18593,8 @@ impl<'a> Tracer<'a> {
     ///
     /// The path is read at samples, which come as near to such a point in tens of steps as the
     /// certified march does in tens of thousands: its box test shortens each step as the sections'
-    /// system turns singular. They also pass every near miss that march passes. The read decides no
-    /// body: a leg it ends is refused, as the cap would refuse it.
+    /// system turns singular. They prove nothing: a way on between them may be missed. The read decides
+    /// no body: a leg it ends is refused, as the cap would refuse it.
     fn turn_ahead(
         &self,
         from: &RailKnot,
@@ -18613,7 +18613,8 @@ impl<'a> Tracer<'a> {
         };
         let mut cur = *from;
         let mut h = (limit - cur.t()).abs();
-        // whether the last step refused had no station, and not a knot line in its way
+        // whether the last step refused from `cur` had no station, and not a knot line in its way; a
+        // step taken clears it, as one that failed from an earlier knot says nothing of what lies ahead
         let mut none = false;
         for _ in 0..TURN_KNOTS {
             stop.check().map_err(|_| TraceError::Stopped)?;
@@ -18650,6 +18651,7 @@ impl<'a> Tracer<'a> {
             }
             h = (2.0 * (knot.t() - cur.t()).abs()).min((limit - knot.t()).abs());
             cur = knot;
+            none = false;
         }
         Ok(None)
     }
