@@ -7590,11 +7590,16 @@ impl Ctx<'_> {
     /// plane at the foot by its fourth power; the row is some thousands of pieces whose first are
     /// rounding there, and tells neither that it leaves nor to which side.
     ///
-    /// With it the certified distance between the two over `over`, at the same parameter on the
-    /// round's face `net`, where the row is `on_net`. `None` where the row runs along no line of the
-    /// support's net, or along one with no fewer pieces than it has itself ([`rail_line::beside`]),
-    /// where it is not proved to pass the body check's own tests of an edge's curve
-    /// ([`scx_check::passes_as_an_edge`]), and where the two are not proved within the fit's tolerance.
+    /// The line lies off the round's face `net`, where the row is `on_net`, by no more than the fit's
+    /// tolerance at the same parameter. That is proved here and not handed on: it is the round's use
+    /// of the edge that stands so far off, and the insert reads that use's gap itself. Added to the
+    /// support's use it stated a gap that use does not have, and the body check measured the two
+    /// faces' images against each other for it (a loft's rim 11 times the work).
+    ///
+    /// `None` where the row runs along no line of the support's net, or along one with no fewer
+    /// pieces than it has itself ([`rail_line::beside`]), where it is not proved to pass the body
+    /// check's own tests of an edge's curve ([`scx_check::passes_as_an_edge`]), and where the two are
+    /// not proved within the fit's tolerance.
     ///
     /// perf: two points of the contact's curve and three of the row and the net a rail; the line's rows of the
     /// support's net, a shape check and a gap search only where the row passes those.
@@ -7605,7 +7610,7 @@ impl Ctx<'_> {
         (row, on_net): (&Curve, &Curve2),
         over: Extent1d,
         budget: &mut Budget,
-    ) -> Result<Option<(Curve, f64)>, GeomError> {
+    ) -> Result<Option<Curve>, GeomError> {
         let (support, contact) = (s.surface(), s.rail());
         let grid = match support {
             Surface::Nurbs(n) => n,
@@ -7638,7 +7643,7 @@ impl Ctx<'_> {
         }
         let own = Curve::Nurbs(own);
         match within(net, on_net, &own, over, &[self.tol], budget, self.stop) {
-            Ok((_, gap)) => Ok(Some((own, gap))),
+            Ok(_) => Ok(Some(own)),
             Err(Off::Gap(_)) => Ok(None),
             Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
             Err(Off::Stopped) => Err(GeomError::Stopped),
@@ -13328,14 +13333,14 @@ impl Ctx<'_> {
                     copy
                 } else {
                     let row = Curve::Nurbs(Arc::new(row));
-                    // Along a line of the support's own net the rail is that line, the net's row
-                    // within `copied` of it
+                    // Along a line of the support's own net the rail is that line: nothing is
+                    // copied, and its gap to the support is read off the line itself below
                     let own = if self.swap(face).is_none() {
                         self.support_line(s, surface, (&row, &line), over, budget)?
                     } else {
                         None
                     };
-                    own.unwrap_or((row, 0.0))
+                    (own.unwrap_or(row), 0.0)
                 };
                 (curve, copied, line)
             };

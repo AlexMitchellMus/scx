@@ -538,6 +538,7 @@ mod quadric_stand_in;
 mod query;
 mod rail_leaves_both_ends;
 mod rail_lineage;
+mod rail_on_own_net_line;
 mod rail_reach;
 mod rail_rests_on_edge;
 mod rail_touches_rim;
