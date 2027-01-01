@@ -187,8 +187,14 @@ const WINDOWS: usize = 40;
 /// are unit and perpendicular to a few ulps, and this is thousands.
 const FRAME: f64 = 1e-12;
 
-/// Every crossing and overlap of a face's own edges (see the module doc).
-pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+/// Every crossing and overlap of a face's own edges (see the module doc). The full
+/// check also asks for `separation` between different loops of a plane face.
+pub(crate) fn run(
+    body: &Brep,
+    separation: Option<Length>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = body.faces().len();
     let (mut read, far) = (Read::new(), Extent::of(body, stop));
@@ -196,7 +202,9 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i).max(1) as u64;
         let mut sub = Budget::new(share);
-        face((body, &far), f, &mut read, &mut sub, stop, &mut out)?;
+        let apart =
+            separation.filter(|_| f.loops().len() > 1 && matches!(f.surface(), Surface::Plane(_)));
+        face((body, &far, apart), f, &mut read, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
     }
@@ -2622,7 +2630,7 @@ fn bounds<'a>(
 
 /// The face's pairs (see the module doc).
 fn face<'a>(
-    (body, far): (&Brep, &Extent<'_>),
+    (body, far, separation): (&Brep, &Extent<'_>, Option<Length>),
     f: Face<'a>,
     read: &mut Read<'a>,
     budget: &mut Budget,
@@ -2660,12 +2668,12 @@ fn face<'a>(
         }
     }
     near.sort_unstable();
-    each_pair((body, far), f, &edges, near, budget, stop, out)
+    each_pair((body, far, separation), f, &edges, near, budget, stop, out)
 }
 
 /// The pairs `near` of the face's `edges`, by index, each given an equal share of what is left.
 fn each_pair<'a>(
-    (body, far): (&Brep, &Extent<'_>),
+    (body, far, separation): (&Brep, &Extent<'_>, Option<Length>),
     f: Face<'a>,
     edges: &[Bound<'a>],
     near: Vec<(usize, usize)>,
@@ -2683,13 +2691,76 @@ fn each_pair<'a>(
         if i == j {
             own((body, far), f, a, &mut sub, stop, out)?;
         } else {
+            let before = out.list.len();
             two((body, far), f, [a, b], edges, &mut sub, stop, out)?;
+            if let Some(zone) = separation
+                && out.list.len() == before
+                && let Some(open) = loop_contact(f, a, b, zone, &mut sub, stop)?
+            {
+                out.undecided.push(open);
+            }
         }
         // The pair's entry keeps its first reason; that its share ran out is told here.
         out.short |= sub.used() > share;
         budget.record(sub.used().min(share));
     }
     Ok(())
+}
+
+/// A tangent dip passes the crossing test. The sample of [`crate::nest_loops`] can
+/// lie on the far side of the hole (#4365). On a plane, ask whether the two
+/// trimmed edges stay a resolution apart. A failed separation proof alone cannot
+/// establish a touch, so name both loops and leave that question open.
+// perf: reuse the crossing sweep and its pair shares. No second walk over holes.
+fn loop_contact(
+    face: Face<'_>,
+    a: &Bound<'_>,
+    b: &Bound<'_>,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Undecided>, CheckError> {
+    if a.ends.iter().any(|v| b.ends.contains(v)) || gap(&a.bx, &b.bx) >= zone.mm() {
+        return Ok(None);
+    }
+    let Some(loops) =
+        a.uv.iter()
+            .find_map(|&(i, _)| b.uv.iter().find_map(|&(j, _)| (i != j).then_some([i, j])))
+    else {
+        return Ok(None);
+    };
+    let open = |why| {
+        Some(Undecided::LoopContact {
+            face: face.id(),
+            loops,
+            edges: [a.id, b.id],
+            why,
+        })
+    };
+    let (Some(x), Some(y)) = (Extent1d::new(a.lo, a.hi), Extent1d::new(b.lo, b.hi)) else {
+        return Ok(open(Why::Enclosure));
+    };
+    // Two concentric rims may stay close over their entire length. Bound the
+    // distance to the other circle at once, before cutting the arcs into pieces.
+    if let (Curve::Circle(c), Curve::Circle(d)) = (a.curve, b.curve) {
+        if budget.charge(1).is_err() {
+            return Ok(open(Why::Exhausted));
+        }
+        if scx_curve::circle_gap::arc_apart(c, x, d) >= zone.mm()
+            || scx_curve::circle_gap::arc_apart(d, y, c) >= zone.mm()
+        {
+            return Ok(None);
+        }
+    }
+    match a
+        .curve
+        .proved_apart_within(x, b.curve, y, zone, budget, stop)
+    {
+        Ok(true) => Ok(None),
+        Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+        Err(CurveError::Exhausted(_)) => Ok(open(Why::Exhausted)),
+        Ok(false) | Err(_) => Ok(open(Why::Enclosure)),
+    }
 }
 
 /// One pair of different edges of the face's `edges`.
@@ -3085,7 +3156,15 @@ pub fn loops_cross_beside(
         }
         let share = budget.remaining() / (n - k).max(1) as u64;
         let mut sub = Budget::new(share);
-        each_pair((body, &far), f, &edges, near, &mut sub, stop, &mut out)?;
+        each_pair(
+            (body, &far, None),
+            f,
+            &edges,
+            near,
+            &mut sub,
+            stop,
+            &mut out,
+        )?;
         step(budget, sub.used().min(share))?;
     }
     if out.list.is_empty() && (out.short || out.undecided.iter().any(Undecided::ran_short)) {

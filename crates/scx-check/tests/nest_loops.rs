@@ -18,7 +18,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, FinishCause, GeometryCause,
     RegionId, ShellRecord, VertexId, VertexRecord,
 };
-use scx_check::{CheckError, Finding, Scope, check};
+use scx_check::{CheckError, Finding, Findings, Scope, Undecided, Why, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -213,6 +213,10 @@ fn a_plate_with_a_grid_of_holes_is_nested() {
         loops.push(s.hole(x - 0.5, y, 0.5, 4 + k));
     }
     let b = s.on(&loops);
+    let found = full(&b);
+    assert!(found.is_proved());
+    // The full check takes 250 units before the loop separation test (#4365).
+    assert!(found.spent.work <= 250, "{:?}", found.spent);
     assert_eq!(unnested(&b), vec![]);
 }
 
@@ -231,5 +235,160 @@ fn a_face_whose_outline_is_not_first_is_refused_at_finish() {
             FinishCause::Geometry(GeometryCause::LoopOrientation { lp: 1, .. })
         ),
         "{refused:?}"
+    );
+}
+
+/// The floor of #4365 as a sheet, without a blend or any record of a possible meeting.
+/// On the crest x = c - lean*y + h*(1-u²)³, u = y/width. Its maximum is at u = -off,
+/// 0.00075 mm below the middle, where its derivative vanishes. The single nonzero
+/// Bernstein coefficient of (1-u²)³ on [-1,1] is 64 / binomial(6,3).
+fn floor_with_crest(gap: f64, knot: bool) -> Brep {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let (lean, width, off) = (0.0005, 0.3, 0.0025);
+    let d = 1.0 - off * off;
+    let h = lean * width / (6.0 * off * d * d);
+    let c = 19.0 - gap - h * d * d * d - lean * off * width;
+    let side = |y| [c - lean * y, y];
+    let mut s = Sheet::new(&[
+        [-19., -19.],
+        [19., -19.],
+        [19., 19.],
+        [-19., 19.],
+        [5., -10.],
+        [5., 10.],
+        side(10.),
+        side(width),
+        side(-width),
+        side(-10.),
+    ]);
+    let outer = s.ring(&[0, 1, 2, 3]);
+    let poles = (-3..=3)
+        .map(|i| {
+            let [x, y] = side(width * f64::from(i) / 3.);
+            [if i == 0 { x + 3.2 * h } else { x }, y, 0.]
+        })
+        .collect();
+    let knots = KnotVector::new(6, [[0.; 7], [1.; 7]].concat()).unwrap();
+    let mut curve = NurbsCurve::new(knots, poles, None).unwrap();
+    if knot {
+        curve = curve.insert_knot((1. - off) / 2. + 1e-8, 1).unwrap();
+    }
+    let [x, y, _] = curve
+        .point((1. - off) / 2., scx_nurbs::Approach::Above)
+        .unwrap();
+    assert!((19. - x - gap).abs() < 1e-12 && (y + 0.00075).abs() < 1e-12);
+    let crest = s.edge(Curve::Nurbs(curve.into()), 0., 1., 8, 7);
+    let hole = vec![
+        s.line(4, 5),
+        s.line(5, 6),
+        s.line(6, 7),
+        (crest, Sense::Reversed),
+        s.line(8, 9),
+        s.line(9, 4),
+    ];
+    s.on(&[outer, hole])
+}
+
+fn full(b: &Brep) -> Findings {
+    check(
+        b,
+        &mut scx_brep::op::PlainCx::new().cx(&Document::with_resolution(b.resolution())),
+        Scope::Full,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_circle_touches_the_outline_away_from_its_vertex_and_sample() {
+    let mut s = square_and(&[[7., 8.]]);
+    let outer = s.ring(&[0, 1, 2, 3]);
+    let f = Frame::new(Point3::new(7., 5., 0.), Vec3::Z, Vec3::Y).unwrap();
+    let arc = Circle::new(f, Length::from_mm(3.), Sense::Forward).unwrap();
+    let hole = vec![(s.edge(Curve::Circle(arc), 0., TAU, 4, 4), Sense::Reversed)];
+    let round = s.on(&[outer, hole]);
+    assert_contact(&round, [0, 1], [1, 0]);
+}
+
+fn assert_contact(body: &Brep, loops: [usize; 2], uses: [usize; 2]) {
+    let f = body.faces().next().unwrap();
+    let edge = |lp, i| {
+        f.loops()
+            .nth(lp)
+            .unwrap()
+            .uses()
+            .nth(i)
+            .unwrap()
+            .edge()
+            .id()
+    };
+    let pair = [edge(loops[0], uses[0]), edge(loops[1], uses[1])];
+    let found = full(body);
+    assert!(!found.ran_short());
+    assert!(
+        found.undecided.contains(&Undecided::LoopContact {
+            face: f.id(),
+            loops,
+            edges: pair,
+            why: Why::Enclosure,
+        }),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_full_check_sees_a_crest_touching_the_outline() {
+    for (gap, knot) in [(0., false), (0., true), (0.999e-5, false)] {
+        let b = floor_with_crest(gap, knot);
+        assert_contact(&b, [0, 1], [1, 3]);
+    }
+    for (gap, knot) in [(1.001e-5, false), (1.001e-5, true), (0.1, false)] {
+        let found = full(&floor_with_crest(gap, knot));
+        assert!(found.is_proved(), "{gap}: {found:?}");
+    }
+}
+
+#[test]
+fn a_touch_between_two_holes_names_both_inner_loops() {
+    // At (5, 5), away from the vertices and the two nesting samples.
+    let mut s = square_and(&[[7., 3.], [7., 7.]]);
+    let outer = s.ring(&[0, 1, 2, 3]);
+    let a = s.hole(5., 3., 2., 4);
+    let b = s.hole(5., 7., 2., 5);
+    assert_contact(&s.on(&[outer, a, b]), [1, 2], [0, 0]);
+}
+
+#[test]
+fn a_thin_annulus_still_has_two_clear_rims() {
+    // All the way round, their boxes overlap but the circles stand just over a zone apart.
+    let r = 5.0 - 1.001e-5;
+    let mut s = Sheet::new(&[[5., 0.], [r, 0.]]);
+    let c = Circle::new(Frame::WORLD, Length::from_mm(5.), Sense::Forward).unwrap();
+    let outer = vec![(s.edge(Curve::Circle(c), 0., TAU, 0, 0), Sense::Forward)];
+    let hole = s.hole(0., 0., r, 1);
+    let found = full(&s.on(&[outer, hole]));
+    // Shell facing can remain unchecked on a sheet this thin.
+    assert!(found.is_clean(), "{found:?}");
+}
+
+#[test]
+fn a_short_search_cannot_clear_a_crest() {
+    let b = floor_with_crest(0., false);
+    let doc = Document::default();
+    // Enough to settle the crossings, but the pair runs out during separation.
+    let settings = Settings::new().with_budget(2048);
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = check(&b, &mut cx, Scope::Full).unwrap();
+    assert!(found.ran_short());
+    assert!(
+        found.undecided.iter().any(|u| matches!(
+            u,
+            Undecided::LoopContact {
+                loops: [0, 1],
+                why: Why::Exhausted,
+                ..
+            }
+        )),
+        "{found:?}"
     );
 }
