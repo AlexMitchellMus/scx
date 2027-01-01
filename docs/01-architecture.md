@@ -400,6 +400,8 @@ and for the crate split of 11-27.
   one crate would rebuild solidcore's 38 cross-references.
 - Change if: a new coupling appears in a port. The shared piece then moves down a layer. Two
   families are never merged.
+- The same holds for a helper that two crates need: it moves down as far as it makes sense, and no
+  further ([AGENTS.md](../AGENTS.md#shared-helpers)).
 
 ### 1.6 Outside crates
 
