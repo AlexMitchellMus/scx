@@ -532,6 +532,8 @@ fn spans(
         .map_while(|k| Some((k, *knots.get(k)?, *knots.get(k + 1)?)))
         .take_while(move |(_, a, _)| *a < max)
         .filter_map(move |(k, a, b)| {
+            #[cfg(test)]
+            tests::visited();
             let (lo, hi) = (a.max(min), b.min(max));
             (lo < hi).then(|| (k, Ivl::new(lo, hi)))
         })
@@ -540,7 +542,7 @@ fn spans(
 /// [`tilt`] of a net, its points taken along `axes` before any box is put about them: a rounded side
 /// that runs along the edge keeps its narrow lean whichever way the part lies, where boxes on the
 /// world's axes read a tenth and more on a tilted one (row PF13414). `None` where a piece has no such
-/// form or `uv` runs past the net.
+/// form, `uv` runs past the net or it has no width one way.
 ///
 /// # Errors
 ///
@@ -558,7 +560,9 @@ fn net_tilt(
         let d = n.knot_vector(axis).domain();
         d.min() <= over.min() && over.max() <= d.max()
     };
-    if !(on(ParamAxis::U, us) && on(ParamAxis::V, vs)) {
+    // (of no width one way it meets no rectangle, and the spans the other way are not walked to find out)
+    let thin = us.min() >= us.max() || vs.min() >= vs.max();
+    if thin || !(on(ParamAxis::U, us) && on(ParamAxis::V, vs)) {
         return Ok(None);
     }
     let mut most = None;
@@ -946,6 +950,9 @@ fn graph(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+    use std::thread::{self, ThreadId};
+
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
 
@@ -1299,6 +1306,28 @@ mod tests {
         }
     }
 
+    /// The test watching one thread's walks: the thread, and how many knot spans [`spans`] has come to.
+    static WATCH: Mutex<Option<(ThreadId, u64)>> = Mutex::new(None);
+
+    /// Counts a span come to, if this thread is watched.
+    pub(super) fn visited() {
+        let mut w = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, n)) = w.as_mut().filter(|w| w.0 == thread::current().id()) {
+            *n += 1;
+        }
+    }
+
+    /// How many spans `f` came to on this thread, and its answer.
+    fn watching<T>(f: impl FnOnce() -> T) -> (u64, T) {
+        let set = |w| {
+            let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+            core::mem::replace(&mut *watch, w)
+        };
+        set(Some((thread::current().id(), 0)));
+        let got = f();
+        (set(None).unwrap().1, got)
+    }
+
     /// A net of degree one on `[0, 1]` each way, `spans` by as many, through `at` of its knots.
     fn squares(spans: u32, at: impl Fn(f64, f64) -> [f64; 3]) -> NurbsSurface<3> {
         let part = |k: u32| f64::from(k) / f64::from(spans);
@@ -1428,6 +1457,34 @@ mod tests {
         });
         assert_eq!(parts.unwrap(), s.normal_direction_over(uv));
         assert_eq!(Some(paid as usize), s.normal_pieces(uv, 1 << 20));
+    }
+
+    /// A part of no width either way has no knot rectangle to read a lean in: no span is come to before
+    /// the first is paid for, however many there are the other way.
+    #[test]
+    fn a_line_across_a_net_is_not_walked_unpaid() {
+        let upright = [Vec3::X, Vec3::Y, Vec3::Z];
+        let over = |u: [f64; 2], v: [f64; 2]| Extent2d::from_bounds(u[0], v[0], u[1], v[1]);
+        let (all, line) = ([0.0, 1.0], [0.5, 0.5]);
+        for spans in [64_u32, 256] {
+            let s = Surface::Nurbs(Arc::new(squares(spans, |u, v| [0.0, u, v])));
+            // a whole part comes to its first span each way
+            for (uv, visits) in [
+                (over(all, line), 0),
+                (over(line, all), 0),
+                (over(line, line), 0),
+                (over(all, all), 2),
+            ] {
+                let uv = uv.unwrap();
+                let (come, (got, paid)) = watching(|| tilts_paid(&s, uv, &upright, 0, u64::MAX));
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{got:?}");
+                assert_eq!((come, paid), (visits, 1), "{spans} {uv:?}");
+            }
+            let n = u64::from(spans);
+            let (got, paid) = tilts_paid(&s, over(all, line).unwrap(), &upright, n, u64::MAX);
+            assert!(got.unwrap().unwrap() <= UPRIGHT);
+            assert_eq!(paid, n);
+        }
     }
 
     /// A rail's lean is its steepest, read from its derivative; one that turns back has none.
