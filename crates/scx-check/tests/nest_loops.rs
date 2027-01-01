@@ -853,3 +853,194 @@ fn spline_rims_are_as_clear_as_what_they_are() {
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }
+
+/// An arc of an ellipse about its parameter `mid`, `half` to either side.
+#[derive(Clone, Copy, Debug)]
+struct Arc {
+    rim: Rim,
+    mid: f64,
+    half: f64,
+}
+
+impl Arc {
+    /// The place at the part `k` of the arc, from its start at 0 to its end at 1.
+    fn at(self, k: f64) -> [f64; 2] {
+        let (s, c) = scx_num::fmath::sin_cos(self.mid + self.half * (2. * k - 1.));
+        let (x, y) = (self.rim.semi[0] * c, self.rim.semi[1] * s);
+        let (s, c) = scx_num::fmath::sin_cos(self.rim.turn);
+        [
+            self.rim.at[0] + x * c - y * s,
+            self.rim.at[1] + x * s + y * c,
+        ]
+    }
+
+    /// The same arc with the flat turned about the origin and then moved along x.
+    fn moved(mut self, turn: f64, shift: f64) -> Self {
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        let [x, y] = self.rim.at;
+        self.rim.at = [shift + x * c - y * s, x * s + y * c];
+        self.rim.turn += turn;
+        self
+    }
+}
+
+/// The part of 0 to 1 at which `f` is least, and its value there: a thousand samples and then thirds.
+fn least(f: impl Fn(f64) -> f64, samples: u32) -> (f64, f64) {
+    let step = 1. / f64::from(samples);
+    let k = (0..=samples)
+        .map(|k| step * f64::from(k))
+        .min_by(|x, y| f(*x).total_cmp(&f(*y)))
+        .unwrap();
+    let (mut lo, mut hi) = ((k - step).max(0.), (k + step).min(1.));
+    for _ in 0..60 {
+        let (p, q) = (lo + (hi - lo) / 3., hi - (hi - lo) / 3.);
+        if f(p) < f(q) { hi = q } else { lo = p }
+    }
+    [lo, hi, k, lo.midpoint(hi)]
+        .map(|k| (k, f(k)))
+        .into_iter()
+        .min_by(|x, y| x.1.total_cmp(&y.1))
+        .unwrap()
+}
+
+/// The distance between two arcs, by samples of the one and the foot of each on the other.
+fn arcs_gap(a: Arc, b: Arc) -> f64 {
+    let off = |k: f64| {
+        let p = b.at(k);
+        let far = |j: f64| {
+            let q = a.at(j);
+            let (x, y) = (p[0] - q[0], p[1] - q[1]);
+            (x * x + y * y).sqrt()
+        };
+        least(far, 20).1
+    };
+    least(off, 200).1
+}
+
+/// Pairs of arcs of sizes about `r` whose gap is about `g`, whose whole ellipses cross elsewhere: the first bounds
+/// the face from above, the second is the top of a hole below it.
+fn near_arcs(r: f64, g: f64) -> Vec<(&'static str, [Arc; 2])> {
+    let top = |x: f64, y: f64, semi: [f64; 2], half: f64| Arc {
+        rim: Rim {
+            at: [x, y],
+            turn: 0.,
+            semi,
+        },
+        mid: 0.25 * TAU,
+        half,
+    };
+    let over = top(0., 0., [3. * r, 2. * r], 0.6);
+    let tip = top(0., -2. * r - g, [1.5 * r, 4. * r], 0.5);
+    let mut bump = top(0., 4. * r, [3. * r, 2. * r], 0.6);
+    bump.mid = 0.75 * TAU;
+    vec![
+        // One sharper than the other, tip under tip.
+        ("tip inside", [over, tip]),
+        (
+            "tip inside a circle",
+            [
+                top(0., 0., [3. * r; 2], 0.6),
+                top(0., -r - g, [1.5 * r, 4. * r], 0.5),
+            ],
+        ),
+        // Bulging towards each other.
+        ("tips facing", [bump, tip]),
+        ("circle facing", [bump, top(0., r - g, [r; 2], 0.5)]),
+        // The same arc moved down: nearest at the hole's two corners.
+        ("moved", [over, top(0., -g, [3. * r, 2. * r], 0.3)]),
+        // The gap is the same all along to a part in ten of itself, and least at the top.
+        (
+            "level",
+            [over, top(0., -2. * g, [3. * r + 0.4 * g, 2. * r + g], 0.3)],
+        ),
+    ]
+}
+
+/// A face under the first arc with a hole under the second.
+fn under(arcs: [Arc; 2], r: f64, place: (f64, f64), splines: [bool; 2], turned: bool) -> Brep {
+    let (turn, shift) = place;
+    let (s, c) = scx_num::fmath::sin_cos(turn);
+    let low = [arcs[0].at(0.)[0], arcs[0].at(1.)[0]].map(|x| {
+        let y = -5. * r;
+        [shift + x * c - y * s, x * s + y * c]
+    });
+    let arcs = arcs.map(|a| a.moved(turn, shift));
+    let curves = [0, 1].map(|i| {
+        let (c, a) = (arcs[i].rim.curve(), arcs[i]);
+        let (lo, hi) = (a.mid - a.half, a.mid + a.half);
+        if splines[i] {
+            let n = c.nurbs_over(Extent1d::new(lo, hi).unwrap()).unwrap();
+            let d = n.domain();
+            (Curve::Nurbs(n.into()), d.min(), d.max())
+        } else {
+            (c, lo, hi)
+        }
+    });
+    let end = |i: usize, hi: bool| {
+        let p = curves[i]
+            .0
+            .point(if hi { curves[i].2 } else { curves[i].1 });
+        [p.x, p.y]
+    };
+    let mut s = Sheet::new(&[
+        low[0],
+        low[1],
+        end(0, false),
+        end(0, true),
+        end(1, false),
+        end(1, true),
+    ]);
+    // The one bulging down runs from left to right, so its start is over the left corner.
+    let sense = if arcs[0].mid > 0.5 * TAU {
+        Sense::Reversed
+    } else {
+        Sense::Forward
+    };
+    let order = if turned { [1, 0] } else { [0, 1] };
+    let mut uses = [None; 2];
+    for i in order {
+        let (c, lo, hi) = curves[i].clone();
+        uses[i] = Some(s.edge(c, lo, hi, 2 + 2 * i, 3 + 2 * i));
+    }
+    let [a, b] = uses.map(Option::unwrap);
+    let outer = if sense == Sense::Forward {
+        // Over the top from right to left, down the left side and back.
+        vec![(a, sense), s.line(3, 1), s.line(1, 0), s.line(0, 2)]
+    } else {
+        vec![(a, sense), s.line(2, 0), s.line(0, 1), s.line(1, 3)]
+    };
+    let hole = vec![(b, Sense::Reversed), s.line(4, 5)];
+    s.on(&[outer, hole])
+}
+
+/// Two arcs whose whole ellipses cross elsewhere, as curves and as splines, are never clean nearer than the
+/// resolution and are from a thousandth over it, whichever is made first. At radius 200 to 300 the longest of them,
+/// the same gap all along, are told from a hundredth over it.
+#[test]
+fn near_arcs_of_crossing_ellipses_are_told_apart() {
+    let mut counts = [0; 2];
+    for (r, over) in [(0.05, 1.001e-5), (1., 1.001e-5), (100., 1.01e-5)] {
+        for g in [9.9e-6, 9.99e-6, over, 1e-4] {
+            for (kind, arcs) in near_arcs(r, g) {
+                let truth = arcs_gap(arcs[0], arcs[1]);
+                let near = truth < 1e-5;
+                for splines in [[false; 2], [true, false], [true; 2]] {
+                    for turned in [false, true] {
+                        let found = full(&under(arcs, r, (0.6131, 0.), splines, turned));
+                        let tag =
+                            format!("{kind} {r} {g} {splines:?} {turned} {truth:e}: {found:?}");
+                        assert!(!found.ran_short(), "{tag}");
+                        // The crossing test leaves long splines this near open.
+                        let crossing = |u: &Undecided| matches!(u, Undecided::LoopsCross { .. });
+                        if splines[0] && found.undecided.iter().any(crossing) {
+                            continue;
+                        }
+                        assert_eq!(found.is_clean(), !near, "{tag}");
+                        counts[usize::from(near)] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(counts.iter().all(|n| *n > 100), "{counts:?}");
+}

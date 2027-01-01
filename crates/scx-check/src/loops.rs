@@ -2905,18 +2905,26 @@ fn loop_contact(
     } else {
         STRETCHES
     };
-    let at = |k: u32| x.min() + (x.max() - x.min()) * (f64::from(k) / f64::from(stretches));
+    // The smaller of the two is the one cut, whichever comes first: all of its stretches lie by the other, where a
+    // short arc under a long one would leave most of the long one's with nothing beside them.
+    let [(cut, run), (other, all)] = if side(&b.bx) < side(&a.bx) {
+        [(b, y), (a, x)]
+    } else {
+        [(a, x), (b, y)]
+    };
+    let at = |k: u32| run.min() + (run.max() - run.min()) * (f64::from(k) / f64::from(stretches));
     let mut proof = Ok(true);
     for k in 0..stretches {
         let to = if k + 1 == stretches {
-            x.max()
+            run.max()
         } else {
             at(k + 1)
         };
         proof = match Extent1d::new(at(k), to) {
-            Some(x) => a
-                .curve
-                .proved_apart_within(x, b.curve, y, apart, budget, stop),
+            Some(part) => {
+                cut.curve
+                    .proved_apart_within(part, other.curve, all, apart, budget, stop)
+            }
             None => Ok(false),
         };
         if !matches!(proof, Ok(true)) {
