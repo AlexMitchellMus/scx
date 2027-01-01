@@ -181761,3 +181761,37 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Not taken:** the strip deleted before the offset, wall and round run on to each other. It lost falling tunnels that were right, as the round has to run on far past its own arc where the cavity never needs it.
 - **Left.** 3 of the 138 rows are still refused (slope 0.05, round 2.5, wall 1, exact proofs), and 8 have the right volume with one pair of faces undecided by the full check beside the touch of the two rounds (slope 0.25, round 2.9, wall 0.2, which is the issue's own example; slope 1, round 2.5, wall 0.5). Both kinds were there for other rows before. A tunnel in three pieces that climbs and falls again, round 2.9, wall 0.2, is refused.
 - Tests: `tunnel_kink_shell` (climbing and falling, the strip gone exactly and by more, other sides open or none, turned, spline copies), `features` `a_round_on_a_net_is_hollow_on_the_open_side_of_its_flat` (hollow and convex, the exact grant, one short, a stop).
+
+## PF13349 as built (12-31): an upright picked with the short edge at its top (issue #4081)
+
+**Seen.** A pocket's rim is rounded, then an upright of the pocket and the short curved edge at its top, where two of the rim's rounds meet. One such corner gave one body, two in one call another: with the rim at 2 and a square corner, 4.825 mm3 at R 1 for one and 4.125 mm3 each for two.
+
+**Rule** (coordinator, 12-31). The ball rolls on along the short edge (the seam) wherever it fits. Where it does not, the upright is rounded as if the rim were sharp and the rim goes about the new corner, with a warning (`RimBallTooLarge`) that names the largest that fits. The number of corners and the proof mode change nothing. Saved calls keep their rule: `BlendOptions::rim_corner` is `RimCorner::AsBefore` unless a caller says `Ball`.
+
+**The limit** comes from the geometry. With r the rim's radius, R the ball's and b the angle of the rim's two edges on the ball's side:
+
+- Inside the two rounds (a post's top, a pocket's floor) the ball fits up to R = r.
+- Outside them (a pocket's rim, a post's foot) its centre runs on an ellipse with half axes (R + r) / s along the bisector and R + r up, s = sin(b / 2). At the angle t over the level of the rounds' axes the radius of curvature is (R + r) s (1 + sin^2 t (1 / s^2 - 1))^(3/2), least where the way starts. The ball's face folds where that is less than R.
+- Between upright walls t starts at 0: R up to r s / (1 - s). For r = 2: 4.8284 at 90 degrees, which is r (1 + sqrt 2), 12.93 at 120, 2 at 60.
+- Between walls that lean away from the ball by a, t starts at a and more fits: 5.0219 at 90 degrees and 5 degrees of lean.
+
+One resolution of the face must be left at its tightest place, so the size named is 4.828393, not 4.828427. The size the warning names is the limit itself: it rolls, and the next larger number does not. Where the rounds are so small that no ball leaves that much, it names 0. The pin's own limit there is 4.788427 when it is asked for more; it still builds 4.8.
+
+**The jump at the limit.** The two bodies are different shapes, so the volume steps where the rule changes: at a square corner with r = 2 the ball takes 95.459 mm3 at R 4.828, and the rim after takes 102.006 mm3 at R 4.8284. Someone dragging the radius past the limit sees the rim's corner change from a sharp seam to a round of its own; the warning is what says why.
+
+**Measured**, one corner, mm3. The ball by an integral over the planes square to the centre's way, the pin at 1cc827a823; scx agrees with the integral in both modes, for one corner and for two, but for the leaning pocket rim (below).
+
+| corner | R | ball | pin |
+|---|---|---|---|
+| square, outside | 1 | 4.125377 | 4.125377 |
+| square, outside | 3 | 36.986835 | 36.986835 |
+| square, outside | 4.828 | 95.459105 | not measured |
+| square, inside | 1 | 4.141105 | 4.141105 |
+| square, inside | 2 | 16.595875 | 16.595875 |
+| lean 5, pocket rim | 1 | 4.086235 | 4.086235 |
+
+**Where it is.** `insert/rim/ball.rs` reads the limit at each corner (`fit`), blends the corners that fit in one call, then the others: together where the rim's whole round can be made again, else one after another. `insert/rim/local.rs` makes the rim's round again on the corner alone, now also at a hollow's rim (a pocket's floor), and under Sample keeps the notes of what was sampled. Faces that are nets are read as the plane or cylinder they are proved to be (`Flats::rim_form`), only where a corner is too tight.
+
+**Not covered.** Past the limit, a part of nets that was also turned: the edges between its rounds carry a certified distance of about 5e-14 mm from the nets, and a face is not put on its cylinder under such a record (`record_allows`), so the ordinary blend refuses (`BallFolds`) as before. A corner whose two rounds already have a face of their own between them has no seam to roll along: the rim goes after, with no warning. A rim of two sizes at one corner is left to the ordinary construction, whose own check of the ball's face refuses what folds; by the same condition the limits are 5.4418 for 2 with 2.5 and 6.0703 for 2 with 3 at a square corner, not built or measured here. Several asks in one call go the ordinary way. A pocket's rim or a post's foot between leaning walls is refused at every size, as before; the pin builds it.
+
+**Near the limit.** From R 4.80 under Sample, and from a little over 4.82 under Prove, the full check of the body answers undecided on how the ball's face meets the upright's (`SsiRefused Procedural`): no fault is found, and none is ruled out. The volume there is the integral's. At a corner of 60 degrees it does list one, `InternalPole` on the ball's face, with exact proofs from between 1e-4 and 3e-4 mm below the limit (r = 1.25; between 3e-4 and 1e-3 for r = 2): the ball's arc is wider than 90 degrees there, so its net has a line along the middle, and over one span that line, with 1e-5 mm of face left, moves less than the 1e-6 mm the check asks. The volume is the integral's to 3e-8 mm3, the sampled net has no such finding, and the ball that saved calls roll at two corners has the same one at the same sizes.
