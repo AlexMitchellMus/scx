@@ -271,7 +271,7 @@ fn a_grant_of_what_is_reported_builds_past_a_ball_at_the_reach() {
     for proofs in MODES {
         let on = |grant: Option<u64>| {
             let settings = Settings::new().with_proofs(proofs);
-            let settings = grant.map_or(settings.clone(), |g| settings.with_budget(g));
+            let settings = grant.map_or(settings, |g| settings.with_budget(g));
             let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             scx_blend::blend_with(&b, &ask, &BlendOptions::default(), &mut cx)
