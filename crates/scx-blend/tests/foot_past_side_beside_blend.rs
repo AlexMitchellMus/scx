@@ -14,13 +14,14 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
-use crate::sc::{block, cut, cylinder, mm, sound, union, vol};
+use crate::sc::{self, block, cut, cylinder, extrude_xy, mm, rect, sound, union, vol};
 
 const BOSS: f64 = 10.0;
 const TOP: f64 = 20.0;
@@ -364,4 +365,87 @@ fn a_foot_in_arcs_past_the_sides_is_blended_beside_a_hole_s_rim() {
             built(&format!("{kind:?} {d}"), &b, &asks, want);
         }
     }
+}
+
+/// A plate of 24 across with the boss and `n` holes of radius 1.5 in three rows beside it, its volume,
+/// and one ask of the foot and every hole's rim, the foot in the middle of the picks.
+fn plate_of_holes(n: u32, kind: Kind) -> (Brep, f64, BlendAsk) {
+    let long = 50.0 + 7.5 * f64::from(n.div_ceil(3));
+    let holes = (0..n).map(|i| {
+        let at = [
+            20.0 + 7.5 * f64::from(i / 3),
+            7.5 * (f64::from(i % 3) - 1.0),
+        ];
+        sc::circle(at, 1.5)
+    });
+    let outline = rect([-30.0, -12.0], [long - 30.0, 12.0]);
+    let plate = extrude_xy(outline, holes.collect(), 0.0, TOP);
+    let b = union(&plate, &boss(37.0));
+    let holes = f64::from(n) * (PI * 2.25 * TOP + mouth(kind, 1.5, 2.01));
+    let want = long * 24.0 * TOP + PI * BOSS * BOSS * 20.0 - holes;
+    let mut picks: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, .. } => matches!(
+                curve,
+                Curve::Circle(c) if (c.radius().mm() - 1.5).abs() < 1e-9 && e.start().point().z > TOP - 1e-6
+            ),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(picks.len(), n as usize);
+    let middle = picks.len() / 2;
+    picks.splice(middle..middle, circle(&b, 0.0, BOSS, TOP));
+    let want = want + ring(kind, 2.01, &[12.0, 12.0]);
+    (b, want, kind.ask(&picks, 2.01))
+}
+
+/// The foot and many rims in one ask: the rims wait for the foot, however many they are and in
+/// whichever order they are picked.
+#[test]
+fn a_foot_past_the_sides_goes_before_many_rims_of_its_ask() {
+    for n in [32, 128] {
+        let (b, want, ask) = plate_of_holes(n, Kind::Chamfer);
+        let mut back = ask.clone();
+        back.edges.reverse();
+        for (order, ask) in [("", ask), (" turned round", back)] {
+            let what = format!("{n} rims{order}");
+            let made =
+                blended(&b, &[ask], Proofs::Prove).unwrap_or_else(|e| panic!("{what}: {e:.300}"));
+            sound(&what, &made);
+            let off = vol(&made) - want;
+            assert!(off.abs() < 1e-7 * want, "{what}: {want}, off by {off:e}");
+        }
+    }
+}
+
+/// A grant that is short ends the blend as such wherever it runs out, and a stop as a stop: neither is
+/// taken for a refusal of the foot.
+#[test]
+fn a_foot_beside_rims_ends_as_exhausted_or_stopped() {
+    let (b, _, ask) = plate_of_holes(3, Kind::Chamfer);
+    let doc = Document::default();
+    let run = |limit: Option<u64>, stop: &Stop| {
+        let settings = limit.map_or_else(Settings::new, |l| Settings::new().with_budget(l));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        scx_blend::blend(&b, std::slice::from_ref(&ask), &mut cx)
+            .map(|made| made.done.report.work)
+            .map_err(|e| e.kind())
+    };
+    let go = Stop::new();
+    let work = run(None, &go).unwrap();
+    let mut built = false;
+    let limits = std::iter::successors(Some(0_u64), |l| Some(l + 1 + l / 12));
+    for limit in limits.take_while(|&l| l < 4 * work) {
+        match run(Some(limit), &go) {
+            Ok(_) => built = true,
+            Err(e) => assert!(!built && e == ErrorKind::Exhausted, "{limit}: {e:?}"),
+        }
+    }
+    assert!(built);
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(run(None, &stop), Err(ErrorKind::Cancelled));
 }
