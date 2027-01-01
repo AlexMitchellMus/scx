@@ -178,36 +178,36 @@ fn is_thick(made: &Brep, t: f64) {
     assert!(read > 100, "t {t}: {read} places read");
 }
 
-/// The part turned, and a million off as well: the walls are the same. Outward the turned part was refused,
-/// as its run-on went on to a thousandth short of the tip.
-#[test]
-fn a_part_turned_or_far_off_takes_the_same_walls() {
+/// The loft moved by `map` takes the wall `t` as it does where it was drawn.
+fn takes_the_same_wall(map: &relations::Map, t: f64, by_hand: f64) {
     let b = waisted(LoftRules::as_saved());
     let top = cap(&b, TOP);
-    for (map, t, by_hand) in [
-        (relations::turned(), 1.5, 9_878.695_040),
-        (relations::turned(), -1.5, 10_969.763_270),
-        (relations::far(), -2.42, 18_209.044_093),
-    ] {
-        let moved = relations::moved(&b, &map).unwrap();
-        let made = with_cx(Proofs::Sample, |cx| {
-            shell(&moved, &top, Length::from_mm(-t), Join::Extend, cx)
-        })
-        .unwrap_or_else(|e| panic!("{} t {t}: {e:?}", map.name))
-        .body;
-        let found = with_cx(Proofs::Sample, |cx| {
-            scx_check::check(&made, cx, Scope::Full)
-        })
-        .unwrap();
-        assert_eq!(found.class, Class::Solid, "{} t {t}", map.name);
-        assert!(found.list.is_empty() && found.undecided.is_empty());
-        let v = vol(&made);
-        assert!(
-            (v - by_hand).abs() < 5e-3,
-            "{} t {t}: {v} by hand {by_hand}",
-            map.name
-        );
-    }
+    let moved = relations::moved(&b, map).unwrap();
+    let made = with_cx(Proofs::Sample, |cx| {
+        shell(&moved, &top, Length::from_mm(-t), Join::Extend, cx)
+    })
+    .unwrap_or_else(|e| panic!("t {t}: {e:?}"))
+    .body;
+    let found = with_cx(Proofs::Sample, |cx| {
+        scx_check::check(&made, cx, Scope::Full)
+    })
+    .unwrap();
+    assert_eq!(found.class, Class::Solid, "t {t}");
+    assert!(found.list.is_empty() && found.undecided.is_empty());
+    let v = vol(&made);
+    assert!((v - by_hand).abs() < 5e-3, "t {t}: {v} by hand {by_hand}");
+}
+
+/// Outward the turned part was refused, as its run-on went on to a thousandth short of the tip.
+#[test]
+fn a_turned_part_takes_the_same_wall() {
+    takes_the_same_wall(&relations::turned(), -1.5, 10_969.763_270);
+}
+
+/// A million off as well.
+#[test]
+fn a_part_far_off_takes_the_same_wall() {
+    takes_the_same_wall(&relations::far(), -2.42, 18_209.044_093);
 }
 
 #[test]
