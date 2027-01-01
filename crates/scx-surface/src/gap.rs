@@ -4434,6 +4434,9 @@ fn analytic_gap(
     if let Some(section) = cubic::Quartic::new(&field, aim) {
         return distance(search(&section, &section.cuts(lo, hi), aim, budget, stop));
     }
+    if let Some(carried) = carried::Carried::new(&field, aim) {
+        return distance(search(&carried, &carried.cuts(lo, hi), aim, budget, stop));
+    }
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
     distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop))
@@ -6515,6 +6518,7 @@ pub use sampled::{
     knot_span_sample_params, sampled_curve_curve_gap, sampled_curve_surface_gap,
 };
 
+mod carried;
 mod chart;
 mod compose;
 mod cubic;
