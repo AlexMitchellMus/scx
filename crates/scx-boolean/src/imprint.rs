@@ -465,11 +465,28 @@ fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId], apart: &BTr
 /// and whether it runs against `b`'s.
 type Shared = BTreeMap<(EdgeId, usize), (EdgeId, bool)>;
 
+/// A bound on how far any place of either piece stands from the other piece, within `reach`, by a proof each
+/// way ([`near_one_way`]). One way alone says nothing of the rest of the longer piece: a short edge that
+/// closes a rim is near the whole rim. `None` where either is not proved.
+fn all_near(
+    one: (&Curve, Extent1d),
+    other: (&Curve, Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let Some(there) = near_one_way(one, other, reach, budget, stop)? else {
+        return Ok(None);
+    };
+    let back = near_one_way(other, one, reach, budget, stop)?;
+    Ok(back.map(|back| there.max(back)))
+}
+
 /// A bound on how far any place of the piece `other` stands from the piece `keep`, within `reach`: with a
 /// NURBS curve in the pair by the certified nearness proof, else in closed form ([`near`]). A closed form
 /// reads a NURBS piece by its hull off the chord, too wide for a piece a small part of its span long.
-/// `None` where that is not proved.
-fn all_near(
+/// It says nothing of how far `keep` goes from `other`. `None` where it is not proved.
+fn near_one_way(
     keep: (&Curve, Extent1d),
     other: (&Curve, Extent1d),
     reach: f64,
@@ -3441,7 +3458,7 @@ impl Build<'_> {
     /// distance apart is linear along each, the widest is at an end: the sliver's width
     /// is the most an end of one stands off the other's line, its area at most the longer
     /// piece's length times that width. Any other two, in a face [`FaceFace::helped`] names, have to be proved nearer than the resolution
-    /// all along ([`all_near`], PF13477); the area is then said by the longer chord. A pair as wide as the
+    /// all along ([`all_near`], PF13477), and the area is bounded by a piece's length ([`Self::curved_sliver`]). A pair as wide as the
     /// resolution or wider is left as it is. Returns whether it took any out.
     // perf: one pass over the loop's uses for each pair folded and one more, and for a pair two line
     // readings or a nearness proof.
@@ -3504,7 +3521,11 @@ impl Build<'_> {
     }
 
     /// For two pieces of `side`'s edges that are not both lines: a bound on how far the one stands off
-    /// the other, below `zone`, and the longer chord. `None` where that is not proved.
+    /// the other, below `zone`, and a length whose product with it bounds the sliver's area. All within a
+    /// width `w` of a plane curve `L` long has an area of `2 L w + pi w^2` at most, and a sliver whose sides
+    /// are that near each other lies in there, where the piece does not come back to within `2 w` of itself.
+    /// Its face is read as plane over it. `None` where the nearness
+    /// is not proved.
     fn curved_sliver(
         &self,
         side: Side,
@@ -3521,10 +3542,16 @@ impl Build<'_> {
         budget.charge(1)?;
         // exactly the resolution stays
         let under = zone.next_down();
-        let width = all_near((a, ta), (b, tb), under, budget, stop)
-            .map_err(|e| crate::faceface::curve_failed(e, eb, side))?;
-        let chord = |c: &Curve, t: Extent1d| c.point(t.min()).distance(c.point(t.max()));
-        Ok(width.map(|w| (w, chord(a, ta).max(chord(b, tb)))))
+        let failed = |e| crate::faceface::curve_failed(e, eb, side);
+        let Some(width) = all_near((a, ta), (b, tb), under, budget, stop).map_err(failed)? else {
+            return Ok(None);
+        };
+        let long = a
+            .length_up_to(ta, f64::MAX, zone, budget, stop)
+            .map_err(failed)?;
+        // the last factor is for the rounding
+        let bound = |l: f64| (2.0 * l + core::f64::consts::PI * width) * (1.0 + 8.0 * f64::EPSILON);
+        Ok(long.map(|long| (width, bound(long.upper))))
     }
 
     /// For two straight pieces of `side`'s edges (each an edge and its parameters over the

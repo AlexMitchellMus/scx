@@ -220,6 +220,229 @@ fn places_between_the_ends_cut_the_piece_and_are_paid_for() {
     assert!(matches!(out, Err(BooleanError::Cancelled)), "{out:?}");
 }
 
+/// The places a test lays along x, which edges each is on, and the pieces between them.
+type Layout = fn(&Case, usize) -> (Vec<Point>, Vec<Lying>);
+
+/// `n` pieces end to end along the wedge's side, which alone has the place in the middle of each.
+fn end_to_end(c: &Case, n: usize) -> (Vec<Point>, Vec<Lying>) {
+    let x = |i: usize| 1.0 + 4.0 * i as f64 / n as f64;
+    let points = (0..=2 * n).map(|i| c.point(x(i), &[c.flat], i % 2 == 0));
+    let pieces = (0..n).map(|j| (2 * j, 2 * j + 2));
+    let pieces = pieces.map(|(i, k)| c.piece([x(i), x(k)], c.flat, [i, k]));
+    (points.collect(), pieces.collect())
+}
+
+/// `2 n` places on the one and the other of two edges by turns, and the whole stretch said as a piece of each.
+fn by_turns(c: &Case, n: usize) -> (Vec<Point>, Vec<Lying>) {
+    let last = 2 * n + 1;
+    let x = |i: usize| 1.0 + 8.0 * i as f64 / last as f64;
+    let points = (0..=last).map(|i| {
+        let (end, odd) = (i == 0 || i == last, i % 2 == 1);
+        let on = if end || odd { &[c.flat][..] } else { &[] };
+        c.point(x(i), on, end || !odd)
+    });
+    let whole = c.piece([x(0), x(last)], c.flat, [0, last]);
+    let [a, b] = [x(0), x(last)].map(|x| c.t(Side::A, c.flat, x));
+    let other = Lying {
+        side: Side::A,
+        edge: c.flat,
+        t: Extent1d::new(a.min(b), a.max(b)).unwrap(),
+        along: Some(c.line),
+        ends: if a < b { [0, last] } else { [last, 0] },
+        ..whole
+    };
+    (points.collect(), vec![whole, other])
+}
+
+/// Many places on one edge cost in proportion, however the pieces lie and in either order; the exact grant
+/// is enough, and one unit less, a tenth, and a stop come out as themselves.
+#[test]
+fn many_pieces_of_one_edge_cost_in_proportion() {
+    let c = case();
+    let run = |layout: Layout, n: usize, back: bool, limit: Option<u64>, stop: &Stop| {
+        let (mut points, mut lying) = layout(&c, n);
+        if back {
+            lying.reverse();
+        }
+        let mut budget = limit.map_or_else(Budget::unlimited, Budget::new);
+        let out = c.run(&mut points, lying, (&mut budget, stop));
+        (out, budget.used(), points)
+    };
+    let go = Stop::new();
+    // the pieces each comes to
+    for (layout, per, more) in [(end_to_end as Layout, 2, 0), (by_turns, 2, 2)] {
+        for back in [false, true] {
+            let mut used = Vec::new();
+            for n in [100, 400] {
+                let (out, units, points) = run(layout, n, back, None, &go);
+                let out = out.unwrap();
+                assert_eq!(out.len(), per * n + more);
+                for w in out.windows(2).filter(|w| w[0].side == w[1].side) {
+                    assert_eq!((w[0].t.max(), w[0].ends[1]), (w[1].t.min(), w[1].ends[0]));
+                }
+                for p in &points {
+                    assert!(held_on(c.ops(), p, Side::A, c.flat));
+                    assert!(held_on(c.ops(), p, Side::B, c.line));
+                }
+                used.push(units);
+            }
+            assert!(
+                used[0] >= 100 && used[1] * 10 <= used[0] * 42,
+                "{back}: {used:?}"
+            );
+            assert!(run(layout, 400, back, Some(used[1]), &go).0.is_ok());
+            for short in [used[1] - 1, used[1] / 10] {
+                let out = run(layout, 400, back, Some(short), &go).0;
+                assert!(
+                    matches!(out, Err(BooleanError::Exhausted { .. })),
+                    "{out:?}"
+                );
+            }
+            let stopped = Stop::new();
+            stopped.set();
+            let out = run(layout, 100, back, None, &stopped).0;
+            assert!(matches!(out, Err(BooleanError::Cancelled)), "{out:?}");
+        }
+    }
+}
+
+/// A stop, or a grant used up, while the new places are given to the pieces that hold them comes out as itself,
+/// before a piece is cut.
+#[test]
+fn a_stop_while_places_are_given_out_is_one() {
+    let c = case();
+    for halt in [true, false] {
+        for layout in [end_to_end as Layout, by_turns] {
+            let (mut points, lying) = layout(&c, 100);
+            let before = lying.clone();
+            let mut ff = FaceFace {
+                lying,
+                ..FaceFace::default()
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let work = waiting(c.ops(), &mut points, &mut ff, &mut budget, &stop);
+            let mut work = work.unwrap().unwrap();
+            let new = work.ask().unwrap();
+            assert!(new.values().all(|new| new.len() == 100));
+            if halt {
+                stop.set();
+            } else {
+                *work.budget = Budget::new(50);
+            }
+            let out = work.give(new);
+            let itself = match out {
+                Err(BooleanError::Cancelled) => halt,
+                Err(BooleanError::Exhausted { .. }) => !halt,
+                _ => false,
+            };
+            assert!(itself, "{halt}: {out:?}");
+            assert_eq!(ff.lying, before);
+        }
+    }
+}
+
+/// The leaning side's piece goes, as the flat side carries it. A place inside it that the block's edge gets
+/// afterwards, from a third edge, cuts the flat side's piece and brings no part of the other back.
+#[test]
+fn a_piece_that_went_is_not_cut() {
+    let low = -5e-4;
+    let wedge = prism(&[
+        [10.0, 0.0],
+        [0.0, 0.0],
+        [10.0, 0.6],
+        [10.0, 1.0],
+        [-2.0, 1.0],
+        [-2.0, -1.0],
+        [10.0, -1.0],
+        [10.0, low],
+        [-1.0, low],
+    ]);
+    let flat = edge_of(&wedge, [[0.0, 0.0], [10.0, 0.0]]);
+    let third = edge_of(&wedge, [[10.0, low], [-1.0, low]]);
+    let face = wedge.edge(flat).unwrap().fins().next().unwrap().face;
+    let c = Case {
+        flat,
+        leans: edge_of(&wedge, [[0.0, 0.0], [10.0, 0.6]]),
+        face,
+        wedge,
+        ..case()
+    };
+    let (from, mid, to) = (2e-5, 6e-5, 1e-4);
+    let points = [
+        c.point(from, &[c.flat, c.leans], true),
+        c.point(to, &[c.flat], true),
+        c.point(mid, &[third], false),
+        c.point(1e-5, &[third], true),
+        c.point(1.0, &[third], true),
+    ];
+    let pieces = [
+        c.piece([from, to], c.leans, [0, 1]),
+        c.piece([from, to], c.flat, [0, 1]),
+        c.piece([1e-5, 1.0], third, [3, 4]),
+    ];
+    let mut want = vec![
+        c.piece([from, mid], c.flat, [0, 2]),
+        c.piece([mid, to], c.flat, [2, 1]),
+        c.piece([1e-5, mid], third, [3, 2]),
+        c.piece([mid, 1.0], third, [2, 4]),
+    ];
+    let by = |a: &Lying, b: &Lying| (a.along, a.ends).cmp(&(b.along, b.ends));
+    want.sort_by(by);
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut own = points.to_vec();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let lying = order.map(|k| pieces[k]).to_vec();
+        let mut left = c.run(&mut own, lying, (&mut budget, &stop)).unwrap();
+        left.sort_by(by);
+        assert_eq!(left, want, "{order:?}");
+        assert!(!held_on(c.ops(), &own[1], Side::A, c.leans));
+        assert!(!held_on(c.ops(), &own[2], Side::A, c.leans));
+    }
+}
+
+/// A stretch is found by every parameter it holds, its ends included, and by no other.
+#[test]
+fn a_stretch_is_found_by_what_it_holds() {
+    let all = [
+        [-3.0, 8.0],
+        [0.0, 0.5],
+        [-0.0, 0.0],
+        [0.5, 0.5],
+        [0.5, 1e9],
+        [-1e-300, 2e-9],
+        [1.0, 1.0 + f64::EPSILON],
+        [-7.0, -3.0],
+    ];
+    let mut s = Stretches::default();
+    for (k, t) in all.into_iter().enumerate() {
+        s.put(t, k);
+    }
+    let asked = all
+        .as_flattened()
+        .iter()
+        .flat_map(|&t| [t.next_down(), t, t.next_up()]);
+    let asked: Vec<f64> = asked.collect();
+    for gone in 0..=all.len() {
+        for &t in &asked {
+            let mut got = s.holding(t);
+            got.sort_unstable();
+            let held = |k: &usize| *k >= gone && all[*k][0] <= t && t <= all[*k][1];
+            let want: Vec<usize> = (0..all.len()).filter(held).collect();
+            assert_eq!(got, want, "{t:e} without the first {gone}");
+        }
+        if let Some(&t) = all.get(gone) {
+            s.take(t, gone);
+        }
+    }
+}
+
 /// Faces are noted only beside edges that got a place or lost a piece. A piece whose ends both edges have
 /// changes nothing and notes none.
 #[test]
