@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1121 (1121 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1124 (1124 with a doc comment)
 
 ### Entry-point functions
 
@@ -74,6 +74,7 @@
 | `scx_num::line::line_point_distance_2d` | `fn line_point_distance_2d(line_pnt: Point2, line_vec: crate::vector2d::Vec2, test_point: Point2) -> Option<(f64, f64)>` | [line.rs](../../crates/scx-num/src/line.rs) | `line_point_distance` in the plane: the space form at z = 0, so the same answer to the bit as for the points lifted there. |
 | `scx_num::line::nearest_on_segment` | `fn nearest_on_segment(p: Point3, a: Point3, b: Point3) -> (Point3, f64)` | [line.rs](../../crates/scx-num/src/line.rs) | The point of the segment from `a` to `b` nearest `p`, and its parameter in `[0, 1]`: the foot of `p` on the line, clamped to the ends; `a` for a segment of no length. |
 | `scx_num::line::nearest_on_segment_2d` | `fn nearest_on_segment_2d(p: Point2, a: Point2, b: Point2) -> (Point2, f64)` | [line.rs](../../crates/scx-num/src/line.rs) | `nearest_on_segment` in the plane. |
+| `scx_num::line::nearest_on_segments` | `fn nearest_on_segments([p0, p1]: [Point3; 2], [q0, q1]: [Point3; 2]) -> [f64; 2]` | [line.rs](../../crates/scx-num/src/line.rs) | Where the segments `p` and `q` in space come nearest: the parameter in `[0, 1]` of the nearest point of each (Ericson, *Real-Time Collision Detection* §5.1.9). |
 | `scx_num::line::segment_point_angle_to_perp` | `fn segment_point_angle_to_perp(line_start: Point3, line_end: Point3, test_point: Point3) -> (f64, f64)` | [line.rs](../../crates/scx-num/src/line.rs) | How far `test_point` is from square to the segment where it is nearest it (`smgu_SegmentPointAngleDegToPerp`, in radians): `(\|angle - π/2\|, param)` with `angle` between the segment and the gap from its nearest end to the point. |
 | `scx_num::line::segment_point_distance` | `fn segment_point_distance(line_start: Point3, line_end: Point3, test_point: Point3) -> (f64, f64)` | [line.rs](../../crates/scx-num/src/line.rs) | The distance from `test_point` to the segment and the parameter of its closest point (`smgu_SegmentPointDistance`). |
 | `scx_num::line::segment_point_distance_2d` | `fn segment_point_distance_2d(line_start: Point2, line_end: Point2, test_point: Point2) -> (f64, f64)` | [line.rs](../../crates/scx-num/src/line.rs) | `segment_point_distance` in the plane: the space form at z = 0, so the same answer to the bit as for the points lifted there. |
@@ -182,6 +183,8 @@
 | `Basis::decided` | `fn decided(&self) -> Option<Owed>` | [cert.rs](../../crates/scx-num/src/cert.rs) | The decision site's kind, where the basis is `Basis::Decided`. |
 | `Basis::owes` | `fn owes(&self) -> Option<Owed>` | [cert.rs](../../crates/scx-num/src/cert.rs) | The proof missing for the accuracy to be a bound: a `Basis::Sampled` record's debt, a `Basis::Deferred` record's skipped proof or a `Basis::Decided` record's site (research 105 §5.1, R6: so transforms and placement keep a decision's mark). |
 | `Basis::proof` | `const fn proof(&self) -> Option<Cert>` | [cert.rs](../../crates/scx-num/src/cert.rs) | The proved certificate, where the accuracy is a proved bound: `Basis::Certified` only. |
+| `Basis::map_cert` | `fn map_cert(self, f: impl FnOnce(Cert) -> Cert) -> Self` | [cert.rs](../../crates/scx-num/src/cert.rs) | The basis with its certificate, proved or not, taken through `f`; a basis that carries none stays as it is. |
+| `Basis::unproven` | `const fn unproven(self) -> Self` | [cert.rs](../../crates/scx-num/src/cert.rs) | The basis with nothing proved by its certificate any more: `Basis::Certified` becomes `Basis::Unproven` with the same certificate, the one that would prove it. Any other basis stays as it is. |
 | `Basis::lead` | `fn lead(self) -> Self` | [cert.rs](../../crates/scx-num/src/cert.rs) | The basis itself, the leading debt of one that owes several (`Debts::lead`). |
 | `Basis::debts` | `fn debts(self) -> Debts` | [cert.rs](../../crates/scx-num/src/cert.rs) | Every proof the basis owes, none where it owes nothing. |
 | `Basis::join` | `fn join(self, other: Self) -> Self` | [cert.rs](../../crates/scx-num/src/cert.rs) | The basis of a value computed from two recorded ones, where `self` is the one the caller keeps: every proof either owes, whatever kind it is (row PF7569), so a value read from an entity that owes one owes it too; `self` where `other` owes nothing. |
