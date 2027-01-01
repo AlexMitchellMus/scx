@@ -18,6 +18,7 @@ use scx_surface::Surface;
 use super::{CornerKind, Cut, NetEnd, Plan, Round, Tool, at_end, unit};
 use crate::InsertError;
 use crate::fill_past_rim::SQUARE;
+use crate::flat::Halt;
 
 /// An end of a round: the round's index, and which of its ends.
 pub(super) type End = (usize, usize);
@@ -167,15 +168,29 @@ fn on_sections(
     Ok(out)
 }
 
-/// The shared sections among the faces of a body.
-#[derive(Debug, Default)]
-pub(super) struct Sides {
-    of: BTreeMap<FaceId, End>,
-    at: BTreeMap<End, BTreeSet<FaceId>>,
+/// The shared sections among the faces of a body, each with its end; or other faces told by what made
+/// them, each with its `K` ([`Walled`]).
+#[derive(Debug)]
+pub(super) struct Sides<K = End> {
+    of: BTreeMap<FaceId, K>,
+    at: BTreeMap<K, BTreeSet<FaceId>>,
 }
 
-impl Sides {
-    pub(super) fn insert(&mut self, f: FaceId, end: End) {
+/// The faces of a region, or of a tool, that a wall the region was kept behind cut
+/// ([`super::region_behind`]), and nothing else: they lie on that wall's own surface carried on.
+pub(super) type Walled = Sides<()>;
+
+impl<K> Default for Sides<K> {
+    fn default() -> Self {
+        Self {
+            of: BTreeMap::new(),
+            at: BTreeMap::new(),
+        }
+    }
+}
+
+impl<K: Copy + Ord> Sides<K> {
+    pub(super) fn insert(&mut self, f: FaceId, end: K) {
         self.remove(f);
         self.of.insert(f, end);
         self.at.entry(end).or_default().insert(f);
@@ -192,7 +207,7 @@ impl Sides {
         }
     }
 
-    pub(super) fn get(&self, f: FaceId) -> Option<End> {
+    pub(super) fn get(&self, f: FaceId) -> Option<K> {
         self.of.get(&f).copied()
     }
 
@@ -212,6 +227,27 @@ impl Sides {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
+        self.carry(changes, made, new, budget, stop)
+            .map_err(|h| match h {
+                Halt::Exhausted(e) => InsertError::Exhausted(e),
+                Halt::Stopped => InsertError::Stopped,
+            })
+    }
+
+    /// [`Self::follow`], a spent budget and a stop as [`Halt`].
+    fn carry(
+        &mut self,
+        changes: &Changes,
+        made: &Brep,
+        new: &Self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Halt> {
+        let mut pay = |work: usize| -> Result<(), Halt> {
+            budget.charge(work as u64)?;
+            stop.check()?;
+            Ok(())
+        };
         let c = &changes.faces;
         let mine = |o: &Origin| match o {
             Origin::Face(g) => self.get(*g),
@@ -221,17 +257,17 @@ impl Sides {
             Origin::Operand(k, Entity::Face(g)) if k.raw() == 1 => new.get(*g),
             o => mine(o),
         };
-        let mut add: Vec<(FaceId, End)> = Vec::new();
+        let mut add: Vec<(FaceId, K)> = Vec::new();
         let mut gone: Vec<FaceId> = Vec::new();
         let mut whole = true;
         for s in &c.split {
-            pay(1 + s.pieces.len(), budget, stop)?;
+            pay(1 + s.pieces.len())?;
             if let Some(end) = self.get(s.from) {
                 add.extend(s.pieces.iter().map(|p| (*p, end)));
             }
         }
         for (f, origins) in &c.created {
-            pay(1 + origins.iter().count(), budget, stop)?;
+            pay(1 + origins.iter().count())?;
             if let Some(end) = one(origins.iter().map(vote)) {
                 add.push((*f, end));
             } else if origins.iter().any(|o| mine(o).is_some()) && made.face(*f).is_some() {
@@ -239,7 +275,7 @@ impl Sides {
             }
         }
         for m in &c.merged {
-            pay(1 + m.absorbed.len() + m.taken.len(), budget, stop)?;
+            pay(1 + m.absorbed.len() + m.taken.len())?;
             let old = || core::iter::once(&m.survivor).chain(&m.absorbed);
             let all = old().map(|f| self.get(*f)).chain(m.taken.iter().map(vote));
             if let Some(end) = one(all) {
@@ -253,7 +289,7 @@ impl Sides {
             }
             gone.extend(&m.absorbed);
         }
-        pay(c.removed.len(), budget, stop)?;
+        pay(c.removed.len())?;
         gone.extend(&c.removed);
         for f in gone {
             self.remove(f);
@@ -267,8 +303,39 @@ impl Sides {
     }
 }
 
+impl Walled {
+    /// Takes these over a Boolean that kept the region behind a wall, whose solid was operand 1: what it
+    /// made of that solid alone, the wall cut.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(super) fn cut(
+        &mut self,
+        changes: &Changes,
+        made: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), Halt> {
+        let c = &changes.faces;
+        let mut wall = Self::default();
+        let made_of = c.created.iter().map(|(_, o)| o.iter());
+        for o in made_of.flatten() {
+            budget.charge(1)?;
+            stop.check()?;
+            if let Origin::Operand(k, Entity::Face(f)) = o
+                && k.raw() == 1
+            {
+                wall.insert(*f, ());
+            }
+        }
+        self.carry(changes, made, &wall, budget, stop)?;
+        Ok(())
+    }
+}
+
 /// The one end all of `votes` name, if they do.
-fn one(mut votes: impl Iterator<Item = Option<End>>) -> Option<End> {
+fn one<K: Copy + Eq>(mut votes: impl Iterator<Item = Option<K>>) -> Option<K> {
     let first = votes.next()??;
     votes.all(|v| v == Some(first)).then_some(first)
 }
@@ -374,13 +441,15 @@ impl<'a> Beside<'a> {
 /// alone, no round's: the sides of a region the body does not cover. A side on one of the body's
 /// net faces lies on the body's own band ([`super::band_cap`]), and one on the cylinder a net end
 /// face stands for where that cylinder ended its round (row PF6974) runs on from the body's own
-/// face: on an end face that is no net the two are one face. Nor is one on a wall the region was kept
-/// behind (`walls`): that is the body's own side carried on, a face apart from it where the round comes
-/// between the two (row PF13512). What hangs over has a side on the round's support as well.
+/// face: on an end face that is no net the two are one face. Nor is one that a wall the region was kept
+/// behind cut ([`Walled`]), all of it: that is the body's own side carried on, a face apart from it where
+/// the round comes between the two (row PF13512). It is told by the cut that made it, never by where it
+/// lies: a side of another region close to that wall is asked as any other. What hangs over has a side on
+/// the round's support as well.
 pub(super) fn lips(
     (changes, made): (&Changes, &Brep),
     tool: &Tool,
-    (beside, walls): (&Beside<'_>, &[Vec<super::FillWall>]),
+    beside: &Beside<'_>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -406,12 +475,12 @@ pub(super) fn lips(
                 continue;
             }
         }
-        let mut ended = false;
-        for m in &tool.members {
-            let walls = walls.get(*m).map_or(&[][..], Vec::as_slice);
-            pay(1 + walls.len(), budget, stop)?;
-            ended |= walls.iter().any(|w| w.wall.is_on(face.surface(), tol));
+        // (its origins are paid for above)
+        let cut = |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if tool.walled.get(*f).is_some());
+        if origins.iter().all(cut) {
+            continue;
         }
+        let mut ended = false;
         if !beside.ends.is_empty() {
             for m in &tool.members {
                 let ends = beside.ends.get(m).map_or(&[][..], Vec::as_slice);
@@ -430,6 +499,7 @@ pub(super) fn lips(
 mod tests {
     #![allow(clippy::unwrap_used)] // test
 
+    use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::{Document, Operand, Origins};
     use scx_make::{Turn, revolve};
@@ -697,5 +767,82 @@ mod tests {
             read(&made, &mut Budget::unlimited(), &stopped),
             Err(InsertError::Stopped)
         ));
+    }
+
+    /// `size` from the corner `at`, along the axes.
+    fn bar(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+        let [x, y, z] = at;
+        let frame = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let size = size.map(scx_num::units::Length::from_mm);
+        scx_make::block(&frame, size, cx).unwrap().body
+    }
+
+    /// Two regions in one tool stand out over a plate. A wall of radius 20 cut the first; the side of the
+    /// second lies on a cylinder three quarters of the tolerance off it in place and in radius, so that it
+    /// stands one and a half out. Only what the wall cut is let off, also where a rib of the body parts it in two, whichever
+    /// region comes first (row PF13512).
+    #[test]
+    fn a_side_is_let_off_by_the_wall_that_cut_it() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut free = Budget::unlimited();
+        let tol = doc.resolution().approx().mm();
+        let by = 0.75 * tol;
+        for swapped in [false, true] {
+            for ribbed in [false, true] {
+                let mut region = |y: f64, off: f64, m: usize| {
+                    let w = bar([10.0, y, 0.0], [14.0, 2.0, 1.0], &mut cx);
+                    let at = Point3::new(off, 0.0, 0.0);
+                    let size = (20.0 + off, 0.0);
+                    let cut = super::super::cut_by_cone(&w, at, at, Vec3::Z, size, true, &mut cx);
+                    let cut = cut.unwrap().unwrap();
+                    let mut walled = Walled::default();
+                    // (the second's is another region's side, no wall's)
+                    if off == 0.0 {
+                        walled
+                            .cut(&cut.changes, &cut.body, &mut Budget::unlimited(), &stop)
+                            .unwrap();
+                        assert_eq!(walled.of.len(), 1);
+                    }
+                    let faces = cut.body.faces().map(|f| (f.id(), (m, false))).collect();
+                    (cut.body, faces, (Sides::default(), walled))
+                };
+                let (a, b) = if swapped {
+                    (region(5.0, by, 0), region(-1.0, 0.0, 1))
+                } else {
+                    (region(-1.0, 0.0, 0), region(5.0, by, 1))
+                };
+                let (body, faces, (sides, walled)) =
+                    super::super::united(a, b, &[], 0, &mut free, &mut cx).unwrap();
+                let tool = Tool {
+                    members: vec![0, 1],
+                    body,
+                    faces,
+                    sides,
+                    walled,
+                };
+                let mut plate = bar([0.0, -4.0, -1.0], [19.0, 12.0, 1.5], &mut cx);
+                if ribbed {
+                    let rib = bar([0.0, -0.25, -1.0], [30.0, 0.5, 3.0], &mut cx);
+                    plate = boolean(&plate, &rib, BooleanOp::Union, &mut cx)
+                        .unwrap()
+                        .body;
+                }
+                let done = boolean(&plate, &tool.body, BooleanOp::Union, &mut cx).unwrap();
+                let beside = Beside::of(&plate, &[], &mut free, &stop).unwrap();
+                let step = (&done.changes, &done.body);
+                let lips = lips(step, &tool, &beside, tol, &mut free, &stop).unwrap();
+                let round = |wide: bool| -> Vec<FaceId> {
+                    let on = |s: &Surface| matches!(s, Surface::Cylinder(c) if (c.radius().mm() > 20.0 + 0.5 * by) == wide);
+                    let of = done.body.faces().filter(|f| on(f.surface()));
+                    of.map(scx_brep::Face::id).collect()
+                };
+                let (cut, near) = (round(false), round(true));
+                assert_eq!((cut.len(), near.len()), (1 + usize::from(ribbed), 1));
+                assert!(cut.iter().all(|f| !lips.contains(f)), "{swapped} {ribbed}");
+                assert!(near.iter().all(|f| lips.contains(f)), "{swapped} {ribbed}");
+            }
+        }
     }
 }

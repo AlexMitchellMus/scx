@@ -221,6 +221,43 @@ fn a_round_side_is_asked_of_every_corner_on_the_budget() {
     }
 }
 
+/// What a rim's circle stands out of a side whose axis is square to it to rounding only holds every
+/// point of it: where the side widens by as much as it rises, a large circle's far point is out by more
+/// than the resolution (row PF13512).
+#[test]
+fn a_circle_leaning_off_a_round_side_is_held_whole() {
+    let wide = 20_000.0;
+    let centre = Point3::new(0.0, 0.0, 0.0);
+    let axis = Vec3::new(9e-10, 0.0, 1.0);
+    let circle = scx_curve::Circle::new(Frame::WORLD, Length::from_mm(wide), Sense::Forward);
+    let circle = Curve::Circle(circle.unwrap());
+    for tan in [1.0, -1.0, 0.0] {
+        let side = Side::Round {
+            origin: centre,
+            axis,
+            radius: wide,
+            tan,
+            base: between(centre, centre),
+        };
+        let over = (Extent1d::new(0.0, 1.0).unwrap(), centre);
+        let most = side
+            .bulge(
+                centre,
+                &circle,
+                over,
+                TOL,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
+        let out = [wide, -wide].map(|x| side.height(between(Point3::new(x, 0.0, 0.0), centre)).lo);
+        let far = out[0].max(out[1]);
+        assert!(far <= most && most <= far + 1e-9, "{tan}: {far} {most}");
+        assert_eq!(most > 1e-5, tan != 0.0, "{tan}: {most}");
+    }
+}
+
 /// The cut along a wall is on its caller's budget, built or not, and leaves nothing in the scratch
 /// for another to count: with all but one unit of its work it is out of budget.
 #[test]

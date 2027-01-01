@@ -166,8 +166,10 @@ impl Side {
         }
     }
 
-    /// How far a point `off` the floor's first corner stands out of it; out of a leaning round side, along
-    /// the floor. What lies behind it is convex, so what spans points behind it is.
+    /// How far a point `off` the floor's first corner stands out of it; out of a round side, square to its
+    /// axis. Of one that gains `m` a length that is the distance times the root of `1 + m²`: at most `tol`
+    /// here is at most `tol` off, but `-tol` here says which side a point is on, not that it clears the side
+    /// by `tol`. What lies behind is convex, so what spans points behind it is.
     fn height(&self, off: Vec3<Ivl>) -> Ivl {
         match self {
             Self::Flat { level, base, .. } => level.from(*base, off),
@@ -201,12 +203,20 @@ impl Side {
             Self::Flat { plane, level, .. } => {
                 bulge(level, plane.1, curve, (over, on), tol, budget, stop)
             }
-            Self::Round { .. } => {
+            Self::Round { axis, tan, .. } => {
                 let Curve::Circle(c) = curve else {
                     return Ok(None);
                 };
                 let centre = self.height(between(c.frame().origin(), from));
-                Ok(Some((centre + Ivl::from(c.radius().mm())).hi))
+                // (the axis is square to the circle's plane to rounding only, and the side widens by
+                // `tan` for what a point of the circle lies off its centre along the axis)
+                let a = axis.map(Ivl::from);
+                let [x, y] =
+                    [c.frame().x(), c.frame().y()].map(|d| Vec3::from(d).map(Ivl::from).dot(a));
+                let slip = (x * x + y * y).sqrt() * Ivl::from(tan.abs());
+                Ok(Some(
+                    (centre + Ivl::from(c.radius().mm()) * (Ivl::from(1.0) + slip)).hi,
+                ))
             }
         }
     }
