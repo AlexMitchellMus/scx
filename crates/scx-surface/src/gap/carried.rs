@@ -58,19 +58,23 @@ fn cubic_piece(c: &NurbsCurve<3>, (a, b): (f64, f64)) -> Option<[[Ivl; 3]; 4]> {
 }
 
 impl<'a> Carried<'a> {
-    /// The field read so where its shapes are these; `None` for any other.
-    pub(super) fn new(field: &'a PcurveField<'a>, aim: Aim) -> Option<Self> {
+    /// The field read so over `[lo, hi]` where its shapes are these; `None` for any other, and where `[lo, hi]`
+    /// leaves the span the pcurve's reference line was made over: run on past it, the line lifts the angles by
+    /// any number of turns, and the pad is for few.
+    pub(super) fn new(field: &'a PcurveField<'a>, (lo, hi): (f64, f64), aim: Aim) -> Option<Self> {
         let (Surface::Torus(torus), Curve2::OnChart(on)) = (field.surface, field.pcurve) else {
             return None;
         };
         let ChartKind::Torus { major } = on.chart().kind() else {
             return None;
         };
-        if on.shift() != ParamShift::NONE {
+        let over = on.over();
+        if on.shift() != ParamShift::NONE || !(over.min() <= lo && hi <= over.max()) {
             return None;
         }
         let (k, c) = (cubic(on.curve())?, cubic(field.curve)?);
-        // The quarter arcs of the two angles, a turn to spare for the lift.
+        // The quarter arcs of the two angles. Over its span the line stays between its ends, and the lift is
+        // within half a turn of it: a turn is to spare.
         let turns = on
             .reference()
             .iter()
@@ -261,7 +265,7 @@ mod tests {
                 arcs: crate::gap::arcs_of(&surface),
                 lift: None,
             };
-            let carried = Carried::new(&field, Aim::Against(0.0)).unwrap();
+            let carried = Carried::new(&field, (0.0, 1.0), Aim::Against(0.0)).unwrap();
             let Some(upper) = carried.upper(0.0, 1.0) else {
                 // only a piece some 140 degrees long is too long to be read whole
                 assert!(size > 0.1, "case {i}: no bound at {size}");
@@ -295,5 +299,69 @@ mod tests {
         }
         assert!(told >= 900, "{told}");
         assert!(close > told / 2, "{close} of {told}");
+    }
+
+    /// Past the span of the pcurve's reference line the angles may be lifted by any number of turns, which the pad
+    /// does not hold: the field is not read so there, whichever way the curves run, and up to the span's very ends
+    /// it is. The gap's upper end is never under the distance evaluated.
+    #[test]
+    fn past_its_reference_the_lift_is_not_taken_for_a_small_one() {
+        let ring = |r: f64| {
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let (major, minor) = (Length::from_mm(14.0), Length::from_mm(r));
+            Torus::new(frame, major, minor, Sense::Forward).unwrap()
+        };
+        let (old, new) = (ring(4.0), ring(5.0));
+        let at = Point2::new(0.043, 0.02);
+        let still = |s: &Torus| {
+            let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+            let pts = vec![s.point(at).to_array(); 4];
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+        };
+        let (k, curve) = (still(&old), still(&new));
+        let chart: Chart = Surface::Torus(old).chart().unwrap();
+        let surface = Surface::Torus(new);
+        for (span, turned) in [(3e-12, 0.14), (0.25, 0.14), (0.25, 0.0)] {
+            let over = Extent1d::new(0.0, span).unwrap();
+            let ends = [at, Point2::new(at.x + turned, at.y)];
+            let on = OnChart::new(k.clone(), chart, over, ends).unwrap();
+            for (on, curve, flip) in [
+                (on.clone(), curve.clone(), 1.0),
+                (on.reversed(), curve.reversed(), -1.0),
+            ] {
+                let pcurve = Curve2::OnChart(Arc::new(on));
+                let field = PcurveField {
+                    surface: &surface,
+                    pcurve: &pcurve,
+                    curve: &curve,
+                    arcs: crate::gap::arcs_of(&surface),
+                    lift: None,
+                };
+                let of = |to: f64| if flip > 0.0 { (0.0, to) } else { (-to, 0.0) };
+                let read = |to: f64| Carried::new(&field, of(to), Aim::Against(1e-5)).is_some();
+                assert!(read(span) && read(0.5 * span), "{span} {flip}");
+                assert!(!read(span.next_up()) && !read(1.0), "{span} {flip}");
+                for to in [span, 1.0] {
+                    let (lo, hi) = of(to);
+                    let ask = Extent1d::new(lo, hi).unwrap();
+                    let (mut budget, stop) = (Budget::new(1 << 16), Stop::new());
+                    let aim = Aim::Against(1e-5);
+                    let gap =
+                        pcurve_edge_gap(&surface, &pcurve, &curve, &ask, aim, &mut budget, &stop);
+                    let upper = match gap {
+                        Ok(b) => b.upper(),
+                        Err(crate::GapError::Undecided { reached, .. }) => reached.upper(),
+                        Err(e) => panic!("{e:?}"),
+                    };
+                    for t in [lo, 0.5 * (lo + hi), hi] {
+                        let d = (surface.point(pcurve.point(t)) - curve.point(t)).length();
+                        assert!(
+                            d <= upper + 1e-13,
+                            "{span} {flip} {to} at {t}: {upper} under {d}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -4434,7 +4434,7 @@ fn analytic_gap(
     if let Some(section) = cubic::Quartic::new(&field, aim) {
         return distance(search(&section, &section.cuts(lo, hi), aim, budget, stop));
     }
-    if let Some(carried) = carried::Carried::new(&field, aim) {
+    if let Some(carried) = carried::Carried::new(&field, (lo, hi), aim) {
         return distance(search(&carried, &carried.cuts(lo, hi), aim, budget, stop));
     }
     let mut breaks = knots3(curve);
