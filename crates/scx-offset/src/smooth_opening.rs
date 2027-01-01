@@ -26,18 +26,21 @@
 //! edges proved harmless let the offset run, any other one ends in the named refusal ([`slanted`]).
 
 use core::f64::consts::PI;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
 
-use scx_bodyq::{BodyqError, Tangency, face_surface, outward_normal, tangent_all_along};
+use scx_bodyq::{
+    BodyqError, BodyqRefusal, Tangency, face_surface, outward_normal, tangent_all_along,
+};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Event, Report, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Origin, Use, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, Fin, Origin, Use, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{atan2, cos};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -383,74 +386,150 @@ struct Beside<'a> {
     smooth: bool,
 }
 
-/// What is paid for a use of an edge before it is looked up: a body finds it among the first 65 uses of its face, or in an index that it
-/// keeps of a longer one.
-const LOOKUP: usize = 66;
+/// The most uses of a face read one after another to find one, before they are all put in a table.
+const WALKED: usize = 64;
+
+/// The uses by edge and sense of the faces of many uses that were asked for one, each face read whole once.
+///
+/// The body keeps such an index too, but makes it at the first question, of any caller and unpaid. Here every use read is
+/// paid for and the stop asked before it, and the price is the same whether the body has made its own or not.
+#[derive(Default)]
+struct Tables<'a>(BTreeMap<FaceId, BTreeMap<(EdgeId, bool), Use<'a>>>);
+
+impl<'a> Tables<'a> {
+    /// The use of `edge` behind its fin `fin`.
+    fn use_of(
+        &mut self,
+        body: &'a Brep,
+        edge: EdgeId,
+        fin: Fin,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Use<'a>, OffsetError> {
+        let key = |u: Use<'_>| (u.edge().id(), u.sense() == Sense::Forward);
+        let asked = (edge, fin.sense == Sense::Forward);
+        // a finished body has every face and use its edges name
+        let none = |entity| {
+            let absent = BodyqError::Refused(BodyqRefusal::NoEntity { entity });
+            OffsetError::Defect(OffsetDefect::Query(absent))
+        };
+        pay(budget, stop, 1)?;
+        let table = match self.0.entry(fin.face) {
+            Entry::Occupied(made) => made.into_mut(),
+            Entry::Vacant(new) => {
+                let face = body
+                    .face(fin.face)
+                    .ok_or_else(|| none(Entity::Face(fin.face)))?;
+                for u in face.uses().take(WALKED) {
+                    pay(budget, stop, 1)?;
+                    if key(u) == asked {
+                        return Ok(u);
+                    }
+                }
+                let mut table = BTreeMap::new();
+                for u in face.uses() {
+                    pay(budget, stop, 1)?;
+                    table.entry(key(u)).or_insert(u);
+                }
+                new.insert(table)
+            }
+        };
+        let found = table.get(&asked).copied();
+        found.ok_or_else(|| none(Entity::Edge(edge)))
+    }
+}
+
+/// A point of a face and the normal out of the body there, where they are read.
+type Reading = Option<(Point3, Vec3)>;
+
+/// The closed faces' side of an edge.
+struct Closed<'a> {
+    /// Their uses of it in radial order, a face that meets it twice with both; none where the edge is proved to turn.
+    /// Each with its reading at the middle, taken where the edge is not proved smooth.
+    uses: Vec<(Use<'a>, Reading)>,
+    /// Proved smooth all along.
+    smooth: bool,
+}
 
 /// Every edge at which one of the `opened` faces may run smoothly into a closed one: all but those proved to turn by more than [`SMOOTH`]
 /// at a place, or screened out by [`turns_in_the_middle`]. One that has not just two faces is read as the open face's with each closed
 /// one, and never as smooth.
+///
+/// An edge's closed side is read once, however many open faces meet there, and each use once at its middle; then a unit is paid
+/// for each open use with each closed one.
 fn smooth_edges<'a>(
     body: &'a Brep,
     opened: &BTreeSet<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Beside<'a>>, OffsetError> {
-    let mut found = Vec::new();
+    let (mut found, mut tables) = (Vec::new(), Tables::default());
+    let mut sides: BTreeMap<EdgeId, Closed<'a>> = BTreeMap::new();
     for &o in opened {
-        for u in body.face(o).into_iter().flat_map(Face::uses) {
+        for open in body.face(o).into_iter().flat_map(Face::uses) {
             pay(budget, stop, 1)?;
-            let e = u.edge();
+            let e = open.edge();
             if matches!(e.shape(), EdgeShape::Collapsed) {
                 continue;
             }
-            let mut told = None;
-            if e.fins().len() == 2 {
-                pay(budget, stop, 2)?;
-                if e.fins().all(|f| opened.contains(&f.face)) {
-                    continue;
+            let closed = match sides.entry(e.id()) {
+                Entry::Occupied(read) => read.into_mut(),
+                Entry::Vacant(new) => {
+                    new.insert(closed_side(body, e, opened, &mut tables, budget, stop)?)
                 }
-                told = runs_smoothly(body, e.id(), budget, stop)?;
-                if told == Some(false) {
-                    continue;
+            };
+            let smooth = closed.smooth;
+            let at = if smooth || closed.uses.is_empty() {
+                None
+            } else {
+                middle_of(body, open, budget, stop)?
+            };
+            for &(wall, there) in &closed.uses {
+                pay(budget, stop, 1)?;
+                if smooth || !turns_in_the_middle(body, [at, there]) {
+                    let uses = [open, wall];
+                    found.push(Beside { uses, smooth });
                 }
             }
-            let smooth = told == Some(true);
-            closed_beside(body, u, smooth, e.uses(), opened, &mut found, budget, stop)?;
         }
     }
     Ok(found)
 }
 
-/// Adds to `found` the use `open` with each of `round`, the uses of its edge, that is a closed face's: each use is paid for and the stop asked
-/// before it is looked up, once, so a crowded edge takes work by its number of uses, and a face that meets the edge twice is there
-/// with both of its uses.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one walk, its edge's state beside it"
-)]
-fn closed_beside<'a>(
+/// The closed faces' side of the edge `e`: its fins are read once, and only a closed face's is looked up. An edge with none is
+/// done by its fins.
+fn closed_side<'a>(
     body: &'a Brep,
-    open: Use<'a>,
-    smooth: bool,
-    mut round: impl ExactSizeIterator<Item = Use<'a>>,
+    e: Edge<'a>,
     opened: &BTreeSet<FaceId>,
-    found: &mut Vec<Beside<'a>>,
+    tables: &mut Tables<'a>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), OffsetError> {
-    while round.len() > 0 {
-        pay(budget, stop, LOOKUP)?;
-        let Some(closed) = round.next() else { break };
-        if opened.contains(&closed.face().id()) {
-            continue;
-        }
-        let uses = [open, closed];
-        if smooth || !turns_in_the_middle(body, uses, budget, stop)? {
-            found.push(Beside { uses, smooth });
+) -> Result<Closed<'a>, OffsetError> {
+    let (mut fins, mut smooth) = (Vec::new(), false);
+    for fin in e.fins() {
+        pay(budget, stop, 1)?;
+        if !opened.contains(&fin.face) {
+            fins.push(fin);
         }
     }
-    Ok(())
+    if !fins.is_empty() && e.fins().len() == 2 {
+        match runs_smoothly(body, e.id(), budget, stop)? {
+            Some(false) => fins.clear(),
+            told => smooth = told.is_some(),
+        }
+    }
+    let mut uses = Vec::new();
+    for fin in fins {
+        let wall = tables.use_of(body, e.id(), fin, budget, stop)?;
+        let at = if smooth {
+            None
+        } else {
+            middle_of(body, wall, budget, stop)?
+        };
+        uses.push((wall, at));
+    }
+    Ok(Closed { uses, smooth })
 }
 
 /// Whether an open face has an edge smooth to a closed one, and at every such edge the wall ends square here.
@@ -528,24 +607,17 @@ fn runs_smoothly(
     }
 }
 
-/// Whether the normals out of two faces, read at the middle of each one's own `uses` of an edge, lie more than a degree apart at one place.
+/// Whether the normals out of two faces, each read at the middle of its own use of an edge ([`middle_of`]), lie more than a degree
+/// apart at one place.
 ///
 /// A numerical screen, no proof: two readings to rounding, at one place only where both images run along the edge alike (else it says
 /// no, and the edge stays a risk). Asked where [`tangent_all_along`] tells nothing, so that an edge plainly sharp isn't refused.
-fn turns_in_the_middle(
-    body: &Brep,
-    uses: [Use<'_>; 2],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, OffsetError> {
-    let (Some(a), Some(b)) = (
-        middle_of(body, uses[0], budget, stop)?,
-        middle_of(body, uses[1], budget, stop)?,
-    ) else {
-        return Ok(false);
+fn turns_in_the_middle(body: &Brep, read: [Reading; 2]) -> bool {
+    let [Some(a), Some(b)] = read else {
+        return false;
     };
     let same = a.0.distance(b.0) <= body.resolution().zone().mm();
-    Ok(same && atan2(a.1.cross(b.1).length(), a.1.dot(b.1)) > 2.0 * SMOOTH)
+    same && atan2(a.1.cross(b.1).length(), a.1.dot(b.1)) > 2.0 * SMOOTH
 }
 
 /// The point of a face at the middle of its use `on` of an edge, and the normal out of the body there.
@@ -554,7 +626,7 @@ fn middle_of(
     on: Use<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Point3, Vec3)>, OffsetError> {
+) -> Result<Reading, OffsetError> {
     pay(budget, stop, 2)?;
     let UseGeom::Pcurve { curve, interval } = on.geom() else {
         return Ok(None);
@@ -1002,13 +1074,13 @@ fn cosines(mid: f64, half: f64) -> [f64; 2] {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use scx_brep::op::PlainCx;
     use scx_brep::{
         Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellId,
-        ShellRecord, Use, VertexRecord,
+        ShellRecord, VertexRecord,
     };
     use scx_curve::{Circle, Curve, Ellipse, Line};
     use scx_num::extent1d::Extent1d;
@@ -1022,9 +1094,10 @@ mod tests {
     use scx_surface::{Cone, Cylinder, Plane, Surface, Torus};
 
     use super::{
-        Budget, LOOKUP, OffsetError, PI, Point3, Stop, Way, all_smooth_at, anywhere, closed_beside,
-        cosines, slanted, smooth_edges, stays_clear, way,
+        Budget, OffsetError, PI, Point3, Stop, Way, all_smooth_at, anywhere, cosines, slanted,
+        smooth_edges, stays_clear, way,
     };
+    use crate::terms::payments::stopped_after;
 
     const ZONE: f64 = 5e-6;
 
@@ -1199,8 +1272,9 @@ mod tests {
         assert_eq!(about_z(&net(&p, 1.0), [0.0, 1.0]), None);
     }
 
-    /// `n / 2` tetrahedra on one edge, the unit along z: a solid edge of `n` faces.
-    fn fan(n: u32) -> (Brep, EdgeId) {
+    /// `n / 2` tetrahedra on one edge, the unit along z: a solid edge of `n` faces. The first one's edge from the origin along x
+    /// is in `cut` equal pieces, so each of its two faces there has `cut + 2` uses; on the second the edge of all is the last of them.
+    fn fan(n: u32, cut: u32) -> (Brep, EdgeId) {
         let doc = Document::default();
         let mut d = Draft::new();
         let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
@@ -1214,98 +1288,134 @@ mod tests {
         let ids: Vec<_> = (points.iter())
             .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
             .collect();
+        // the places along the edge in pieces, from the origin to the first corner
+        let mut along = vec![(points[0], ids[0])];
+        along.extend((1..cut).map(|k| {
+            let p = Point3::new(f64::from(k) / f64::from(cut), 0.0, 0.0);
+            (p, d.add_vertex(VertexRecord::new(p)).unwrap())
+        }));
+        along.push((points[2], ids[2]));
         let mut edges = std::collections::BTreeMap::new();
         for a in (2..points.len()).step_by(2) {
             let b = a + 1;
             for face in [[0, b, a], [0, a, 1], [0, 1, b], [a, b, 1]] {
-                let uses = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| {
+                let mut uses = Vec::new();
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
                     let (p, q) = (face[i].min(face[j]), face[i].max(face[j]));
-                    let edge = *edges.entry((p, q)).or_insert_with(|| {
-                        let line = Line::new(points[p], points[q] - points[p]).unwrap();
-                        let shape = EdgeShape::Curve {
-                            curve: Curve::Line(line),
-                            interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    let pieces: &Vec<EdgeId> = edges.entry((p, q)).or_insert_with(|| {
+                        let whole = [(points[p], ids[p]), (points[q], ids[q])];
+                        let row = if (p, q) == (0, 2) { &along[..] } else { &whole };
+                        let piece = |w: &[(Point3, _)]| {
+                            let line = Line::new(w[0].0, w[1].0 - w[0].0).unwrap();
+                            let shape = EdgeShape::Curve {
+                                curve: Curve::Line(line),
+                                interval: Extent1d::new(0.0, 1.0).unwrap(),
+                            };
+                            d.add_edge(EdgeGeom::new(shape, [w[0].1, w[1].1])).unwrap()
                         };
-                        d.add_edge(EdgeGeom::new(shape, [ids[p], ids[q]])).unwrap()
+                        row.windows(2).map(piece).collect()
                     });
-                    let on = face[i] < face[j];
-                    (edge, if on { Sense::Forward } else { Sense::Reversed })
-                });
+                    if face[i] < face[j] {
+                        uses.extend(pieces.iter().map(|&e| (e, Sense::Forward)));
+                    } else {
+                        uses.extend(pieces.iter().rev().map(|&e| (e, Sense::Reversed)));
+                    }
+                }
                 let [p, q, r] = face.map(|k| points[k]);
                 let frame = Frame::new(p, (q - p).cross(r - p), q - p).unwrap();
                 let plane = Surface::Plane(Plane::new(frame));
-                let loops = d.exact_loops(&plane, &[uses.to_vec()], &doc).unwrap();
+                let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
                 d.add_face(FaceRecord::new(plane, [outside, inside], loops))
                     .unwrap();
             }
         }
-        let axis = edges[&(0, 1)];
+        let axis = edges[&(0, 1)][0];
         d.order_fins(axis, ZONE).unwrap();
         (d.finish(&doc).map_err(|u| u.cause).unwrap().0, axis)
     }
 
-    /// The use of `e` on the face of its first fin.
-    fn first_use(b: &Brep, e: EdgeId) -> Use<'_> {
-        b.edge(e).unwrap().uses().next().unwrap()
+    /// The faces on the edge `e` in radial order.
+    fn round(b: &Brep, e: EdgeId) -> Vec<FaceId> {
+        b.edge(e).unwrap().fins().map(|f| f.face).collect()
     }
 
-    /// A crowded edge is gone round once: each of its uses is looked up once, and the work grows as their number, not its square. A
-    /// grant one short is a spent budget, and a stop set at a use is heard before the next is looked up.
+    /// What the search of `body` with its faces `opened` takes, and how many edges it finds.
+    fn searched(body: &Brep, opened: &BTreeSet<FaceId>) -> (u64, usize) {
+        let mut budget = Budget::unlimited();
+        let found = smooth_edges(body, opened, &mut budget, &Stop::new()).unwrap();
+        (budget.used(), found.len())
+    }
+
+    /// A crowded edge's closed side is read once for all the open faces there: with all of them open, one, or half, the work grows
+    /// as the number of faces, but for the unit for each open one with each closed one. With all open none is looked up.
     #[test]
-    fn a_crowded_edge_is_gone_round_once_on_the_budget_and_stops_in_it() {
-        let run = |n: u32, grant: u64, set: Option<usize>| {
-            let (body, axis) = fan(n);
-            let open = first_use(&body, axis);
-            let (mut budget, stop, looked) = (Budget::new(grant), Stop::new(), AtomicUsize::new(0));
-            let round = body.edge(axis).unwrap().uses().inspect(|_| {
-                if Some(looked.fetch_add(1, Ordering::Relaxed) + 1) == set {
-                    stop.set();
-                }
-            });
-            let opened = [open.face().id()].into();
-            let mut found = Vec::new();
-            let done = closed_beside(
-                &body,
-                open,
-                false,
-                round,
-                &opened,
-                &mut found,
-                &mut budget,
-                &stop,
-            );
-            (done, budget.used(), looked.load(Ordering::Relaxed))
+    fn a_crowded_edge_is_read_once_for_all_its_open_faces() {
+        let sizes = [32_u32, 128, 512].map(|n| {
+            let (body, axis) = fan(n, 1);
+            let on = round(&body, axis);
+            let (all, half) = (on.len(), on.len() / 2);
+            [all, half, 1].map(|k| {
+                let opened = on.iter().take(k).copied().collect();
+                let pairs = u64::try_from(k * (all - k)).unwrap();
+                searched(&body, &opened).0 - pairs
+            })
+        });
+        for k in 0..3 {
+            let [a, b, c] = sizes.map(|row| row[k]);
+            assert_eq!(c - b, 4 * (b - a), "{k}: {a} {b} {c}");
+        }
+        // an open face's three uses, and two fins and a proof for each of its other edges: no use of the axis is looked up
+        let [all, ..] = sizes[2];
+        assert!(all <= 512 * 16, "{all}");
+    }
+
+    /// The use asked for is the last of a face of many: the face is read whole, once, and that is paid for, the same whether the
+    /// body has made an index of its own before or not.
+    #[test]
+    fn a_late_use_on_a_long_face_is_paid_for_cold_and_warm() {
+        let sizes = [512_u32, 4096, 16384].map(|cut| {
+            let (body, axis) = fan(4, cut);
+            let long = body.edge(axis).unwrap();
+            let on = round(&body, axis);
+            let uses = |f: &FaceId| body.face(*f).unwrap().uses().count();
+            let short = *on.iter().find(|f| uses(f) == 3).unwrap();
+            let opened = [short].into();
+            let cold = searched(&body, &opened);
+            // the body's own index is made here
+            let late = long.uses().map(scx_brep::Use::position).max();
+            assert_eq!(late, usize::try_from(cut + 1).ok());
+            assert_eq!(searched(&body, &opened), cold, "{cut}");
+            cold.0
+        });
+        let [a, b, c] = sizes;
+        // a unit for each use of the long face whose last use is asked for; the other one's is found near its start
+        assert_eq!([b - a, c - b], [4096 - 512, 16384 - 4096], "{sizes:?}");
+    }
+
+    /// A short grant is a spent budget, one unit short too, and a stop is heard at whatever payment it comes, in the long face too.
+    #[test]
+    fn a_long_face_is_read_on_the_budget_and_stops_in_it() {
+        let (body, axis) = fan(4, 512);
+        let on = round(&body, axis);
+        let uses = |f: &FaceId| body.face(*f).unwrap().uses().count();
+        let opened = [*on.iter().find(|f| uses(f) == 3).unwrap()].into();
+        let whole = searched(&body, &opened).0;
+        let run = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let done = smooth_edges(&body, &opened, &mut budget, stop).map(|found| found.len());
+            (done, budget.used())
         };
-        for n in [32_u32, 128, 512] {
-            let (done, work, looked) = run(n, u64::MAX, None);
-            done.unwrap();
-            // a lookup each, and two readings of two for each closed one
-            let (n, lookup) = (u64::from(n), u64::try_from(LOOKUP).unwrap());
-            assert_eq!(work, n * lookup + 4 * (n - 1));
-            assert_eq!(u64::try_from(looked).unwrap(), n);
+        assert!(run(whole, &Stop::new()).0.is_ok());
+        for grant in [0, 1, 64, whole / 2, whole - 1] {
+            let done = run(grant, &Stop::new()).0;
+            assert!(matches!(done, Err(OffsetError::Exhausted)), "{grant}");
         }
-        let whole = run(128, u64::MAX, None).1;
-        for grant in [0, 1, whole / 2, whole - 1] {
-            assert!(
-                matches!(run(128, grant, None).0, Err(OffsetError::Exhausted)),
-                "{grant}"
-            );
+        for left in [0, 1, 60, 130, 300, 500] {
+            let (done, used) = stopped_after(left, |stop| run(u64::MAX, stop));
+            assert!(matches!(done, Err(OffsetError::Stopped)), "{left}");
+            // no payment but a tangency's or a reading's is of more than a unit
+            assert!((left..left + 64).contains(&used), "{left}: {used}");
         }
-        for at in [1, 2, 60, 127] {
-            let (done, _, looked) = run(128, u64::MAX, Some(at));
-            assert!(matches!(done, Err(OffsetError::Stopped)), "{at}");
-            assert_eq!(looked, at);
-        }
-        // the whole search, from the open face's loop on
-        let search = |n: u32| {
-            let (body, axis) = fan(n);
-            let opened = [first_use(&body, axis).face().id()].into();
-            let mut budget = Budget::unlimited();
-            smooth_edges(&body, &opened, &mut budget, &Stop::new()).unwrap();
-            budget.used()
-        };
-        let [a, b, c] = [32, 128, 512].map(search);
-        assert_eq!((c - b), 4 * (b - a), "{a} {b} {c}");
     }
 
     /// A sheet on the seam of a drum, half a degree off its tangent plane: the drum meets that edge twice, and each of its
