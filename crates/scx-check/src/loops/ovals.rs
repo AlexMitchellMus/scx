@@ -196,7 +196,9 @@ impl Oval {
                 return Ok(None);
             };
             (play, off) = (play.max(part), off.max(more));
-            if !(Ivl::from(play).mul_ulp(long).add_ulp(Ivl::from(off)).hi <= most) {
+            // Asked this way round, a NaN is not near.
+            let near = Ivl::from(play).mul_ulp(long).add_ulp(Ivl::from(off)).hi <= most;
+            if !near {
                 return Ok(None);
             }
         }
@@ -305,7 +307,8 @@ impl Conic {
         let [a, b, c] = points.as_slice() else {
             return None;
         };
-        if !(least > 0.0) {
+        let weighed = least > 0.0;
+        if !weighed {
             return None;
         }
         // `x^2 + y^2 - w^2` and `w^2`, a coefficient each.
@@ -321,7 +324,8 @@ impl Conic {
         for (over, weight) in [of(a, a), of(a, b), middle, of(b, c), of(c, c)] {
             e = e.max(over.enclosure().div_ulp(weight.enclosure()).mag());
         }
-        if !(e < 0.5) {
+        let small = e < 0.5;
+        if !small {
             return None;
         }
         // `|r^2 - 1|` is no more than `e`, so `|r - 1|` no more than `e / (1 + sqrt(1 - e))`.
