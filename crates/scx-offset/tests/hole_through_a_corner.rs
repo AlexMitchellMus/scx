@@ -301,7 +301,9 @@ fn a_stop_ends_the_look_at_a_cut_corner() {
 
 /// What the look at the hole, the filling, the move and the drilling take is all said, once, and every
 /// grant short of it ends the move. While the look is read nothing is spent past the grant; after it no more
-/// past it than the same move of the plate without a hole spends, whose own steps can overrun a little.
+/// past it than the same move of the plate without a hole spends, whose own steps can overrun a little,
+/// and one unit: a step there starts on the whole grant with 89 units spent before it, and ends in a single
+/// charge, of at most 6 units with the hole and 5 without.
 #[test]
 fn a_short_grant_ends_the_look_at_a_cut_corner() {
     let doc = Document::default();
@@ -334,6 +336,6 @@ fn a_short_grant_ends_the_look_at_a_cut_corner() {
     // up to and with the grant that the look takes whole, the filling not begun
     for (at, q, look) in [([36.0, 4.0], 3.0, 20), ([30.0, 4.0], 4.5, 31)] {
         let past = read(&cut(&plain, &bore(at, q, -5.0)), look, &format!("{q}"));
-        assert!(past[0] == 0 && past[1] <= most, "{q}: {past:?}, {most}");
+        assert!(past[0] == 0 && past[1] <= most + 1, "{q}: {past:?}, {most}");
     }
 }
