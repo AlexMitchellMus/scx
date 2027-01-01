@@ -4,8 +4,10 @@
 //! A proof charges its enclosures one by one. Beside them it reads boxes in walks that cost little
 //! each and are many together: the pieces of one side against the other's, most of them apart, and
 //! each tube piece against the rest of its face's boundary. Those reads are paid a unit for every
-//! [`BLOCK`]. The stop is read at every charge and at every block, so that a set one ends the proof
-//! within one block of reads or one piece's enclosures.
+//! [`BLOCK`]. The stop is read at every charge and at every block. A read covers one box and the few
+//! steps a box takes as a rule: its first [`NEAR_MOVES`](super::tube::NEAR_MOVES) moves by whole
+//! periods, or sixteen cells of the grid it is laid in. Each further move is a read of its own, made
+//! or rejected, so no box, however wide, is walked past a set stop for longer than a block of reads.
 
 use scx_num::budget::{Budget, Stop};
 
@@ -49,14 +51,11 @@ impl<'a> Walk<'a> {
         paid
     }
 
-    /// `more` boxes about to be read: each full [`BLOCK`] of them charged.
+    /// `more` boxes about to be read: each full [`BLOCK`] of them charged, one after the other.
     pub(super) fn read(&mut self, more: usize) -> Option<()> {
         let reads = self.reads + more as u64;
         self.reads = reads % BLOCK;
-        match reads / BLOCK {
-            0 => Some(()),
-            blocks => self.charge(blocks),
-        }
+        (0..reads / BLOCK).try_for_each(|_| self.charge(1))
     }
 
     /// Whether the budget or the stop has ended the proof.

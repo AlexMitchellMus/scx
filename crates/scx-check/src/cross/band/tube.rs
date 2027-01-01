@@ -330,16 +330,38 @@ struct Ring {
     omit: (usize, [usize; 2], [usize; 2]),
 }
 
-/// The copies of `x` moved by whole periods on the closed axes (`periods`, `u` then `v`), all
-/// but `x` itself, that meet `h` (module doc, "Closed surfaces"), each with its move's whole
-/// periods `[k_u, k_v]`; `None` where `h` spans a period or more on a closed axis (a lift of
-/// every piece in it would meet it). Each copy is widened by the rounding of its move, so it
-/// holds the exact lift.
-pub(super) fn lifts(
+/// The most moves by whole periods [`each_lift`] tries for a box narrower than a period on each
+/// closed axis, against a hull narrower than one: both widths over the period are under 2 together,
+/// so with the spare move each side there are at most 4 an axis, `4 x 4` in all. The read of the box
+/// pays for these.
+pub(super) const NEAR_MOVES: usize = 16;
+
+/// How a walk over a box's lifts ended ([`each_lift`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lifts {
+    /// Every lift that meets the hull was taken, and none was turned down.
+    All,
+    /// One was turned down, and the walk ended there.
+    Failed,
+    /// `go` said no: nothing is known of the lifts not reached.
+    Ended,
+    /// The hull spans a period or more on a closed axis (a lift of every piece in it would meet
+    /// it), or a move is not a whole number in range.
+    Refused,
+}
+
+/// Gives `each` the copies of `x` moved by whole periods on the closed axes (`periods`, `u` then
+/// `v`), all but `x` itself, that meet `h` (module doc, "Closed surfaces"), each with its move's
+/// whole periods `[k_u, k_v]`, until it says no. Each copy is widened by the rounding of its move, so
+/// it holds the exact lift. `x` may span any number of periods, so the moves are made one by one, and
+/// `go` is asked before each past the first [`NEAR_MOVES`], whether it meets `h` or not.
+pub(super) fn each_lift(
     x: Extent2d,
     h: Extent2d,
     periods: [Option<f64>; 2],
-) -> Option<Vec<(Extent2d, [i64; 2])>> {
+    go: &mut impl FnMut() -> bool,
+    mut each: impl FnMut(&Extent2d, [i64; 2]) -> bool,
+) -> Lifts {
     // The whole periods `k` on one axis whose move of `[a0, a1]` can meet `[h0, h1]`, one more
     // each side for the rounding (the meet is tested exactly below).
     let ks = |(a0, a1): (f64, f64), (h0, h1): (f64, f64), p: Option<f64>| match p {
@@ -352,16 +374,22 @@ pub(super) fn lifts(
         }
         Some(_) => None,
     };
-    let (ku, kv) = (
-        ks(span(x, 0), span(h, 0), periods[0])?,
-        ks(span(x, 1), span(h, 1), periods[1])?,
-    );
+    let (Some(ku), Some(kv)) = (
+        ks(span(x, 0), span(h, 0), periods[0]),
+        ks(span(x, 1), span(h, 1), periods[1]),
+    ) else {
+        return Lifts::Refused;
+    };
     let moved = |a: (f64, f64), k: i64, p: Option<f64>| shifted(a, p.map_or(0.0, |p| k as f64 * p));
-    let mut out = Vec::new();
+    let mut tried = 0_usize;
     for i in ku {
         for j in kv.clone() {
             if i == 0 && j == 0 {
                 continue;
+            }
+            tried = tried.saturating_add(1);
+            if tried > NEAR_MOVES && !go() {
+                return Lifts::Ended;
             }
             let (u, v) = (
                 moved(span(x, 0), i, periods[0]),
@@ -369,12 +397,28 @@ pub(super) fn lifts(
             );
             if let Some(b) = Extent2d::from_bounds(u.0, v.0, u.1, v.1)
                 && !b.are_disjoint(&h, 0.0)
+                && !each(&b, [i, j])
             {
-                out.push((b, [i, j]));
+                return Lifts::Failed;
             }
         }
     }
-    Some(out)
+    Lifts::All
+}
+
+/// The lifts of [`each_lift`] in a list; `None` where it refuses.
+#[cfg(test)]
+pub(super) fn lifts(
+    x: Extent2d,
+    h: Extent2d,
+    periods: [Option<f64>; 2],
+) -> Option<Vec<(Extent2d, [i64; 2])>> {
+    let mut out = Vec::new();
+    let all = each_lift(x, h, periods, &mut || true, |b, k| {
+        out.push((*b, k));
+        true
+    });
+    (all == Lifts::All).then_some(out)
 }
 
 /// How far two pieces' enclosures of one cut overlap by rounding, over the cut's size: a pcurve
@@ -464,9 +508,9 @@ fn met(before: Extent2d, next: Extent2d) -> Extent2d {
 /// every other boundary piece of `others` that meets the box grown `w` across and the range of
 /// `l` over it, and to [`NARROW`] times the piece's uv length. On a surface closed in `u` or
 /// `v` (`periods`) each other piece is read at its moves by whole periods too, as the claims
-/// read it ([`lifts`]; row `PF6901`). Sizing only: the claims are proved at whatever width this
+/// read it ([`each_lift`]; row `PF6901`). Sizing only: the claims are proved at whatever width this
 /// gives; `None` where the grown box cannot be formed, or where `go`, asked before each piece is
-/// read, says no.
+/// read and before its further moves, says no: no width is given for a walk that did not end.
 // perf: row PF6901: on a closed surface only, each other piece's moves per narrowed piece.
 fn narrowed(
     w: f64,
@@ -503,22 +547,25 @@ fn narrowed(
         }
     };
     let closed = periods.iter().any(Option::is_some);
-    let w = others.iter().try_fold(w, |w, x| {
+    let mut w = w;
+    for x in others {
         if !go() {
             return None;
         }
-        let w = cut(w, x);
+        w = cut(w, x);
         if !closed {
-            return Some(w);
+            continue;
         }
-        // where the grown box spans a period the claims fail at this width whatever is read
-        Some(
-            lifts(*x, grown, periods)
-                .into_iter()
-                .flatten()
-                .fold(w, |w, (x, _)| cut(w, &x)),
-        )
-    })?;
+        let lifts = each_lift(*x, grown, periods, &mut go, |x, _| {
+            w = cut(w, x);
+            true
+        });
+        match lifts {
+            Lifts::Ended => return None,
+            // where the grown box spans a period the claims fail at this width whatever is read
+            Lifts::All | Lifts::Failed | Lifts::Refused => {}
+        }
+    }
     let len = e.x_length().max(e.y_length());
     let dl = du.max(dv);
     Some(if dl > 0.0 {
@@ -661,8 +708,9 @@ impl Tube<'_> {
     }
 
     /// The edge read as a ring on the cover (module doc, "Rings"), over `span`; `None` where
-    /// any condition fails, and the tube is laid as on an open edge.
-    fn ring(&self, (t0, t1): (f64, f64)) -> Option<Ring> {
+    /// any condition fails, and the tube is laid as on an open edge, or where the reads of the loops'
+    /// uses end on `walk`, which then says so.
+    fn ring(&self, (t0, t1): (f64, f64), walk: &mut Walk<'_>) -> Option<Ring> {
         let dom = self.surface.domain();
         let periods = [dom.u.period(), dom.v.period()];
         let (a, b) = (
@@ -686,11 +734,16 @@ impl Tube<'_> {
         // on the cover, and the gap pieces at its ends inside the joint or its move back one
         // lap.
         for (li, l) in self.face.loops().enumerate() {
-            let uses: Vec<Use<'_>> = l.uses().collect();
-            let Some(k) = uses
-                .iter()
-                .position(|u| core::ptr::eq(u.record(), self.own))
-            else {
+            let mut uses: Vec<Use<'_>> = Vec::new();
+            let mut at = None;
+            for u in l.uses() {
+                walk.read(1)?;
+                if at.is_none() && core::ptr::eq(u.record(), self.own) {
+                    at = Some(uses.len());
+                }
+                uses.push(u);
+            }
+            let Some(k) = at else {
                 continue;
             };
             let own = uses.get(k)?;
@@ -771,10 +824,10 @@ impl Tube<'_> {
         // straight gap pieces joining one use's end to the next one's start.
         // On a ring ("Rings") the seam uses beside the edge cancel on the cover and the gap
         // pieces at its ends lie in the joint: none of them is a piece of its own.
-        for l in self.face.loops() {
-            walk.read(l.uses().count()).ok_or(Spent)?;
+        let ring = self.ring(span, walk);
+        if walk.ended() {
+            return Err(Spent);
         }
-        let ring = self.ring(span);
         let omitted = |li: usize, k: usize, of: fn(&Ring) -> [usize; 2]| {
             ring.as_ref()
                 .is_some_and(|r| r.omit.0 == li && of(r).contains(&k))
@@ -787,6 +840,7 @@ impl Tube<'_> {
                 ends.push(use_ends(u));
             }
             for (k, [_, end]) in ends.iter().enumerate() {
+                walk.read(1).ok_or(Spent)?;
                 let Some(&[start, _]) = ends.get((k + 1) % ends.len()) else {
                     return Ok(None);
                 };
@@ -799,6 +853,7 @@ impl Tube<'_> {
                 }
             }
             for (k, u) in l.uses().enumerate() {
+                walk.read(1).ok_or(Spent)?;
                 if core::ptr::eq(u.record(), self.own) || omitted(li, k, |r| r.omit.1) {
                     continue;
                 }
@@ -846,9 +901,9 @@ impl Tube<'_> {
             }
             None => (Cow::Borrowed(&encl[..]), Cow::Borrowed(&encl[..])),
         };
-        // Each box is laid in the grid once.
-        walk.read(own_boxes.len() + others.len()).ok_or(Spent)?;
-        let near = Near::new(&own_boxes, &others, [dom.u.period(), dom.v.period()]);
+        let periods = [dom.u.period(), dom.v.period()];
+        let near = Near::new(&own_boxes, &others, periods, |n| walk.read(n).is_some());
+        let near = near.ok_or(Spent)?;
         let lapped = Lapped {
             n,
             ring: ring.as_ref(),
