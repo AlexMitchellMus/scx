@@ -7702,11 +7702,22 @@ impl Ctx<'_> {
             Err(_) => return Err(GeomError::Stopped),
         }
         let own = Curve::Nurbs(own);
-        match within(net, on_net, &own, over, &[self.tol], budget, self.stop) {
-            Ok(_) => Ok(Some(own)),
-            Err(Off::Gap(_)) => Ok(None),
-            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
-            Err(Off::Stopped) => Err(GeomError::Stopped),
+        // perf: searched on until decided, but for a gap within a thousandth of the tolerance of it
+        // ([`Aim::near`]). A search that may end on a bracket as wide as the tolerance ([`within`]) was
+        // left undecided by a sampled net, whose spans are few and lie up to most of the tolerance off
+        // (row PF13965: 4.10e-6 against 5e-6)
+        let aim = Aim::near(self.tol);
+        match pcurve_edge_gap(net, on_net, &own, &over, aim, budget, self.stop) {
+            Ok(b) if b.exceeds(self.tol) == Some(false) => Ok(Some(own)),
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => Err(GeomError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(GeomError::Stopped),
+            Ok(_) | Err(_) => Ok(None),
         }
     }
 
