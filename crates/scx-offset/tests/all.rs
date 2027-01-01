@@ -98,6 +98,7 @@ mod hair_beside_a_round;
 mod half_ball_poles;
 mod half_shells;
 mod high_dome;
+mod hole_breaks_out_of_the_foot;
 mod hole_grown_over_seam;
 mod hole_through_a_corner;
 mod holed_block_reblend;
