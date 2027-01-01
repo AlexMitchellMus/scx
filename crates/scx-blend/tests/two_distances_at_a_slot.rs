@@ -4,6 +4,9 @@
 //! the floor, and ends on the floor's plane. Its rail was first cut where it meets the floor edge's blend
 //! carried on, above the floor, and in a shallow slot the top edge's blend had cut it off below that
 //! already: the corner was refused.
+//!
+//! And the same mouth with a groove beside it (row `PF12826`, issue #3553): a wedge past the groove was left
+//! standing without a word, or the chamfers were refused.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -383,4 +386,151 @@ fn one_size_under_a_leaning_front_builds_in_a_shallow_slot() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `a` less `b`.
+fn less(a: &Brep, b: &Brep) -> Brep {
+    with(Proofs::Prove, |cx| boolean(a, b, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// A groove beside the slot's wall: how far off it starts, its width and its depth, and whether it is
+/// along the top or up the front, through the whole block either way.
+#[derive(Clone, Copy, Debug)]
+struct Groove {
+    off: f64,
+    wide: f64,
+    deep: f64,
+    on_top: bool,
+}
+
+impl Groove {
+    fn block(self, slot: Slot) -> Brep {
+        let x = [WALL + self.off, WALL + self.off + self.wide];
+        if self.on_top {
+            slot.block([x[0], -5.0, TOP - self.deep], [x[1], 50.0, 50.0], 0.0)
+        } else {
+            slot.block([x[0], -5.0, -5.0], [x[1], self.deep, 50.0], 0.0)
+        }
+    }
+}
+
+/// The volume of `slot` blended beside the groove, and of the same with the groove cut after: that is right.
+fn both_orders(
+    slot: Slot,
+    groove: Groove,
+    asks: &[(Pick, Cut)],
+    proofs: Proofs,
+) -> Result<(f64, f64), String> {
+    let (plain, cut) = (slot.body(), groove.block(slot));
+    let whole = blended(&plain, slot, asks, Proofs::Sample).unwrap();
+    let made = blended(&less(&plain, &cut), slot, asks, proofs).map_err(|e| e.to_string())?;
+    if !clean(&made, proofs) {
+        return Err("not clean".to_string());
+    }
+    Ok((vol(&made), vol(&less(&whole, &cut))))
+}
+
+/// The reported slot and groove. The wedge left was 1.493333, 0.729167 and 1.44 at the first three sizes.
+#[test]
+fn no_wedge_stands_past_the_reported_groove() {
+    let slot = Slot::plain(6.0, 6.0);
+    let groove = Groove {
+        off: 1.0,
+        wide: 2.0,
+        deep: 2.0,
+        on_top: false,
+    };
+    // the reported block is 40 wide, this one 60
+    let more = 20.0 * SIDE * TOP;
+    for (p, q, want) in [
+        (5.0, 4.0, 56526.24),
+        (4.0, 5.0, 56532.320833333),
+        (5.0, 3.0, 56577.582222222),
+        (5.0, 5.0, 56476.666666667),
+    ] {
+        let mut asks = [Top, Upright].map(|k| (k, Cut::Two(p, q)));
+        for proofs in BOTH {
+            let (got, after) = both_orders(slot, groove, &asks, proofs).unwrap();
+            assert!(
+                (got - more - want).abs() < 1e-5,
+                "{p}, {q}, {proofs:?}: {got}"
+            );
+            assert!((got - after).abs() < 1e-5, "{p}, {q}, {proofs:?}: {after}");
+            asks.reverse();
+        }
+    }
+}
+
+/// Chamfers beside a groove take what they take where the groove is cut after, whatever the edges, the
+/// sizes, their order and the way the groove runs.
+#[test]
+fn chamfers_beside_a_groove_are_those_the_groove_is_cut_after() {
+    let two = |p, q| [Cut::Two(p, q); 3];
+    let sizes = [
+        two(5.0, 4.0),
+        two(4.0, 5.0),
+        two(5.0, 3.0),
+        two(3.0, 5.0),
+        [Cut::One(5.0); 3],
+        [Cut::One(5.0), Cut::One(3.0), Cut::One(4.0)],
+    ];
+    let mut wrong = Vec::new();
+    let mut n = 0;
+    for cuts in sizes {
+        for (off, wide, deep) in [(1.0, 2.0, 2.0), (1.0, 2.0, 4.0), (2.5, 7.0, 2.0)] {
+            for on_top in [false, true] {
+                let groove = Groove {
+                    off,
+                    wide,
+                    deep,
+                    on_top,
+                };
+                for picks in [&CORNER[..2], &CORNER[..], &MOUTH[..]] {
+                    let mut asks: Vec<(Pick, Cut)> = picks
+                        .iter()
+                        .map(|&p| match p {
+                            Top | TopLeft | Back => (p, cuts[0]),
+                            Upright | UprightLeft => (p, cuts[1]),
+                            Floor => (p, cuts[2]),
+                        })
+                        .collect();
+                    n += 1;
+                    if n % 3 == 0 {
+                        asks.reverse();
+                    }
+                    let mut slot = Slot::plain(6.0, 6.0);
+                    slot.turned = n % 5 < 2;
+                    let proofs = BOTH[n / 2 % 2];
+                    match both_orders(slot, groove, &asks, proofs) {
+                        Ok((got, want)) if (got - want).abs() < 1e-5 => {}
+                        got => wrong.push(format!(
+                            "{asks:?}, {groove:?}, {slot:?}, {proofs:?}: {got:?}"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The reported wide slot with a groove along the top: 5 and 5 is one distance of 5. It was refused, "the
+/// face is not one of the edge's faces".
+#[test]
+fn two_like_distances_are_one_beside_a_groove() {
+    let slot = Slot::plain(18.0, 20.0);
+    let groove = Groove {
+        off: 4.0,
+        wide: 7.0,
+        deep: 2.0,
+        on_top: true,
+    };
+    for proofs in BOTH {
+        let of = |cut| both_orders(slot, groove, &MOUTH.map(|p| (p, cut)), proofs).unwrap();
+        let (one, two) = (of(Cut::One(5.0)), of(Cut::Two(5.0, 5.0)));
+        assert!((one.0 - two.0).abs() < 1e-6, "{proofs:?}: {one:?}, {two:?}");
+        assert!((two.0 - two.1).abs() < 1e-5, "{proofs:?}: {two:?}");
+    }
 }

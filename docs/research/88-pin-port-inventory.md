@@ -182371,3 +182371,22 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Left.** With all the faces at the corner stored as splines, 2,127 of those 2,880 rows are refused, one distance and two alike, as on the base.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
 - Tests: `two_distances_at_a_slot.rs`.
+
+## PF12826 as built (01-01): chamfers of two distances beside a groove (#3553)
+
+- **Was.** A slot's mouth with a groove beside it, its chamfers asked edge by edge, as two distances are. Three faults. (1) The edge
+  whose chamfer is off its own face went first alone, and the next one, which leaves its face at the groove, started at the groove's far wall:
+  the stock past the groove stayed beside the first cut, without a word (1.493333 at 5 and 4). (2) In one pass, a piece in the gap of
+  two chamfers' turn was given the neighbour's whole wedge as its extent, so two that are apart were taken to meet: "changes the same
+  faces" at 3 and 5. (3) A chamfer's `along` was not followed through the pass before it: "the face is not one of the edge's faces".
+- **Now.** `leaving_beside_off` (`insert.rs`) puts two asks in one pass where their convex chamfers meet at a turn, one off its face and
+  the other leaving its own. `heights` (`crease.rs`) bounds a gap piece by both prisms it lies in. `after_lead` follows `along` by
+  `bounded_piece`, as `carried` does, with one ask for each face it is now.
+- **Right** is the plain slot's chamfers with the groove cut after.
+- **Measured** against the branch without it: 10,080 rows (14 sets of sizes, five sets of edges, 18 grooves through the block, slots 6 by 6 and 9 by 20,
+  turned, both kinds of proof). Every chamfer is right, and no row that was right is lost.
+- **Not rounds.** With rounds in the rule 333 rows more built, but two tests failed: three rounds over an opening, and a far round behind a
+  swept turn, were refused. Rounds at such a mouth, each asked alone, stay as they were: many are refused where solidcore builds them.
+- **Left.** A groove that ends blind in the front, one distance and two alike: refused, as before.
+- pin-shape: none. sampled: none. retries: none. slow-downs: not measured.
+- Tests: `two_distances_at_a_slot.rs`; `groove_beside_a_slot.rs` without its exception for two distances.

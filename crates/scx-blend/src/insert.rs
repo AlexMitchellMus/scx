@@ -11098,6 +11098,21 @@ fn now_of(e: EdgeId, owned: &[EdgeId], before: &Changes) -> Result<Vec<EdgeId>, 
     Ok(if pieces.is_empty() { vec![of] } else { pieces })
 }
 
+/// The face a chamfer named as `along` is measured on at `edge` of `at`, after a pass that left `pieces` of
+/// it: `along` itself where it bounds the edge still, or the piece that does; `None` where none does.
+fn bounded_piece(at: &Brep, edge: EdgeId, along: FaceId, pieces: &[FaceId]) -> Option<FaceId> {
+    let beside = || {
+        at.edge(edge)
+            .into_iter()
+            .flat_map(scx_brep::Edge::fins)
+            .map(|f| f.face)
+    };
+    if beside().any(|f| f == along) {
+        return Some(along);
+    }
+    beside().find(|f| pieces.contains(f))
+}
+
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
 /// edge kept is itself, an edge split is its pieces, an edge taken out and made again from it
 /// alone is the edges made, edges joined are the one edge they are, asked once
@@ -11127,11 +11142,7 @@ fn carried(
         let size = match &ask.size {
             crate::Size::Chamfer(c) => crate::Size::Chamfer(c.with_along(|along| {
                 let cut = before.faces.split_of(along);
-                at.edge(edge)
-                    .into_iter()
-                    .flat_map(scx_brep::Edge::fins)
-                    .map(|f| f.face)
-                    .find(|f| cut.is_some_and(|s| s.pieces.contains(f)))
+                bounded_piece(at, edge, along, cut.map_or(&[][..], |s| &s.pieces[..]))
                     .unwrap_or(along)
             })),
             size => size.clone(),
@@ -18469,6 +18480,8 @@ fn overflow_first(
     let mut pairs = mitred_asks(body, plan, asks, budget, cx.stop).map_err(InsertError::Plan)?;
     // row PF9553: so does a filling chamfer at the end of a wide cutting one
     pairs.extend(mixed_chamfers(plan, asks));
+    // issue #3553: so does one that leaves its face beside a blend off its own
+    pairs.extend(leaving_beside_off(plan, asks, (&off, &past), budget, stop)?);
     let mut grew = true;
     while grew {
         grew = false;
@@ -18844,6 +18857,24 @@ pub(crate) fn after_lead(
     for (i, of_ask) in &rest {
         let i = *i;
         let Some(a) = asks.get(i) else { continue };
+        let along = match &a.size {
+            crate::Size::Chamfer(c) => c.along(),
+            _ => None,
+        };
+        // what the lead left of the face a chamfer names (issue #3553)
+        let named = match along {
+            Some(along) => {
+                let charge = |n| spend_units(budget, cx.stop, n as u64);
+                first
+                    .done
+                    .changes
+                    .faces
+                    .kept_index(charge)?
+                    .of(along)
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let mut edges = Vec::new();
         for &e in of_ask {
             if carried.contains(&e) {
@@ -18888,10 +18919,35 @@ pub(crate) fn after_lead(
             of.extend(pieces.iter().map(|&p| (p, e, i)));
             edges.extend(pieces);
         }
-        if !edges.is_empty() {
+        // one ask for each face the chamfer is measured on now. An edge on none goes with the first, and
+        // where one still bounds the face named they stay one ask: a smooth chain reads the face of each
+        // of its edges off the next
+        let mut by_face: Vec<(Option<FaceId>, Vec<EdgeId>)> = Vec::new();
+        let mut on = Vec::with_capacity(edges.len());
+        for e in edges {
+            spend_units(budget, cx.stop, 1 + named.len() as u64)?;
+            on.push((
+                e,
+                along.and_then(|f| bounded_piece(&first.done.body, e, f, &named)),
+            ));
+        }
+        let whole = on.iter().any(|(_, f)| *f == along) || on.iter().all(|(_, f)| f.is_none());
+        let least = on.iter().find_map(|(_, f)| *f);
+        for (e, f) in on {
+            let f = if whole { along } else { f.or(least) };
+            match by_face.iter_mut().find(|(g, _)| *g == f) {
+                Some((_, es)) => es.push(e),
+                None => by_face.push((f, vec![e])),
+            }
+        }
+        for (on, edges) in by_face {
+            let size = match (&a.size, on) {
+                (crate::Size::Chamfer(c), Some(on)) => crate::Size::Chamfer(c.with_along(|_| on)),
+                (size, _) => size.clone(),
+            };
             second.push(BlendAsk {
                 edges,
-                size: a.size.clone(),
+                size,
                 section: a.section,
             });
             places.push(i);
@@ -21122,6 +21178,57 @@ fn mitred_asks(
         }
         if mixed && sharp > 0 {
             pairs.push((pa.ask(), pb.ask()));
+        }
+    }
+    Ok(pairs)
+}
+
+/// The pairs of asks whose convex chamfers meet at a turn, one of them wider than its face there (`off`) and
+/// the other leaving its own across a sharp edge (`past`), by chain (issue #3553). Not rounds: in one pass
+/// some that build one after the other are refused. The wider one
+/// taken first takes the other's end with it, and what is left of that edge ends where the face it left
+/// does: at a groove's wall, with the stock past the groove left standing beside the first cut.
+///
+/// # Errors
+///
+/// [`InsertError::Stopped`] or [`InsertError::Exhausted`]: each corner, and each chain read for one, is paid for.
+fn leaving_beside_off(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    (off, past): (&[bool], &[bool]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(usize, usize)>, InsertError> {
+    let mut pairs = Vec::new();
+    if !off.contains(&true) {
+        return Ok(pairs);
+    }
+    let is = |of: &[bool], k: usize| of.get(k).copied().unwrap_or(false);
+    for c in plan.corners() {
+        spend(budget, stop)?;
+        let (CornerKind::Turn, &[a, b]) = (c.kind(), c.blended()) else {
+            continue;
+        };
+        let mut met = [None; 2];
+        for (k, chain) in plan.chains().iter().enumerate() {
+            spend_units(budget, stop, 1 + chain.chain().links().len() as u64)?;
+            for (slot, e) in met.iter_mut().zip([a, b]) {
+                if slot.is_none() && chain.chain().links().iter().any(|l| l.covers(e)) {
+                    *slot = Some((k, chain));
+                }
+            }
+        }
+        let [Some((i, x)), Some((j, y))] = met else {
+            continue;
+        };
+        let chord = |c: &crate::plan::Planned| {
+            asks.get(c.ask())
+                .is_some_and(|a| a.section == scx_surface::blend::Section::Chord)
+        };
+        let both = [x, y].iter().all(|c| c.bend() == Bend::Convex && chord(c));
+        let beside = |i: usize, j: usize| is(off, i) && !is(off, j) && is(past, j);
+        if both && x.ask() != y.ask() && (beside(i, j) || beside(j, i)) {
+            pairs.push((x.ask(), y.ask()));
         }
     }
     Ok(pairs)
