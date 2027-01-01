@@ -267,6 +267,46 @@ const fn lift(p: Point2) -> Point3 {
     Point3::new(p.x, p.y, 0.0)
 }
 
+/// Where the segments `p` and `q` in space come nearest: the parameter in `[0, 1]` of the
+/// nearest point of each (Ericson, *Real-Time Collision Detection* §5.1.9).
+///
+/// Of parallel segments beside each other many points are nearest: the one nearest the start of
+/// `p` is given. A segment whose length squared is no more than the least normal number is its
+/// start, at parameter 0.
+///
+/// The plain formula, as [`nearest_on_segment`]: a length whose square overflows, or an end that
+/// is not finite, can give NaN. Where the segments are all but parallel, rounding can move the
+/// two points far along them, and the distance between them by little.
+#[must_use]
+pub fn nearest_on_segments([p0, p1]: [Point3; 2], [q0, q1]: [Point3; 2]) -> [f64; 2] {
+    let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
+    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
+    let (b, c) = (d1.dot(d2), d1.dot(r));
+    match [a, e].map(|square| square <= f64::MIN_POSITIVE) {
+        [true, true] => [0.0, 0.0],
+        [true, false] => [0.0, (f / e).clamp(0.0, 1.0)],
+        [false, true] => [(-c / a).clamp(0.0, 1.0), 0.0],
+        [false, false] => {
+            let det = a * e - b * b;
+            let s = if det > 0.0 {
+                ((b * f - c * e) / det).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            // the point of `q` nearest that one; past an end of `q`, the end, and the point of
+            // `p` nearest it
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                [(-c / a).clamp(0.0, 1.0), 0.0]
+            } else if t > 1.0 {
+                [((b - c) / a).clamp(0.0, 1.0), 1.0]
+            } else {
+                [s, t]
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +374,60 @@ mod tests {
         }
         // A segment of no length is its start.
         assert_eq!(nearest_on_segment(b, a, a), (a, 0.0));
+    }
+
+    /// Every two segments with ends on a small grid, those of no length and the parallel ones
+    /// too. The distance is convex in the two parameters, so a pair is nearest just when neither
+    /// point can come nearer along its own segment.
+    #[test]
+    fn no_point_of_two_segments_can_come_nearer_than_the_nearest() {
+        let at = |k: u32| f64::from(k % 3);
+        let grid: Vec<Point3> = (0..27)
+            .map(|k| Point3::new(at(k), at(k / 3), at(k / 9)))
+            .collect();
+        // whether no step from `x` within `[0, 1]` comes nearer, `slope` being how fast half
+        // the squared distance grows there
+        let stays = |x: f64, slope: f64| {
+            (0.0..=1.0).contains(&x)
+                && (slope >= -1e-13 || x == 1.0)
+                && (slope <= 1e-13 || x == 0.0)
+        };
+        for &p0 in &grid {
+            for &p1 in &grid {
+                for &q0 in &grid {
+                    for &q1 in &grid {
+                        let [s, t] = nearest_on_segments([p0, p1], [q0, q1]);
+                        let (along_p, along_q) = (p1 - p0, q1 - q0);
+                        let gap = (p0 + along_p * s) - (q0 + along_q * t);
+                        assert!(
+                            stays(s, gap.dot(along_p)) && stays(t, -gap.dot(along_q)),
+                            "{p0:?} {p1:?} {q0:?} {q1:?}: {s} {t}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_segments_side_by_side_are_nearest_at_the_first_place_along_the_first() {
+        let x = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let p = [x(0.0, 0.0), x(4.0, 0.0)];
+        for (q, want) in [
+            ([x(1.0, 2.0), x(3.0, 2.0)], [0.25, 0.0]),
+            ([x(3.0, 2.0), x(1.0, 2.0)], [0.25, 1.0]),
+            ([x(-1.0, 2.0), x(1.0, 2.0)], [0.0, 0.5]),
+            // in line with it, past its end
+            ([x(6.0, 0.0), x(8.0, 0.0)], [1.0, 0.0]),
+            // of no length
+            ([x(1.0, 2.0), x(1.0, 2.0)], [0.25, 0.0]),
+        ] {
+            assert_eq!(nearest_on_segments(p, q), want, "{q:?}");
+        }
+        assert_eq!(nearest_on_segments([p[0]; 2], [p[1]; 2]), [0.0, 0.0]);
+        // one whose squared length is 0 in numbers
+        let (long, short) = ([x(-1.0, 2.0), x(3.0, 2.0)], [x(0.0, 0.0), x(1e-170, 0.0)]);
+        assert_eq!(nearest_on_segments(long, short), [0.25, 0.0]);
     }
 
     #[test]
