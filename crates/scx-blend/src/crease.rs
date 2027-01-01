@@ -3390,18 +3390,15 @@ fn order_at_ridge(
     // torus of tube radius r that leaves a gap at most hypot(r, d) - r. Use this zone
     // only to recognise nearby seams. Neither test below accepts a point on a surface.
     let near = |d: f64| d * d <= zone * (2.0 * disc.size + zone);
-    // Where the disc's start is past the other rail, keep the disc first if either
-    // start and the crossing have overlapping section bounds. That leaves the disc's
-    // seam on the part instead of asking the imprint to trace a short loop on the tool.
-    // Where both starts are clear of the crossing but the disc's start is still within
-    // the two rails' combined bounds, put that seam on the tool: no short span is left
-    // on the part for the second cut to follow. This is a choice of order only.
+    // The bore goes first where the disc's seam alone is near, clear of the crossing, and starts past the
+    // bore's rail by less than the two rails' bounds together: its seam is then on the second tool and
+    // leaves no short span on the part. Any other pair keeps the order it has. With both seams near, or the
+    // disc's within the bounds of the crossing, either order builds places the other refuses, and no
+    // distance read here tells which (#4589).
     let past = hole.radius - p.distance(hole.centre);
-    let bound = res.xsect().mm();
-    let overlap = past <= 2.0 * bound;
-    if near(s) && past > 0.0 && s > bound && (overlap || near(t)) {
-        let hole_first = overlap && s.min(t) > 2.0 * bound;
-        in_order(tools, &if hole_first { [j, i] } else { [i, j] });
+    let both_bounds = 2.0 * res.xsect().mm();
+    if near(s) && !near(t) && s > both_bounds && past > 0.0 && past <= both_bounds {
+        in_order(tools, &[j, i]);
     }
     // Two seams cut the same end of the ridge only where both starts stand past the
     // other's rail at the same crossing. The two calls above choose from the same
