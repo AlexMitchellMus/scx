@@ -461,7 +461,8 @@ impl<'a> Itself<'a> {
 }
 
 /// `cells` cut in 8 along each direction the surface is `closed` in: no proof holds over a whole
-/// turn, and a pair of cells a turn long is cut along its thin side over and over instead.
+/// turn, and a pair of cells a turn long is cut along its thin side over and over instead. The parts
+/// cover each cell: one whose length is past the largest number is left whole along that direction.
 #[must_use]
 pub fn cut_round(cells: &[Extent2d], closed: [bool; 2]) -> Vec<Extent2d> {
     let cut = |e: Extent1d, closed: bool| -> Vec<Extent1d> {
@@ -469,11 +470,11 @@ pub fn cut_round(cells: &[Extent2d], closed: [bool; 2]) -> Vec<Extent2d> {
         let at = |i: u32| match i {
             0 => e.min(),
             i if i == n => e.max(),
-            i => e.min() + e.length() * f64::from(i) / f64::from(n),
+            // divided first: seven lengths may be past the largest number where one is not
+            i => e.min() + e.length() / f64::from(n) * f64::from(i),
         };
-        (0..n)
-            .filter_map(|i| Extent1d::new(at(i), at(i + 1)))
-            .collect()
+        let all: Option<Vec<_>> = (0..n).map(|i| Extent1d::new(at(i), at(i + 1))).collect();
+        all.unwrap_or_else(|| vec![e])
     };
     let [u, v] = closed;
     let parts = |c: &Extent2d| {

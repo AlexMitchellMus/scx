@@ -11,7 +11,7 @@ use scx_num::extent2d::Extent2d;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
-use scx_surface::itself::{Itself, ItselfError, Parts, Verdict};
+use scx_surface::itself::{Itself, ItselfError, Parts, Verdict, cut_round};
 use scx_surface::one_to_one::{Halted, less};
 
 /// The most cells and pairs looked at.
@@ -333,4 +333,71 @@ fn a_closed_wall_folded_at_its_seam_is_not_proved() {
         carried(&closed_wall(CUSP, [1.0; 2], 1.2), 1.2),
         Verdict::Clear
     );
+}
+
+/// A flat wall that runs from x 0 to 1 and straight back to 0 over its parameter from `lo` to `hi`:
+/// doubled all over. Its turn is `along_u`, or along `v`.
+fn doubled(lo: f64, hi: f64, along_u: bool) -> (Surface, Extent2d) {
+    let turn = KnotVector::new(1, vec![lo, lo, 0.5 * lo + 0.5 * hi, hi, hi]).unwrap();
+    let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let (rows, heights) = ([0.0, 1.0, 0.0], [0.0, 1.0]);
+    let (n, all) = if along_u {
+        let points = rows.iter().flat_map(|&x| heights.map(|z| [x, 0.0, z]));
+        let net = Net::new(3, 2, points.collect()).unwrap();
+        let all = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+        (NurbsSurface::new(turn, up, net, None), all)
+    } else {
+        let points = heights.iter().flat_map(|&z| rows.map(|x| [x, 0.0, z]));
+        let net = Net::new(2, 3, points.collect()).unwrap();
+        let all = Extent2d::from_bounds(0.0, lo, 1.0, hi).unwrap();
+        (NurbsSurface::new(up, turn, net, None), all)
+    };
+    (Surface::Nurbs(Arc::new(n.unwrap())), all)
+}
+
+/// A wall folded onto itself is never said to be clear, however large its parameters are: no strip
+/// of it is lost in cutting it.
+#[test]
+fn a_folded_wall_of_huge_parameters_is_not_clear() {
+    for (lo, hi) in [(0.0, 1.0), (0.0, 1e308), (-1e308, 1e308)] {
+        for along_u in [true, false] {
+            let (s, all) = doubled(lo, hi, along_u);
+            let (free, stop) = (&mut Budget::unlimited(), Stop::new());
+            let asked = Itself::new(&s, all, 1e-5, free, &stop).unwrap();
+            let cells = asked.cut_round(&[all]);
+            let nothing_known = &mut Past(all, Extent2d::from_bounds(2.0, 2.0, 3.0, 3.0).unwrap());
+            let found = asked.verdict(&cells, nothing_known, &mut Budget::new(10_000), &stop);
+            assert_ne!(found, Ok(Verdict::Clear), "{lo:e} {hi:e} {along_u}");
+        }
+    }
+}
+
+/// The parts of a cell run from its one end to its other, each from where the last one ends.
+#[test]
+fn the_parts_of_a_cell_cover_it() {
+    let thin = (1.0, 1.0_f64.next_up());
+    let most = (-f64::MAX, f64::MAX);
+    for ((lo, hi), n) in [
+        ((-3.0, 5.0), 8),
+        ((0.0, 1e308), 8),
+        ((0.0, f64::MAX), 8),
+        (thin, 8),
+        ((-1e308, 1e308), 1),
+        (most, 1),
+    ] {
+        let along_u = cut_round(
+            &[Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap()],
+            [true, false],
+        );
+        let along_v = cut_round(
+            &[Extent2d::from_bounds(0.0, lo, 1.0, hi).unwrap()],
+            [false, true],
+        );
+        let u: Vec<_> = along_u.iter().map(|c| [c.x_min(), c.x_max()]).collect();
+        let v: Vec<_> = along_v.iter().map(|c| [c.y_min(), c.y_max()]).collect();
+        assert_eq!(u, v);
+        assert_eq!(u.len(), n, "{lo:e} {hi:e}");
+        assert_eq!([u[0][0], u[n - 1][1]], [lo, hi]);
+        assert!(u.windows(2).all(|w| w[0][1] == w[1][0]), "{lo:e} {hi:e}");
+    }
 }
