@@ -1584,3 +1584,188 @@ fn a_line_to_an_inner_corner_ends_on_it_from_every_side() {
         }
     }
 }
+
+/// A line over its own length.
+fn stretch(a: Point3, b: Point3) -> Cut {
+    Cut::over(
+        Curve::Line(Line::through(a, b).unwrap()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+}
+
+/// The same on a cylinder's wall and on its spline copy, in both modes: the wall of radius 1 and
+/// height 1 less the window from angle 2 to 4 up to half its height. A line from above ends short
+/// of both edges that meet at the window's corner at angle 2, and leaves 2 on its one side.
+#[test]
+fn a_line_to_an_inner_corner_of_a_wall_ends_on_it() {
+    use scx_num::cert::Proofs;
+    let (can, _) = can();
+    let is_wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), scx_surface::Surface::Cylinder(_));
+    let wall = can.faces().find(is_wall).unwrap().id();
+    let on = |a: f64, z: f64| Point3::new(fmath::cos(a), fmath::sin(a), z);
+    let rim = Circle::new(frame([0.0, 0.0, 0.5]), Length::from_mm(1.0), Sense::Forward);
+    let over = Extent1d::new(2.0, 4.0).unwrap();
+    let window = [
+        stretch(on(2.0, 0.0), on(2.0, 0.5)),
+        Cut::over(Curve::Circle(rim.unwrap()), over),
+        stretch(on(4.0, 0.5), on(4.0, 0.0)),
+    ];
+    let parted = run(&can, wall, &window).unwrap();
+    let left = TAU - 1.0;
+    let body = &parted.done.body;
+    let is_left = |f: &FaceId| (area(body, *f) - left).abs() <= 1e-6;
+    let mut faces = parted.regions.iter().map(|g| g.face);
+    let face = faces.find(is_left).unwrap();
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let doc = Document::default();
+    for (name, body) in [("wall", body), ("spline wall", &twin)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            for d in [0.0, 1e-9, 7e-6] {
+                let what = format!("{name}, {proofs:?}, {d}");
+                let cut = stretch(on(2.0 - d, 1.0), on(2.0 - d, 0.5 + d));
+                let r = imprint_curves(body, face, &[cut], &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let got = areas(&r);
+                assert_eq!(got.len(), 2, "{what}: {got:?}");
+                assert!((got[0] - 2.0).abs() <= 1e-5, "{what}: {got:?}");
+                assert!((got[1] - (left - 2.0)).abs() <= 1e-5, "{what}: {got:?}");
+                scx_check::contract(&r.done.body, &mut cx, scx_check::Contacts::Refused)
+                    .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+            }
+            let short = stretch(on(2.0 - 1.5e-5, 1.0), on(2.0 - 1.5e-5, 0.5 + 1.5e-5));
+            let got = imprint_curves(body, face, &[short], &mut cx).map(|r| areas(&r));
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(
+                        CutRefusal::Dangles(0)
+                    )))
+                ),
+                "{name}, {proofs:?}: {got:?}"
+            );
+        }
+    }
+}
+
+/// An end within the coincidence of two corners goes to the nearer, whichever was made first. Two
+/// square islands have corners `1.2e-5` apart along the diagonal. Two lines come from the side and
+/// end between them, short of all four edges there, so that no edge tells the end.
+#[test]
+fn an_end_between_two_corners_goes_to_the_nearer() {
+    let (cube, top) = cube();
+    let at = |x: f64, y: f64| Point3::new(x, y, 1.0);
+    let ring = |lo: f64, hi: f64| {
+        let c = [at(lo, lo), at(hi, lo), at(hi, hi), at(lo, hi)];
+        [0, 1, 2, 3].map(|i| stretch(c[i], c[(i + 1) % 4]))
+    };
+    let g = 1.2e-5 * 0.5_f64.sqrt();
+    let corners = [at(0.5, 0.5), at(0.5 + g, 0.5 + g)];
+    let islands = [ring(0.3, 0.5), ring(0.5 + g, 0.7)];
+    for order in [[0, 1], [1, 0]] {
+        let cuts = order.map(|i| islands[i].clone()).concat();
+        let parted = run(&cube, top, &cuts).unwrap();
+        let body = &parted.done.body;
+        let mut faces = parted.regions.iter().map(|r| r.face);
+        let face = faces
+            .find(|f| body.face(*f).unwrap().loops().len() == 3)
+            .unwrap();
+        for (t, near) in [(0.4, 0), (0.6, 1)] {
+            let end = at(0.5 + (t - 0.15) * g, 0.5 + (t + 0.15) * g);
+            let starts = [at(0.0, 1.0), at(0.0, 0.9)];
+            let what = format!("order {order:?}, {t}");
+            let r = run(body, face, &starts.map(|s| stretch(s, end)))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_eq!(r.regions.len(), 2, "{what}");
+            let body = &r.done.body;
+            for s in starts {
+                let ends = body.edges().filter_map(|e| {
+                    let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                    let slant = (a.x - b.x).abs() > 0.4 && (a.y - b.y).abs() > 0.3;
+                    match (a.distance(s) <= 1e-9, b.distance(s) <= 1e-9) {
+                        (true, _) if slant => Some(b),
+                        (_, true) if slant => Some(a),
+                        _ => None,
+                    }
+                });
+                let ends: Vec<Point3> = ends.collect();
+                assert_eq!(ends, [corners[near]], "{what}");
+            }
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::contract(body, &mut cx, scx_check::Contacts::Refused)
+                .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+        }
+    }
+}
+
+/// The look for a corner is paid for: with less than the whole imprint takes the answer is the
+/// spent budget, never that the line hangs, and a stop comes out as one. A face with more corners
+/// costs more to look at where none is near.
+#[test]
+fn the_look_for_a_corner_is_paid_for() {
+    let doc = Document::default();
+    let (cube, top) = cube();
+    let at = |x: f64, y: f64| Point3::new(x, y, 1.0);
+    let out = [
+        stretch(at(0.5, 0.0), at(0.5, 0.5)),
+        stretch(at(0.5, 0.5), at(1.0, 0.5)),
+    ];
+    let parted = run(&cube, top, &out).unwrap();
+    let body = &parted.done.body;
+    let mut faces = parted.regions.iter().map(|g| g.face);
+    let face = faces.find(|f| area(body, *f) > 0.5).unwrap();
+    let cut = [stretch(at(0.0, 0.8), at(0.5 - 1e-6, 0.5 + 1e-6))];
+    let under = |limit: u64, stopped: bool| {
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        imprint_curves(body, face, &cut, &mut cx).map(|r| r.regions.len())
+    };
+    let (mut less, mut enough) = (0, 1 << 24);
+    assert_eq!(under(enough, false), Ok(2));
+    assert_eq!(under(enough, true), Err(BooleanError::Cancelled));
+    while enough - less > 1 {
+        let mid = less.midpoint(enough);
+        if under(mid, false).is_ok() {
+            enough = mid;
+        } else {
+            less = mid;
+        }
+    }
+    let step = usize::try_from(enough / 2000 + 1).unwrap();
+    let near = enough.saturating_sub(300)..enough;
+    for limit in (0..enough).step_by(step).chain(near) {
+        let got = under(limit, false);
+        assert!(
+            matches!(got, Err(BooleanError::Exhausted { .. })),
+            "{limit} of {enough}: {got:?}"
+        );
+    }
+    // a line that hangs in the middle, on faces of 12 and of 24 corners, whose sides are all clear of it
+    let work = |n: u32| {
+        let round = |i: u32| {
+            let a = TAU * f64::from(i % n) / f64::from(n);
+            at(0.5 + 0.4 * fmath::cos(a), 0.5 + 0.4 * fmath::sin(a))
+        };
+        let sides: Vec<Cut> = (0..n).map(|i| stretch(round(i), round(i + 1))).collect();
+        let parted = run(&cube, top, &sides).unwrap();
+        let body = &parted.done.body;
+        let mut faces = parted.regions.iter();
+        let face = faces.find(|g| g.inside.distance(at(0.5, 0.5)) < 0.25);
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let hang = stretch(at(0.5, 0.45), at(0.5, 0.55));
+        let got = imprint_curves(body, face.unwrap().face, &[hang], &mut cx);
+        assert!(got.is_err());
+        cx.scratch.unreported()
+    };
+    // both ends are held against each corner
+    assert!(work(24) >= work(12) + 24);
+}
