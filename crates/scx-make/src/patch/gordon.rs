@@ -161,7 +161,8 @@ const CLOSEST_HALVINGS: usize = 40;
 /// How a Gordon surface was built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GordonFit {
-    /// From the curves' own forms: each is the surface's iso-curve.
+    /// From the curves' own forms, their knots joined where they are a rounding apart: each is the
+    /// surface's iso-curve within its reported bound, and not the same at every parameter.
     Exact,
     /// From the curves refitted through `points` samples a span between crossings.
     Refitted {
