@@ -252,7 +252,8 @@ pub(crate) fn split_points<P: Control>(points: &[P], u: f64) -> Option<Halves<P>
 ///   the last, and `[0, 1]` gives `points` back, bit for bit. An end past the curve's
 ///   own, as a share rounds to, is that end: the part never runs on past the curve, which
 ///   [`split`] does.
-/// - **An empty range** is the curve's point there, once for each control point.
+/// - **An empty range** is the curve's point there, once for each control point, where the control
+///   points are finite.
 /// - **Two parts that meet** have their common end from different cuts, which round apart.
 ///
 /// Errors when a parameter is not finite, when `to` is below `from` or the range lies outside
