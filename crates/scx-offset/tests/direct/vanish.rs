@@ -5133,6 +5133,31 @@ fn a_floor_goes_on_from_the_resolution_past_a_shelfs_far_end() {
     for on in [zone, 2e-4, 0.015] {
         offset(&first, next, on, whole - 100. * (depth + on));
     }
+    // To stop at the shelf's end isn't built for one of these: the spaces swept come to a defect there, and the refusal by
+    // name holds it.
+    let mut held = 0;
+    for (on, face, by) in [
+        (&b, floor, depth),
+        (&first, next, zone),
+        (&first, next, 2e-4),
+        (&first, next, 0.015),
+    ] {
+        let asks = [(face, mm(-by))];
+        let Err(e) = scx_offset::offset_faces(on, &asks, scx_offset::Join::Extend, cx) else {
+            continue;
+        };
+        let scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
+            scx_local::LocalRefusal::Move(scx_local::MoveRefusal::PastFold { cause, .. }),
+        )) = &e
+        else {
+            panic!("{by}: {e:?}");
+        };
+        if let Some(cause) = cause {
+            held += 1;
+            assert!(e.to_string().ends_with(&format!(" ({cause})")), "{by}: {e}");
+        }
+    }
+    assert_eq!(held, 1);
 }
 
 /// Steps of one to a few times the resolution beside the two tips of a shelf, on and back. Each was
