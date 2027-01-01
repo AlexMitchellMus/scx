@@ -134,6 +134,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{acos, atan2, cos, hypot, sin};
 use scx_num::interval::round_up;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::polygon::convex_hull;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -2014,20 +2015,10 @@ fn spill(
 /// The distance from `p` to the hull of `points` (zero inside).
 pub(crate) fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
     let corners = convex_hull(points.iter().copied(), |p| p);
-    let seg = |a: Point2, b: Point2| {
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let l2 = dx * dx + dy * dy;
-        let t = if l2 > 0.0 {
-            (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
-    };
     match corners.as_slice() {
         [] => f64::INFINITY,
         [a] => hypot(p.x - a.x, p.y - a.y),
-        [a, b] => seg(*a, *b),
+        [a, b] => distance_to_segment_2d(p, *a, *b),
         _ => {
             if Sides::new(&corners).is_some_and(|s| s.inside(p) >= 0.0) {
                 return 0.0;
@@ -2035,7 +2026,7 @@ pub(crate) fn distance_to_hull(p: Point2, points: &[Point2]) -> f64 {
             corners
                 .iter()
                 .zip(corners.iter().cycle().skip(1))
-                .map(|(&a, &b)| seg(a, b))
+                .map(|(&a, &b)| distance_to_segment_2d(p, a, b))
                 .fold(f64::INFINITY, f64::min)
         }
     }

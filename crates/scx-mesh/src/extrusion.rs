@@ -55,7 +55,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{atan2, cos};
 use scx_num::frame::{Frame, Sense};
-use scx_num::line::nearest_on_segment_2d;
+use scx_num::line::distance_to_segment_2d;
 use scx_num::polygon::convex_hull;
 use scx_num::predicates::orient2d;
 use scx_num::units::Length;
@@ -1029,7 +1029,7 @@ fn segment_box(s: &Segment) -> Option<Extent2d> {
 /// The distance from `p` to a segment.
 pub(crate) fn segment_distance(s: &Segment, p: Point2) -> f64 {
     match *s {
-        Segment::Line { start, end } => p.distance(nearest_on_segment_2d(p, start, end).0),
+        Segment::Line { start, end } => distance_to_segment_2d(p, start, end),
         Segment::Arc {
             centre,
             start,

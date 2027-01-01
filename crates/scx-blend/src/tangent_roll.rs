@@ -2042,14 +2042,12 @@ fn plane_turned_off(
             scx_brep::EdgeShape::Curve { curve, .. } => match curve {
                 scx_curve::Curve::Line(_) => {
                     let (a, b) = (square(edge.start().point()), square(edge.end().point()));
-                    let ab = b - a;
-                    let len2 = ab.dot(ab);
-                    let s = if len2 > 0.0 {
-                        (-a.dot(ab) / len2).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    ((a + ab * s).length(), a.length().max(b.length()))
+                    let near = scx_num::line::distance_to_segment(
+                        Point3::ORIGIN,
+                        a.to_point(),
+                        b.to_point(),
+                    );
+                    (near, a.length().max(b.length()))
                 }
                 scx_curve::Curve::Circle(c) => {
                     if c.frame().z().cross(axis).length() > ROUNDING {

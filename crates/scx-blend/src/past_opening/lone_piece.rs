@@ -2680,8 +2680,8 @@ impl Unpicked {
     fn holds(&self, out: &Brep, id: EdgeId) -> bool {
         // near the piece itself: a length on the way round by `p` would grow with its square
         let on = |p: Point3| {
-            let along = ((p - self.a).dot(self.run) / self.run.dot(self.run)).clamp(0.0, 1.0);
-            p.distance(self.a + self.run * along) <= self.near
+            let (at, _) = scx_num::line::nearest_on_run(p, self.a, self.run);
+            p.distance(at) <= self.near
         };
         super::edge_middle(out, id).is_some_and(on)
             && out.edge(id).is_some_and(|e| {

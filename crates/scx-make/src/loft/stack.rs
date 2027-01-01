@@ -44,6 +44,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector};
 use scx_nurbs_surface::skin::{Across, Skinned, skin_hermite};
@@ -251,15 +252,8 @@ fn place(polygon: &[Flat], p: Flat, meter: &mut Meter<'_>) -> Result<(bool, f64)
         if (a[1] > p[1]) != (b[1] > p[1]) && (turn(a, b, p) > 0.0) == (b[1] > a[1]) {
             inside = !inside;
         }
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let length = d[0] * d[0] + d[1] * d[1];
-        let t = if length > 0.0 {
-            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let off = fmath::hypot(a[0] + t * d[0] - p[0], a[1] + t * d[1] - p[1]);
-        nearest = nearest.min(off);
+        let [q, a, b] = [p, a, b].map(Point2::from_array);
+        nearest = nearest.min(scx_num::line::distance_to_segment_2d(q, a, b));
     }
     Ok((inside, nearest))
 }

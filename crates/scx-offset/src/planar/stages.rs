@@ -445,14 +445,9 @@ impl Visit {
     fn holds(&self, p: Vec3, n: Vec3, far: f64) -> bool {
         let runs = self.runs(far);
         let off = |&(a, b): &(Vec3, Vec3)| {
-            let r = b - a;
-            let l2 = r.dot(r);
-            let t = if l2 > 0.0 {
-                ((p - a).dot(r) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            p - (a + r * t)
+            let (near, _) =
+                scx_num::line::nearest_on_segment(p.to_point(), a.to_point(), b.to_point());
+            p - near.to_vec()
         };
         let least = runs
             .iter()

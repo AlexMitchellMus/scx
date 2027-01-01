@@ -6197,9 +6197,9 @@ fn pay_one(budget: &mut Budget, stop: &Stop) -> Result<(), TraceError> {
 /// How far `x` lies from the segment between two points at most: from a point of it, read from `p`, so
 /// that the place of all three does not round it.
 fn from_chord([p, q]: [Point3; 2], x: Point3) -> f64 {
-    let along = q - p;
-    let share = (x - p).dot(along) / along.dot(along);
-    let share = if share > 0.0 { share.min(1.0) } else { 0.0 };
+    let (_, share) = scx_num::line::nearest_on_segment(x, p, q);
+    // any point of it will do where its length's square is out of range
+    let share = if share.is_nan() { 0.0 } else { share };
     let off = |p: f64, q: f64, x: f64| {
         let [p, q, x] = [p, q, x].map(Ivl::from);
         (x.sub_ulp(p) - q.sub_ulp(p) * Ivl::from(share)).mag()

@@ -596,13 +596,7 @@ pub fn reach_through_rounds(
     for bar in rounds {
         // The nearest point of the axis's segment to `end`: a bar the end isn't in is not met.
         let axis = bar.b - bar.a;
-        let aa = axis.dot(axis);
-        let along = if aa > 0.0 {
-            ((end - bar.a).dot(axis) / aa).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let off = end - (bar.a + axis * along);
+        let off = end - scx_num::line::nearest_on_segment(end, bar.a, bar.b).0;
         let gap = off.length();
         if gap.is_nan() || gap > bar.radius {
             continue;

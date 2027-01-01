@@ -3554,15 +3554,10 @@ fn first_zero(
             if let (Some(p), Some(m), Some(q)) = (a.1, arm, b.1) {
                 let least = (res / p.was.min(q.was)).min(LEAST);
                 let (p, m, q) = (size(p), size(m), size(q));
-                let chord = q - p;
-                let along = chord.dot(chord);
-                let foot = if along > 0.0 {
-                    p + chord * (-p.dot(chord) / along).clamp(0.0, 1.0)
-                } else {
-                    p
-                };
+                let near =
+                    scx_num::line::distance_to_segment(Point3::ORIGIN, p.to_point(), q.to_point());
                 let same = p == m && m == q;
-                if same || foot.length() > least + 4.0 * (m - (p + q) * 0.5).length() {
+                if same || near > least + 4.0 * (m - (p + q) * 0.5).length() {
                     continue;
                 }
             }
@@ -3970,8 +3965,7 @@ fn on_section_by<E>(
         }
         let (u, at) = match *piece {
             Piece::Line { a, b } => {
-                let ab = b - a;
-                let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+                let (_, t) = scx_num::line::nearest_on_segment_2d(p, a, b);
                 (t, piece.point(t))
             }
             Piece::Arc {

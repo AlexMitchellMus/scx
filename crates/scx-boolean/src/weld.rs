@@ -234,10 +234,7 @@ fn rim_within(
             scx_brep::EdgeShape::Curve { curve, interval } => match curve {
                 scx_curve::Curve::Line(_) => {
                     let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-                    let ab = b - a;
-                    let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
-                    let t = if t.is_finite() { t } else { 0.0 };
-                    (a + ab * t).distance(p) <= reach
+                    scx_num::line::distance_to_segment(p, a, b) <= reach
                         && tube.is_none_or(|(seg, r)| segments_apart([a, b], seg) <= r)
                 }
                 scx_curve::Curve::Circle(c) => {

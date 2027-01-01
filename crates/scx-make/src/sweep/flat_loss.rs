@@ -626,10 +626,11 @@ impl Taken {
         let (mut near, mut inside) = (f64::INFINITY, false);
         for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
             let (along, to) = (b - a, p - a);
-            let share = (to.dot(along) / along.dot(along)).clamp(0.0, 1.0);
-            // (an edge of no length is its point)
-            let share = if share.is_nan() { 0.0 } else { share };
-            near = near.min((to - along * share).length());
+            near = near.min(scx_num::line::distance_to_segment_2d(
+                p.to_point(),
+                a.to_point(),
+                b.to_point(),
+            ));
             if (a.y > p.y) != (b.y > p.y) && p.x < a.x + along.x * (to.y / along.y) {
                 inside = !inside;
             }

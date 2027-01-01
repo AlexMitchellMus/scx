@@ -1142,13 +1142,11 @@ fn line_spread(
                 };
                 // The line must stay off the axis between the ends, where `e` is undefined.
                 let (rp, rq) = (radial(p), radial(q));
-                let w = rq - rp;
-                let off = if w.length() == 0.0 {
-                    rp.length()
-                } else {
-                    let s = (-rp.dot(w) / w.dot(w)).clamp(0.0, 1.0);
-                    (rp + w * s).length()
-                };
+                let off = scx_num::line::distance_to_segment(
+                    Point3::ORIGIN,
+                    rp.to_point(),
+                    rq.to_point(),
+                );
                 if off == 0.0 {
                     return f64::INFINITY;
                 }
@@ -1843,11 +1841,8 @@ fn line_bend(
     let d = (q - p) / length;
     // The nearest a segment `a + s w` (`s` in [0, 1]) comes to the origin.
     let nearest = |a: Vec3, w: Vec3| {
-        if w.dot(w) == 0.0 {
-            a.length()
-        } else {
-            (a + w * (-a.dot(w) / w.dot(w)).clamp(0.0, 1.0)).length()
-        }
+        let (at, _) = scx_num::line::nearest_on_run(Point3::ORIGIN, a.to_point(), w);
+        at.to_vec().length()
     };
     let mut bend = 0.0;
     for s in of {

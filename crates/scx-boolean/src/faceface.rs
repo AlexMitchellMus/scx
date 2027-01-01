@@ -5697,13 +5697,7 @@ fn nurbs_foot(n: &NurbsCurve<3>, w: &Windows, p: Point3, reach: f64) -> Option<f
             let (Some(qa), Some(qb)) = (at(a), at(b)) else {
                 continue;
             };
-            let ab = qb - qa;
-            let l2 = ab.dot(ab);
-            let s = if l2 > 0.0 {
-                ((p - qa).dot(ab) / l2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let (_, s) = scx_num::line::nearest_on_segment(p, qa, qb);
             offer(a + (b - a) * s, &mut best);
             continue;
         }
