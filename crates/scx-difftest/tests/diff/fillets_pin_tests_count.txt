@@ -110,7 +110,7 @@ pt-130e05ba6695fcbb#0 built - pin=built -
 pt-1336caa09a2d8fb3#0 built - pin=built -
 pt-13494bec1c2e4148#0 built - pin=built -
 pt-139808ebc2b5c4e6#0 built - pin=built -
-pt-13a20d764d5c5b14#0 unsupported - pin=refused trace_stalled (along the edge the march stalls at t = 0.20688782597929645: its step has shrunk to 0.00000000000013755301788111834 and the leg takes too many spans)
+pt-13a20d764d5c5b14#0 unsupported - pin=refused trace_stalled (along the edge the march stalls at t = 0.20685417021648808: its step has shrunk to 0 and the leg takes too many spans)
 pt-13aa8a3102f67432#0 refused - pin=refused blend_too_large
 pt-13d2f6e682a7698b#0 built sampled pin=built owed=ChamferAlong differs=1e-5
 pt-13e40f2bfbb1bf1f#0 built - pin=built -

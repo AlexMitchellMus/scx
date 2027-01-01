@@ -677,6 +677,15 @@ const BESIDE_SPANS: usize = 256;
 /// along the other. That is a test of a residual, on the places given alone: of places within `coin`
 /// of each other on the first curve the caller has kept one, not always the end, and a root whose
 /// place was not brought near enough counts as a place that is only near.
+///
+/// Where the two touch, the residual tells nothing: it falls with the square of the way to the
+/// touch, and a place 1.5e-5 beside it stands within [`MET`] of the coincidence with no root there. A
+/// place from which Newton's steps run on to another of the places is only near too (#2399: the cut
+/// of a round by the bore its rail runs onto touches the bore's rim where the rail crosses it, and
+/// the rim was cut a second time beside that). A second crossing beside a touch is a root of its
+/// own, however thin the lens before it, and the steps stay there. One where the two stand apart
+/// across their way by no more than their numbers round by ([`ROUNDED`]) is met as well as can be
+/// told, and stays: the steps from it are the rounding's alone.
 fn once_met(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
@@ -703,6 +712,25 @@ fn once_met(
         budget.charge(work as u64)?;
         Ok(())
     };
+    let mut beside_a_meet = Vec::new();
+    for m in found {
+        if gap(m) > 0.0 && gap(m) <= met {
+            let others = (found.iter())
+                .filter(|&x| x != m && !beside_a_meet.contains(x) && gap(x) <= met)
+                .map(|x| surface.point(c[0].point(x.0)));
+            let others: Vec<Point3> = others.collect();
+            if runs_on(c, t, *m, &others, surface, coin, &mut pay)? {
+                beside_a_meet.push(*m);
+            }
+        }
+    }
+    let gap = |m: &(f64, f64)| {
+        if beside_a_meet.contains(m) {
+            2.0 * met
+        } else {
+            gap(m)
+        }
+    };
     let mut out = Vec::with_capacity(found.len());
     let mut left = found;
     while let Some((first, rest)) = left.split_first() {
@@ -728,6 +756,49 @@ fn once_met(
         }
     }
     Ok(out)
+}
+
+/// How many roundings of their largest coordinate two curves stand apart across their way, at most,
+/// where they meet: each point's own evaluation, and their difference.
+const ROUNDED: f64 = 16.0;
+
+/// Whether Newton's steps from the place `at` of the two curves, held to their spans `t`, come
+/// within `coin` of one of `places` on the surface before the two meet to their rounding. Each step
+/// is charged.
+fn runs_on(
+    [a, b]: [&Curve2; 2],
+    t: [Extent1d; 2],
+    mut at: (f64, f64),
+    places: &[Point3],
+    surface: &Surface,
+    coin: f64,
+    pay: Pay<'_>,
+) -> Result<bool, BooleanError> {
+    let r = t.map(|t| [t.min(), t.max()]);
+    for _ in 0..STEPS {
+        pay(1)?;
+        let (ja, jb) = (
+            a.jet::<1>(at.0, Approach::Above),
+            b.jet::<1>(at.1, Approach::Above),
+        );
+        let (p, q, gap) = (ja.point, jb.point, ja.point - jb.point);
+        let far = [p.x, p.y, q.x, q.y].map(f64::abs);
+        let rounded = ROUNDED * f64::EPSILON * far.into_iter().fold(0.0, f64::max);
+        let way = ja.d[0];
+        if (way.x * gap.y - way.y * gap.x).abs() <= rounded * way.length() {
+            return Ok(false);
+        }
+        let step = newton_step(at, [way, jb.d[0]], gap, r);
+        let Some(next) = step.filter(|&next| next != at) else {
+            return Ok(false);
+        };
+        at = next;
+        let p = surface.point(a.point(at.0));
+        if places.iter().any(|q| q.distance(p) <= coin) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What [`beside`] pays before each read, and where it looks at the stop.
@@ -2734,6 +2805,44 @@ mod tests {
                 let near = |x: f64| found.iter().any(|m| (m[0] - x).abs() < 1e-9);
                 assert!(near(0.0) && near(x1), "{x1}: {found:?}");
             }
+        }
+    }
+
+    /// A place beside a touch is no second meet (#2399). `y = 0.43 x^2` touches the line at 0, and
+    /// at 1.46e-5 and 1e-4 beside it is 9e-11 and 4e-9 off, within a thousandth of the coincidence:
+    /// the touch alone stays, at an end of a curve or in its middle, either first and in either
+    /// order. A line that crosses at such a place meets twice, and both stay.
+    #[test]
+    fn a_place_beside_a_touch_is_no_second_meet() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let told = |a: &(Curve2, Extent1d), b: &(Curve2, Extent1d), found: &[(f64, f64)]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let (c, t) = ([&a.0, &b.0], [a.1, b.1]);
+            once_met(c, t, &plane, found, 1e-5, &mut budget, &stop).unwrap()
+        };
+        let line = parabola(0.0, 0.0, 0.5, false);
+        for half in [true, false] {
+            let bent = parabola(0.43, 0.0, 0.5, half);
+            for beside in [1.46e-5, 1e-4] {
+                let found = [(0.0, 0.0), (beside, beside)];
+                assert_eq!(told(&line, &bent, &found), [(0.0, 0.0)], "{half} {beside}");
+                assert_eq!(told(&bent, &line, &found), [(0.0, 0.0)], "{half} {beside}");
+            }
+            if !half {
+                let found = [(-2e-5, -2e-5), (0.0, 0.0)];
+                assert_eq!(told(&line, &bent, &found), [(0.0, 0.0)]);
+                assert_eq!(told(&bent, &line, &found), [(0.0, 0.0)]);
+            }
+        }
+        // y = 0.43 x (x - x1): the lens under the line is 2e-11 to 1e-9 deep
+        for x1 in [1.46e-5, 1e-4] {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 0.5]).unwrap();
+            let points = vec![[0.0, 0.0], [0.25, -0.1075 * x1], [0.5, 0.215 * (0.5 - x1)]];
+            let c = NurbsCurve::new(knots, points, None).unwrap();
+            let dips = (Curve2::Nurbs(Arc::new(c)), span(0.0, 0.5));
+            let found = [(0.0, 0.0), (x1, x1)];
+            assert_eq!(told(&line, &dips, &found), found, "{x1}");
+            assert_eq!(told(&dips, &line, &found), found, "{x1}");
         }
     }
 

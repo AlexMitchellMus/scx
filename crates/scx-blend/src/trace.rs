@@ -15791,8 +15791,26 @@ impl<'a> Tracer<'a> {
     ///
     /// The march then caps it by the previous span ([`grow`]). A span the test still refuses
     /// is a typed error; it is not retried smaller.
+    ///
+    /// Where the third holds the step over [`CONTRACTED`] times under the others (at most the
+    /// edge's own length, as [`Tracer::contracted`] reads it at the first knot), the rate is read
+    /// again over a shorter span ([`Blend::rate_shorter`], #2399): the knot's span is of one length
+    /// whatever the spine's parameter measures, and over a seventh of an edge the test says nothing
+    /// of a short step. The march crept there, in steps that fell to 1e-12, and stalled where the
+    /// ball had only run past the edge's end. A step so found that is still too long is shortened
+    /// as any is ([`Tracer::knot_aimed`]).
     fn step(&self, k: &RailKnot) -> f64 {
-        self.own_step(k).min(CONTRACTION / k.rate())
+        let own = self.own_step(k);
+        let step = CONTRACTION / k.rate();
+        let far = own.min((self.edge_t[1] - self.edge_t[0]).abs());
+        // perf: up to sixteen box tests a knot, only where a march would take hundreds of steps
+        // for one
+        let step = if CONTRACTED * step < far {
+            CONTRACTION / self.blend.rate_shorter(k)
+        } else {
+            step
+        };
+        own.min(step)
     }
 
     /// The step the rails' own shape asks at `k`: the Hermite remainder at [`AIM`] of the

@@ -13716,9 +13716,10 @@ fn wholly_off(e: &InsertError) -> Option<(FaceId, EdgeId)> {
 /// it less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies), at the face and side
 /// edge point. Only where the ball's contact is off that face at every section judged
 /// between the edge's ends ([`crate::fit::wholly_off_face`], the pin's judge), and only where
-/// at the size named it is not (scx's check; the pin names it regardless). `None` where
-/// it is not a constant round, `face` is not one of its ball's, its contact is on that face
-/// at some section, or no ball reaches the face.
+/// at the size named it is not (scx's check; the pin names it regardless). Where its contact is
+/// on that face at some section no side edge bounds it: sized by the End its rail runs past, if
+/// any ([`ends_past_side_before_trace`], scx's own, #2399). `None` where it is not a constant
+/// round, `face` is not one of its ball's, or no ball reaches the face.
 fn reaching_fit(
     body: &Brep,
     asks: &[BlendAsk],
@@ -13726,7 +13727,7 @@ fn reaching_fit(
     edge: EdgeId,
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
-    let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
+    let Some((at, ask)) = (asks.iter().enumerate()).find(|(_, a)| a.edges.contains(&edge)) else {
         return Ok(None);
     };
     let crate::Size::Radius(r) = &ask.size else {
@@ -13744,7 +13745,13 @@ fn reaching_fit(
     let accuracy = crate::chain::accuracy(body, blended);
     // the pin's judge: off that face at every section between the edge's ends
     if !crate::fit::wholly_off_face(body, &ball, rail, own, accuracy, &mut budget, cx.stop)? {
-        return Ok(None);
+        // between a flat and a cone that lean toward each other the ball turns back near the edge's
+        // end, and its run is taken along the centre's own way: that way's middle is no ball of the
+        // edge's middle, and reads as off the face. What bounds the ball is the End, as at the
+        // sizes whose run is read from the edge
+        let named = ends_past_side_before_trace(body, asks, at, edge, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        return named;
     }
     // the balls' feet through decision site FitFoot (row PF3745)
     let reaching = crate::fit::fit_feet(cx, &[&ball], ball.zone, |feet, cx| {
