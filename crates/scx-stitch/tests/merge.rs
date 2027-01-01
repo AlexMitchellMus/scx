@@ -35,7 +35,7 @@ use scx_stitch::{
     MergeLeft, Merged, NotOneLine, NotOneSurface, StitchError, join_lines, join_touching,
     merge_faces,
 };
-use scx_surface::{Cone, Cylinder, Extrusion, Plane, Procedural, Sphere, Surface, Torus};
+use scx_surface::{Cone, Cylinder, Extrusion, Offset, Plane, Procedural, Sphere, Surface, Torus};
 
 /// A face by its corners, anticlockwise from outside, and its surface: the plane through its first two corners and its
 /// last where none is given.
@@ -336,8 +336,8 @@ fn a_flat_net_beside_a_plane_is_one_face_with_it() {
 }
 
 /// A net that stands off the plane by less than the resolution between its sides goes onto it, and the report says
-/// how far off the samples were. That is less than the farthest point, which no sample hits. One that stands off
-/// by more stays, and is named as apart.
+/// how far off it is at most: no less than its farthest point, which no sample hits. One that stands off by more
+/// stays, and is named as apart.
 #[test]
 fn a_wavy_net_beside_planes_is_merged_within_the_resolution_and_named_past_it() {
     let top = |bulge: f64| block([Some(level(0.0)), Some(wavy(bulge)), Some(level(0.0))], 0.0);
@@ -352,7 +352,7 @@ fn a_wavy_net_beside_planes_is_merged_within_the_resolution_and_named_past_it() 
         panic!("{what}");
     };
     assert_eq!(c.face, b.faces[1]);
-    assert!((0.75..0.85).contains(&(c.max.mm() / bulge)), "{what}");
+    assert!((bulge..=approx()).contains(&c.max.mm()), "{what}");
     assert_eq!(c.basis.owed(), Some(Owed::SurfaceCover));
 
     let b = top(10.0 * approx());
@@ -369,6 +369,113 @@ fn a_wavy_net_beside_planes_is_merged_within_the_resolution_and_named_past_it() 
         _ => false,
     };
     assert!(m.report.left.iter().all(far), "{what}");
+}
+
+/// The net over x in 0..3 and y in 0..1 that is flat at z = `level` but for one point over x in 1.05..1.2, which
+/// stands `rise` higher with the weight `weight`. With equal weights the net is highest at x = 1.125, by half of
+/// three quarters of `rise`. Its sides are flat, and with `inner` it is flat up to y = 0 and y = 1 with its slope.
+fn spike(level: f64, rise: f64, weight: f64, inner: bool) -> Surface {
+    let u = [0.0, 0.0, 0.0, 1.0, 1.05, 1.1, 1.15, 1.2, 2.0, 3.0, 3.0, 3.0];
+    let v: &[f64] = if inner {
+        &[0.0, 0.0, 0.0, 0.25, 0.75, 1.0, 1.0, 1.0]
+    } else {
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    };
+    let (rows, columns) = (u.len() - 3, v.len() - 3);
+    let raised = (4, columns / 2);
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..rows {
+        for j in 0..columns {
+            let here = (i, j) == raised;
+            let z = if here { level + rise } else { level };
+            points.push([
+                f64::midpoint(u[i + 1], u[i + 2]),
+                f64::midpoint(v[j + 1], v[j + 2]),
+                z,
+            ]);
+            weights.push(if here { weight } else { 1.0 });
+        }
+    }
+    let weights = (weight != 1.0).then(|| Net::new(rows, columns, weights).unwrap());
+    let knots = |k: &[f64]| KnotVector::new(2, k.to_vec()).unwrap();
+    let points = Net::new(rows, columns, points).unwrap();
+    let net = NurbsSurface::new(knots(&u), knots(v), points, weights).unwrap();
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// The body of [`spike`]'s offset by `up` in place of the top's middle piece, on a level that brings it to z = 1.
+fn with_offset_spike(rise: f64, up: f64) -> Built {
+    let mut b = block([0.0; 3].map(|x| Some(level(x))), 0.0);
+    let over = Extent2d::from_bounds(0.0, 0.0, 3.0, 1.0).unwrap();
+    let (by, aim) = (Length::from_mm(up), approx() / 10.0);
+    let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+    let low = spike(1.0 - up, rise, 1.0, true);
+    let moved = Offset::new(low, by, over, aim, budget, &stop).unwrap();
+    let moved = Surface::Procedural(Arc::new(Procedural::new(moved).unwrap()));
+    let doc = Document::default();
+    let mut d = b.body.edit();
+    d.edit_face(b.faces[1], |rec| rec.surface = moved);
+    d.write_pcurves_fitting(b.faces[1], &doc, Proofs::Prove, budget, &stop)
+        .unwrap();
+    b.body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    b
+}
+
+/// A net of short spans may rise between the samples and come back to the plane. Past the resolution it stays, with
+/// what it adds to the volume, whatever the order of the faces; and the planes on its two sides do not become one by
+/// way of it. So does a rational net, and a procedural surface.
+#[test]
+fn a_net_that_rises_between_the_samples_stays_beside_planes() {
+    let top = |rise, weight| {
+        let middle = spike(1.0, rise, weight, false);
+        block([Some(level(0.0)), Some(middle), Some(level(-1.0))], 0.0)
+    };
+    for rise in [1e-4, 1e-3, 1e-2] {
+        for (kind, b) in [
+            ("net", top(rise, 1.0)),
+            ("rational net", top(rise, 2.0)),
+            ("offset", with_offset_spike(rise, 0.25)),
+        ] {
+            let whole = vol(&b.body);
+            assert!(whole - 3.0 > rise / 200.0, "{kind} {rise}: {whole}");
+            if kind == "net" {
+                assert!((whole - 3.0 - rise / 60.0).abs() < 1e-9, "{rise}: {whole}");
+            }
+            let back: Vec<FaceId> = b.faces.iter().rev().copied().collect();
+            for (off, faces) in [(false, &b.faces), (false, &back), (true, &b.faces)] {
+                let settings = Settings::new().with_geometry_promotion_disabled(off);
+                let m = run_under(settings, |cx| merge_faces(&b.body, faces, cx)).unwrap();
+                let what = format!("{kind} {rise}, off: {off}: {:?}", m.report);
+                assert_counts(&m, [8, 18], whole, &what);
+                assert_clean(&m.done.body, &what);
+                assert!(m.report.covered.is_empty(), "{what}");
+                let named = [b.edges[&(2, 3)], b.edges[&(4, 5)]];
+                assert_eq!(apart(&m), if off { &[][..] } else { &named }, "{what}");
+            }
+        }
+    }
+}
+
+/// The same three surfaces within the resolution are one face with the planes, and the report's distance is no less
+/// than the height of the rise, which the samples do not see.
+#[test]
+fn a_rise_between_the_samples_within_the_resolution_is_merged_and_bounded() {
+    let rise = approx();
+    let net = |weight| block([None, Some(spike(1.0, rise, weight, false)), None], 0.0);
+    // the highest point: the blending functions' product is 3/8 there, and 1/2 on the net of more spans across
+    for (kind, b, high) in [
+        ("net", net(1.0), 0.375),
+        ("rational net", net(2.0), 0.75 / 1.375),
+        ("offset", with_offset_spike(rise, 0.25), 0.5),
+    ] {
+        let m = merged(&b, &b.faces);
+        let what = format!("{kind}: {:?}", m.report);
+        assert_counts(&m, [6, 12], 3.0, &what);
+        assert_clean(&m.done.body, &what);
+        assert_eq!(covered(&m), [b.faces[1]], "{what}");
+        let far = m.report.covered[0].max.mm();
+        assert!((high * rise..=approx()).contains(&far), "{what}");
+    }
 }
 
 /// Reading a net as the plane beside it is geometry promotion. With that off the net stays, and goes on merging
