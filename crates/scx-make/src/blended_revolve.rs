@@ -324,6 +324,12 @@ fn wall(frame: &Frame, a: &Form, b: &Form, angle: f64) -> Result<NurbsSurface<3>
 /// start cap, `to` the end cap, segment `i` of each loop of `from` blending into segment `i`
 /// of the same loop of `to`.
 ///
+/// Where the two regions differ the number of arcs of the turn is part of the shape: one for
+/// each quarter turn begun. An angle up to 1e-9 quarter turns (about 9e-8 degrees) past a whole
+/// number of them counts as that number, whether it is a rounding or meant; past that it takes
+/// one arc more, and the body steps to another one there (the triangle of legs 5 blended into
+/// that of legs 4 over 90 degrees: 23.883018 mm³ with one arc, 24.012104 with two).
+///
 /// # Errors
 ///
 /// - [`Refusal::Resolution`] when a region was built at a resolution other than `doc`'s.

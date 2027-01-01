@@ -204,6 +204,19 @@ const ALONG_PIECES: u32 = 1 << 15;
 /// these boxes alone, not those a search cuts before it is at the floor.
 const FINE_BOXES: u32 = 256;
 
+/// The most boxes of one range of the curve whose feet are asked for over a box with room for their
+/// image ([`Search::foot_roomy`]) where no narrower one proves them. A weld's corner whose face ends on
+/// a side of 0.01 mm, a thousand tolerances, asks for some hundreds. Beside a side of a hundred
+/// tolerances each such proof settles so little that without a limit two million units ran out. Past it
+/// a box is cut on as if it had none.
+const ROOMS: u32 = 1 << 12;
+
+/// The widest image, in [`Search::finest`], of a box asked for its feet over the box with room for
+/// them: twice the widest such proof seen over the corners of 162 welds (32). Wider ones only failed
+/// there, and split for less. Measured at the resolution, not at a wider tolerance: a corner read at
+/// 0.01 (PF10217) asked at a thousand and proved none of 4,096.
+const ROOM_FLOORS: f64 = 64.0;
+
 /// The most bisections that place a crossing or a turning point by sign.
 const BISECTIONS: u32 = 64;
 
@@ -3883,6 +3896,8 @@ impl<'a> Search<'a> {
         let bend = self.bend(job, [cu, cv], t0);
         let mut proved: Vec<[Ivl; 3]> = Vec::new();
         let mut stack = vec![start];
+        // The feet still proved over a box with room for their image.
+        let mut rooms = ROOMS;
         while let Some(x) = stack.pop() {
             self.tick(budget)?;
             if proved.iter().any(|r| within(&x, r)) {
@@ -3941,15 +3956,16 @@ impl<'a> Search<'a> {
                 if self.clear_of(job, &x, &e) || self.off_tangent(&x, &e) || self.at_pole(job, &x) {
                     continue;
                 }
-                // The feet of `T` proved over up to three boxes, in a fixed order: the two of
-                // `foot_boxes`, then on small boxes the one about the feet's path. Refinement,
+                // The feet of `T` proved over up to four boxes, in a fixed order: the two of
+                // `foot_boxes`, then on small boxes the one about the feet's path, then
+                // the first with room for its image (`foot_roomy`). Refinement,
                 // not a retry (rf2 ruling, 12-05): 1. each box gets the same certified
                 // Krawczyk test (`foot_tight`), with no looser terms; 2. the boxes are stated
-                // up front and bounded (two, the path box only below `FOOT_PATH_FLOORS`
-                // floors); 3. the answer never leaves the patch's clip: feet are kept only
+                // up front and bounded (two, the other two only below `FOOT_PATH_FLOORS` and
+                // `ROOM_FLOORS` floors); 3. the answer never leaves the patch's clip: feet are kept only
                 // where `k` meets `U x V` here, and the pending analysis drops a foot box
                 // that misses `job.clip` (`Search::feet`).
-                let found = self
+                let mut found = self
                     .foot_boxes(job, &x)
                     .into_iter()
                     .flatten()
@@ -3963,6 +3979,21 @@ impl<'a> Search<'a> {
                         let y = self.foot_path(job, &x)?;
                         self.foot_tight(job, y, t).map(|k| Found::Feet(y, k))
                     });
+                // Beside a side of the patch hardly longer than `tol` the image of a small box is wider
+                // than the box, whatever it is cut to: it is proved over the box with room for
+                // that image, which holds `U x V` as the others do.
+                // perf: one image and one proof, charged as a box is, per small box that none of
+                // the three boxes settles, at most `ROOMS` a range; asked only at the floor, a
+                // weld's corner took 50 s for 0.5.
+                let small =
+                    e.reach.iter().fold(0.0_f64, |m, &r| m.max(r)) <= ROOM_FLOORS * self.finest;
+                if found.is_none() && small && rooms > 0 {
+                    rooms -= 1;
+                    self.tick(budget)?;
+                    found = (self.foot_boxes(job, &x).into_iter().flatten().next())
+                        .and_then(|y| self.foot_roomy(job, y, t))
+                        .map(|(room, k)| Found::Feet(room, k));
+                }
                 if let Some(Found::Empty) = found {
                     continue;
                 }
