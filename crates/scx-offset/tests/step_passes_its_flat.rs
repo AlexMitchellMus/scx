@@ -6,16 +6,18 @@
 //! The bar is the space between y = 0 and the side wall and between z = 0 and the top, x from -15 to 10. By hand is the
 //! integral over x of its width times its height, every face that does not move on its own plane.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
-use scx_boolean::BooleanOp;
+use scx_boolean::{BooleanOp, Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Changes, Document, FaceId};
-use scx_local::{LocalError, PastEnd, hanging_foot};
+use scx_brep::{Brep, Document, FaceId};
+use scx_local::PastEnd;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, offset_faces_with};
+use scx_surface::{Plane, Surface};
 
 use crate::wall_shows_past_a_fold::{both, prism};
 
@@ -236,36 +238,31 @@ fn a_back_that_goes_on_past_the_two_levels_is_not_taken() {
     }
 }
 
-/// Looking whether the riser has turned over is paid for: the exact grant is enough, none smaller is, and a stop is one.
+/// The side wall that slants across the step, or the riser, divided in two with no material moved: the same volume.
 #[test]
-fn a_riser_turned_over_is_read_on_the_budget() {
-    let given = bar(ACROSS, LOW_STEP);
-    let asks = [(
-        face(&given, (ACROSS, LOW_STEP), Top(0)),
-        Length::from_mm(-2.0),
-    )];
-    let made = run(Proofs::Sample, |cx| {
-        offset_faces_with(&given, &asks, Join::Extend, PastEnd::AsBefore, cx)
-    })
-    .unwrap();
-    let made: (&Brep, &Changes) = (&made.body, &made.changes);
-    let read = |limit: u64, stop: &Stop| {
-        let mut budget = Budget::new(limit);
-        let found = hanging_foot(&given, made, (&mut budget, stop));
-        (found, budget.used())
-    };
-    let go = Stop::new();
-    let (found, used) = read(u64::MAX, &go);
-    assert_eq!(found.unwrap(), None);
-    assert!(read(used, &go).0.is_ok());
-    for limit in 0..used {
-        let e = read(limit, &go).0.unwrap_err();
-        assert!(
-            e.spent() && !matches!(e, LocalError::Stopped),
-            "{limit}: {e:?}"
-        );
+fn a_step_with_its_wall_or_its_riser_divided_is_the_same_step() {
+    let whole = bar(ACROSS, LOW_STEP);
+    let (wall, riser) = (Side(1), Top(1));
+    for (at, on, way) in [
+        (wall, Point3::new(1.0, 0.0, 0.0), Vec3::X),
+        (wall, Point3::new(0.0, 0.0, 9.2), Vec3::Z),
+        (riser, Point3::new(0.0, 0.0, 9.2), Vec3::Z),
+    ] {
+        let aside = if way == Vec3::X { Vec3::Y } else { Vec3::X };
+        let cut = Surface::Plane(Plane::new(Frame::new(on, way, aside).unwrap()));
+        let pick = [face(&whole, (ACROSS, LOW_STEP), at)];
+        let given = run(Proofs::Prove, |cx| {
+            split_faces(&whole, &pick, &[Tool::Surface(&cut)], cx)
+        });
+        let given = given.unwrap().body;
+        assert_eq!(given.faces().count(), whole.faces().count() + 1);
+        let asks = [(
+            face(&given, (ACROSS, LOW_STEP), Top(0)),
+            Length::from_mm(-2.0),
+        )];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (size, ..) = moved((&given, &asks), PastEnd::Stop, proofs).unwrap();
+            assert!((size - 1_518.990_25).abs() < 2e-6, "{at:?}: {size}");
+        }
     }
-    let halt = Stop::new();
-    halt.set();
-    assert!(matches!(read(used, &halt), (Err(LocalError::Stopped), 0)));
 }

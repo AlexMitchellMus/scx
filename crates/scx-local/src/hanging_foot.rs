@@ -14,6 +14,10 @@
 //! alike. Beside the flat it stands on it is tangent to it (a round) or leans up from it (a chamfer), and it
 //! ends up a wall that rises past it: tangent to it, or in a hollow edge. The wall of a post without a blend
 //! is upright or meets its top in an outer edge; a post left standing out over the edge is not refused here.
+//! It stands up from its flat, so it does not meet it in an outer edge: there it goes down behind the flat's plane, like a
+//! side wall that slants across a step and the step's riser. Such a wall is no foot on the riser, which looks back where
+//! one flat of the step has gone past the other (row `PF13966`). That is read at the edge itself. How the face goes on
+//! elsewhere does not tell: a bevel may run on in one face with the side of its plate.
 //! It goes on round its post: it bends along an edge, or its next piece leans up from the same flat. One straight
 //! round or bevel between two faces, a ramp or a gusset is a feature of its own, and where its wall ends beside it
 //! is no plate drawn from under a foot (row `PF8955`).
@@ -23,12 +27,6 @@
 //! its walls. Where a wall stops at the plane of the next one and leaves a flat lip there, the lip lies in that plane
 //! and looks back too, but the face beside it goes on behind the plane and meets the lip in a hollow edge: nothing
 //! hangs (row `PF13598`).
-//!
-//! **A flat that has turned over is no underside.** The low flat of a step goes up past the high one: the riser stays
-//! on its plane and leans the other way. A side wall that slants across the step can read as a foot on the riser, which
-//! then looks back. But that wall goes on behind the riser's plane, where no foot does, and of the riser nothing looks
-//! the old way any more. Where both are so, what became of the flat is left out (row `PF13966`). One of the two alone
-//! does not tell: a bevel may run on in one face with the side of its plate, and a strip of plate may go whole.
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
@@ -242,7 +240,9 @@ impl<'b> Read<'b> {
         for p in &sides {
             crate::room::pay(1, budget, stop)?;
             let lean = p.own.dot(p.other);
+            let outer = p.other.dot(p.into) < -PARALLEL;
             if lean <= PARALLEL
+                || outer
                 || !level_face(self.body, p.face)
                 || out.iter().any(|q| one(*q, (p.at, p.other), zone))
             {
@@ -329,14 +329,13 @@ impl<'b> Read<'b> {
 
     /// Whether `f` ends in a face that lies in the plane it stands on and looks the other way, `f` itself not
     /// behind that plane there (module docs), one of
-    /// `among` where that is given and none of `but`. That plane is `on`, or, where the flat moved as well, the one
+    /// `among` where that is given. That plane is `on`, or, where the flat moved as well, the one
     /// beside `f` now that faces as `on` does.
     fn has_underside(
         &mut self,
         f: FaceId,
         on: Flat,
         among: Option<&BTreeSet<FaceId>>,
-        but: &BTreeSet<FaceId>,
         (budget, stop): (&mut Budget, &Stop),
     ) -> Result<bool, LocalError> {
         let zone = self.body.resolution().zone().mm();
@@ -351,8 +350,7 @@ impl<'b> Read<'b> {
         );
         for s in &sides {
             let behind = s.other.dot(s.into) > PARALLEL;
-            let asked = among.is_none_or(|a| a.contains(&s.face)) && !but.contains(&s.face);
-            if behind || !with(-s.other) || !asked {
+            if behind || !with(-s.other) || among.is_some_and(|a| !a.contains(&s.face)) {
                 continue;
             }
             crate::room::pay(flats.len(), budget, stop)?;
@@ -362,52 +360,6 @@ impl<'b> Read<'b> {
         }
         Ok(false)
     }
-}
-
-/// What became in `now` of the flat `on` that `f` of `was` lies against, where it has turned over under a face that is
-/// no foot (module docs): none where no corner of `f` lies behind that plane, or where a piece of the flat still faces
-/// the old way or is not read. A unit for each face `changes` names, for each such flat.
-fn turned_over(
-    (was, now): (&mut Read<'_>, &mut Read<'_>),
-    (f, on): (FaceId, Flat),
-    changes: &Changes,
-    (budget, stop): (&mut Budget, &Stop),
-) -> Result<BTreeSet<FaceId>, LocalError> {
-    let zone = was.body.resolution().zone().mm();
-    let sides = was.across(f, (&mut *budget, stop))?;
-    crate::room::pay(sides.len(), budget, stop)?;
-    let behind = |q: &Point3| (*q - on.0).dot(on.1) < -zone;
-    if !sides.iter().any(|s| s.ends.iter().any(behind)) {
-        return Ok(BTreeSet::new());
-    }
-    let flats: BTreeSet<FaceId> = sides
-        .iter()
-        .filter(|s| one((s.at, s.other), on, zone))
-        .map(|s| s.face)
-        .collect();
-    let mut turned = BTreeSet::new();
-    for p in flats {
-        let named = &changes.faces;
-        crate::room::pay(named.removed.len(), budget, stop)?;
-        for (_, of) in &named.created {
-            crate::room::pay(1 + of.as_slice().len(), budget, stop)?;
-        }
-        for m in &named.merged {
-            crate::room::pay(1 + m.absorbed.len() + m.taken.len(), budget, stop)?;
-        }
-        for s in &named.split {
-            crate::room::pay(1 + s.pieces.len(), budget, stop)?;
-        }
-        for q in named.kept(p) {
-            let edges = now.across(q, (&mut *budget, stop))?;
-            crate::room::pay(edges.len(), budget, stop)?;
-            if edges.is_empty() || edges.iter().any(|e| e.own.dot(on.1) >= 0.0) {
-                return Ok(BTreeSet::new());
-            }
-            turned.insert(q);
-        }
-    }
-    Ok(turned)
 }
 
 /// Whether `a` and `b` are one plane beside each other, facing one way.
@@ -511,16 +463,8 @@ pub fn hanging_foot(
                 continue;
             }
             for on in was.stands_on(f, (&mut *budget, stop))? {
-                let none = BTreeSet::new();
-                if !now.has_underside(g, on, Some(&new), &none, (&mut *budget, stop))?
-                    || was.has_underside(f, on, None, &none, (&mut *budget, stop))?
-                {
-                    continue;
-                }
-                let both = (&mut was, &mut now);
-                let turned = turned_over(both, (f, on), changes, (&mut *budget, stop))?;
-                if turned.is_empty()
-                    || now.has_underside(g, on, Some(&new), &turned, (&mut *budget, stop))?
+                if now.has_underside(g, on, Some(&new), (&mut *budget, stop))?
+                    && !was.has_underside(f, on, None, (&mut *budget, stop))?
                 {
                     found = Some(f);
                 }
