@@ -22676,7 +22676,7 @@ pub(crate) fn ends_on_front(
     cx: &Cx<'_>,
 ) -> Result<Option<(Vec3, f64)>, InsertError> {
     let size = ask.size.scale().mm();
-    let Some(ends) = body.edge(edge).map(|e| e.ends().map(|x| x.id())) else {
+    let Some(ends) = body.edge(edge).map(|e| e.ends()) else {
         return Ok(None);
     };
     if !concave_foot(body, foot, size, budget, cx)? {
