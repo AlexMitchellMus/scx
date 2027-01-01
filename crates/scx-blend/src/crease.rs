@@ -263,6 +263,17 @@ pub enum CreaseError {
     Make(MakeError),
     /// A Boolean did not finish.
     Boolean(BooleanError),
+    /// The cut of two crossing rounds did not finish beside a rim's seam (#4243).
+    RidgeSeam {
+        /// The picked rim.
+        edge: EdgeId,
+        /// Its vertex, where the round's seam starts.
+        vertex: VertexId,
+        /// The other rim and vertex where both seams cut the ridge beside this crossing.
+        other: Option<(EdgeId, VertexId)>,
+        /// The original refusal of the cut.
+        cause: Box<BooleanError>,
+    },
     /// A round's region has no face on the round's surface: a defect.
     NoRound,
     /// The part under a top its blend takes whole runs past the ends of the blend's solid
@@ -296,6 +307,7 @@ impl CreaseError {
         match self {
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::RidgeSeam { cause, .. } => cause.kind(),
             Self::NoRound => ErrorKind::Defect,
             Self::PastEnds => ErrorKind::Unsupported,
             Self::SideUnread { .. } => ErrorKind::Refused,
@@ -324,6 +336,21 @@ impl core::fmt::Display for CreaseError {
         match self {
             Self::Make(e) => write!(f, "a round's region is not made: {e}"),
             Self::Boolean(e) => write!(f, "the Boolean does not finish: {e}"),
+            Self::RidgeSeam {
+                edge,
+                vertex,
+                other,
+                cause,
+            } => {
+                write!(
+                    f,
+                    "the two rounds cross near the seam on {edge} at {vertex}"
+                )?;
+                if let Some((rim, start)) = other {
+                    write!(f, " and the seam on {rim} at {start}")?;
+                }
+                write!(f, ", and the cut did not finish: {cause}")
+            }
             Self::NoRound => write!(f, "a round's region has no face on the round"),
             Self::PastEnds => write!(f, "the part runs past the ends of the blend's solid"),
             Self::SideUnread { .. } => write!(
@@ -3303,6 +3330,132 @@ fn shallower_second(body: &Brep, rounds: &[Round], zone: f64, cx: &Cx<'_>) -> Ve
     flats.into_iter().filter_map(by_depth).collect()
 }
 
+/// The input rims and their start vertices beside a crossing, the nearer first.
+#[derive(Clone, Copy)]
+struct Ridge {
+    nearest: (EdgeId, VertexId),
+    other: Option<(EdgeId, VertexId)>,
+}
+
+/// Two equal rounds on a disc and a hole in it (#3604, #4243). Each tool's seam starts at its
+/// rim's start, on the flat rail ([`turned_profile`]). Read where the rails cross nearest each
+/// start. This chooses a cut order and a site to name if the two rounds cannot be intersected.
+/// It does not move a seam or decide any contact for the Boolean.
+fn order_at_ridge(
+    body: &Brep,
+    rounds: &[Round],
+    tools: &mut [Tool],
+    res: Resolution,
+) -> Option<Ridge> {
+    use scx_planar::loop_corner::circles_cross;
+    use scx_planar::sketch_geom::Circle as RailCircle;
+
+    let [a, b] = rounds else { return None };
+    if tools.len() != 2 || a.circle?.1 != b.circle?.1 {
+        return None;
+    }
+    let flat = a.faces.into_iter().find(|f| b.faces.contains(f))?;
+    let Surface::Plane(plane) = body.face(flat)?.surface() else {
+        return None;
+    };
+    let here = |p| {
+        let local = plane.frame().to_local(p);
+        Point2::new(local.x, local.y)
+    };
+    let read = |r: &Round| {
+        let rim = FlatRim::of(body, r, flat)?;
+        let k = r.faces.iter().position(|&f| f == flat)?;
+        let foot = here(r.start + *r.feet.get(k)?);
+        let rail = RailCircle {
+            centre: here(rim.centre),
+            radius: rim.radius + if rim.outer { -rim.size } else { rim.size },
+        };
+        let [v, w] = r.ends;
+        (v == w).then_some((rim, rail, foot, (r.edge, v)))
+    };
+    let (a, b) = (read(a)?, read(b)?);
+    let zone = res.zone().mm();
+    if a.0.outer == b.0.outer || a.0.crosses(&b.0, zone) != Some(true) {
+        return None;
+    }
+    let ((disc, outer, p, disc_seam), (_, hole, q, hole_seam), i, j) = if a.0.outer {
+        (a, b, 0, 1)
+    } else {
+        (b, a, 1, 0)
+    };
+    let at_p = circles_cross(outer, hole, 0.0, p)?;
+    let at_q = circles_cross(outer, hole, 0.0, q)?;
+    let (s, t) = (p.distance(at_p), q.distance(at_q));
+    // A start a chord d from the crossing is at most d from the other rail. On the full
+    // torus of tube radius r that leaves a gap at most hypot(r, d) - r. Use this zone
+    // only to recognise nearby seams. Neither test below accepts a point on a surface.
+    let near = |d: f64| d * d <= zone * (2.0 * disc.size + zone);
+    // Where the disc's start is past the other rail, keep the disc first if either
+    // start and the crossing have overlapping section bounds. That leaves the disc's
+    // seam on the part instead of asking the imprint to trace a short loop on the tool.
+    // Where both starts are clear of the crossing but the disc's start is still within
+    // the two rails' combined bounds, put that seam on the tool: no short span is left
+    // on the part for the second cut to follow. This is a choice of order only.
+    let past = hole.radius - p.distance(hole.centre);
+    let bound = res.xsect().mm();
+    let overlap = past <= 2.0 * bound;
+    if near(s) && past > 0.0 && s > bound && (overlap || near(t)) {
+        let hole_first = overlap && s.min(t) > 2.0 * bound;
+        in_order(tools, &if hole_first { [j, i] } else { [i, j] });
+    }
+    // Two seams cut the same end of the ridge only where both starts stand past the
+    // other's rail at the same crossing. The two calls above choose from the same
+    // pair of points, so compare the choices exactly.
+    let both =
+        near(s.max(t)) && at_p == at_q && past > 0.0 && q.distance(outer.centre) > outer.radius;
+    let (nearest, other) = if s <= t {
+        (disc_seam, hole_seam)
+    } else {
+        (hole_seam, disc_seam)
+    };
+    near(s.min(t)).then_some(Ridge {
+        nearest,
+        other: both.then_some(other),
+    })
+}
+
+/// The two round faces could not be intersected, or the loop on the first wound round
+/// its seam. Check the faces against the tools: a torus elsewhere on the part, a stop
+/// or a spent budget keeps the Boolean's own cause.
+fn ridge_pair(ridge: Ridge, e: &BooleanError, changes: Option<&Changes>, tools: &[Tool]) -> bool {
+    use scx_boolean::{BooleanDefect, BooleanRefusal, BooleanUnsupported};
+    use scx_ssi::SsiError;
+    use scx_surface::SurfaceKind::Torus;
+
+    let [first, second] = tools else { return false };
+    let on_first = |face| {
+        let Some(from) = changes.and_then(|c| c.faces.origins(face)) else {
+            return false;
+        };
+        first
+            .rounds()
+            .any(|(f, _)| from.contains(Origin::Operand(Operand::from_raw(1), Entity::Face(f))))
+    };
+    match e {
+        BooleanError::Unsupported(BooleanUnsupported::SsiPair {
+            a,
+            b,
+            kinds: [Torus, Torus],
+            cause: SsiError::Uncertified { .. } | SsiError::Unresolved { .. },
+        }) => on_first(*a) && second.rounds().any(|(f, _)| f == *b),
+        BooleanError::Defect(BooleanDefect::Loops {
+            operand,
+            face,
+            cause: "pcurve_loop_winds",
+        }) => operand.index() == 0 && on_first(*face),
+        // The ridge between the two seam cuts can be shorter than its own recorded
+        // accuracy (#4243). The Boolean gives no edge id here. Name both seams only
+        // for this configuration and keep the refusal, including its kind.
+        BooleanError::Refused(BooleanRefusal::ShorterThanResolution) => ridge.other.is_some(),
+        _ => false,
+    }
+}
+
 /// Puts the tools of `order`'s rounds in that order, in the places they have among `tools`. Only the tools
 /// change places: each still names its own round in the plan. A round cut with others stays where it is, and
 /// so do the rest.
@@ -4874,7 +5027,7 @@ fn taken(
     let Ready {
         overflow,
         rounds,
-        tools,
+        mut tools,
         cuts_of,
         cliffs_of,
         besides_of,
@@ -4931,6 +5084,11 @@ fn taken(
     } else {
         None
     };
+    let seam = if fill {
+        None
+    } else {
+        order_at_ridge(body, &rounds, &mut tools, cx.doc.resolution())
+    };
     let mut table = Vec::with_capacity(tools.len());
     // what the Booleans left out under the resolution, by a picked edge of each tool ([`pick_of`])
     let mut left_out = BTreeSet::new();
@@ -4962,9 +5120,23 @@ fn taken(
         let done = match boolean_given(&at, w, op, &facts, cx) {
             Ok(done) => done,
             Err(e) => {
+                let cause = if step == 1
+                    && let Some(ridge) = seam
+                    && ridge_pair(ridge, &e, changes.as_ref(), &tools)
+                {
+                    let (edge, vertex) = ridge.nearest;
+                    CreaseError::RidgeSeam {
+                        edge,
+                        vertex,
+                        other: ridge.other,
+                        cause: Box::new(e),
+                    }
+                } else {
+                    CreaseError::Boolean(e)
+                };
                 return Err(InsertError::Crease {
                     chain: first.chain,
-                    cause: CreaseError::Boolean(e),
+                    cause,
                 });
             }
         };
@@ -16863,6 +17035,12 @@ impl scx_brep::Located for CreaseError {
         match self {
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
+            Self::RidgeSeam {
+                edge,
+                vertex,
+                other,
+                ..
+            } => [edge.loci(), vertex.loci(), other.loci()].concat(),
             Self::Flatten(c0) => c0.loci(),
             Self::Region(c0) => c0.loci(),
             Self::SideUnread { face } => {

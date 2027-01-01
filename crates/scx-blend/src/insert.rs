@@ -25899,7 +25899,16 @@ fn once_routed(
         };
         return match crate::crease::crease(body, plan, asks, o, budget, cx) {
             Ok(made) => Ok(Pass::Made(Box::new(made))),
-            Err(e @ (InsertError::Stopped | InsertError::Exhausted(_))) => Err(e),
+            // The rails are meant to cross. A cut that fails at a seam says nothing
+            // about what size fits (#4243). Keep the cause and the rim it names.
+            Err(
+                e @ (InsertError::Stopped
+                | InsertError::Exhausted(_)
+                | InsertError::Crease {
+                    cause: CreaseError::RidgeSeam { .. },
+                    ..
+                }),
+            ) => Err(e),
             // two rims' chamfers let past their contact (#649): a cause that says nothing of where
             // they cross stays itself, however deep it is held
             Err(e) if plan.rims().is_some() && !of_the_ask(&e) => Err(e),

@@ -14,8 +14,10 @@
 use core::f64::consts::PI;
 use std::collections::BTreeSet;
 
-use scx_blend::{BlendAsk, Size, blend};
-use scx_boolean::{BooleanOp, boolean};
+use scx_blend::{BlendAsk, CreaseError, InsertError, Size, blend};
+use scx_boolean::{
+    BooleanDefect, BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
     Brep, Document, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, LoopRecord,
@@ -224,6 +226,225 @@ fn the_bores_seam_starts_just_past_the_crossing() {
         for side in [1.0, -1.0] {
             check_rounds(&place(), d, r, [180.0, side * (v + off)], want);
         }
+    }
+}
+
+/// A solid is always welcome. Only the exact refusal at this seam, if any, may stand instead.
+#[derive(Clone, Copy)]
+enum Expected {
+    Solid,
+    Section,
+    Short,
+    Winding,
+}
+
+/// Both orders. Check the original rim and the start of its seam on the input as well
+/// as the Boolean's typed cause. A refusal by size would lose all three.
+fn near_crossing(frame: &Frame, seams: [f64; 2], nearest: usize, expected: [Expected; 2]) {
+    let d = 9.4;
+    let want = volume(d, [0.5; 2]);
+    let body = bored(frame, d, seams);
+    let edges = rims(&body, frame, d);
+    for order in [[0, 1], [1, 0]] {
+        let asks = order.map(|i| BlendAsk {
+            edges: vec![edges[i]],
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        });
+        for (proofs, expect) in BOTH.into_iter().zip(expected) {
+            let case = format!("{:?}, {seams:?}, {order:?}, {proofs:?}", frame.origin());
+            match in_mode(proofs, |cx| blend(&body, &asks, cx)) {
+                Ok(out) => {
+                    let b = &out.done.body;
+                    holds(&case, b, want);
+                    // The cuts can be in a different order from the asks. Check which
+                    // torus each picked edge made as well as which ask owns it.
+                    for (ask, i) in order.into_iter().enumerate() {
+                        let major = [DISC - 0.5, BORE + 0.5][i];
+                        assert!(
+                            out.made.iter().any(|m| {
+                                m.ask() == ask
+                                    && m.edge() == edges[i]
+                                    && matches!(b.face(m.face()).unwrap().surface(),
+                                    Surface::Torus(t) if (t.major().mm() - major).abs() < 1e-8)
+                            }),
+                            "{case}: missing round on {}",
+                            edges[i]
+                        );
+                    }
+                }
+                Err(
+                    ref e @ InsertError::Crease {
+                        cause:
+                            CreaseError::RidgeSeam {
+                                edge,
+                                vertex,
+                                other,
+                                ref cause,
+                            },
+                        ..
+                    },
+                ) => {
+                    assert_eq!(edge, edges[nearest], "{case}: {e}");
+                    assert_eq!(body.edge(edge).unwrap().ends(), [vertex; 2], "{case}");
+                    assert_eq!(e.kind(), cause.kind(), "{case}");
+                    assert!(
+                        matches!(
+                            (expect, &**cause),
+                            (
+                                Expected::Section,
+                                BooleanError::Unsupported(BooleanUnsupported::SsiPair { .. })
+                            ) | (
+                                Expected::Short,
+                                BooleanError::Refused(BooleanRefusal::ShorterThanResolution)
+                            ) | (
+                                Expected::Winding,
+                                BooleanError::Defect(BooleanDefect::Loops {
+                                    cause: "pcurve_loop_winds",
+                                    ..
+                                })
+                            )
+                        ),
+                        "{case}: {e}"
+                    );
+                    let message = e.to_string();
+                    if matches!(expect, Expected::Short) {
+                        let (rim, start) = other.unwrap();
+                        assert_eq!(rim, edges[1 - nearest], "{case}: {e}");
+                        assert_eq!(body.edge(rim).unwrap().ends(), [start; 2], "{case}");
+                        assert!(
+                            message.contains(&rim.to_string())
+                                && message.contains(&start.to_string()),
+                            "{case}: {e}"
+                        );
+                    }
+                    assert!(
+                        message.contains("seam") && message.contains(&edge.to_string()),
+                        "{case}: {e}"
+                    );
+                }
+                Err(e) => panic!("{case}: {e}"),
+            }
+        }
+    }
+}
+
+fn placements() -> [Frame; 2] {
+    [
+        place(),
+        Frame::new(
+            Point3::new(4000.0, 0.0, 0.0),
+            Vec3::new(0.3, -0.5, 0.8),
+            Vec3::new(1.0, 0.2, 0.1),
+        )
+        .unwrap(),
+    ]
+}
+
+/// #4243: the intersection can be uncertified at the end of the seam. A sampled
+/// intersection that built there must still build.
+#[test]
+fn one_seam_just_short_of_the_crossing() {
+    let [u, v] = crossing(9.4, [0.5; 2]);
+    for frame in placements() {
+        for delta in [1e-7_f64, 3e-7] {
+            let a = delta.to_degrees();
+            near_crossing(
+                &frame,
+                [u - a, 180.0],
+                0,
+                [Expected::Solid, Expected::Section],
+            );
+            near_crossing(
+                &frame,
+                [180.0, v - a],
+                1,
+                [Expected::Solid, Expected::Section],
+            );
+        }
+    }
+}
+
+/// #3604: the hole first used to refuse 2e-6 rad short in Prove, the disc first
+/// refused 3e-6 short in both modes. Keep both sides of that change of order.
+#[test]
+fn either_rim_first_beside_the_crossing() {
+    let [u, v] = crossing(9.4, [0.5; 2]);
+    let a = 3e-6_f64.to_degrees();
+    for frame in placements() {
+        near_crossing(&frame, [u - a, 180.0], 0, [Expected::Solid; 2]);
+        near_crossing(&frame, [180.0, v - a], 1, [Expected::Solid; 2]);
+        near_crossing(&frame, [u - a, v - 3.0 * a], 0, [Expected::Solid; 2]);
+        near_crossing(&frame, [u - a, -v + a], 1, [Expected::Solid; 2]);
+    }
+    for delta in [2e-6_f64, 5e-6] {
+        near_crossing(
+            &place(),
+            [u - delta.to_degrees(), 180.0],
+            0,
+            [Expected::Solid; 2],
+        );
+    }
+}
+
+/// Both seams beside the same crossing and beside opposite crossings. The bore's rail
+/// is shorter, so the same angle leaves its seam nearer.
+#[test]
+fn two_seams_within_a_thousandth_of_a_degree() {
+    let [u, v] = crossing(9.4, [0.5; 2]);
+    for frame in placements() {
+        let a = 1e-7_f64.to_degrees();
+        near_crossing(
+            &frame,
+            [u - a, v - a],
+            1,
+            [Expected::Solid, Expected::Section],
+        );
+        let a = 3e-7_f64.to_degrees();
+        near_crossing(
+            &frame,
+            [u - a, -v + a],
+            1,
+            [Expected::Solid, Expected::Section],
+        );
+        let a = 3e-6_f64.to_degrees();
+        near_crossing(&frame, [u - a, v - a], 1, [Expected::Section; 2]);
+    }
+    let a = 1e-5_f64.to_degrees();
+    let [here, far] = placements();
+    near_crossing(&here, [u - a, v - a], 1, [Expected::Solid; 2]);
+    near_crossing(&far, [u - a, v - a], 1, [Expected::Section; 2]);
+    near_crossing(&far, [u - a, -v + a], 1, [Expected::Section; 2]);
+}
+
+/// The same side of both rails, turned and four metres away (#4243). In Sample
+/// the cut still named 0.3 here even when Prove named the seam.
+#[test]
+fn two_seams_just_short_on_a_turned_disc() {
+    let [u, v] = crossing(9.4, [0.5; 2]);
+    let a = 9e-6_f64.to_degrees();
+    let [_, far] = placements();
+    near_crossing(
+        &far,
+        [u - a, v - a],
+        1,
+        [Expected::Short, Expected::Section],
+    );
+}
+
+/// A loop on the first round wound round its seam. It remains a defect when
+/// reported at that seam. On either side there are places both orders must build.
+#[test]
+fn the_winding_loop_is_not_a_size_limit() {
+    let [u, v] = crossing(9.4, [0.5; 2]);
+    for (delta, expected) in [
+        (2.5e-6_f64, [Expected::Section, Expected::Solid]),
+        (4.5e-6, [Expected::Solid; 2]),
+        (4.8e-6, [Expected::Winding; 2]),
+        (1.5e-5, [Expected::Solid; 2]),
+    ] {
+        let a = delta.to_degrees();
+        near_crossing(&place(), [u - a, v - a], 1, expected);
     }
 }
 
