@@ -1646,7 +1646,8 @@ pub enum Note {
     /// ([`Built::stitch`]) and the hollow kept as the file has it; the volume is right. A stitch or
     /// a Boolean of the caller's makes no such body. One each such hollow; the import's report says
     /// it too ([`ImportWarning::HollowOnWall`]), as do the body's
-    /// [`warnings`](scx_brep::op::Outcome::warnings).
+    /// [`warnings`](scx_brep::op::Outcome::warnings) where [`Built::faces`] has both faces: not of
+    /// a body the file makes of others, which may have lost the hollow again.
     HollowOnWall {
         /// A face of the hollow that touches; `None` where no face of the file is known for it.
         face: Option<u64>,
@@ -1965,18 +1966,31 @@ impl Outcome for Built {
 
     /// The hollows kept on the wall they lie in ([`Note::HollowOnWall`]), and, the body being made
     /// from nothing, its own Sampled and Decided records ([`marked`](scx_brep::op::marked)), read
-    /// when asked. Of a face the build split, its first piece is named.
+    /// when asked. Of a face the build split, its first piece is named. A body the file makes of
+    /// others (a `SOLID_REPLICA`, a `BOOLEAN_RESULT`) lists no faces of the file, so of a hollow in
+    /// one of those the note and the import's report tell alone.
     fn warnings(&self) -> Cow<'_, [Warning]> {
-        let of = |entity: Option<u64>| {
-            let mut faces = self.faces.iter();
-            faces.find(|&&(e, _)| Some(e) == entity).map(|&(_, f)| f)
-        };
-        let said = self.notes.iter().filter_map(|n| match *n {
-            Note::HollowOnWall { face, wall } => Some(Warning {
-                entity: Entity::Face(of(face)?),
-                kind: WarningKind::HollowOnWall { wall: of(wall)? },
-            }),
-            _ => None,
+        let on: Vec<[u64; 2]> = self
+            .notes
+            .iter()
+            .filter_map(|n| match *n {
+                Note::HollowOnWall { face, wall } => Some([face?, wall?]),
+                _ => None,
+            })
+            .collect();
+        let mut first: BTreeMap<u64, FaceId> = BTreeMap::new();
+        if !on.is_empty() {
+            for &(entity, f) in &self.faces {
+                first.entry(entity).or_insert(f);
+            }
+        }
+        let said = on.iter().filter_map(|[face, wall]| {
+            Some(Warning {
+                entity: Entity::Face(*first.get(face)?),
+                kind: WarningKind::HollowOnWall {
+                    wall: *first.get(wall)?,
+                },
+            })
         });
         Cow::Owned(scx_brep::op::marked(said.collect(), &self.body))
     }

@@ -3957,20 +3957,33 @@ fn restarted(n: &NurbsCurve<3>, t: f64, gap: f64) -> Option<NurbsCurve<3>> {
 }
 
 /// Notes each hollow a stitch kept on the wall it lies in ([`Note::HollowOnWall`]), by the source's
-/// faces.
-fn on_walls(said: &[Warning], parts: &mut Assembled) {
-    let of = |id: FaceId| parts.faces.iter().find(|&&(_, f)| f == id).map(|&(e, _)| e);
-    let notes: Vec<Note> = said
+/// faces. The warnings are read at a unit each, and the faces, where there is such a hollow, at a
+/// unit each.
+fn on_walls(said: &[Warning], parts: &mut Assembled, stop: &Stop, work: &mut Budget) -> Result<()> {
+    let mut pay = |n: usize| {
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        work.charge(n as u64).map_err(BuildError::Exhausted)
+    };
+    pay(said.len())?;
+    let on: Vec<[FaceId; 2]> = said
         .iter()
         .filter_map(|w| match (w.entity, w.kind) {
-            (Entity::Face(own), WarningKind::HollowOnWall { wall }) => Some(Note::HollowOnWall {
-                face: of(own),
-                wall: of(wall),
-            }),
+            (Entity::Face(own), WarningKind::HollowOnWall { wall }) => Some([own, wall]),
             _ => None,
         })
         .collect();
-    parts.notes.extend(notes);
+    if on.is_empty() {
+        return Ok(());
+    }
+    pay(parts.faces.len())?;
+    let of: BTreeMap<FaceId, u64> = parts.faces.iter().map(|&(e, f)| (f, e)).collect();
+    parts
+        .notes
+        .extend(on.iter().map(|[own, wall]| Note::HollowOnWall {
+            face: of.get(own).copied(),
+            wall: of.get(wall).copied(),
+        }));
+    Ok(())
 }
 
 /// A body [`Assembler::finish`]ed face by face (with `join`), sewn by [`sew_within`] at `join`:
@@ -4039,7 +4052,7 @@ pub fn sew_on(
             sheet_face.get(&from).map(|&e| (e, id))
         })
         .collect();
-    on_walls(&sewn.done.report.warnings, &mut parts);
+    on_walls(&sewn.done.report.warnings, &mut parts, cx.stop, work)?;
     crate::places::pay_followed(&sewn.done.changes.faces, &parts.origins, cx.stop, work)?;
     parts.origins = crate::places::followed(&sewn.done.changes.faces, &parts.origins);
     (parts.origins).retain(|o| sewn.done.body.face(o.face).is_some());

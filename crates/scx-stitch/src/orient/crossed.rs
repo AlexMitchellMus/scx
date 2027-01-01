@@ -238,8 +238,10 @@ impl Build<'_> {
                 cx,
                 budget,
             )? {
+                pay(met.len(), budget, cx.stop)?;
                 lies.nested.insert((i, j), at_touch(met)?);
             } else {
+                pay(met.len(), budget, cx.stop)?;
                 lies.open.insert((i, j), at_touch(met)?);
             }
             for k in [i, j] {

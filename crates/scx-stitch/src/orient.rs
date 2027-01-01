@@ -428,6 +428,7 @@ impl Build<'_> {
         // A unit's containers nest (closed surfaces that do not cross), so the parent is
         // the container held by the most others.
         for (k, outers) in within.iter().enumerate() {
+            pay(1 + outers.len(), budget, stop)?;
             let depth = outers.len();
             let parent = outers
                 .iter()
