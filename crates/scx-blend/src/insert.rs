@@ -22508,8 +22508,8 @@ fn next_edges(
 /// The rib on `face` that hangs on a wall the straight edge `edge` ends at (#4657), inside the band
 /// `ask` lays there: from the foot the edge ends at, the run of walls' feet comes forward of that
 /// foot's line, over the face beside the edge, and holds the contact line or comes back to the foot's
-/// line before it. A vertex that only parts a foot changes nothing ([`runs_behind`]). A run that stays on the line or goes behind it, also after a piece that steps in, is
-/// the end's own, which the blend's end rule decides ([`WallBand::follows`]), and one that ends with
+/// line before it. Whether it goes behind that line is read over each foot, so a vertex that only parts a foot changes
+/// nothing. A run that stays on the line or goes behind it, also after a piece that steps in, is the end's own, which the blend's end rule decides ([`WallBand::follows`]), and one that ends with
 /// the face before the contact line leaves a blend too large. `None` where there is none, where the
 /// foot the edge ends at is no straight line, or where the band is not read in closed form. `next` are the
 /// edges `face` goes on to at the edge's ends ([`next_edges`]).
@@ -22579,6 +22579,8 @@ fn hung_at(
             continue;
         };
         let (mut at, mut from, mut foot) = (first, v.id(), None);
+        // whether the run came back to the line and runs smoothly on there, which decides nothing yet
+        let mut met = false;
         loop {
             // (to the far end of `at`, and on from there)
             let [a, b] = at.ends();
@@ -22590,6 +22592,7 @@ fn hung_at(
             if let Some(foot) = foot
                 && !passed
             {
+                let passed = met && forward.abs() <= tol;
                 return Ok(Some(Hung { foot, passed }));
             }
             // (past the contact line, or behind the line after a rib: an opening that widens)
@@ -22602,21 +22605,27 @@ fn hung_at(
                 .map(|[a, b]| if ahead { b } else { a })
                 .filter(|&g| g != edge && g != first.id())
                 .and_then(|g| body.edge(g));
+            met = foot.is_some() && forward <= tol;
             if let Some(foot) = foot
-                && forward <= tol
-                && !next.is_some_and(|g| runs_behind(body, [at.id(), g.id()], to, front))
+                && met
+                && !next.is_some_and(|g| crate::runout::runs_on(body, at.id(), g.id(), to))
             {
                 return Ok(Some(Hung { foot, passed }));
             }
-            let Some(g) = next else {
+            let on = match next {
+                Some(g) if concave(g.id(), budget)? => Some(g),
+                _ => None,
+            };
+            let Some((g, (curve, interval))) = on.and_then(|g| match g.shape() {
+                EdgeShape::Curve { curve, interval } => Some((g, (curve, interval))),
+                _ => None,
+            }) else {
+                // (on the line, the rib ends with the run)
+                if let Some(foot) = foot.filter(|_| met) {
+                    return Ok(Some(Hung { foot, passed }));
+                }
                 break;
             };
-            let EdgeShape::Curve { curve, interval } = g.shape() else {
-                break;
-            };
-            if !concave(g.id(), budget)? {
-                break;
-            }
             let of_g = [g.start().point(), g.end().point()];
             let middle = curve.point(0.5 * (interval.min() + interval.max()));
             if foot.is_none()
@@ -22625,19 +22634,70 @@ fn hung_at(
             {
                 foot = Some(g.id());
             }
+            // behind the line by more than the zone within the blend: the run goes on past the wall, wherever
+            // its edges are parted (a run that comes forward from behind the line starts there)
+            if foot.is_some()
+                && forward >= -tol
+                && crate::opening::comes_past(
+                    curve,
+                    *interval,
+                    (v.point(), front * -1.0),
+                    (start, into),
+                    back,
+                    tol,
+                    budget,
+                    cx.stop,
+                )? != Some(false)
+            {
+                break;
+            }
             (at, from) = (g, to);
         }
     }
     Ok(None)
 }
 
-/// Whether the foot `at` runs straight on through its end `v` into the edge `next`, and there away from
-/// the side `front`: `v` only parts it, as where an edge was split or a wall's seam ends on it, and the
-/// foot is not back on the line through `v` across `front` but goes behind it.
-fn runs_behind(body: &Brep, [at, next]: [EdgeId; 2], v: VertexId, front: Vec3) -> bool {
-    crate::runout::runs_on(body, at, next, v)
-        && crate::runout::leaving(body, next, v)
-            .is_some_and(|d| d.dot(front) < -scx_num::consts::PARALLEL_ANGLE_RAD)
+/// How the blend `ask` of `edge` lies on `face` where, at the edge's end `v` on the foot `foot`, it stops on that
+/// wall's plane by its own shape: the direction in from the edge, and how deep. It stops there where its contact is on
+/// the face beside that end ([`crate::behind_front::contact_reaches_foot`]) and no rib hangs on the wall
+/// ([`hung_at`]). `None` where it does not, or its band is not a constant one on a straight edge.
+///
+/// # Errors
+///
+/// [`hung_at`]'s.
+pub(crate) fn ends_on_front(
+    body: &Brep,
+    ((edge, v), (face, foot)): ((EdgeId, VertexId), (FaceId, EdgeId)),
+    ask: &BlendAsk,
+    flats: &mut crate::flat::Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(Vec3, f64)>, InsertError> {
+    let size = ask.size.scale().mm();
+    let Some(ends) = body.edge(edge).map(|e| e.ends().map(|x| x.id())) else {
+        return Ok(None);
+    };
+    if !concave_foot(body, foot, size, budget, cx)? {
+        return Ok(None);
+    }
+    let Some(band) = WallBand::of(body, edge, face, ask, size, flats, budget, cx)?.value else {
+        return Ok(None);
+    };
+    let &WallBand::Strip {
+        into,
+        back,
+        law: None,
+        ..
+    } = &band
+    else {
+        return Ok(None);
+    };
+    if !band.reaches_wall_on(body, edge, (face, foot), budget, cx)? {
+        return Ok(None);
+    }
+    let next = ends.map(|x| (x == v).then_some(foot));
+    let hung = hung_at(body, (edge, face, next), ask, flats, budget, cx)?;
+    Ok(hung.is_none().then_some((into, back)))
 }
 
 /// [`into_material`] for a rail that is on its face: the band between it and the edge may hold a
