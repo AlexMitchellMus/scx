@@ -58807,7 +58807,7 @@ mod several_faces {
         let ask = BlendAsk {
             edges: vec![edge],
             size: crate::Size::Chamfer(crate::Chamfer::Equal(Length::from_mm(9.0))),
-            section: Section::Chord,
+            section: scx_surface::blend::Section::Chord,
         };
         let walk = |budget: &mut Budget, cx: &Cx<'_>| {
             let mut flats = crate::flat::Flats::default();
