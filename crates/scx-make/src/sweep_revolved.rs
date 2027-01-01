@@ -68,7 +68,7 @@ use crate::sweep_solid::{
     PARALLEL, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, face_region,
     moved,
 };
-use crate::sweep_turn::{arc_form, fraction, on_circle};
+use crate::sweep_turn::{arc_form, fraction, of_read, on_circle};
 
 /// The line a body of revolution turns about: a point of it and its unit direction.
 #[derive(Debug, Clone, Copy)]
@@ -464,7 +464,7 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         &mut budget,
         cx.stop,
     )
-    .map_err(SweepSolidError::Planar)?;
+    .map_err(of_read)?;
     if !outside.is_empty() {
         return Err(unsupported());
     }
@@ -476,7 +476,7 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         &mut budget,
         cx.stop,
     )
-    .map_err(SweepSolidError::Planar)?;
+    .map_err(of_read)?;
     let mut gap: f64 = 0.0;
     for g in &gaps {
         for lp in core::iter::once(g.region.outer()).chain(g.region.holes()) {
