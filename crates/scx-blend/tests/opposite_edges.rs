@@ -28,7 +28,7 @@ use scx_check::{Class, Scope};
 use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{atan, cos, hypot, sin, tan};
 use scx_surface::blend::Section;
 
 use crate::plan::as_nurbs;
@@ -409,8 +409,8 @@ type Off = fn(f64, f64, f64) -> f64;
 /// A ball of radius `r` on the lines: it touches the first `t` before they meet and the second `t`
 /// past it.
 fn ball(slope: f64, r: f64, s: f64) -> f64 {
-    let angle = slope.atan();
-    let t = r * (0.5 * angle).tan();
+    let angle = atan(slope);
+    let t = r * tan(0.5 * angle);
     if s <= -t || s >= t * cos(angle) {
         return 0.0;
     }
@@ -419,7 +419,7 @@ fn ball(slope: f64, r: f64, s: f64) -> f64 {
 
 /// A chamfer whose edges lie `d` along each line.
 fn bevel(slope: f64, d: f64, s: f64) -> f64 {
-    let angle = slope.atan();
+    let angle = atan(slope);
     if s <= -d || s >= d * cos(angle) {
         return 0.0;
     }
@@ -478,7 +478,7 @@ impl Bar {
         let sharp =
             w * h * self.at + w * h * long + 0.5 * long * long * (widen * h - self.rise * w)
                 - widen * self.rise * long * long * long / 3.0;
-        let k = 1.0f64.hypot(self.lean);
+        let k = hypot(1.0, self.lean);
         let n = 200_000;
         let reach = 2.0 * up.max(under);
         let step = 2.0 * reach / f64::from(n);
