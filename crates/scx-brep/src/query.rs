@@ -1094,6 +1094,49 @@ pub struct CellSides<'a> {
     kept: Enclosed,
 }
 
+/// Loops on a surface, read as a face's region that need not stand in a body: what
+/// [`Face::cell_sides`] asks of a face.
+///
+/// What a face record keeps of its region is not emptied when its public loops are written. This holds
+/// a record of its own, made with nothing kept and never written, so its answers are those of the loops
+/// it was given.
+#[derive(Debug)]
+pub struct LoopsRegion(FaceRecord);
+
+impl LoopsRegion {
+    /// The region of `loops` on `surface`, `charge` asked before each step of the read
+    /// ([`Face::read_region_within`]).
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn read_by<E>(
+        surface: Surface,
+        loops: Vec<LoopRecord>,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        // whose shells it lies between is not asked
+        let rec = FaceRecord::new(surface, [ShellId::from_raw(0); 2], loops);
+        rec.region_by(charge)?;
+        Ok(Self(rec))
+    }
+
+    /// The loops it was given.
+    #[must_use]
+    pub fn loops(&self) -> &[LoopRecord] {
+        &self.0.loops
+    }
+
+    /// [`Face::cell_sides`] of the region.
+    #[must_use]
+    pub fn cell_sides(&self) -> CellSides<'_> {
+        CellSides {
+            rec: &self.0,
+            kept: Enclosed::default(),
+        }
+    }
+}
+
 impl CellSides<'_> {
     /// [`Face::side_of_cell`] of `cell`.
     pub fn side_of(&mut self, cell: Extent2d) -> Option<UvSide> {
@@ -1729,6 +1772,46 @@ mod tests {
                     assert!(!geom.stays(fixed, 1.0_f64.next_down(), false));
                 }
             }
+        }
+    }
+
+    /// A record asked once and then given a hole keeps what it read of its old loops. A region of loops
+    /// answers for those it is given: the same from that record, from a clone of it and from a new one.
+    #[test]
+    fn a_region_of_loops_answers_for_the_loops_it_is_given() {
+        use crate::{EdgeId, EdgeUse, LoopsRegion};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+
+        let square = |corners: [[f64; 2]; 4], first: u32| {
+            let uses = (0..4_u32).zip(corners).map(|(i, [x, y])| {
+                let [p, q] = corners[(i as usize + 1) % 4];
+                let (a, b) = (Point2::new(x, y), Point2::new(p, q));
+                let curve = Curve2::Line(scx_curve::Line2::through(a, b).unwrap());
+                let interval = Extent1d::new(0.0, 1.0).unwrap();
+                let geom = UseGeom::Pcurve { curve, interval };
+                EdgeUse::new(EdgeId::from_raw(first + i), Sense::Forward, geom)
+            });
+            LoopRecord::new(uses.collect())
+        };
+        let surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let outer = square(
+            [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]],
+            0,
+        );
+        let hole = square([[-2.0, -2.0], [-2.0, 2.0], [2.0, 2.0], [2.0, -2.0]], 4);
+        let free = |_: u64| Ok::<_, Infallible>(());
+        let asked = |rec: &FaceRecord| {
+            let Ok(region) = LoopsRegion::read_by(rec.surface.clone(), rec.loops.clone(), free);
+            region.cell_sides().side_of_point(Point2::new(0.0, 0.0))
+        };
+        let mut warm = FaceRecord::new(surface.clone(), [ShellId::from_raw(0); 2], vec![outer]);
+        let Ok(()) = warm.region_by(free);
+        assert_eq!(asked(&warm), Some(UvSide::Inside));
+        warm.loops.push(hole);
+        let fresh = FaceRecord::new(surface, warm.sides, warm.loops.clone());
+        for rec in [&warm, &warm.clone(), &fresh] {
+            assert_eq!(asked(rec), Some(UvSide::Outside));
         }
     }
 }
