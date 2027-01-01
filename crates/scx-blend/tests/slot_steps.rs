@@ -18,8 +18,10 @@ use scx_num::error::ErrorKind;
 use scx_surface::blend::Section;
 
 use crate::curved_setback::refined_twin;
-use crate::sc::b5::{chamfer_ask, round_ask};
-use crate::sc::{block, cut, cylinder, edges_at, extrude_xy, mm, polygon, sound, union, vol};
+use crate::sc::b5::{chamfer_ask, g2_ask, round_ask, with_cx};
+use crate::sc::{
+    block, common, cut, cylinder, edges_at, extrude_xy, mm, polygon, sound, union, vol,
+};
 
 const LEFT: [f64; 3] = [14.7, 0.0, 20.0];
 const RIGHT: [f64; 3] = [45.3, 0.0, 20.0];
@@ -268,28 +270,86 @@ fn a_round_nose_of_the_floor_is_cut_and_a_post_is_not() {
     }
 }
 
-/// The nose that only touches the step: the chamfer takes its tip off or is refused by name.
+/// The nose that only touches the step: a strip 0.007 wide joins the two there, 1e-5 before the step. It is
+/// one with the floor, and the chamfer takes its tip off, of the copy in splines too.
 #[test]
-fn a_nose_that_touches_the_step_is_cut_or_refused() {
+fn a_nose_that_touches_the_step_is_cut() {
     let nose = cylinder([30.0, 2.0, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
     let b = union(&stepped(10.0, 2.6), &nose);
-    for (b, proofs) in [b.clone(), refined_twin(&b, false)]
-        .iter()
-        .flat_map(|b| [(b, Proofs::Prove), (b, Proofs::Sample)])
-    {
-        match taken("touching", b, &equal(b), (proofs, EndStyle::AsBefore)) {
-            Ok(v) => assert!((v - 181.25 - cap(0.6, 0.1)).abs() < 1e-6, "{v}"),
-            Err(e) => assert!(
-                matches!(
-                    e,
-                    InsertError::BesideOpening {
-                        why: BesideWhy::NotBuilt,
-                        ..
-                    }
-                ),
-                "{e:?}"
-            ),
+    takes("touching", &b, equal, 181.25 + cap(0.6, 0.1));
+}
+
+/// A front groove narrower or wider than the slot leaves part of the floor as it is, and the slot is not
+/// read. Run on, each piece of a chamfer of two lengths is built on over it after the blend; else it is
+/// refused by name, where ends on the two walls would leave what it takes of the floor.
+#[test]
+fn a_front_of_another_width_is_crossed_by_a_run_on_or_refused() {
+    let lengths = [2.5, 1.5];
+    let groove = |b: &Brep, x0: f64, wide: f64, to: f64, deep: f64| {
+        cut(
+            b,
+            &block([x0, -1.0, 20.0 - deep], [wide, 1.0 + to, deep + 5.0]),
+        )
+    };
+    // under the floor the chamfer is 5/6 wide and 0.5 deep
+    let under = 0.5 * 0.5 * 5.0 / 6.0;
+    let whole = 112.5;
+    let over = lengths[0] * (1.0 - 1.0 / 3.0);
+    // what it takes of the front past 1, 1.5 along the top and 0.9 down
+    let past = 0.5 * 1.5 * 0.9;
+    for (case, b, truth) in [
+        (
+            "narrower",
+            groove(&slotted(&slab(), 1.0, 40.0), 29.5, 1.0, 1.0, 3.0),
+            whole - 2.0 * over - under,
+        ),
+        (
+            "wider",
+            groove(&groove(&slab(), 29.5, 1.0, 40.0, 1.0), 29.0, 2.0, 1.0, 3.0),
+            whole - over - (1.875 - past) - under,
+        ),
+    ] {
+        for (kind, b) in [("as is", b.clone()), ("splines", refined_twin(&b, false))] {
+            let asks = pieces(&b).map(|e| two(&b, e, lengths, true));
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let case = format!("{case}, {kind}, {proofs:?}");
+                let v = taken(&case, &b, &asks, (proofs, EndStyle::RunOn)).unwrap();
+                assert!((v - truth).abs() < 1e-6, "{case}: {v} and not {truth}");
+                for ends in [EndStyle::AsBefore, EndStyle::Square] {
+                    let e = taken(&case, &b, &asks, (proofs, ends)).unwrap_err();
+                    let named = matches!(
+                        e,
+                        InsertError::BesideOpening {
+                            why: BesideWhy::HoleInFloor,
+                            ..
+                        }
+                    );
+                    assert!(named, "{case}, {ends:?}: {e:?}");
+                }
+            }
         }
+    }
+}
+
+/// A round of even curvature over a floor farther in takes what the same round of the block without a slot
+/// has in common with the slotted one.
+#[test]
+fn a_curvature_round_is_taken_over_the_step() {
+    let whole = slab();
+    let e = edges_at(&whole, &[[30.0, 0.0, 20.0]]);
+    let rounded = with_cx(|cx| {
+        scx_blend::blend_with(&whole, &[g2_ask(e, 2.5)], &BlendOptions::default(), cx).unwrap()
+    });
+    let taken = cut(&whole, &rounded.done.body);
+    for (deep, at) in [(10.0, 0.3), (1.5, 0.3), (1.5, 1.0)] {
+        let b = stepped(deep, at);
+        let truth = vol(&common(&b, &taken));
+        takes(
+            &format!("{deep} deep as far as {at}"),
+            &b,
+            |b| vec![g2_ask(pieces(b).to_vec(), 2.5)],
+            truth,
+        );
     }
 }
 
@@ -358,13 +418,21 @@ fn a_pointed_floor_is_cut() {
     takes("a point", &union(&stepped(10.0, 2.6), &tip), equal, 181.33);
 }
 
-/// All that is charged is enough; one unit less and every part of it is a spent budget, and a stop a stop.
+/// All that is charged is enough, but for a cylinder's copy in splines; one unit less and every part of it is a
+/// spent budget, and a stop a stop.
 #[test]
 fn a_short_grant_and_a_stop_are_heard() {
     let b = stepped(10.0, 1.0);
     let slot = slotted(&slab(), 1.0, 40.0);
     let two_lengths = pieces(&slot).map(|e| two(&slot, e, [2.5, 1.5], true));
-    for (b, asks) in [(&b, equal(&b)), (&slot, two_lengths.to_vec())] {
+    let nose = cylinder([30.0, 2.0, 5.0], [0.0, 0.0, 1.0], 0.6, 14.0);
+    let touching = refined_twin(&union(&stepped(10.0, 2.6), &nose), false);
+    for (b, asks, exact) in [
+        (&b, equal(&b), true),
+        (&slot, two_lengths.to_vec(), true),
+        // (with a cylinder put back on its surface a blend needs more than it says it took)
+        (&touching, equal(&touching), false),
+    ] {
         let run = |limit: u64, stop: &Stop| {
             let doc = Document::default();
             let settings = Settings::new().with_budget(limit);
@@ -375,7 +443,9 @@ fn a_short_grant_and_a_stop_are_heard() {
         };
         let (whole, done) = run(u64::MAX / 2, &Stop::new());
         done.unwrap();
-        run(whole, &Stop::new()).1.unwrap();
+        if exact {
+            run(whole, &Stop::new()).1.unwrap();
+        }
         let parts = (0..40).map(|i| whole * i / 40).chain([whole - 1]);
         for limit in parts {
             let short = run(limit, &Stop::new()).1.unwrap_err();
