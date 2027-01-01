@@ -21,7 +21,7 @@
 //! than one face and its radius is not the selected face's own (a round of the same radius
 //! running on from it is the next round of its own chain). So is a piece of a ring whose tube is the
 //! round: the later round rolled round the selected round's end, as round a pocket's floor or a boss's
-//! top; only beside a selected face that is a round itself, smooth into two faces. Where the selection
+//! top; only beside a selected face that is a round itself, smooth into two faces and into the ring. Where the selection
 //! ends in several later rounds of one radius (on both sides of a wall), they come off and go back
 //! together; rounds of two radii are refused by name. Where a free-form patch is among them it decides
 //! the radius.
@@ -62,14 +62,15 @@ use scx_local::{
     DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalDefect, LocalError, delete_faces,
     delete_picks_alone,
 };
-use scx_num::budget::Exhausted;
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::error::ErrorKind;
-use scx_num::units::Length;
+use scx_num::extent3d::Extent3d;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{SpindleView, Surface, SurfaceError};
 
 use crate::{
     BlendAsk, BlendEnd, BlendOptions, EdgeExtension, EdgeOverflow, EndAt, EndStyle, EndsNow,
@@ -114,23 +115,22 @@ pub fn delete_faces_past_later_round(
     };
     let del: BTreeSet<FaceId> = faces.iter().copied().collect();
     let tol = cx.doc.resolution().zone().mm();
-    let patches = corner_patches(body, &del, tol, cx)?;
+    let LaterRounds { patches, rounds } = corner_patches(body, &del, tol, cx)?;
     // A free-form patch decides first.
     let Some(&Patch {
         face: patch,
         by,
         radius,
         ring,
-        ..
     }) = patches.iter().find(|p| !p.ring).or_else(|| patches.first())
     else {
         return Err(name_ends_left(body, picked, faces, refused, cx));
     };
     // The rounds of the one radius go off and back on as one.
-    let later = patches
-        .iter()
-        .filter(|p| (p.radius - radius).abs() <= tol)
-        .flat_map(|p| p.faces.iter().copied())
+    let later = rounds
+        .into_iter()
+        .filter(|(_, r)| (r - radius).abs() <= tol)
+        .flat_map(|(faces, _)| faces)
         .collect();
     // an end that is not shown to close stays, and no other route may take it
     if !left.is_empty()
@@ -211,18 +211,42 @@ fn surface(body: &Brep, f: FaceId) -> Option<&Surface> {
     body.face(f).map(scx_brep::Face::surface)
 }
 
-/// The later round whose corner patch is `patch`: its faces and its radius (module docs, the
-/// pin's `later_round`). `None` where the patch has no arc or the round runs into no face.
+/// [`across`], paid by the edges it reads.
+fn across_paid(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<(EdgeId, FaceId)>, LocalError> {
+    if cx.stop.is_set() {
+        return Err(LocalError::Stopped);
+    }
+    let uses: usize = (body.face(f).into_iter())
+        .flat_map(scx_brep::Face::loops)
+        .map(|l| l.uses().len())
+        .sum();
+    let cost = u64::try_from(uses).unwrap_or(u64::MAX).saturating_add(1);
+    budget.charge(cost).map_err(CurveError::Exhausted)?;
+    Ok(across(body, f))
+}
+
+/// The radius of the round whose corner patch is `patch`: its least arc's.
+fn patch_radius(beside: &[(EdgeId, FaceId)], body: &Brep) -> Option<f64> {
+    (beside.iter())
+        .filter_map(|&(e, _)| section(body, e))
+        .reduce(f64::min)
+}
+
+/// The faces of the later round of `radius` whose corner patch is `patch` (module docs, the pin's
+/// `later_round`), `patch` alone where the round runs into no face.
 fn later_round(
     body: &Brep,
     del: &BTreeSet<FaceId>,
-    patch: FaceId,
+    (patch, radius): (FaceId, f64),
     tol: f64,
-) -> Option<(BTreeSet<FaceId>, f64)> {
-    let radius = across(body, patch)
-        .into_iter()
-        .filter_map(|(e, _)| section(body, e))
-        .reduce(f64::min)?;
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<FaceId>, LocalError> {
     let carries = |g: FaceId| {
         !del.contains(&g) && surface(body, g).is_some_and(|s| !matches!(s, Surface::Plane(_)))
     };
@@ -235,7 +259,7 @@ fn later_round(
     let mut faces = BTreeSet::from([patch]);
     let mut queue = VecDeque::from([patch]);
     while let Some(f) = queue.pop_front() {
-        for (e, g) in across(body, f) {
+        for (e, g) in across_paid(body, f, budget, cx)? {
             if faces.contains(&g) || !carries(g) || !fits(g) {
                 continue;
             }
@@ -245,35 +269,40 @@ fn later_round(
             }
         }
     }
-    (faces.len() > 1).then_some((faces, radius))
+    Ok(faces)
 }
 
 /// The free-form faces and ring pieces beside a deleted face `by`, not deleted, that are the corner patches
-/// of later rounds of another radius than `by`'s (the pin's `corner_patch`), with the round of each. A ring
-/// piece is one where the round rolled round an upright round's foot or top, the ring's tube the round.
+/// of later rounds of another radius than `by`'s (the pin's `corner_patch`), with their rounds. A ring
+/// piece is one where the round rolled round an upright round's foot or top: the ring's tube is the round, and
+/// the upright runs on into it smoothly. Each round is walked once, however many of its patches lie beside the
+/// deleted faces.
 fn corner_patches(
     body: &Brep,
     del: &BTreeSet<FaceId>,
     tol: f64,
     cx: &Cx<'_>,
-) -> Result<Vec<Patch>, LocalError> {
-    let mut found = BTreeSet::new();
+) -> Result<LaterRounds, LocalError> {
+    let mut step = cx.budget();
+    let budget: &mut Budget = &mut step;
+    // each face beside a deleted one, with the edges between them
+    let mut found: BTreeMap<(FaceId, FaceId), Vec<EdgeId>> = BTreeMap::new();
     for &by in del {
-        found.extend(
-            across(body, by)
-                .into_iter()
-                .filter(|(_, f)| !del.contains(f))
-                .map(|(_, f)| (f, by)),
-        );
+        for (e, f) in across_paid(body, by, budget, cx)? {
+            if !del.contains(&f) {
+                found.entry((f, by)).or_default().push(e);
+            }
+        }
     }
-    let mut patches = Vec::new();
-    for (face, by) in found {
+    let mut out = LaterRounds::default();
+    let mut walked: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    for ((face, by), between) in found {
         let tube = match surface(body, face) {
             Some(Surface::Torus(t)) => Some(t.minor().mm()),
             Some(s) if free_form(s) => None,
             _ => continue,
         };
-        let Some((faces, radius)) = later_round(body, del, face, tol) else {
+        let Some(radius) = patch_radius(&across_paid(body, face, budget, cx)?, body) else {
             continue;
         };
         let other = |r: f64| (r - radius).abs() > tol;
@@ -282,18 +311,43 @@ fn corner_patches(
             continue;
         }
         let ring = tube.is_some();
-        if ring && (own.is_none() || !rolls_between(body, by, face, cx)?) {
+        if ring
+            && (own.is_none()
+                || !all_smooth(body, &between, cx)?
+                || !rolls_between(body, by, face, cx)?)
+        {
             continue;
         }
-        patches.push(Patch {
+        let known = (walked.get(&face).into_iter().flatten())
+            .find(|&&i| out.rounds.get(i).is_some_and(|(_, r)| !other(*r)));
+        if known.is_none() {
+            let faces = later_round(body, del, (face, radius), tol, budget, cx)?;
+            if faces.len() < 2 {
+                continue;
+            }
+            for &f in &faces {
+                walked.entry(f).or_default().push(out.rounds.len());
+            }
+            out.rounds.push((faces, radius));
+        }
+        out.patches.push(Patch {
             face,
             by,
-            faces,
             radius,
             ring,
         });
     }
-    Ok(patches)
+    Ok(out)
+}
+
+/// Whether the faces beside each edge of `edges` are shown to meet smoothly there.
+fn all_smooth(body: &Brep, edges: &[EdgeId], cx: &Cx<'_>) -> Result<bool, LocalError> {
+    for &e in edges {
+        if join(body, e, cx)? != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether face `f` runs on smoothly into two faces or more besides `but`, as a round does into its supports.
@@ -307,13 +361,20 @@ fn rolls_between(body: &Brep, f: FaceId, but: FaceId, cx: &Cx<'_>) -> Result<boo
     Ok(into.len() > 1)
 }
 
+/// The later rounds that end beside the deleted faces.
+#[derive(Default)]
+struct LaterRounds {
+    patches: Vec<Patch>,
+    /// The faces of each round, and its radius.
+    rounds: Vec<(BTreeSet<FaceId>, f64)>,
+}
+
 /// A later round's corner patch.
 struct Patch {
     face: FaceId,
     /// The deleted face it lies beside.
     by: FaceId,
-    /// The later round's faces, and its radius.
-    faces: BTreeSet<FaceId>,
+    /// The later round's radius.
     radius: f64,
     /// Whether it is a piece of a ring and no free-form patch.
     ring: bool,
@@ -750,9 +811,7 @@ fn through_later_round(
         let Some(over) = was.bounding_box() else {
             return Ok(None);
         };
-        if near.distance.mm() > tol
-            || !scx_surface::same_surface(now.surface(), was.surface(), &over, res)
-        {
+        if near.distance.mm() > tol || !same_round(now.surface(), was.surface(), &over, res) {
             return Ok(None);
         }
         remade.entry(g).or_insert(f);
@@ -764,6 +823,27 @@ fn through_later_round(
         }
     }
     Ok(Some(done))
+}
+
+/// Whether the round's face `now` lies on the surface of `was` over `over`
+/// ([`scx_surface::same_surface`]). A ring whose ball circles its axis nearer than the ball's radius keeps
+/// its blend's record, which says what it was rolled between and how far, and differs where the round goes
+/// back on other edges: two such are one where they are bands of one torus on one side of its axis.
+fn same_round(now: &Surface, was: &Surface, over: &Extent3d, res: Resolution) -> bool {
+    if scx_surface::same_surface(now, was, over, res) {
+        return true;
+    }
+    let tol = res.zone().mm();
+    let (Some(a), Some(b)) = (SpindleView::of(now), SpindleView::of(was)) else {
+        return false;
+    };
+    let (at, to) = (a.frame(), b.frame());
+    let one = |x: Length, y: Length| (x.mm() - y.mm()).abs() <= tol;
+    a.generator_part() == b.generator_part()
+        && one(a.major(), b.major())
+        && one(a.minor(), b.minor())
+        && (at.origin() - to.origin()).length() <= tol
+        && at.z().cross(*to.z()).length() * over.max_distance_to_point(at.origin()) <= tol
 }
 
 #[cfg(test)]
