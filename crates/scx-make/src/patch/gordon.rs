@@ -102,7 +102,7 @@
 //! one is [`PatchRefusal::SurfaceTurnsBack`] (issue #4531), on every way here to a network's
 //! surface. It is no proof of a sound sheet: one that runs through itself without turning back is
 //! returned, as is one that turns exactly on a knot line where it may have a crease. And a smooth
-//! bend of more than a right angle within a few 1/64 of a patch may be refused too.
+//! bend that isn't told from a turn within 1/4096 of a patch may be refused too.
 //! [`gordon_or_flat`] and [`gordon_across_or_flat`] leave a flat surface to a caller that unfolds
 //! it.
 
@@ -1162,8 +1162,12 @@ fn runs_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), PatchError> {
-    if turned == Turned::FlatKept && surface.is_planar(zone) {
-        return Ok(());
+    if turned == Turned::FlatKept {
+        // its weights, its points twice and its thickness over them, and its knots' ends
+        pace::pay(budget, stop, 4 * surface.points().points().len())?;
+        if surface.is_planar(zone) {
+            return Ok(());
+        }
     }
     match surface_turns_back(surface, budget, stop)? {
         Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),

@@ -643,9 +643,9 @@ pub enum PatchRefusal {
     },
     /// The surface through a network's curves turns back on itself (#4531): beside this place its
     /// normals are more than a right angle apart. Every curve is met; it is the sheet between them
-    /// that folds. Not every sheet that runs through itself is found, and a smooth bend of more than
-    /// a right angle within a few 1/64 of a patch may be refused too (module docs of `gordon`, "It
-    /// runs on").
+    /// that folds. Not every sheet that runs through itself is found, and a smooth bend that isn't
+    /// told from a turn within 1/4096 of a patch may be refused too (module docs of `gordon`, "It runs
+    /// on").
     SurfaceTurnsBack {
         /// The surface's parameters there.
         uv: [f64; 2],

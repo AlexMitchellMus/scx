@@ -952,3 +952,66 @@ fn a_network_that_turns_back_is_refused() {
     let (_, faces) = made(&wide, &three);
     all_within(&faces);
 }
+
+/// Three parabolas of half width `a` one over the other bend on a radius of `a^2 / 20`, 0.0005 to
+/// 0.002 mm here, and the sheet through them never turns: its normal leans to one side along y all
+/// over. It is built, either way round and turned in space, and from `a` 0.145 on, where the curves'
+/// own radius is no fault, the full check finds nothing.
+#[test]
+fn a_network_over_a_tight_bend_is_built() {
+    let (c, s) = (0.8, 0.6);
+    for a in [0.10, 0.12, 0.14, 0.145, 0.15, 0.155, 0.157, 0.18, 0.20] {
+        for turned in [false, true] {
+            let at = |x: f64, y: f64, z: f64| {
+                if turned {
+                    let (x, y) = (c * x - s * y, s * x + c * y);
+                    p(x, c * y - s * z, s * y + c * z)
+                } else {
+                    p(x, y, z)
+                }
+            };
+            let rows = [0.0, 20.0, 40.0]
+                .map(|z| quadratic(at(-a, 10.156_25, z), at(0.0, -10.0, z), at(a, 9.843_75, z)));
+            let across =
+                [(-a, 10.156_25), (a, 9.843_75)].map(|(x, y)| line(at(x, y, 0.0), at(x, y, 40.0)));
+            for (us, vs) in [(&rows[..], &across[..]), (&across[..], &rows[..])] {
+                let got = gordon(us, vs, &mut PlainCx::new().cx(&doc()));
+                let m = got.unwrap_or_else(|e| panic!("{a} {turned}: {e:?}"));
+                if a >= 0.145 {
+                    let (d, mut plain) = (doc(), PlainCx::new());
+                    let found =
+                        scx_check::check(&m.body, &mut plain.cx(&d), scx_check::Scope::Full);
+                    let found = found.unwrap();
+                    assert!(
+                        found.list.is_empty() && found.undecided.is_empty(),
+                        "{a} {turned}: {found:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A strip 0.00015 to 0.00025 mm wide along one edge, 0.3 mm long, has its normal turned over: it is
+/// wider than the resolution and refused, with the curve across at the start, at the end, at both, and
+/// with the two families given the other way round.
+#[test]
+fn a_narrow_strip_turned_over_is_refused() {
+    let wild = [1.0, 0.05, 20.0, 0.05, 1.0];
+    let four = [
+        weighted(8.0, 0.0, wild),
+        arc(2.0, 9.0, -0.35, 0.35),
+        weighted(8.0, 15.0, wild),
+        arc(16.0, 9.0, -0.35, 0.35),
+    ];
+    for across in [&[0.0][..], &[1.0], &[0.0, 1.0]] {
+        let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(&four, t)).collect();
+        for (us, vs) in [(&four[..], &vs[..]), (&vs[..], &four[..])] {
+            let why = refusal(us, vs);
+            assert!(
+                matches!(why, PatchRefusal::SurfaceTurnsBack { .. }),
+                "{across:?}: {why:?}"
+            );
+        }
+    }
+}

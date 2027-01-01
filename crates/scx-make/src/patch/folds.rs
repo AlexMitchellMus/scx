@@ -52,6 +52,12 @@ pub(super) const FOLD_LEVELS: usize = 6;
 pub(super) const FOLD_EXTRA_CELLS: usize = 1 << 16;
 /// The bisection steps of the largest strength that fits (the pin's `FOLD_BISECTIONS`).
 const FOLD_BISECTIONS: usize = 24;
+/// How many times more a last cell whose normals oppose is quartered before it counts as a turn.
+const TURN_LEVELS: usize = 6;
+/// The quarters read for one such cell. Where they run out the cell counts as a turn.
+const TURN_CELLS: usize = 1 << 12;
+/// The steps of the search for a direction all normals of a cell lean to ([`leans_one_way`]).
+const LEAN_STEPS: usize = 32;
 
 /// A held curve whose tangent strength is above 1.
 #[derive(Debug, Clone, Copy)]
@@ -416,8 +422,8 @@ fn cell_sign(d: &Derivs, orients: &[(bool, f64)], h: [f64; 2]) -> Result<Sign, P
 /// `None` is no proof that the surface is sound. Not found are: a surface that runs through itself
 /// without turning back; one that turns exactly on a knot line where it may have a crease, or within
 /// less than a cell and back; and what is left where 65,536 quarters have been read. A crease on a
-/// knot line, however sharp, is no turn. A smooth bend of more than a right angle within three cells
-/// can be taken for one, where a cell of it is not shown to keep to one side.
+/// knot line, however sharp, is no turn. A smooth bend is one only where it isn't told from a turn within
+/// 1/4096 of a patch (`turn_in`).
 ///
 /// # Errors
 ///
@@ -472,27 +478,119 @@ pub fn surface_turns_back(
             cells.extend(cell.quarters());
             continue;
         }
-        // each knot is read up to five times
-        pay(budget, stop, 5 * knots)?;
-        if normals_oppose(s, cell.rect, size)? {
-            let [u0, u1, v0, v1] = cell.rect;
-            return Ok(Some([f64::midpoint(u0, u1), f64::midpoint(v0, v1)]));
+        if let Some(uv) = turn_in(s, cell, size, budget, stop)? {
+            return Ok(Some(uv));
         }
     }
     Ok(None)
 }
 
+/// Where in the last cell `cell` the surface turns. Its normals oppose, no direction has all of them
+/// on its side, and that is so of a quarter of it, and a quarter of that, [`TURN_LEVELS`] times: a
+/// bend, however tight, is settled by one or the other, unless it turns within 1/4096 of a patch.
+/// Where [`TURN_CELLS`] don't settle it, it counts as a turn.
+fn turn_in(
+    s: &NurbsSurface<3>,
+    cell: Cell,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, PatchError> {
+    let middle = |c: &Cell| {
+        let [u0, u1, v0, v1] = c.rect;
+        [f64::midpoint(u0, u1), f64::midpoint(v0, v1)]
+    };
+    let knots = s.knots(ParamAxis::U).len() + s.knots(ParamAxis::V).len();
+    let whole = middle(&cell);
+    let mut cells = vec![cell];
+    let mut left = TURN_CELLS;
+    while let Some(cell) = cells.pop() {
+        if left == 0 {
+            return Ok(Some(whole));
+        }
+        left -= 1;
+        // each knot is read up to five times
+        pay(budget, stop, 5 * knots)?;
+        if !normals_oppose(s, &cell, size)? {
+            continue;
+        }
+        let [du, dv] = &cell.d.d;
+        let n = du.cross(dv).map_err(algebra)?;
+        if leans_one_way(&n, budget, stop)? {
+            continue;
+        }
+        if cell.level >= FOLD_LEVELS + TURN_LEVELS {
+            return Ok(Some(middle(&cell)));
+        }
+        budget.charge(4).map_err(PatchError::Exhausted)?;
+        cells.extend(cell.quarters());
+    }
+    Ok(None)
+}
+
+/// Whether one direction `e` has `n . e > 0` on the whole cell: every coefficient of it above its
+/// bound. The first tried halves the angle between two coefficients far apart; each further one
+/// leans more to the coefficient it had worst on its side, which finds one where there is one with
+/// room to spare. `false` is no proof that there is none.
+fn leans_one_way(n: &Bounded3, budget: &mut Budget, stop: &Stop) -> Result<bool, PatchError> {
+    let count = n.x.f.coefficients().len();
+    pay(budget, stop, 3 * count)?;
+    let mut ways = Vec::with_capacity(count);
+    for ((x, y), z) in (n.x.f.coefficients().iter())
+        .zip(n.y.f.coefficients())
+        .zip(n.z.f.coefficients())
+    {
+        // a coefficient of no length, as beside a side drawn to a point, is on no side
+        let Some(way) = unit(Vec3::new(*x, *y, *z)) else {
+            return Ok(false);
+        };
+        ways.push(way);
+    }
+    let farthest = |from: Vec3| {
+        ways.iter()
+            .map(|w| (w.dot(from), *w))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let Some((_, a)) = ways.first().and_then(|w| farthest(*w)) else {
+        return Ok(false);
+    };
+    let Some((_, b)) = farthest(a) else {
+        return Ok(false);
+    };
+    let mut lean = a + b;
+    for _ in 0..LEAN_STEPS {
+        pay(budget, stop, 2 * count)?;
+        let Some(e) = unit(lean) else {
+            return Ok(false);
+        };
+        let Some((least, worst)) = farthest(e) else {
+            return Ok(false);
+        };
+        if least > 0.0 {
+            let ne = along_e(n, e)?;
+            let floor = ne.err * (1.0 + gamma(8));
+            if ne.is_finite()
+                && floor.is_finite()
+                && ne.f.coefficients().iter().all(|c| above(*c, floor))
+            {
+                return Ok(true);
+            }
+        }
+        lean = e + worst;
+    }
+    Ok(false)
+}
+
 /// Whether two of the normals of `s` one cell beyond the corners of `rect` are more than a right
-/// angle apart: beyond, since a surface often turns on the line between two cells, where the corners
+/// angle apart (`rect` that of `cell`): beyond, since a surface often turns on the line between two cells, where the corners
 /// of both have no normal. Over a knot it is a cell of the patch there, which may be far narrower.
 /// They stay in the domain and on this side of a knot where the surface may have a crease. A normal
 /// that rounding could make (beside a side drawn to a point) tells nothing. `size` is the net's largest
 /// coordinate.
-fn normals_oppose(
-    s: &NurbsSurface<3>,
-    [u0, u1, v0, v1]: [f64; 4],
-    size: f64,
-) -> Result<bool, PatchError> {
+fn normals_oppose(s: &NurbsSurface<3>, cell: &Cell, size: f64) -> Result<bool, PatchError> {
+    let [u0, u1, v0, v1] = cell.rect;
+    // the cells of a patch each way at this level
+    let parts = f64::from(1_u32 << cell.level.min(31));
     // the two places along `axis`, and the narrowest span they are in
     let reach = |axis: ParamAxis, lo: f64, hi: f64| -> ([f64; 2], f64) {
         let (k, p) = (s.knots(axis), s.degree(axis));
@@ -510,13 +608,13 @@ fn normals_oppose(
                 .fold(f64::NAN, f64::min)
         };
         let cell = hi - lo;
-        let mut span = 64.0 * cell;
+        let mut span = parts * cell;
         let mut beyond = |edge: f64, next: f64| {
             if crease(edge) || !next.is_finite() {
                 return edge;
             }
             span = span.min((next - edge).abs());
-            edge + (next - edge) / 64.0
+            edge + (next - edge) / parts
         };
         let a = if k.contains(&lo) {
             beyond(lo, before(lo))
@@ -599,9 +697,17 @@ fn steps_keep_to_one_side(s: &NurbsSurface<3>, [i, j]: [usize; 2]) -> bool {
                 if !(above(w, 0.0) && above(w1, 0.0)) {
                     return None;
                 }
-                (lo, hi) = (lo.min(w1 / w), hi.max(w1 / w));
+                let ratio = w1 / w;
+                if !ratio.is_normal() {
+                    return None;
+                }
+                (lo, hi) = (lo.min(ratio), hi.max(ratio));
             }
-            off = off.max((hi / lo) * (1.0 + gamma(4)) - 1.0);
+            let spread = hi / lo;
+            if !spread.is_normal() {
+                return None;
+            }
+            off = off.max(spread * (1.0 + gamma(4)) - 1.0);
         }
         Some((out, off))
     };
@@ -1006,6 +1112,49 @@ mod tests {
         stop.set();
         let stopped = surface_turns_back(&loft(1.0), &mut Budget::new(1000), &stop);
         assert!(matches!(stopped, Err(PatchError::Stopped)), "{stopped:?}");
+    }
+
+    /// Three parabolas of half width `a` one over the other, bent on a radius of `a^2 / 20`: `x = a (2 u - 1)`
+    /// and the height give the parameters back and the normal's part along y is below 0 everywhere,
+    /// so the sheet never turns, however tight the bend. Turned in space, its parameters exchanged, far
+    /// away and by 1000 times the size as well.
+    #[test]
+    fn a_parabola_however_tight_is_no_turn() {
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let (c, s) = (0.8, 0.6);
+        for a in [
+            0.01, 0.05, 0.10, 0.12, 0.14, 0.145, 0.15, 0.155, 0.157, 0.17, 0.20,
+        ] {
+            for (turned, far, scale) in [
+                (false, 0.0, 1.0),
+                (true, 0.0, 1.0),
+                (true, 1000.0, 1.0),
+                (false, 0.0, 1000.0),
+                (true, 0.0, 0.001),
+            ] {
+                let at = |i: usize, j: usize| {
+                    let z = [0.0, 20.0, 40.0][j];
+                    let [x, y] = [[-a, 10.156_25], [0.0, -10.0], [a, 9.843_75]][i];
+                    let p = if turned {
+                        let (x, y) = (c * x - s * y, s * x + c * y);
+                        [x, c * y - s * z, s * y + c * z]
+                    } else {
+                        [x, y, z]
+                    };
+                    p.map(|x| scale * x + far)
+                };
+                let rows = (0..3).flat_map(|i| (0..3).map(move |j| (i, j)));
+                let one: Vec<_> = rows.clone().map(|(i, j)| at(i, j)).collect();
+                let other: Vec<_> = rows.map(|(i, j)| at(j, i)).collect();
+                for net in [one, other] {
+                    let net = Net::new(3, 3, net).unwrap();
+                    let s = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+                    let mut budget = Budget::new(1 << 20);
+                    let found = surface_turns_back(&s, &mut budget, &Stop::new()).unwrap();
+                    assert_eq!(found, None, "{a} {turned} {far} {scale}");
+                }
+            }
+        }
     }
 
     /// The grant that is used is enough and one unit less is not, whether the surface turns or runs on;
