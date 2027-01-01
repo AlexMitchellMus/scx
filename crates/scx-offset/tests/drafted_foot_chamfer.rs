@@ -12,7 +12,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Findings, Scope, Undecided};
 use scx_num::budget::Stop;
 use scx_num::fmath;
-use scx_offset::{Join, shell};
+use scx_offset::{Join, OffsetError, shell};
 use scx_planar::{Corner, Region};
 use scx_ssi::SsiError;
 use scx_surface::Surface;
@@ -235,4 +235,26 @@ fn a_foot_chamfer_past_its_offsets_apex_alone_is_not_cut() {
     let leaning_in = made(&LARGE, -1.0);
     let ask = (-1.0, 2.0, false);
     shelled_from(&leaning_in, LARGE.height, ask, &both[1..], 11_550.826_20);
+}
+
+/// Leaning in by 1 and 1.3 degrees, at a wall of 3.2, a net cut back where it had no normal folds all the
+/// same past the hollow's chamfer. The shell is refused by name under Prove, as with no cut, and no
+/// folded body is given out.
+#[test]
+fn a_net_that_folds_though_it_was_cut_back_is_refused() {
+    for degrees in [-1.0, -1.3] {
+        let body = made(&LARGE, degrees);
+        let top = face_at(&body, [0.0, 0.0, LARGE.height]);
+        let (doc, settings) = (
+            Document::default(),
+            Settings::new().with_proofs(Proofs::Prove),
+        );
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let said = shell(&body, &[top], mm(-3.2), Join::Extend, cx).map(|_| ());
+        assert!(
+            matches!(said, Err(OffsetError::ContinuationUndefined { .. })),
+            "{degrees}: {said:?}"
+        );
+    }
 }

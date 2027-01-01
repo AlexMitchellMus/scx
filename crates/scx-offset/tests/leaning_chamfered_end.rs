@@ -292,6 +292,8 @@ fn a_wall_on_the_outside_builds() {
             (2.0, 0.2, 641.0486),
             (-2.0, 0.2, 640.7205),
             (0.3, 1.0, 3433.6941),
+            // the chamfer's ruled part, run on, has no normal where its rulings meet
+            (0.3, 2.0, 7467.3484),
         ] {
             let bar = Bar::leaning(lean).chamfered(k);
             let copy = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;

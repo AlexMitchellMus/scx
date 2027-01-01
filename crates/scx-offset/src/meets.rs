@@ -217,6 +217,8 @@ pub(crate) struct Ask {
     pub(crate) implicit: Surface,
     /// The body's zone: the join lets a runaway fit be fitted again at its floor (#33805).
     zone: f64,
+    /// Where `base` had no normal before it was cut back ([`defined_or_cut`]), `None` for one not cut.
+    pub(crate) undefined: Option<Extent2d>,
 }
 
 /// The nets fitted by [`Ask::fit`], by the thread that fitted them, read by the test that a
@@ -1370,7 +1372,7 @@ pub(crate) fn meet_surface(
             Surface::Nurbs(n) => straight.map(|straight| (&**n, straight)),
             _ => None,
         };
-        let (base, over) = defined_or_cut(
+        let (base, over, undefined) = defined_or_cut(
             (base, over, regular),
             own,
             (along, Length::from_mm(zone)),
@@ -1394,6 +1396,7 @@ pub(crate) fn meet_surface(
             closes,
             implicit,
             zone,
+            undefined,
         }));
     }
     // The replacement makes the face's edges again: a cone is not held to its old radii.
@@ -1419,7 +1422,7 @@ pub(crate) fn meet_surface(
 }
 
 /// `grown`, a face's net continued for an offset by `along` over the box `over`, with the part of `over`
-/// left: as it is where its normal is proved past the face's box `regular`
+/// left and, for a net that was cut, where it had no normal: as it is where its normal is proved past the face's box `regular`
 /// ([`crate::surface::defined_past`]), also where the offset alone turns over there. Elsewhere (a
 /// cone's net run on through its apex) no offset of it can be made, and it is cut back where it or its
 /// offset is taken to turn over past the whole net as it was, of which the face may use less
@@ -1437,21 +1440,19 @@ fn defined_or_cut(
     (along, res): (Length, Length),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Surface, Extent2d), OffsetSurfaceError> {
+) -> Result<(Surface, Extent2d, Option<Extent2d>), OffsetSurfaceError> {
     let defined = |s: &Surface, over, budget: &mut Budget| {
         crate::surface::defined_past(s, along, (over, regular), budget, stop)
     };
-    let undefined = match defined(&grown, over, budget) {
-        Ok(()) => return Ok((grown, over)),
-        Err(
-            e @ OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
-                ProceduralError::Unbounded { .. },
-            )),
-        ) => e,
+    let cell = match defined(&grown, over, budget) {
+        Ok(()) => return Ok((grown, over, None)),
+        Err(OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
+            ProceduralError::Unbounded { cell },
+        ))) => cell,
         Err(e) => return Err(e),
     };
     let (Surface::Nurbs(net), Some((own, straight))) = (&grown, own) else {
-        return Err(undefined);
+        return Err(no_normal(cell));
     };
     let (net, own, by) = (Arc::clone(net), own.domain(), (along.mm(), res));
     let cut = scx_surface::offset_short_of_crossing(net, own, by, straight, budget, stop)
@@ -1460,9 +1461,15 @@ fn defined_or_cut(
         let over = clamped(over, &Surface::Nurbs(Arc::clone(&cut)).domain())?;
         Some((Surface::Nurbs(cut), over))
     });
-    let (cut, over) = cut.ok_or(undefined)?;
+    let (cut, over) = cut.ok_or_else(|| no_normal(cell))?;
     defined(&cut, over, budget)?;
-    Ok((cut, over))
+    Ok((cut, over, Some(cell)))
+}
+
+/// A continuation that has no normal over `cell`.
+pub(crate) fn no_normal(cell: Extent2d) -> OffsetSurfaceError {
+    let e = ProceduralError::Unbounded { cell };
+    OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(e))
 }
 
 /// The offset of a net proved on a canal surface (a pin record's exact round,
