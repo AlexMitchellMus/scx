@@ -123,8 +123,9 @@ before it looks at the sections.
 for no others. A rule that isn't stored is off. Never take one from another: that `curve_spacing` is stored
 says nothing of `cubic_ends` or `steady_halves`. So store all of them with every loft.
 
-They are for free ends and closed sections on parallel planes. Sections of straight lines keep their
-spacing. Rails (but for [the walls they are compared with](#rails-on-the-lofts-own-walls)), given stations, motions, end conditions, corners, points and surface lofts are not touched.
+They are for closed sections on parallel planes, the spacing with free ends and
+[with conditioned ones](#ends-with-a-condition). Sections of straight lines keep their
+spacing. Rails (but for [the walls they are compared with](#rails-on-the-lofts-own-walls)), given stations, motions, corners, points, leaning planes and surface lofts are not touched.
 An open surface loft of degree 2 keeps the degree it is asked for.
 
 **How a section is written.** With `curve_spacing`:
@@ -158,6 +159,31 @@ All begun at 0 degrees, by the curves: whole 17,341.842, halves 17,905.767, thir
 sixths 17,698.569. Solidcore gives the same volume in every one of these cases. With `whole_curves` all of them give
 the 17,341.842 of the whole circle. Where a whole circle starts still counts: begun at 90, 180 and 270 degrees it gives
 17,649.414, 17,905.767 and 17,818.196. That is open.
+
+### Ends with a condition
+
+**The question.** An end may leave at an angle, with a strength, square or drafted. Is such a loft spaced by points
+on the curves too? And what of one that only holds together by the control points?
+
+**2027-01-01, in force.** Yes, as in solidcore: it is the same rule, `curve_spacing`. A wall that folds, crosses
+itself, comes back through an end or turns too sharply for an edge, so spaced, is refused by name, also where the
+other spacing gives a wall. The spacing never changes without a word. Solidcore refuses a conditioned wall that
+folds too.
+A saved loft keeps the way it was made.
+
+Circles 20, 10, 20 at 0, 5, 40, in mm³. By hand, apart from any kernel, the new column is the same to every digit shown:
+
+| First end | By control points | By the curves |
+|---|---|---|
+| strength 1.2 | 19,031.916 | 17,998.965 |
+| 10 degrees | 18,100.978 | 16,785.336 |
+
+A square of 20 with sides bowed in by arcs of radius 26, to circles of 5 and 8 at 20 and 35, with 15 and 30 degrees
+held at the control points, has 5,513.317887 and 5,513.323552, and solidcore saves the second.
+
+**Known when it was decided**, and no reason to ask again by itself: some lofts that were built are refused now.
+Circles 12, 10, 3 at 0, 0.3, 30 with 10 degrees at the first end gave 496.728 drawn whole and 313.731 in thirds, and
+by the curves the wall runs through its own axis. Fewer that were refused are built now.
 
 ## Sections drawn in parts
 

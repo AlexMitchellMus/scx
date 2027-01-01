@@ -201,6 +201,15 @@ pub fn bounded_radius_tol(size: f64, len: f64) -> f64 {
     (size / len.max(1.0)) / BOUNDED_SCALE_PARTS
 }
 
+/// Test 14's radius tolerance for the whole curve `c`, its size as the test measures it:
+/// [`bounded_radius_tol`]. It walks the control points and is not paid for.
+#[must_use]
+pub fn curve_radius_tol(c: &NurbsCurve<3>) -> f64 {
+    let points: Vec<Point3> = c.points().iter().copied().map(Point3::from_array).collect();
+    let (lo, hi) = polygon_box(&points);
+    bounded_radius_tol(box_diagonal(c, lo, hi), c.domain().length())
+}
+
 /// Cosine of the pin's `SM_CONTINUITY_ANGLE` (one degree), as `AssertValid` writes it.
 pub const COSINE_TOL: f64 = 0.999_847_695_156_391_3;
 
@@ -314,13 +323,7 @@ impl ShapeCheck {
     pub fn radius_run_ends(&self) -> Vec<f64> {
         let c = &*self.curve;
         let p = c.degree();
-        let points: Vec<Point3> = c
-            .points()
-            .iter()
-            .map(|&[x, y, z]| Point3::new(x, y, z))
-            .collect();
-        let (lo, hi) = polygon_box(&points);
-        let tol = bounded_radius_tol(box_diagonal(c, lo, hi), c.domain().length());
+        let tol = curve_radius_tol(c);
         let curve = Curve::Nurbs(Arc::clone(&self.curve));
         distinct_inner(c.knots())
             .copied()

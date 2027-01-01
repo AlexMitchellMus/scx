@@ -109,9 +109,9 @@ use super::rolled::Rolled;
 use super::rules::LoftRules;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
-use super::slab::{At, FreeEnds, SectionPlane, even, skinned};
+use super::slab::{At, FreeEnds, SectionPlane, by_curves, even, skinned};
 use super::slices::stored;
-use super::stack::{Doubt, Meter};
+use super::stack::{Doubt, Meter, tight};
 use super::touches::touches;
 use super::warp::{points_of, with_points};
 use crate::Made;
@@ -734,6 +734,7 @@ fn uncapped_within(
     let cuts = plan.cuts(&plan.plain.surface, budget, cx.stop)?;
     let us = plan.rails(budget, cx.stop)?;
     let found = crossing_alone(&plan.asked(&us), true, zone, budget, cx.stop)?;
+    plan.not_too_sharp(&us, budget, cx.stop)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
     if cx.promotes()
@@ -984,7 +985,10 @@ impl Plan {
         let last = self.placed.last().filter(|_| self.apex.is_none());
         let caps = [level, last.map(|on| on.n)];
         let walls = self.asked(&us);
-        super::crossing::crossing(&walls, &self.curves, caps, level, zone, budget, stop)
+        let found =
+            super::crossing::crossing(&walls, &self.curves, caps, level, zone, budget, stop)?;
+        self.not_too_sharp(&us, budget, stop)?;
+        Ok(found)
     }
 
     /// Where its skin's walls end, those along whole curves: where a side was drawn in parts the
@@ -992,6 +996,33 @@ impl Plan {
     fn rails(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<f64>, LoftError> {
         let (creases, _) = creases(&self.plain.surface, (0.0, self.walls() as f64));
         Ok(self.parts(&creases, None, budget, stop)?.0)
+    }
+
+    /// Refuses the wall of conditioned ends spaced by its curves whose edges, at `us`, are seen to turn
+    /// too sharply ([`LoftRefusal::HeldTooSharp`]).
+    fn not_too_sharp(&self, us: &[f64], budget: &mut Budget, stop: &Stop) -> Result<(), LoftError> {
+        if !self.held_by_curves {
+            return Ok(());
+        }
+        let mut meter = Meter::new(budget, stop);
+        // (the sections are closed: the last edge is the first)
+        let edges = us.split_last().map_or(us, |(_, before)| before);
+        let found = tight(&self.plain.surface, edges, &mut meter)?;
+        meter.settle()?;
+        let Some((v, place)) = found else {
+            return Ok(());
+        };
+        let (first, last) = (self.v.first(), self.v.last());
+        let nearer = match (first, last) {
+            (Some(a), Some(b)) if b - v < v - a => End::End,
+            _ => End::Start,
+        };
+        let end = match self.ends.each_ref().map(LoftEnd::is_free) {
+            [false, true] => End::Start,
+            [true, false] => End::End,
+            _ => nearer,
+        };
+        Err(LoftError::Refused(LoftRefusal::HeldTooSharp { end, place }))
     }
 
     /// Takes what [`crossing`](Self::crossing) read of the necks: the places to end a lobe at, and
@@ -1350,6 +1381,7 @@ fn banded(sources: Vec<Vec<Vec<usize>>>, bands: usize) -> Vec<Vec<Vec<usize>>> {
 }
 
 /// A loft's sections matched and written as curves, with their parameters across the skin.
+#[allow(clippy::struct_excessive_bools)] // each a fact of its own
 pub(super) struct Plan {
     pub(super) placed: Vec<Placed>,
     /// Whether the sections' pieces are in runs, so that piece `j` of one need not be wall `j`'s.
@@ -1406,6 +1438,8 @@ pub(super) struct Plan {
     across: bool,
     /// The rules the loft is made by.
     pub(super) rules: LoftRules,
+    /// Whether an end is conditioned and the sections are spaced by their curves.
+    held_by_curves: bool,
     res: f64,
 }
 
@@ -1662,21 +1696,21 @@ impl Plan {
             }
             None => (walls_of(&sources), None),
         };
-        if to.again
-            && to.motions.is_empty()
-            && free_ends(ends, to.corners, apex, across)
-            && let Some(even) = even(
-                &curves,
-                Some(&section_planes(&placed, apex)),
-                true,
-                to.rules,
-            )?
-        {
+        // A loft along rails, one that may cross itself, and one with corners, motions or an apex
+        // keep the spacing by the control points.
+        let curved = to.again && to.motions.is_empty() && to.corners.is_empty() && apex.is_none();
+        let spaced = to
+            .rules
+            .with_curve_spacing(to.rules.curve_spacing && curved);
+        let planes = section_planes(&placed, apex);
+        if let Some(even) = even(&curves, Some(&planes), true, spaced)? {
             curves = even;
         }
+        let held_by_curves =
+            !ends.iter().all(LoftEnd::is_free) && by_curves(&curves, Some(&planes), true, spaced);
         let ((v, plain, by_height), doubt) = if to.motions.is_empty() {
             plain_loft(
-                &curves, &placed, apex, ends, &drafts, to.corners, across, to.again, to.rules, res,
+                &curves, &placed, apex, ends, &drafts, to.corners, across, to.again, spaced, res,
                 budget, stop,
             )?
         } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
@@ -1713,6 +1747,7 @@ impl Plan {
             uncapped: to.uncapped,
             across,
             rules: to.rules,
+            held_by_curves,
             res,
         })
     }
@@ -1799,7 +1834,7 @@ impl Plan {
             &[],
             self.across,
             false,
-            self.rules,
+            self.rules.with_curve_spacing(false),
             self.res,
             budget,
             stop,
@@ -1853,7 +1888,7 @@ impl Plan {
             &[],
             false,
             false,
-            self.rules,
+            self.rules.with_curve_spacing(false),
             self.res,
             budget,
             stop,

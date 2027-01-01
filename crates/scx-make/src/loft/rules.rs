@@ -85,10 +85,16 @@ pub struct LoftRules {
     /// the wall so spaced would leave the space between the end planes, which wall is taken instead
     /// can depend on where a circle starts, on one axis too.)
     ///
-    /// It is for a loft between free ends on parallel planes, solid or walls alone, whose sections
-    /// are closed. Two sections are at 0 and 1 either way, sections of straight lines and splines
+    /// It is for a loft of closed sections on parallel planes, solid or walls alone, whose ends are free,
+    /// leave at an angle or with a strength, or are square or drafted. A wall that folds, crosses itself or
+    /// turns too sharply for an edge with what its ends ask, so spaced, is refused and not spaced another way
+    /// ([`LoftRefusal::LeaveFolds`](super::LoftRefusal::LeaveFolds),
+    /// [`LoftRefusal::BackThroughEnd`](super::LoftRefusal::BackThroughEnd),
+    /// [`LoftRefusal::WallsCross`](super::LoftRefusal::WallsCross),
+    /// [`LoftRefusal::HeldTooSharp`](super::LoftRefusal::HeldTooSharp)). Two sections are at 0 and 1 either way, sections of straight lines and splines
     /// without weights are spaced by their control points either way, and it changes nothing along
-    /// rails (but for which walls [`Self::own_walls`] finds them on), with motions, corners, folds or an end condition, to a point, or on a surface loft
+    /// rails (but for which walls [`Self::own_walls`] finds them on), with motions, corners or folds, to a
+    /// point, on planes that lean to each other, or on a surface loft
     /// ([`loft_sheet`](super::loft_sheet)).
     ///
     /// **A section's weights count by their ratios alone**: all of one section multiplied by one number
