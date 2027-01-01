@@ -216,7 +216,7 @@ fn a_ball_on_the_side_short_of_budget_says_so() {
 #[test]
 fn a_ball_on_the_corner_of_a_block_is_refused() {
     let b = part(BooleanOp::Union, [30.0, -20.0, 30.0]);
-    assert!(with_cx(|cx| scx_local::poles_off_rims(&b, cx)).is_none());
+    assert!(with_cx(|cx| scx_local::poles_off_rims(&b, cx).unwrap()).is_none());
     let e = with_cx(|cx| shell(&b, &[], mm(-1.0), Join::Extend, cx)).unwrap_err();
     assert!(
         matches!(
@@ -246,7 +246,7 @@ fn a_balls_sphere_is_placed_about_its_rims_axis() {
         ([5.0, 0.0, 30.0], None),
     ] {
         let b = part(BooleanOp::Union, at);
-        let placed = with_cx(|cx| scx_local::poles_off_rims(&b, cx));
+        let placed = with_cx(|cx| scx_local::poles_off_rims(&b, cx).unwrap());
         let Some(along) = along else {
             assert!(placed.is_none(), "{at:?}");
             continue;
@@ -265,7 +265,7 @@ fn a_balls_sphere_is_placed_about_its_rims_axis() {
         let class = with_cx(|cx| scx_check::check(&p, cx, Scope::Full).unwrap().class);
         assert_eq!(class, Class::Solid, "{at:?}");
         assert!(
-            with_cx(|cx| scx_local::poles_off_rims(&p, cx)).is_none(),
+            with_cx(|cx| scx_local::poles_off_rims(&p, cx).unwrap()).is_none(),
             "{at:?}"
         );
     }

@@ -1872,7 +1872,7 @@ fn seams_tried(
     // that shell only where its full check passes, for a ball on a block's corner whose rim
     // runs round no one axis; here such a rim is not placed at all (`poles_off_rims` takes
     // circular rims about one direction), so the first refusal stands for it, as in the pin.
-    let Some(placed) = crate::seams::poles_placed(body, cx) else {
+    let Some(placed) = crate::seams::poles_placed(body, cx).map_err(OffsetError::of_read)? else {
         return Err(refusal);
     };
     match tried.next(0, cx, |cx| on(Some(placed), cx)) {

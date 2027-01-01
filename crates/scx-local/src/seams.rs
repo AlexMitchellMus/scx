@@ -245,6 +245,11 @@ fn neighbours(body: &Brep, replaced: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     out
 }
 
+/// The surface `with` gives each of its faces, the first where it names one twice.
+fn surfaces(with: &[(FaceId, Surface)]) -> BTreeMap<FaceId, &Surface> {
+    with.iter().rev().map(|(f, s)| (*f, s)).collect()
+}
+
 /// `body` with the seam of every wrapping neighbour of `replaced` turned clear of the face's
 /// loops, and of the lens its new loop will cut off ([`lens`]) or of what its moved rim loses
 /// ([`rim::passed`]), where one is to turn; `None`
@@ -263,11 +268,14 @@ pub(crate) fn clear(
     let mut draft = None;
     let mut turned = Vec::new();
     let zone = cx.doc.resolution().zone().mm();
+    let (mut budget, new) = (cx.budget(), surfaces(with));
     for g in neighbours(body, replaced) {
         // A ball whose seam is laid again needs no room for the old one.
-        let to = |f| with.iter().find(|(g, _)| *g == f).map(|(_, s)| s);
-        if (body.face(g)).is_some_and(|face| ball::lifted(body, face, to, zone).is_some()) {
-            continue;
+        if let Some(face) = body.face(g) {
+            let to = |f| new.get(&f).copied();
+            if ball::lifted(body, face, to, zone, &mut budget, cx.stop)?.is_some() {
+                continue;
+            }
         }
         let Some(room) = room(body, g, with, replaced, cx)? else {
             continue;
