@@ -32,7 +32,7 @@ pub(crate) use heal::{joined_bound, joined_geom, larger};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
@@ -151,14 +151,11 @@ fn poles(edge: &EdgeGeom) -> usize {
     }
 }
 
-/// The points a compare of a use's image with another reads, at least one.
+/// The points and knots a compare of a use's image with another reads, at least one.
 fn drawn(u: &UseGeom) -> usize {
     match u {
-        UseGeom::Pcurve {
-            curve: Curve2::Nurbs(n),
-            ..
-        } => 1 + n.points().len(),
-        _ => 1,
+        UseGeom::Pcurve { curve, .. } => 1 + crate::boundary::poles(curve),
+        UseGeom::Point(_) => 1,
     }
 }
 

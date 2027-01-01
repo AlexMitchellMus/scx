@@ -299,7 +299,7 @@ fn empty_loops_are_paid_for() {
 }
 
 /// A face written back with a copy of its boundary is compared with what it was, every point of the
-/// images too.
+/// images too, and keeps the region it was made over, which is read from them.
 #[test]
 fn the_points_of_a_written_boundary_are_paid_for() {
     let of = |spans: usize| {
@@ -334,7 +334,8 @@ fn the_points_of_a_written_boundary_are_paid_for() {
         units(&d)
     };
     let (few, many) = (of(16), of(4096));
-    assert!(many >= few + (4096 - 16) / 16, "{few}, {many}");
+    // Its points and knots in the compare, and both of them twice over in the region it keeps.
+    assert!(many >= few + 4 * (4096 - 16) / 16, "{few}, {many}");
 }
 
 /// What a finish costs grows as the body does: four times the faces, no more than some five times the

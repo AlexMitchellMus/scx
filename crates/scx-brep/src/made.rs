@@ -117,7 +117,8 @@ pub(crate) fn carry(t: &mut Tables, kept: BTreeMap<FaceId, Arc<MadeOver>>) {
     }
 }
 
-/// [`FaceRecord::made_for_pieces`], the search for the region paid for where somebody pays.
+/// [`FaceRecord::made_for_pieces`], the face's boundary and the search for its region paid for where
+/// somebody pays, as much where they were read before.
 fn made_for_pieces(
     old: &FaceRecord,
     purse: &mut Purse<'_>,
@@ -125,10 +126,15 @@ fn made_for_pieces(
     let Some((budget, stop)) = purse.both() else {
         return Ok(old.made_for_pieces());
     };
-    old.made_for_pieces_within(budget, stop)
-        .map_err(|e| match e {
-            CurveError::Exhausted(e) => FinishCause::Exhausted(e),
-            // the one other error it gives
-            _ => FinishCause::Stopped(Stopped),
-        })
+    let found = if old.surface.is_analytic() && old.made_box().is_none() {
+        old.region_within(budget, stop)
+            .and_then(|()| old.made_for_pieces_within(budget, stop))
+    } else {
+        old.made_for_pieces_within(budget, stop)
+    };
+    found.map_err(|e| match e {
+        CurveError::Exhausted(e) => FinishCause::Exhausted(e),
+        // the one other error it gives
+        _ => FinishCause::Stopped(Stopped),
+    })
 }
