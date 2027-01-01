@@ -263,4 +263,5 @@ owed_kinds! {
     InnerMeetings = 182, "inner_meetings", "none", pending;
     // 8 was MitreNet until December 16, 2026, before the first release: no published file holds it.
     BaseOrdersNotGiven = 8, "base_orders_not_given", "none", pending;
+    SupportKept = 162, "support_kept", "none", pending;
 }
