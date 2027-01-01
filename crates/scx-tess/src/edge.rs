@@ -201,7 +201,7 @@ impl EdgeSamples {
 ///
 /// - [`TessUnsupported::EdgeKind`] for a curve kind with no rule (none of today's).
 /// - [`TessUnsupported::FaceKind`] for an adjacent face with no curvature bound.
-/// - [`TessUnsupported::NoBound`] for a NURBS edge whose enclosures bound no count.
+/// - [`TessUnsupported::NoBound`] for an edge with no proved count.
 /// - [`TessRefusal::TooFine`] for more segments than a mesh indexes.
 /// - [`TessError::Exhausted`], [`TessError::Cancelled`].
 /// - [`TessDefect::Sagitta`] if a closed-form count fails its own check.
@@ -247,7 +247,7 @@ pub fn sample_edge(
 /// # Errors
 ///
 /// - [`TessUnsupported::EdgeKind`] for a curve kind with no rule (none of today's).
-/// - [`TessUnsupported::NoBound`] for a NURBS edge whose enclosures bound no count.
+/// - [`TessUnsupported::NoBound`] for an edge with no proved count.
 /// - [`TessRefusal::TooFine`] for more segments than a mesh indexes.
 /// - [`TessError::Exhausted`], [`TessError::Cancelled`].
 /// - [`TessDefect::Sagitta`] if a closed-form count fails its own check.
@@ -286,7 +286,7 @@ pub fn sample_edge_curve(
 /// # Errors
 ///
 /// - [`CurveSampleError::CurveKind`] for a curve kind with no rule (none of today's).
-/// - [`CurveSampleError::NoBound`] for a NURBS curve whose enclosures bound no count.
+/// - [`CurveSampleError::NoBound`] for a curve with no proved count.
 /// - [`CurveSampleError::TooFine`] for more segments than a mesh indexes.
 /// - [`CurveSampleError::Exhausted`], [`CurveSampleError::Cancelled`].
 /// - [`CurveSampleError::Sagitta`] if a closed-form count fails its own check.
@@ -1527,23 +1527,27 @@ struct Piece {
     m2: f64,
     /// The jumps of `C'` at the knots strictly inside, summed ([`Bound::kink`]).
     kink: f64,
-    /// What each step of a NURBS piece is held to once its parameters are rounded
-    /// ([`emitted`]). `None` for a sampled piece and for the other kinds: they read the
-    /// parameter from an origin of their own, so its rounding moves a point by no more than
-    /// the point's own, where a NURBS curve's knots may lie anywhere, a few roundings apart.
+    /// What each step is held to once its parameters are rounded ([`emitted`]). `None` for a
+    /// sampled piece, which claims nothing.
     hold: Option<Hold>,
     /// The longest step the faces allow anywhere on the piece ([`stepped`]), infinite for none.
     /// A part cut off it keeps it.
     most: f64,
 }
 
-/// The limits a step of a NURBS piece keeps, and the bounds they are read by.
+/// The limits a step of a piece keeps, and the bounds they are read by.
 #[derive(Debug, Clone, Copy)]
 struct Hold {
     /// The most the sag may be ([`sag`]).
     chord: f64,
     /// What a merged curve adds to the sag.
     gap: f64,
+    /// A circle's radius or an ellipse's larger semi-axis, by which a step's sag is read, its
+    /// parameter an angle; `None` for the other kinds ([`sag`]).
+    arc: Option<f64>,
+    /// Whether one segment more is tried before a step over is halved. Not on a closed form:
+    /// its samples stay where the pin's are ([`halvings`]), with the halves between them.
+    more: bool,
     /// The most a step times `speed` may be.
     len: f64,
     speed: f64,
@@ -1564,7 +1568,9 @@ impl Piece {
 
     /// The most a step `w` wide leaves the curve, where it keeps every limit of the piece.
     fn held(&self, h: &Hold, w: f64) -> Option<f64> {
-        let sag = sag(self.m2, self.kink, w);
+        let sag = h
+            .arc
+            .map_or_else(|| sag(self.m2, self.kink, w), |a| arc_sag(a, w));
         (sag <= h.chord && w * h.speed <= h.len && w * h.rate <= h.angle && w <= self.most)
             .then_some(sag + h.gap)
     }
@@ -1634,6 +1640,36 @@ impl Piece {
     }
 }
 
+/// The room a closed form's length and turn limits are held with: the pin's for a quarter turn
+/// ([`QUARTER_TURN`]). Its equal steps often meet one of them exactly (a quarter arc in two at 45
+/// degrees), and would otherwise be halved for their last digit. The chord has none.
+const EVEN: f64 = 1.0 + 1e-9;
+
+impl Hold {
+    /// What the steps of a closed form keep: the chord, the lengths at the speed `speed`, and no
+    /// step over `turn`.
+    fn closed(need: &Need, arc: Option<f64>, speed: f64, turn: f64) -> Self {
+        let len = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+        Self {
+            chord: need.chord,
+            gap: 0.0,
+            arc,
+            more: false,
+            len: len * EVEN,
+            speed,
+            angle: turn * EVEN,
+            rate: 1.0,
+        }
+    }
+}
+
+/// How far a step `w` of a circle of radius `a` leaves it, or at most of an ellipse whose larger
+/// semi-axis that is.
+fn arc_sag(a: f64, w: f64) -> f64 {
+    let s = sin(w / 4.0);
+    2.0 * a * s * s
+}
+
 /// `b - a`, rounded up where it is not exact.
 fn width(a: f64, b: f64) -> f64 {
     let w = b - a;
@@ -1649,8 +1685,8 @@ fn width(a: f64, b: f64) -> f64 {
 ///
 /// A piece's count is priced at its equal step, and its parameters are rounded one by one: on
 /// an interval a few roundings wide a step can come out far wider than that. So each step is
-/// held to the piece's limits as it came out. Where one is over, the piece takes one segment
-/// more, and where that is not enough each step over is halved.
+/// held to the piece's limits as it came out. Where one is over, a NURBS piece takes one segment
+/// more; where that is not enough, and on the closed forms at once, each step over is halved.
 ///
 /// Charges a unit a step before it is laid, again for each further try, and polls before each.
 ///
@@ -1678,7 +1714,7 @@ fn emitted(
             continue;
         };
         let mut laid = p.even(h, p.count, &mut params, poll)?;
-        if laid.is_none() {
+        if laid.is_none() && h.more {
             budget.charge(p.count + 1)?;
             laid = p.even(h, p.count + 1, &mut params, poll)?;
         }
@@ -1717,7 +1753,7 @@ fn line(length: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSampleE
             count,
             m2: 0.0,
             kink: 0.0,
-            hold: None,
+            hold: Some(Hold::closed(need, None, length / (hi - lo), f64::INFINITY)),
             most: f64::INFINITY,
         }],
         chord: 0.0,
@@ -1748,23 +1784,21 @@ fn conic(x: f64, y: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSam
         }
         speed = speed.min(dot.sqrt().hi);
     }
-    if need.chord < 2.0 * a {
-        step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
-    }
     // The bluntest radius, `a² / b`, sags the most over a turn: the floor widens the bound the
     // least there.
     if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, a / ratio) {
         step = step.min(angle * ratio);
+    }
+    let turn = step;
+    if need.chord < 2.0 * a {
+        step = step.min(4.0 * asin(sqrt(need.chord / (2.0 * a))));
     }
     if let Some(l) = need.edge_length {
         step = step.min(l / speed);
     }
     step = step.min(need.face_len / speed);
     let mut count = whole(span / step)?.max(need.least);
-    let sag = |n: u64| {
-        let s = sin(span / n as f64 / 4.0);
-        2.0 * a * s * s
-    };
+    let sag = |n: u64| arc_sag(a, span / n as f64);
     let mut bumps = 0;
     while sag(count) > need.chord {
         if bumps == MAX_BUMPS {
@@ -1783,7 +1817,7 @@ fn conic(x: f64, y: f64, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSam
             count,
             m2: 0.0,
             kink: 0.0,
-            hold: None,
+            hold: Some(Hold::closed(need, Some(a), speed, turn)),
             most: f64::INFINITY,
         }],
         chord: sag(count),
@@ -1917,11 +1951,12 @@ fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSa
             });
         }
         let mut step = HALF_PI / turn;
-        if m2 > 0.0 {
-            step = step.min(sqrt(8.0 * need.chord / m2));
-        }
         if let Some(angle) = crate::spec::turn_at(need.angle, need.floor, rho) {
             step = step.min(angle / turn);
+        }
+        let hold = Hold::closed(need, None, m1, step);
+        if m2 > 0.0 {
+            step = step.min(sqrt(8.0 * need.chord / m2));
         }
         if let Some(l) = need.edge_length {
             step = step.min(l / m1);
@@ -1948,7 +1983,7 @@ fn open_conic(open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, CurveSa
             count,
             m2,
             kink: 0.0,
-            hold: None,
+            hold: Some(hold),
             most: f64::INFINITY,
         });
     }
@@ -2336,6 +2371,8 @@ impl Bound {
         Hold {
             chord: need.chord,
             gap: 0.0,
+            arc: None,
+            more: true,
             len: need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY)),
             speed: self.m1 + need.slope,
             angle,
@@ -3466,7 +3503,14 @@ mod tests {
                     let n = s.segments();
                     let h = span / n as f64;
                     let truth = 2.0 * r * sin(h / 4.0) * sin(h / 4.0);
-                    assert_eq!(s.chord().mm(), truth);
+                    // A step is wider than the equal one by its ends' rounding at most: a few
+                    // units in the last place of the larger end, twice as much in the sag.
+                    let room = 16.0 * f64::EPSILON * (0.25 + span) / h;
+                    let said = s.chord().mm();
+                    assert!(
+                        truth <= said && said <= truth * (1.0 + room),
+                        "{said} {truth}"
+                    );
                     assert!(truth <= c, "r {r} c {c}: {truth}");
                     let gap = circle_gap(
                         frame().origin(),
@@ -3488,6 +3532,115 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// An arc of 0.28125 radians whose parameter is far from its origin, where neighbouring
+    /// numbers are 1/32 apart: four equal steps come out as 2, 2, 3 and 2 of them, and the third
+    /// left the circle by 0.01098 mm where 0.008 was asked for and 0.00618 said (#3253's review).
+    #[test]
+    fn a_far_arcs_steps_are_held_to_the_chord_as_rounded() {
+        let far = 140_737_488_355_328.0;
+        for (lo, widths) in [
+            (0.0, vec![0.070_312_5; 4]),
+            (far, vec![0.0625, 0.0625, 0.0625, 0.03125, 0.0625]),
+            (-far - 0.28125, vec![]),
+        ] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let curve =
+                    Curve::Circle(Circle::new(frame(), Length::from_mm(10.0), sense).unwrap());
+                let hi = lo + 0.28125;
+                let s = run(&curve, lo, hi, &need(0.008, 1)).unwrap();
+                let mut ts = vec![lo];
+                ts.extend_from_slice(s.params());
+                ts.push(hi);
+                let steps: Vec<f64> = ts.windows(2).map(|w| w[1] - w[0]).collect();
+                assert!(widths.is_empty() || steps == widths, "{steps:?}");
+                let gap = circle_gap(frame().origin(), 10.0, &polyline(&curve, lo, hi, &s));
+                assert!(gap <= s.chord().mm() + 1e-12, "{gap} over {:?}", s.chord());
+                assert!(s.chord().mm() <= 0.008 && s.owed().is_none());
+            }
+        }
+    }
+
+    /// Every closed form's limits on steps a few roundings wide: each holds, or is refused where
+    /// no number lies inside a step over it.
+    #[test]
+    fn closed_forms_hold_each_limit_on_steps_a_few_roundings_wide() {
+        let line = Curve::Line(scx_curve::Line::new(frame().origin(), Vec3::X).unwrap());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                frame(),
+                Length::from_mm(10.0),
+                Length::from_mm(6.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let far = 140_737_488_355_328.0;
+        let near = 1_048_576.0;
+        // The curve, its start, its speed there or a little under, and its turn.
+        let cases = [
+            (line, far, 1.0, 0.0),
+            (circle(10.0), far, 10.0, 1.0),
+            (ellipse, far, 6.0, 1.0 / 0.6),
+            (parabola(5.0), near, 10.0 * near, 0.0),
+            (hyperbola(2.0, 1.0), 20.0, 0.99 * 2.0 * cosh(20.0), 0.0),
+        ];
+        for (curve, lo, speed, rate) in cases {
+            let unit = f64::next_up(lo) - lo;
+            for units in 2..40_u32 {
+                let hi = lo + f64::from(units) * unit;
+                for most in [1.0_f64, 1.5, 2.5, 3.2] {
+                    let mut asked = vec![];
+                    let mut n = need(1e9, 1);
+                    n.edge_length = Some(most * unit * speed);
+                    asked.push(n);
+                    let mut n = need(1e9, 1);
+                    n.face_len = most * unit * speed;
+                    asked.push(n);
+                    if rate > 0.0 {
+                        let mut n = need(1e9, 1);
+                        n.angle = Some(most * unit * rate);
+                        asked.push(n);
+                    }
+                    for n in asked {
+                        let s = match run(&curve, lo, hi, &n) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                // The bounds are over the speed given here by less than half.
+                                assert_eq!(e, CurveSampleError::NoBound);
+                                assert!(most < 2.0, "{curve:?} {units} {most}");
+                                continue;
+                            }
+                        };
+                        let mut a = lo;
+                        for &b in s.params().iter().chain([&hi]) {
+                            assert!(a < b && b - a <= most * unit, "{curve:?} {units} {most}");
+                            a = b;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Limits that equal steps meet exactly are met: none is halved for a last digit.
+    #[test]
+    fn closed_forms_keep_an_even_count_that_meets_its_limit() {
+        for turns in 0..40 {
+            let lo = 0.1 * f64::from(turns);
+            let mut n = need(10.0, 1);
+            n.angle = Some(HALF_PI / 2.0);
+            let s = run(&circle(3.0), lo, lo + HALF_PI, &n).unwrap();
+            assert!(s.segments() == 2 || s.segments() == 4, "{}", s.segments());
+            let s = run(&circle(3.0), 0.0, TWO_PI, &n).unwrap();
+            assert_eq!(s.segments(), 8);
+            let mut n = need(0.01, 1);
+            n.edge_length = Some(0.5);
+            let line = Curve::Line(scx_curve::Line::new(frame().origin(), Vec3::X).unwrap());
+            let s = run(&line, lo, lo + 10.0, &n).unwrap();
+            assert!(s.segments() == 20 || s.segments() == 21, "{}", s.segments());
         }
     }
 
@@ -4711,6 +4864,8 @@ mod tests {
             hold: Some(Hold {
                 chord: 0.01,
                 gap: 0.0,
+                arc: None,
+                more: true,
                 len: 1.0,
                 speed: m,
                 angle: f64::INFINITY,
@@ -5779,6 +5934,8 @@ mod equal_cubic_tests {
         let any = Hold {
             chord: f64::INFINITY,
             gap: 0.0,
+            arc: None,
+            more: true,
             len: f64::INFINITY,
             speed: 0.0,
             angle: f64::INFINITY,
