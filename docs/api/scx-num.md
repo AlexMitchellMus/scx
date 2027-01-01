@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1120 (1120 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1121 (1121 with a doc comment)
 
 ### Entry-point functions
 
@@ -165,6 +165,7 @@
 | `scx_num::vector3d::asin` | `fn asin(x: f64) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | `sm_asin` (`smos_ArcSine`): arc sine clamped to `±PI/2` for arguments outside `(-1, 1)` (upstream also flags an error beyond `1 + SM_EFF_ZERO`). |
 | `scx_num::vector3d::cbrt` | `fn cbrt(x: f64) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | `sm_cbrt` (`smos_CubeRoot`): cube root. |
 | `scx_num::vector3d::sqrt` | `fn sqrt(x: f64) -> f64` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | `sm_sqrt` (`smos_Sqrt`): square root that maps every non-positive input to `0.0` (upstream also flags an error below `-SM_EFF_ZERO_SQ`). |
+| `scx_num::wrap_angle` | `const fn wrap_angle(a: f64) -> f64` | [angle.rs](../../crates/scx-num/src/angle.rs) | The angle `a` (radians) less its whole turns, in `(-π, π]`: above `-PI` and no more than `PI`. |
 
 ### Types
 
@@ -1157,6 +1158,7 @@
 | Module | Source | Description |
 |---|---|---|
 | `scx_num::affine_fit` | [affine_fit.rs](../../crates/scx-num/src/affine_fit.rs) | Corresponding point sets and the rigid or affine maps that carry one onto the other, every pair within the residual; and the small frame helpers the Forms cage placements use. |
+| `scx_num::angle` | [angle.rs](../../crates/scx-num/src/angle.rs) | An angle brought within half a turn of zero. |
 | `scx_num::banded` | [banded.rs](../../crates/scx-num/src/banded.rs) | The solve of a banded system whose pivots must stay positive: the normal equations of a least-squares fit, or any system the caller knows is positive definite (row `LP3-E`; the pin's `spline::solve_banded`). |
 | `scx_num::binomial` | [binomial.rs](../../crates/scx-num/src/binomial.rs) | Pascal's triangle of binomial coefficients `C(n, k)` in `f64`. |
 | `scx_num::budget` | [budget.rs](../../crates/scx-num/src/budget.rs) | The work budget and the stop flag of an iterating routine (01 §6.3). |
@@ -1258,6 +1260,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_num::math::Vec2` | `Vec2` | [vector2d.rs](../../crates/scx-num/src/vector2d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
 | `scx_num::math::Vec3` | `Vec3` | [vector3d.rs](../../crates/scx-num/src/vector3d.rs) | [math.rs](../../crates/scx-num/src/math.rs) |
 | `scx_num::value_cmp` | `value_cmp` | [key.rs](../../crates/scx-num/src/key.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
+| `scx_num::wrap_angle` | `wrap_angle` | [angle.rs](../../crates/scx-num/src/angle.rs) | [lib.rs](../../crates/scx-num/src/lib.rs) |
 
 <!-- api:end -->
 
