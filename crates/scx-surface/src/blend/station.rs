@@ -2434,6 +2434,9 @@ fn root_near(
     settle: Settle,
     work: &mut Work<'_>,
 ) -> Result<[f64; 4], StationError> {
+    if !blend.two_sided() {
+        return Err(StationError::HeldOnEdge { t });
+    }
     let size = blend.size();
     // row PF5145: a chamfer held from the edge reads its held distances at each iterate
     // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row

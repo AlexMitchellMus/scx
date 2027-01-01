@@ -6449,6 +6449,10 @@ fn vanishing_reach(f: Face<'_>, vertex: VertexId, allowed: f64) -> Option<f64> {
     let scx_surface::Definition::Blend(bs) = p.definition() else {
         return None;
     };
+    // a round held on an edge is tangent to one of its supports, by a ball of another size
+    if !bs.base().blend().two_sided() {
+        return None;
+    }
     let scx_surface::blend::Size::Constant(rho) = bs.base().blend().size() else {
         return None;
     };
@@ -6510,6 +6514,10 @@ pub(super) fn vanishing_run(
     let scx_surface::Definition::Blend(bs) = p.definition() else {
         return out;
     };
+    // a round held on an edge is tangent to one of its supports, by a ball of another size
+    if !bs.base().blend().two_sided() {
+        return out;
+    }
     let Surface::Nurbs(net) = s else {
         return out;
     };

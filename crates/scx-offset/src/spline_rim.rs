@@ -43,11 +43,13 @@ mod image;
 pub(crate) use image::{Fitted, Why, also_holds, image};
 
 /// Whether a face on `s` is offset onto a net (module docs): a NURBS surface, or a
-/// procedural one that is not a blend (its offset is a blend).
+/// procedural one that is not a blend of two tangent supports (whose offset is a blend).
 pub(crate) fn is_spline(s: &Surface) -> bool {
     match s {
         Surface::Nurbs(_) => true,
-        Surface::Procedural(p) => !matches!(p.definition(), Definition::Blend(_)),
+        Surface::Procedural(p) => {
+            !matches!(p.definition(), Definition::Blend(b) if b.base().blend().two_sided())
+        }
         _ => false,
     }
 }

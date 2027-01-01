@@ -97,6 +97,7 @@ mod groove_through_top;
 mod hair_beside_a_round;
 mod half_ball_poles;
 mod half_shells;
+mod held_round;
 mod high_dome;
 mod hole_breaks_out_of_the_foot;
 mod hole_grown_over_seam;
