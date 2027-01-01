@@ -337,7 +337,11 @@ fn a_face_level_with_the_moved_one_stays() {
                             continue;
                         }
                     };
-                    sound(&case, &got.0);
+                    let check =
+                        with_cx(|cx| scx_check::check(&got.0, cx, scx_check::Scope::Full).unwrap());
+                    if !check.is_clean() || got.0.lumps().count() != 1 {
+                        wrong.push(format!("{case}: {check:?}"));
+                    }
                     let more = vol(&got.0) - vol(b);
                     if (more - p.adds).abs() > 1e-5 {
                         wrong.push(format!("{case}: adds {more} for {}", p.adds));
@@ -393,7 +397,7 @@ fn a_move_beside_a_level_face_is_paid_and_stops() {
         stop.set();
         assert_eq!(
             run(u64::MAX, &stop).err(),
-            Some(ErrorKind::Stopped),
+            Some(ErrorKind::Cancelled),
             "{call}"
         );
     }
