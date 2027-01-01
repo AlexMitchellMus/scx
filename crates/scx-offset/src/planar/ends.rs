@@ -23,6 +23,9 @@
 //!   PF8789), and the other way about the floor of a slot open to a boss's side. It is told from a
 //!   ledge by its outline ([`Front::stands`]). A bar that hangs on the gap's walls alone stays as long as
 //!   the front leaves them some of it, and goes along from there, as it would be loose.
+//! - One in the moved face's own plane from the start, within the resolution: the two halves of a face cut by a
+//!   line (row PF14074). It isn't passed. It stays and gets step walls, but for one that a cut leaves with no stock
+//!   under it at all, which goes along as what hangs does.
 //! - A tread beside the moved face's outer outline: a step's shelf, the plate a boss stands
 //!   on, a notch in the side. The face keeps its own footprint there and passes it by
 //!   (rulings D108 and D129, rows PF7508 and PF7643).
@@ -252,6 +255,17 @@ impl<'b> Front<'b> {
                 let own = (g.h - self.me.h) * self.way;
                 // where an asked tread goes itself
                 let goes = own + g.d * self.way;
+                // In the moved face's plane from the start: nothing passes it, and it stays. What a cut leaves of
+                // it with no stock under it would hang loose: that is for `held`.
+                if own.abs() <= self.tol {
+                    if self.way > 0.0 {
+                        continue;
+                    }
+                    if self.stock_under(face, own, budget, stop)? {
+                        stood = true;
+                        continue;
+                    }
+                }
                 if level <= own + self.tol
                     && goes < self.travel - self.tol
                     && !self.stands_on(own, g.d)
