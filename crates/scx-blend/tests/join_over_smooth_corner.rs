@@ -18,6 +18,8 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::math::Affine;
+use scx_num::vector3d::Vec3;
 
 fn proved<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -61,8 +63,13 @@ fn rounded_at(
 /// The union, both differences and the common of the rounded block and the box `lo` to `hi`, which
 /// stands on the plane of its top.
 fn stands_on_the_top(b: &Brep, lo: [f64; 3], hi: [f64; 3], what: &str) {
-    let part = block(lo, hi);
-    let (own, more) = (vol(b), vol(&part));
+    use BooleanOp::{Intersect, Subtract, Union};
+    stands_there(b, &block(lo, hi), &[Union, Subtract, Intersect], what);
+}
+
+/// What `ops` make of `b` and a part that stands on its top, in both orders.
+fn stands_there(b: &Brep, part: &Brep, ops: &[BooleanOp], what: &str) {
+    let (own, more) = (vol(b), vol(part));
     let run = |x: &Brep, y: &Brep, op: BooleanOp, want: f64| {
         let made = proved(|cx| boolean(x, y, op, cx))
             .unwrap_or_else(|e| panic!("{what}, {op:?}: {e}"))
@@ -80,10 +87,15 @@ fn stands_on_the_top(b: &Brep, lo: [f64; 3], hi: [f64; 3], what: &str) {
             "{what}, {op:?}: {got}, by hand {want}"
         );
     };
-    for (x, y, first) in [(b, &part, own), (&part, b, more)] {
-        run(x, y, BooleanOp::Union, own + more);
-        run(x, y, BooleanOp::Subtract, first);
-        run(x, y, BooleanOp::Intersect, 0.0);
+    for (x, y, first) in [(b, part, own), (part, b, more)] {
+        for &op in ops {
+            let want = match op {
+                BooleanOp::Union => own + more,
+                BooleanOp::Subtract => first,
+                BooleanOp::Intersect => 0.0,
+            };
+            run(x, y, op, want);
+        }
     }
 }
 
@@ -133,5 +145,45 @@ fn a_part_over_the_corner_ten_metres_out() {
             let what = format!("{big} and {small}, {hi:?} at 10,000");
             stands_on_the_top(&b, moved(*lo, at), moved(*hi, at), &what);
         }
+    }
+}
+
+/// `body` turned by `degrees` about z and then as far about the new x, through the origin.
+fn turned(body: Brep, degrees: f64) -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+    let by = Affine::from_axes(
+        Vec3::new(c, s, 0.0),
+        Vec3::new(-s * c, c * c, s),
+        Vec3::new(s * s, -s * c, c),
+        p3(0.0, 0.0, 0.0),
+    );
+    let doc = Document::default();
+    let mut draft = body.into_draft();
+    draft.transform(&by, &doc).unwrap();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The round's start moved and turned stands off the top's plane by the rounding of its numbers, a few
+/// 1e-12, to one side or the other by the place (issue 3868). Each of these was refused: the round and
+/// the part's underside, nowhere crossing, were not proved to touch along the start.
+#[test]
+fn a_part_over_the_corner_of_a_block_moved_and_turned() {
+    for (big, small, at, by, [lo, hi]) in [
+        (12.0, 5.0, [0.0, 0.0, 100.0], 0.0, PAD),
+        (5.0, 2.0, [0.0, 0.0, -1000.0], 0.0, COVER),
+        (12.0, 5.0, [10_000.0; 3], 0.0, COVER),
+        (5.0, 2.0, [0.0, 100.0, 0.0], 30.0, PAD),
+        (12.0, 5.0, [-10_000.0; 3], 17.0, PAD),
+        (12.0, 5.0, [0.0, 0.0, 10_000.0], 30.0, COVER),
+    ] {
+        let b = rounded_at(at, g2_ask, big, small);
+        let part = block(moved(lo, at), moved(hi, at));
+        let what = format!("{big} and {small}, {hi:?} at {at:?}, turned {by}");
+        let (b, part) = if by == 0.0 {
+            (b, part)
+        } else {
+            (turned(b, by), turned(part, by))
+        };
+        stands_there(&b, &part, &[BooleanOp::Union], &what);
     }
 }
