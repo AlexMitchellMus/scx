@@ -239,7 +239,7 @@ fn rim_within(
                     let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
                     let t = if t.is_finite() { t } else { 0.0 };
                     (a + ab * t).distance(p) <= reach
-                        && tube.is_none_or(|(seg, r)| segments_apart([a, b], seg) <= r)
+                        && tube.is_none_or(|(seg, r)| within(segments_apart([a, b], seg), r))
                 }
                 scx_curve::Curve::Circle(c) => {
                     let f = c.frame();
@@ -400,7 +400,16 @@ fn neck_tube(
     ))
 }
 
-/// The distance between the segments `[a, b]` and `[c, d]`, by their nearest points.
+/// Whether a distance read as `apart` may be within `reach`: one that overflowed to NaN tells
+/// nothing, so it may.
+const fn within(apart: f64, reach: f64) -> bool {
+    apart.is_nan() || apart <= reach
+}
+
+/// The distance between the segments `[a, b]` and `[c, d]`, by their nearest points: no less
+/// than the true one but for rounding, and up to some 2e-8 of their length more where they are
+/// all but parallel ([`nearest_on_segments`]). NaN where the squares of their lengths multiplied
+/// overflow.
 fn segments_apart([a, b]: [Point3; 2], [c, d]: [Point3; 2]) -> f64 {
     let [s, t] = nearest_on_segments([a, b], [c, d]);
     (a + (b - a) * s).distance(c + (d - c) * t)
@@ -1746,4 +1755,27 @@ pub(crate) fn seam_crossings(
             .filter(|&t| t <= span.max())
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rim_is_within_a_tube_at_equality_and_where_its_distance_overflows() {
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let tube = [at(-1.0, 0.0), at(1.0, 0.0)];
+        // 2 away, along it and across it
+        for rim in [[at(-3.0, 2.0), at(3.0, 2.0)], [at(0.0, 2.0), at(0.0, 5.0)]] {
+            for rim in [rim, [rim[1], rim[0]]] {
+                let apart = segments_apart(rim, tube);
+                assert_eq!(apart, 2.0);
+                assert!(within(apart, 2.0) && !within(apart, 2.0_f64.next_down()));
+            }
+        }
+        // two that cross, so long that the numbers overflow: not taken for far ones
+        let long = [at(-1e80, 0.0), at(1e80, 0.0)];
+        let apart = segments_apart(long, [at(0.0, -1e80), at(0.0, 1e80)]);
+        assert!(apart.is_nan() && within(apart, 2.0));
+    }
 }

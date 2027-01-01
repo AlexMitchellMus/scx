@@ -1453,8 +1453,8 @@ pub struct SegmentsNearest {
 
 /// The nearest points of the segments `p0 p1` and `q0 q1`: the share along the first, and
 /// their distance ([`nearest_on_segments`]). Where the segments are parallel the share is the
-/// one from the first's start (any share on the overlap is nearest); a segment of no length is
-/// its point.
+/// one from the first's start, unless rounding hides that they are (any share on the overlap is
+/// nearest); a segment of no length is its point.
 ///
 /// Public for SolidCraft's guide-rail lofts (kernel `loft_rails`: `rail_points` and
 /// `rail_curve_hit` find where a rail polyline meets a section's segments), which called the

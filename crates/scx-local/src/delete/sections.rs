@@ -212,7 +212,8 @@ fn apart(a: &Kind, b: &Kind, ball: (Point3, f64), tol: f64) -> bool {
 
 /// A lower bound on the distance between segments `p` and `q`: the width of the slab
 /// square to the line between their nearest points ([`nearest_on_segments`]) that parts them.
-/// Read from the four ends, it never exceeds the true distance, however the nearest points
+/// Read from the four ends, it exceeds the true distance by no more than those readings round
+/// (some 1e-16 of the coordinates, far under the caller's margin), however the nearest points
 /// round. It is 0, which parts nothing, where a segment has no length: a part of an axis has one.
 fn apart_by(p: [Point3; 2], q: [Point3; 2]) -> f64 {
     let ([p0, p1], [q0, q1]) = (p, q);
