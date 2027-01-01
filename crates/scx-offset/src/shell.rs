@@ -6670,7 +6670,7 @@ mod tests {
         // A block's cavity is gated as it stands.
         assert!(matches!(gated.passed, Some(Passed::Result)));
         let other = gated.done;
-        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
+        let rims = direct(&body, &other, &opened, &BTreeMap::new(), true).unwrap();
         let mut draft = body.edit();
         let copies = inward(
             &mut draft,
@@ -6770,7 +6770,7 @@ mod tests {
         let other = gated.done;
         let clear = crate::moved_round::beside_moved(&other.body, |_, _| true);
         assert_eq!(clear.len(), 16);
-        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
+        let rims = direct(&body, &other, &opened, &BTreeMap::new(), true).unwrap();
         let mut draft = body.edit();
         let copies = inward(
             &mut draft,
@@ -7019,7 +7019,7 @@ mod tests {
             &[seam(&body)],
             body.resolution().zone().mm()
         ));
-        let rims = direct(&body, &other, &opened, &BTreeSet::new(), true).unwrap();
+        let rims = direct(&body, &other, &opened, &BTreeMap::new(), true).unwrap();
         assert!(matches!(rims.get(&dome), Some(Rim::Band(_))));
     }
 

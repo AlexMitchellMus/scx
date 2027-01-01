@@ -435,7 +435,13 @@ fn bores_through_a_leaning_opening_leave_a_ring_each() {
                 if ring == open {
                     kept += 1;
                 } else {
-                    let from: Vec<_> = changes.faces.origins(ring).unwrap().iter().collect();
+                    let from: Vec<_> = changes
+                        .faces
+                        .origins(ring)
+                        .unwrap()
+                        .iter()
+                        .copied()
+                        .collect();
                     assert_eq!(from, [Origin::Face(open)], "{case}");
                 }
             }
