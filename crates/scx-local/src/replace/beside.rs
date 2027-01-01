@@ -689,7 +689,8 @@ impl Side {
     /// Whether the `wall` is proved to leave the round about `axis` on this side within `tol` of `p`, where the two
     /// cross, square to the axis.
     ///
-    /// Square to the axis the round is a circle and the wall a curve. From `p`'s foot on the wall the curve goes this
+    /// Square to the axis the round is a circle, taken through `p`, and the wall a curve. From `p`'s foot on the wall,
+    /// enclosed as the wall's own point at the foot's parameters, the curve goes this
     /// way, and leans off the way it starts by no more than its normals allow. They are enclosed over a box of the
     /// wall's parameters for each of [`STEPS`], so how far the curve can have sunk into the round by then is a sum,
     /// and where even that depth is outside the circle the wall has left it. Each box holds the curve that
@@ -727,9 +728,33 @@ impl Side {
                 Ivl::difference(a.z, b.z),
             )
         };
-        let (along, up) = (exact(*way), exact(way.cross(axis)));
-        let (f, q) = (between(foot.point, self.at), between(p, self.at));
-        let off = between(foot.point, p);
+        // square to the axis and to each other, whatever `axis` and `way` are rounded by
+        let up = exact(*way).cross(exact(axis)).unit();
+        let Some((up, along)) = up.and_then(|up| Some((up, exact(axis).cross(up).unit()?))) else {
+            return Ok(false);
+        };
+        // From `p` to the wall's own point at the foot, enclosed: the point the foot states is rounded, far from the
+        // origin by more than the squares below may be out.
+        let off = if let Surface::Nurbs(n) = wall {
+            let [x, y, z] = n.point_less(
+                [foot.at.x, foot.at.y].map(Ivl::from),
+                SIDES,
+                [p.x, p.y, p.z],
+            );
+            Vec3::new(x, y, z)
+        } else {
+            let here = Patch::at_from(wall, foot.at, SIDES)
+                .and_then(|patch| patch.jet1(foot.at.x.into(), foot.at.y.into()));
+            let Some(here) = here else {
+                return Ok(false);
+            };
+            here.p - p.to_vec().map(Ivl::from)
+        };
+        if ![off.x, off.y, off.z].iter().all(|c| c.is_finite()) {
+            return Ok(false);
+        }
+        let q = between(p, self.at);
+        let f = q + off;
         let (x, y) = (f.dot(along), f.dot(up));
         // the foot's square less the circle's, which goes through `p`
         let out = off.dot(along) * (x + q.dot(along)) + off.dot(up) * (y + q.dot(up));
@@ -753,6 +778,8 @@ impl Side {
             if !(u.is_finite() && v.is_finite()) {
                 return Ok(false);
             }
+            // how far the box goes from the foot, its ends rounded outward
+            let (du, dv) = (u - Ivl::from(foot.at.x), v - Ivl::from(foot.at.y));
             meter(1, budget, stop)?;
             let spent = |e| LocalError::from(SurfaceError::Exhausted(e));
             // Square to both partials over the box: where they are continuous, what it is at the foot and how far
@@ -761,7 +788,7 @@ impl Side {
             let (partials, square) = if let Some((j, n)) = bends.zip(here) {
                 let over_u = j.suu.cross(j.sv) + j.su.cross(j.suv);
                 let over_v = j.suv.cross(j.sv) + j.su.cross(j.svv);
-                let turned = over_u * Ivl::new(-h, h) + over_v * Ivl::new(-k, k);
+                let turned = over_u * du + over_v * dv;
                 ([j.su, j.sv], n + turned)
             } else {
                 meter(1, budget, stop)?;
@@ -771,14 +798,14 @@ impl Side {
                 };
                 ([j.su, j.sv], j.su.cross(j.sv))
             };
-            let holds = |c: Vec3, [own, other]: [Vec3<Ivl>; 2], [h, k]: [f64; 2]| {
+            let holds = |c: Vec3, [own, other]: [Vec3<Ivl>; 2], h: f64, beside: Ivl| {
                 let c = exact(c);
                 let least = Ivl::from(h) * Ivl::from(c.dot(own).lo);
-                let less = Ivl::from(k) * Ivl::from(c.dot(other).mag());
+                let less = Ivl::from(beside.mag()) * Ivl::from(c.dot(other).mag());
                 (least - less - c.norm() * Ivl::from(long)).lo > 0.0
             };
             let [su, sv] = partials;
-            if !(holds(cu, [su, sv], [h, k]) && holds(cv, [sv, su], [k, h])) {
+            if !(holds(cu, [su, sv], h, dv) && holds(cv, [sv, su], k, du)) {
                 return Ok(false);
             }
             let run = exact(axis).cross(square);
@@ -2672,6 +2699,100 @@ mod tests {
             let side = beside_line(&[(-5., p.z), (0., p.z), (5., p.z - 0.005)], false);
             let e = keep(&[p], &[&side], ZONE, &mut budget, &stop).unwrap_err();
             assert!(format!("{e:?}").contains("Undecided"), "{off}: {e:?}");
+        }
+    }
+
+    /// Issue 3968: a wall lying flat 2^-37 deep in a round of 4 meets it in two rulings 1.5e-5 apart, more than the zone.
+    /// 60 m out, on a net with weights, the point of the wrong one's foot is rounded by as much as the wall is deep,
+    /// which may not be taken for the wall leaving the round. Nor is it taken near the origin, without weights,
+    /// with a line of knots at it or with the net's end there.
+    #[test]
+    fn a_rounded_foot_far_out_does_not_make_two_crossings_one() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let deep = 1. / (131_072. * 1_048_576.);
+        let x = sqrt(deep * (8. - deep));
+        // the net's lines along the rulings: where each is, and its weight
+        let nets: [&[(f64, f64)]; 5] = [
+            &[(-2., 1.), (5., 4.)],
+            &[(-2., 1.), (0., 4.), (5., 4.)],
+            &[(-2., 1.), (5., 1.)],
+            &[(-2., 1.), (-x, 4.), (5., 4.)],
+            &[(-2., 1.), (-x, 4.)],
+        ];
+        for (b, (i, lines)) in [60000., -60000., 0.]
+            .into_iter()
+            .flat_map(|b| nets.into_iter().enumerate().map(move |n| (b, n)))
+        {
+            let z = b + 4. - deep;
+            let first = lines[0].0;
+            let mut knots = vec![first];
+            knots.extend(lines.iter().map(|l| l.0));
+            knots.push(lines[lines.len() - 1].0);
+            let points = lines
+                .iter()
+                .flat_map(|&(u, _)| [[u, -5., z], [u, 5., z]])
+                .collect();
+            let weights = lines.iter().flat_map(|&(_, w)| [w, w]).collect();
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots).unwrap(),
+                KnotVector::new(1, vec![-5., -5., 5., 5.]).unwrap(),
+                Net::new(lines.len(), 2, points).unwrap(),
+                (i != 2).then(|| Net::new(lines.len(), 2, weights).unwrap()),
+            )
+            .unwrap();
+            let side = Side {
+                vertex: VertexId::from_raw(0),
+                at: Point3::new(0., 0., b),
+                rim: None,
+                way: Way::Bent {
+                    axis: Vec3::Y,
+                    wall: Surface::Nurbs(Arc::new(net)),
+                },
+            };
+            let [off, on] = [-x, x].map(|x| Point3::new(x, 0., z));
+            for ps in [&[off][..], &[off, on], &[on, off]] {
+                let got = keep(ps, &[&side], ZONE, &mut budget, &stop);
+                let case = format!("{b} {i} {ps:?}");
+                let Err(e) = got else {
+                    panic!("{case}: {got:?}")
+                };
+                assert!(format!("{e:?}").contains("Undecided"), "{case}: {e:?}");
+            }
+        }
+    }
+
+    /// A touch that far out, a hair off its side, is still one place.
+    #[test]
+    fn a_touch_far_out_on_a_net_with_weights_is_taken() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for b in [0., 300., 60000.] {
+            let net = NurbsSurface::new(
+                KnotVector::new(1, vec![-2., -2., 5., 5.]).unwrap(),
+                KnotVector::new(1, vec![-5., -5., 5., 5.]).unwrap(),
+                Net::new(
+                    2,
+                    2,
+                    [-2., 5.]
+                        .into_iter()
+                        .flat_map(|u| [[u, -5., b + 4.], [u, 5., b + 4.]])
+                        .collect(),
+                )
+                .unwrap(),
+                Some(Net::new(2, 2, vec![1., 1., 4., 4.]).unwrap()),
+            )
+            .unwrap();
+            let side = Side {
+                vertex: VertexId::from_raw(0),
+                at: Point3::new(0., 0., b),
+                rim: None,
+                way: Way::Bent {
+                    axis: Vec3::Y,
+                    wall: Surface::Nurbs(Arc::new(net)),
+                },
+            };
+            let p = Point3::new(-1e-14, 0., b + 4.);
+            let got = keep(&[p], &[&side], ZONE, &mut budget, &stop);
+            assert_eq!(got.unwrap(), [true], "{b}");
         }
     }
 

@@ -181813,7 +181813,8 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
     Beside any other wall a cylinder meets, a flat side on a net among them, it is proved from the wall's normals,
     enclosed in eight steps of 0.12 of the zone each: the crossing is kept where the wall has left the round by then
     (`Side::leaves`), so a round and a side that moved together and still touch stay a touch. Else a small
-    negative reading is not told. The bound is short of the truth beside a bent net: a cylinder of 10 that touches a round of 4
+    negative reading is not told. The bound starts from the net's own point at
+    the foot, enclosed: 60 m out the stated one is rounded by as much as a wall may lie deep in the round. It is short of the truth beside a bent net: a cylinder of 10 that touches a round of 4
     from outside and crosses it 8e-6 apart is taken as a cylinder and refused as a net. Beside a plane a round's net is asked too. Where the side is not told, and where
     several crossings all lie off it, the vertex is refused. The estimate that sizes the net has no part in it.
   - Two pieces of one cylinder, and its two sides at the seam, have no side: they never cross.
