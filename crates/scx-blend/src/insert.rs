@@ -130,7 +130,7 @@ use crate::made_corner::{self, CornerShape, MadeCorner};
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
 use crate::own_plane::Flush;
 use crate::pieces::EdgePieces;
-use crate::plan::{Earlier, RimPair};
+use crate::plan::{Earlier, RimChamfers};
 use crate::pole_fault::{DraftFault, PoleLink, unfinished};
 use crate::rail_apart::Beside;
 use crate::retried::Retried;
@@ -8389,6 +8389,7 @@ fn blend_unstepped(
     // tied them
     // one balance for this read and what is blended after it, as for the reads below
     let mut left = cx.budget();
+    let mut past = None;
     let mut earlier = earlier;
     // a hole's rim and the straight edge beside it, their bands crossing, go to the crease trim
     // together, whichever was picked first (issue 3356): read before the band check, which refuses
@@ -8409,7 +8410,7 @@ fn blend_unstepped(
     };
     match bands_noted(bands, left.used(), cx)? {
         Before::Clear => {}
-        Before::Rims(pair) => earlier.rims = Some(pair),
+        Before::Rims(rims) => earlier.rims = Some(past.insert(rims)),
         Before::Refused(refused) => return Err(refused),
         Before::Tied(tie) => {
             let made = blend_tied(body, asks, opts, &tie, earlier, cx)?;
@@ -10674,8 +10675,8 @@ fn carried(
 /// Row `PF3120`: the rails' meetings ([`crate::touch::meetings`]), searched before the insert
 /// writes anything, for a plan the crease trim could take whole: two chains or more, every one
 /// a convex round of constant radius ([`crate::Size::Radius`], a circle section) along lines
-/// and circles ([`crate::crease::crease_shaped`]), every corner built here; or the two rims'
-/// chamfers that [`bands_before`] let past their contact ([`RimPair`], #649), no others. Where two of its
+/// and circles ([`crate::crease::crease_shaped`]), every corner built here; or the rims'
+/// chamfers that [`bands_before`] let past their contact ([`RimChamfers`], #649), no others. Where two of its
 /// rounds' rails cross on a support they share, short of free ends of both edges (the
 /// crossings past free ends of both are noted, as the insert notes them, for the pin's turns,
 /// [`crossing_in_turns`]), the meetings answer [`TouchError::Cross`] and the caller hands the
@@ -12084,7 +12085,7 @@ fn blend_turned(
         }
         built => built,
     };
-    answered(built, body, asks, opts, began, earlier.rims.as_ref(), cx)
+    answered(built, body, asks, opts, began, earlier.rims, cx)
 }
 
 /// Whether `e` is about what was asked, by its kind: not a stop, a spent budget or a fault of scx,
@@ -12094,7 +12095,7 @@ const fn of_the_ask(e: &InsertError) -> bool {
 }
 
 /// Whether `e` ends the build of two overlapping bands for a reason their first contact explains
-/// ([`RimPair::first`]).
+/// ([`RimChamfers::first`]).
 const fn of_contact(e: &InsertError) -> bool {
     matches!(
         e,
@@ -12118,7 +12119,7 @@ fn answered(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     began: Began,
-    rims: Option<&RimPair>,
+    rims: Option<&RimChamfers>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let carry = opts.taken_whole == TakenWhole::Carry;
@@ -14583,8 +14584,8 @@ fn ties(
 enum Before {
     /// No two bands overlap, or none is read: the blend goes on.
     Clear,
-    /// Two whole rims' chamfers overlap, and the crease trim may cut them together (#649).
-    Rims(RimPair),
+    /// Two whole rims' chamfers overlap, and the crease trim may cut them together with the others (#649).
+    Rims(RimChamfers),
     /// Bands overlap: the refusal naming their fit.
     Refused(InsertError),
     /// Equal chamfers whose bands cross are tied (row `PF3953`), and nothing else overlaps:
@@ -14615,7 +14616,8 @@ struct Tie {
 /// overlap, the overlap is read again without the carried edges: what still overlaps is
 /// refused, naming its own fit (not the tied pair's); else the tie is built
 /// ([`blend_tied`]) from the same plan that decided it. On a disc and an eccentric bore,
-/// two full chamfers can instead return to the flat and meet along a ridge (#649).
+/// two full chamfers can instead return to the flat and meet along a ridge, also beside a third hole's
+/// and those of the other end (#649).
 fn bands_before(
     body: &Brep,
     asks: &[BlendAsk],
@@ -14655,18 +14657,18 @@ fn bands_before(
         }
     };
     let (chamfers, every) = chamfered_edges(body, asks, budget, cx.stop)?;
-    let Some(first) = chamfer_bands_fit(body, asks, &chamfers, every, budget, cx.stop)? else {
+    let met = chamfer_bands_meet(body, asks, &chamfers, every, budget, cx.stop)?;
+    let Some(first) = least_meeting(&met).map(|m| (m.fits, m.edges[0], m.site)) else {
         return Ok(Before::Clear);
     };
     // The first contact of the bands sizes a refusal only if the two cuts cannot
     // continue past it. Let the crease trim cut the cones against each other.
-    if opts.taken_whole == TakenWhole::Carry
-        && every
-        && chords.len() == 2
-        && let Some((edges, size)) =
-            crate::crease::chamfer_rims_meet(body, asks, first.2.face, budget, cx)?
-    {
-        return Ok(Before::Rims(RimPair { edges, size, first }));
+    if opts.taken_whole == TakenWhole::Carry && every && chords.len() <= crate::crease::MOST_RIMS {
+        let flats: BTreeSet<FaceId> = met.iter().map(|m| m.site.face).collect();
+        let rims = crate::crease::chamfer_rims_meet(body, asks, &flats, budget, cx)?;
+        if let Some((edges, size)) = rims {
+            return Ok(Before::Rims(RimChamfers { edges, size, first }));
+        }
     }
     let refused = |e: Option<InsertError>| e.map_or(Before::Clear, Before::Refused);
     let Some(tie) = tied_chamfers(body, asks, opts, budget, cx) else {
@@ -52100,7 +52102,7 @@ mod fit_named {
     /// pair by that decision, never by its shape: without it the same call is refused.
     #[test]
     fn only_the_admitted_pair_of_chamfers_goes_past_the_contact_of_its_bands() {
-        use super::{Before, Fits, TakenWhole};
+        use super::{Before, Fits, RimChamfers, TakenWhole};
         use crate::BlendOptions;
         use crate::plan::Earlier;
         let doc = scx_brep::Document::default();
@@ -52146,14 +52148,14 @@ mod fit_named {
             }
         }
         let asks = rims.map(|e| equal(e, 0.5));
-        let mut without = |rims| {
+        let mut without = |rims: Option<&RimChamfers>| {
             let earlier = Earlier {
                 rims,
                 ..Earlier::default()
             };
             super::blend_after(&disc, &asks, &carry, earlier, &mut cx)
         };
-        assert!(admitted.is_some() && without(admitted).is_ok());
+        assert!(admitted.is_some() && without(admitted.as_ref()).is_ok());
         assert!(without(None).is_err());
     }
 
@@ -52203,7 +52205,7 @@ mod fit_named {
                 };
                 read = budget.used();
                 let earlier = Earlier {
-                    rims: Some(pair),
+                    rims: Some(&pair),
                     ..Earlier::default()
                 };
                 let before = cx.scratch.charged();
@@ -52250,7 +52252,7 @@ mod fit_named {
     /// the geometry's or a Boolean's error holds it, nor another cause of the geometry.
     #[test]
     fn a_first_contact_answers_no_stop_no_spent_budget_and_no_defect() {
-        use super::RimPair;
+        use super::RimChamfers;
         use crate::BlendOptions;
         use crate::crease::CreaseError;
         use crate::geom::GeomError;
@@ -52264,8 +52266,8 @@ mod fit_named {
         let edges = [top_rim(&disc, 0.0, 15.0), top_rim(&disc, 9.9, 5.0)];
         let asks = edges.map(|e| equal(e, 0.5));
         let face = disc.edge_face_pair(edges[0]).unwrap()[0];
-        let pair = RimPair {
-            edges,
+        let pair = RimChamfers {
+            edges: edges.to_vec(),
             size: scx_num::units::Length::from_mm(0.5),
             first: (
                 0.05,
