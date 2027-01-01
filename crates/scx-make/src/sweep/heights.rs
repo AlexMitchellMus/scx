@@ -305,11 +305,6 @@ fn one_way<'a>(
     out: &mut Vec<Edge<'a>>,
     pay: Pay<'_>,
 ) -> Result<(), MakeError> {
-    let points = seg.points();
-    let place = |s: f64| {
-        let p = points.point(s);
-        Vec2::new(p.x * across.x + p.y * across.y, p.x * up.x + p.y * up.y)
-    };
     // a spline by its distance and height: enclosed one after the other and then put together, a
     // straight side at a slant has a height that changes both ways, however little it is cut to
     pay(match seg {
@@ -318,6 +313,11 @@ fn one_way<'a>(
         Segment::Conic { .. } => 3,
         _ => 0,
     })?;
+    let points = seg.points();
+    let place = |s: f64| {
+        let p = points.point(s);
+        Vec2::new(p.x * across.x + p.y * across.y, p.x * up.x + p.y * up.y)
+    };
     let turned = in_place(seg, across, up);
     let (read, across, up) = turned.as_ref().map_or((seg, across, up), |t| {
         (t, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0))

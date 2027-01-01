@@ -399,6 +399,25 @@ fn a_post_on_a_floor_farther_in_is_kept() {
     takes("a post at 1.6", &with(1.6), equal, 181.25);
 }
 
+/// Whether a post is in the way is read by what of the chamfer's own section it holds, here 1.5 on the
+/// top and 2.5 down the front: one that stands over the chamfer's line by 0.000015 reaches 0.000009 into it by
+/// the shorter length and is crossed, one over it by 0.000019 stops each piece on its wall. The line is
+/// `2.5 y / 1.5 + 17.5` high at `y`, and the floor is crossed from 0.5 to 0.9.
+#[test]
+fn a_post_at_the_line_of_a_chamfer_of_two_lengths_is_crossed_within_the_resolution() {
+    let (y, on_walls) = (0.95, 58.0 * 0.5 * 1.5 * 2.5);
+    for (over, truth) in [
+        (0.000_015, on_walls + 0.4 * 0.4 * 2.5 / 1.5),
+        (0.000_019, on_walls),
+    ] {
+        let high = 17.5 + 2.5 * y / 1.5 + over - 18.0;
+        let post = block([29.5, y, 18.0], [1.0, 1.0, high]);
+        let b = union(&stepped(10.0, 0.5), &post);
+        let ask = |b: &Brep| pieces(b).map(|e| two(b, e, [1.5, 2.5], true)).to_vec();
+        takes(&format!("a post over by {over}"), &b, ask, truth);
+    }
+}
+
 /// A sill that ends before the blend does is a post from wall to wall.
 #[test]
 fn a_sill_before_the_reach_is_kept() {

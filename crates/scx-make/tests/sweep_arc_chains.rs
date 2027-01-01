@@ -14,7 +14,7 @@ use core::f64::consts::TAU;
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
-use scx_make::{Made, MakeError, Path, PathFrame, Piece, Shape, SweepFaces, sweep};
+use scx_make::{Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -442,4 +442,64 @@ fn a_bar_that_comes_back_into_its_start_is_one_solid() {
         ],
         8.0,
     );
+}
+
+/// A closed sector of 330 degrees and radius 30, the bar 20 wide on the outside of the arc. By hand, with
+/// `c` and `s` the cosine and sine of 30 degrees: the ring from 30 to 50; the mitred bands of the two radii,
+/// `50 u` with `u = 50 tan 15`, in the gap up to the arc's end planes; and past each of these planes the
+/// triangle of the other radius's band, whose corner's diagonal leaves the band at the radius `r`.
+#[test]
+fn a_bar_round_a_closed_sector_counts_what_its_ends_share_once() {
+    let (sin, cos) = (0.5, 3.0_f64.sqrt() / 2.0);
+    let u = 50.0 * (2.0 - 3.0_f64.sqrt());
+    let r = (50.0 + 30.0 * sin) / (cos + sin);
+    let h = r * sin - (r - 30.0) * cos;
+    let triangles = (u - h) * (50.0 * cos + 20.0 * sin - 50.0);
+    let want = 2.0 * (1600.0 * f64::to_radians(330.0) / 2.0 + 50.0 * u + triangles);
+    assert!((want - 10_586.997_098_444).abs() < 1e-8, "{want}");
+    let go = [
+        Arc(30.0, 330.0),
+        Corner(90.0),
+        Line(30.0),
+        Corner(-150.0),
+        Line(30.0),
+    ];
+    for back in [false, true] {
+        let m = made(&go, -20.0, false, back).unwrap();
+        let got = volume(&m.body);
+        assert!((got - want).abs() < 1e-6, "{back}: {got} for {want}");
+        let doc = Document::default();
+        let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(found.is_clean(), "{back}: {found:?}");
+    }
+}
+
+/// An arc of 357 degrees with a line straight up at its end: what the arc is short of cannot be cut beside
+/// the line, and the refusal names the arc, its radius and how far the bar reaches.
+#[test]
+fn an_arc_of_nearly_a_whole_turn_into_a_line_straight_up_is_refused_by_name() {
+    let (mut pieces, frame) = path_of(&[Arc(30.0, 357.0), Corner(-90.0), Line(20.0)], false);
+    let Some(Piece::Line { from, to }) = pieces.last_mut() else {
+        panic!("{pieces:?}");
+    };
+    *to = *from + Vec3::new(0.0, 0.0, 20.0);
+    let doc = Document::default();
+    let path = Path::new(&pieces, doc.resolution()).unwrap();
+    let way = PathFrame::Shaped(Shape::PLAIN);
+    let got = sweep(
+        &bar(8.0, false),
+        &frame,
+        &path,
+        &way,
+        &mut PlainCx::new().cx(&doc),
+    );
+    let Err(MakeError::Refused(Refusal::TightArc {
+        piece: 0,
+        radius,
+        reach,
+    })) = got
+    else {
+        panic!("{:?}", got.map(|_| ()));
+    };
+    assert!((radius - 30.0).abs() < 1e-9 && (reach - 8.0).abs() < 1e-9);
 }
