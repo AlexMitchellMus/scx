@@ -253,7 +253,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-base`](api/scx-base.md) | base | solidcorex base layer: shared non-numeric helpers used across the workspace: the shared error kinds and chain formatter (`error`), the one fixed hash and seeded random generator (`hash`), and disjoint sets of indices or keys (`union_find`). | 21 |
 | [`scx-cadir-model`](api/scx-cadir-model.md) | 0 | scx's neutral CAD model: plain data types and their JSON form, with no kernel and no dependencies. | 82 |
 | [`scx-fmath`](api/scx-fmath.md) | base | solidcorex's own elementary functions, correctly rounded, with the same bits on every platform (`fmath`), and the error-free transformations they stand on (`eft`). | 40 |
-| [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1112 |
+| [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1117 |
 | [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 705 |
 | [`scx-field`](api/scx-field.md) | 1 | Field graph v1 and scalar extensions v2. | 71 |
 | [`scx-forms-model`](api/scx-forms-model.md) | 1 | A Forms control cage as plain data (PF2556), on scx-num only, so an application can build, edit and refine a cage without linking scx's NURBS, surface or topology crates: | 102 |
@@ -286,7 +286,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-forms-clearance`](api/scx-forms-clearance.md) | 6 | Proving that the limit surface of a Forms control cage stays clear of a body. | 29 |
 | [`scx-gears`](api/scx-gears.md) | 6 | Gear features: toothed bodies and splines made from `scx-teeth` outlines (research 86 §3, tasks `FE4` and `FE6c`; research 89). | 81 |
 | [`scx-hlr`](api/scx-hlr.md) | 6 | Hidden-line removal on scx's own evaluators (research 74 §5, task HL1): views, scenes of placed bodies, and every face's silhouette in closed form. | 96 |
-| [`scx-mass`](api/scx-mass.md) | 6 | Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length. | 67 |
+| [`scx-mass`](api/scx-mass.md) | 6 | Mass properties of a body by boundary integrals over its faces (research 72 §2): the volume, the boundary's area, the first and second moments, one face's area and one edge's length. | 68 |
 | [`scx-check`](api/scx-check.md) | 7 | The body contract (research 72 §7, task CK1): `contract` proves a finished body is a manifold, closed, outward solid and returns it as `Proved`, the only way to build one. | 101 |
 | [`scx-stitch`](api/scx-stitch.md) | 8 | Stitching sheets into one body (74 §4.3, ST1 to ST3). | 57 |
 | [`scx-boolean`](api/scx-boolean.md) | 9 | The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4). | 151 |
