@@ -153,7 +153,9 @@ fn a_drum_s_wall_moves_in_beside_a_lid_over_a_stop() {
     let body = op(&op(&op(&drum, &bay, Subtract), &post, Union), &lid, Union);
     let wall = body
         .faces()
-        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius() - big).abs() < 1e-9))
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - big).abs() < 1e-9),
+        )
         .map(|f| (f.id(), mm(-0.4)))
         .collect::<Vec<_>>();
     let made = offset_faces(&body, &wall, Join::Extend, &mut PlainCx::new().cx(&doc))
