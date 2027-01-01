@@ -89,7 +89,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Law, Section, Size};
-use scx_surface::{BlendSurface, Definition, Surface, one_sweep, same_surface};
+use scx_surface::{
+    BlendSurface, Definition, RecognizeKinds, Surface, SurfaceError, one_sweep, recognize_kinds,
+    same_surface,
+};
 
 use self::cuts::Meet;
 use crate::error::{
@@ -485,7 +488,12 @@ fn found_each(
                 let read = sampled(body, f, &asked, cx)?;
                 if moves == Moves::Turned
                     && let Some((supports, ..)) = &read
-                    && ends_on_a_blend(body, f, *supports)
+                    && cx.metered(&mut balance, |cx| {
+                        let (mut budget, stop) = (cx.budget(), cx.stop);
+                        let ends = ends_on_a_blend(body, f, *supports, (&mut budget, stop));
+                        cx.scratch.note_charged(budget.used());
+                        ends
+                    })?
                 {
                     return Err(unsupported(f, BlendWhy::Chain));
                 }
@@ -2952,18 +2960,67 @@ fn sampled(
 /// Whether the net round `f` ends on a face that may be a second blend: a stored one, or a cone,
 /// a torus or a net, which one can be written as. What stands on a net is not read as a blend
 /// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
-/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138).
-fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
-    body.face(f)
-        .into_iter()
-        .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
-        .filter(|n| n.face != f && !supports.contains(&n.face))
-        .filter_map(|n| body.face(n.face))
-        .any(|g| match g.surface() {
-            Surface::Cone(_) | Surface::Torus(_) | Surface::Nurbs(_) => true,
-            Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138). A net that is a plane all over is
+/// none, as a plane is none: a plate's top on an exact spline copy (issue 3968).
+///
+/// perf: the plane's certificate for each net across the round's ends.
+///
+/// # Errors
+///
+/// The budget's end and a stop; a net the certificate can't be built for.
+fn ends_on_a_blend(
+    body: &Brep,
+    f: FaceId,
+    supports: [FaceId; 2],
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let mut ends: BTreeSet<FaceId> = BTreeSet::new();
+    for u in face.uses() {
+        for n in u.edge().fins() {
+            feet::pay((&mut *budget, stop))?;
+            ends.insert(n.face);
+        }
+    }
+    for g in ends {
+        if g == f || supports.contains(&g) {
+            continue;
+        }
+        let blend = match body.face(g).map(scx_brep::Face::surface) {
+            Some(Surface::Cone(_) | Surface::Torus(_)) => true,
+            Some(s @ Surface::Nurbs(n)) => {
+                feet::pay((&mut *budget, stop))?;
+                !is_a_plane((s, n.domain()), body.resolution(), (&mut *budget, stop))?
+            }
+            Some(Surface::Procedural(p)) => matches!(p.definition(), Definition::Blend(_)),
             _ => false,
-        })
+        };
+        if blend {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the net `s` is proved a plane over its domain `over`, within the resolution.
+///
+/// # Errors
+///
+/// The budget's end and a stop.
+fn is_a_plane(
+    (s, over): (&Surface, Extent2d),
+    res: Resolution,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, OffsetError> {
+    let (within, kind) = (res.zone_accuracy(), RecognizeKinds::Plane);
+    match recognize_kinds(s, &over, within, kind, budget, stop) {
+        Ok(read) => Ok(read.is_some()),
+        Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
+        Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
+        Err(e) => Err(OffsetError::Local(e.into())),
+    }
 }
 
 /// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).

@@ -1268,7 +1268,13 @@ fn moved_as_given(
         )));
     }
     let rigid = map.is_some();
-    let mut torn = touches_blend(body, (&changed, still), (&with, rigid), &mut budget, cx)?;
+    let mut torn = touches_blend(
+        body,
+        (&changed, still, &BTreeSet::new()),
+        (&with, rigid),
+        &mut budget,
+        cx,
+    )?;
     // perf: a net beside an offset face is read as the round it is (#3891), and the whole body with it
     if torn.is_empty() && !rigid && sweep == Sweep::Asked {
         torn = offset_foot::torn_on_nets(body, &changed, &mut budget, cx)?;
@@ -1705,10 +1711,11 @@ fn offset_cause(e: OffsetError, face: FaceId) -> LocalError {
 
 /// The blends torn by moving `moved`: across each edge between a face of `moved` and a face
 /// outside it, a round read by its stored definition whose support is the face across, and
-/// the curved analytic faces of the edges proved tangent.
+/// the curved analytic faces of the edges proved tangent. Those of `flat` are nets known to be planes, and
+/// count as analytic.
 fn touches_blend(
     body: &Brep,
-    (moved, still): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
+    (moved, still, flat): (&BTreeSet<FaceId>, &BTreeSet<FaceId>, &BTreeSet<FaceId>),
     (with, rigid): (&[(FaceId, Surface)], bool),
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -1740,7 +1747,8 @@ fn touches_blend(
         }
         let curved = |s: &Surface| s.is_analytic() && !matches!(s, Surface::Plane(_));
         let (ca, cb) = (curved(sa.surface()), curved(sb.surface()));
-        if !(ca || cb) || !sa.surface().is_analytic() || !sb.surface().is_analytic() {
+        let known = |f: FaceId, s: &Surface| s.is_analytic() || flat.contains(&f);
+        if !(ca || cb) || !known(a, sa.surface()) || !known(b, sb.surface()) {
             continue;
         }
         match tangent_all_along(body, e, TANGENT_ANGLE, budget, cx.stop) {
