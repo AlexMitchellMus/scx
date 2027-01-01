@@ -77,7 +77,8 @@ pub(crate) fn given_of_merged(
             let mut given = vec![Vec::new(); from.len()];
             for (built, &run) in from.iter().enumerate() {
                 if let (Some(of), Some(g)) = (given.get_mut(run), old.given_of_built(built))
-                    && !of.contains(&g)
+                    // the pieces of one segment come one after another
+                    && of.last() != Some(&g)
                 {
                     of.push(g);
                 }

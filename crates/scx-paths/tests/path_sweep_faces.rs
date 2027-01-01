@@ -901,3 +901,67 @@ fn lines_held_as_spans_are_named_alike() {
         }
     }
 }
+
+/// Where a twist creases the walls at a joint the skin is cut across every one of them, and each
+/// piece names the faces over it alone: a closed outline drawn either way, and an open chain.
+#[test]
+fn a_wall_cut_at_a_joint_is_named_by_each_piece_for_its_own_part() {
+    let on = line(p3(20.0, 6.0), p3(35.0, 6.0));
+    let path = path(vec![PathPiece::Segs(vec![wave(), on])]);
+    let shape = Shape {
+        twist: PI,
+        ..Shape::PLAIN
+    };
+    let outline = holed().swap_remove(0);
+    for loops in [vec![outline.clone()], vec![back(&outline)]] {
+        let made = swept(&loops, &path, shape);
+        check(&made, &loops, &path, shape, &[1, 1]);
+        in_order(&made, &loops, &path, shape, &[1, 1]);
+        apart(&made, 8);
+    }
+    for drawn in [outline[..2].to_vec(), back(&outline[..2])] {
+        let held = Polycurve::new(drawn.clone(), Document::default().resolution()).unwrap();
+        let frame = PathFrame::Shaped(shape);
+        let made = run(|cx| {
+            let budget = &mut Budget::unlimited();
+            sweep_point_path_open(&held, &start(&path), &path, &frame, cx, budget)
+        })
+        .unwrap();
+        check(&made, std::slice::from_ref(&drawn), &path, shape, &[1, 1]);
+        in_order(&made, &[drawn], &path, shape, &[1, 1]);
+        apart(&made, 4);
+    }
+}
+
+/// One straight side of the outline and of the hole drawn in many lines: each line names its side's
+/// wall, either way round, and what is paid grows no faster than the lines do.
+#[test]
+fn a_side_of_many_lines_is_named_at_a_cost_that_grows_with_them() {
+    let path = path(vec![PathPiece::Segs(vec![wave()])]);
+    let drawn = |n: u32, half: f64| {
+        let on = |k: u32| half * (2.0 * f64::from(k) / f64::from(n) - 1.0);
+        let mut points: Vec<Point2> = (0..=n).map(|k| p2(on(k), -half)).collect();
+        points.extend([p2(half, half), p2(-half, half)]);
+        outline(&points)
+    };
+    let cost = |n: u32| {
+        let given = vec![drawn(n, 1.5), drawn(n, 0.5)];
+        let other: Vec<Vec<Segment>> = given.iter().map(|l| back(l)).collect();
+        let costs = [&given, &other].map(|loops| {
+            let mut budget = Budget::unlimited();
+            let plain = PathFrame::Shaped(Shape::PLAIN);
+            let plane = start(&path);
+            let made =
+                run(|cx| sweep_point_path(&region(loops), &plane, &path, &plain, cx, &mut budget))
+                    .unwrap();
+            check(&made, loops, &path, Shape::PLAIN, &[1]);
+            assert_eq!(made.body.faces().count(), 10, "eight walls and two caps");
+            budget.used()
+        });
+        assert_eq!(costs[0], costs[1]);
+        costs[0]
+    };
+    let [a, b, c] = [16, 64, 256].map(cost);
+    assert!(a < b && b < c, "{a} {b} {c}");
+    assert!(c - b <= 4 * (b - a) + 64, "{a} {b} {c}");
+}

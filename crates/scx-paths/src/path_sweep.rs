@@ -397,8 +397,10 @@ pub struct PathSwept {
     ///   the whole path (a twist, an end scale, rails or a helix), the entry is repeated here for
     ///   each piece.
     /// - Where the walls are skinned each piece names the walls over it, with a law or without. One
-    ///   cut across inside a piece names its faces along the path. A segment nothing is left of is
-    ///   [`Wall::Buried`](scx_make::Wall).
+    ///   cut across inside a piece names its faces along the path, round a closed one that over the
+    ///   start first. Where a hole or another part of the path cuts one stretch of a wall into
+    ///   several faces, those follow each other in no order of the path. A segment nothing is left
+    ///   of is [`Wall::Buried`](scx_make::Wall).
     pub faces: SweepFaces,
 }
 
@@ -846,9 +848,7 @@ fn swept(
         if let [whole] = faces.walls.as_slice()
             && pieces > 1
         {
-            let held: usize = whole.iter().map(Vec::len).sum();
-            paid(pieces * (1 + held), budget, cx.stop)?;
-            faces.walls = vec![whole.clone(); pieces];
+            faces.walls = named::repeated(whole, pieces, &mut |n| paid(n, budget, cx.stop))?;
         }
         return Ok(Made {
             body: made.body,
@@ -894,6 +894,9 @@ fn swept(
     // first (PF2632), as are the pieces of one line or circle (PF7381); a chain's are not (the
     // pin's sheet sweep joins free-form pieces only).
     let merged;
+    // its segments' numbers are read here, and once more where runs of them are merged
+    let held: usize = profile.loops().iter().map(|l| 1 + l.len()).sum();
+    paid(2 * held, budget, cx.stop)?;
     let mut given = Given::new(&profile.sources());
     let (profile, mut kept) = match profile {
         Carried::Region(region) => {
@@ -1176,14 +1179,14 @@ fn swept(
     };
     let profile = match profile {
         Carried::Region(region) if stretch => {
-            given.halved(&profile.loops());
+            given.halved(&profile.loops(), &mut |n| paid(n, budget, cx.stop))?;
             // the halves are one curve of every section: one closed wall, its seam at the
             // circle's, as the pin skins the full arc (PF7366)
             (halved_region, _) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
             Carried::Region(&halved_region)
         }
         Carried::Chain(chain) if stretch => {
-            given.halved(&profile.loops());
+            given.halved(&profile.loops(), &mut |n| paid(n, budget, cx.stop))?;
             (halved_chain, _) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
             Carried::Chain(&halved_chain)
         }
@@ -1264,12 +1267,12 @@ fn swept(
     };
     let profile = match profile {
         Carried::Region(region) if ovals => {
-            given.halved(&profile.loops());
+            given.halved(&profile.loops(), &mut |n| paid(n, budget, cx.stop))?;
             (oval_region, _) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
             Carried::Region(&oval_region)
         }
         Carried::Chain(chain) if ovals => {
-            given.halved(&profile.loops());
+            given.halved(&profile.loops(), &mut |n| paid(n, budget, cx.stop))?;
             (oval_chain, _) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
             Carried::Chain(&oval_chain)
         }
@@ -1422,7 +1425,9 @@ fn swept(
         owed: Owed::PathSkin,
     });
     paid(numbers.len(), budget, cx.stop)?;
-    let faces = parts.record(&given, &walk.taken(&numbers), basis, budget, cx.stop)?;
+    let faces = parts.record(&given, &walk.taken(&numbers), basis, &mut |n| {
+        paid(n, budget, cx.stop)
+    })?;
     // a step's work is added up once it is done, so what the last took past the grant is asked here
     budget
         .charge(0)
@@ -1613,7 +1618,7 @@ fn lofted(
                 .with_motions(motions.to_vec());
             loft(&sections, &how, cx)
         })?;
-        let mut parts = Parts::lofted(l, &made.faces, &at);
+        let mut parts = Parts::lofted(l, &made.faces, &at, &mut |n| paid(n, budget, cx.stop))?;
         parts.start.extend(made.faces.start);
         parts.end.extend(made.faces.end);
         Ok((made.body, parts))
@@ -1637,7 +1642,9 @@ fn bored(
     hole.start.clear();
     hole.end.clear();
     let done = boolean(&body, &tool, BooleanOp::Subtract, cx).map_err(PathSweepCause::Boolean)?;
-    let parts = Parts::combined(vec![parts, hole], &done.changes, budget, cx.stop)?;
+    let parts = Parts::combined(vec![parts, hole], &done.changes, &mut |n| {
+        paid(n, budget, cx.stop)
+    })?;
     Ok((done.body, parts))
 }
 
@@ -1746,8 +1753,8 @@ fn ended(
     let mut walls = Vec::new();
     let mut parts: Vec<Parts> = Vec::new();
     // the faces of the loft `made` over the sections `at`, its caps where they end the path
-    let named = |made: &LoftFaces, at: &[f64], ends: [usize; 2]| {
-        let mut parts = Parts::lofted(0, made, at);
+    let named = |made: &LoftFaces, at: &[f64], ends: [usize; 2], budget: &mut Budget| {
+        let mut parts = Parts::lofted(0, made, at, &mut |n| paid(n, budget, stop))?;
         for (k, cap) in ends.into_iter().zip([made.start, made.end]) {
             match k {
                 0 => parts.start.extend(cap),
@@ -1755,7 +1762,7 @@ fn ended(
                 _ => {}
             }
         }
-        parts
+        Ok::<_, PathSweepCause>(parts)
     };
     // a cap stays where the whole section ends the path
     let capped = |k: usize| k == 0 || k == last;
@@ -1790,7 +1797,7 @@ fn ended(
         let [Some(from), Some(to)] = ends else {
             return Err(PathSweepCause::Station);
         };
-        parts.push(named(&made.faces, &[from, to], [base, end]));
+        parts.push(named(&made.faces, &[from, to], [base, end], budget)?);
         walls.push((made, [!capped(base), false]));
     }
     let mut breaks = vec![head.unwrap_or(0), from, to, tail.unwrap_or(last)];
@@ -1816,7 +1823,7 @@ fn ended(
             .with_folds(folds.map(|f| f.start - a..f.end - a).collect())
             .with_motions(motions.to_vec());
         let made = cx.metered(budget, |cx| loft(&sections, &how, cx))?;
-        parts.push(named(&made.faces, &at, [a, b]));
+        parts.push(named(&made.faces, &at, [a, b], budget)?);
         walls.push((made, [a, b].map(|k| !capped(k))));
     }
     if let [(made, [false, false])] = walls.as_slice() {
@@ -1828,7 +1835,9 @@ fn ended(
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
         .map_err(PathSweepCause::Stitch)?;
-    let parts = Parts::combined(parts, &stitched.done.changes, budget, cx.stop)?;
+    let parts = Parts::combined(parts, &stitched.done.changes, &mut |n| {
+        paid(n, budget, cx.stop)
+    })?;
     Ok((stitched.done.body, parts))
 }
 
@@ -1941,7 +1950,8 @@ fn joined(
             return Err(PathSweepCause::Station);
         };
         let runs = side_runs(segments.len(), joins);
-        Ok((made.body, Parts::sheet(l, sheet, &runs, &at)))
+        let parts = Parts::sheet(l, sheet, &runs, &at, &mut |n| paid(n, budget, cx.stop))?;
+        Ok((made.body, parts))
     };
     let mut made = tube(0, region.outer().segments(), kept_at(kept, 0), cx, budget)?;
     for (h, hole) in region.holes().iter().enumerate() {
@@ -1990,7 +2000,9 @@ fn stitched(
                 }
             })?;
             let at = bands(run, if smooth { &[] } else { cut })?;
-            parts.push(Parts::sheet(l, &sheet.faces, &sides_of, &at));
+            parts.push(Parts::sheet(l, &sheet.faces, &sides_of, &at, &mut |n| {
+                paid(n, budget, cx.stop)
+            })?);
             sheets.push(sheet.body);
         }
     }
@@ -2013,7 +2025,9 @@ fn stitched(
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
         .map_err(PathSweepCause::Stitch)?;
-    let parts = Parts::combined(parts, &stitched.done.changes, budget, cx.stop)?;
+    let parts = Parts::combined(parts, &stitched.done.changes, &mut |n| {
+        paid(n, budget, cx.stop)
+    })?;
     Ok((stitched.done.body, parts))
 }
 
@@ -2052,7 +2066,9 @@ fn sheets(
             }
         })?;
         let at = bands(run, if smooth { &[] } else { cut })?;
-        parts.push(Parts::sheet(0, &sheet.faces, &sides_of, &at));
+        parts.push(Parts::sheet(0, &sheet.faces, &sides_of, &at, &mut |n| {
+            paid(n, budget, cx.stop)
+        })?);
         sheets.push(sheet.body);
     }
     if sheets.len() == 1
@@ -2073,7 +2089,9 @@ fn sheets(
         })
         .into());
     }
-    let parts = Parts::combined(parts, &stitched.done.changes, budget, cx.stop)?;
+    let parts = Parts::combined(parts, &stitched.done.changes, &mut |n| {
+        paid(n, budget, cx.stop)
+    })?;
     Ok((stitched.done.body, parts))
 }
 
