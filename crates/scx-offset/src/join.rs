@@ -55,8 +55,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, note_owed};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FinishCause, GeometryCause, OrientationCause,
-    Origin, PcurveWriteError, VertexId,
+    Brep, EdgeId, EdgeShape, Face, FaceId, FinishCause, GeometryCause, OrientationCause, Origin,
+    PcurveWriteError, VertexId,
 };
 use scx_check::{Finding, Placed, Undecided};
 use scx_curve::Curve;
@@ -1568,20 +1568,27 @@ fn gated_on(
         });
         return resolve(body, asks, changes, false, budget, cx).map(Gated::unpassed);
     }
-    let out = matches!(offsetting, Offsetting::Body { inset: false, .. });
     // A strip of a wall that closes on the way takes a loop of a face with it. Each face drawn with the
     // loops it had is no shell's then, though none need cross another, and the move is made in stages: all
-    // but the open faces go one way by the wall, so what closes is gone for good (#2899). Chosen from the
-    // input.
-    if one_distance_opened(asks, offsetting).is_some()
-        && crate::planar::strips_close(body, asks, budget, cx.stop)?.is_some()
-    {
-        let refused = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-            faces: asks.iter().map(|a| a.0).collect(),
-            cause: None,
-        });
-        return resolve_by(body, asks, true, refused, budget, cx).map(Gated::unpassed);
+    // but the open faces go in by the wall, so what closes is gone for good (#2899). Chosen from the input. A
+    // body that grows is never read so (`strips_close`).
+    if one_distance_opened(asks, offsetting).is_some() {
+        let closes = crate::planar::strips_close(body, asks, budget, cx.stop);
+        if !matches!(closes, Ok(None)) {
+            let made = closes.and_then(|_| {
+                let refused = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces: asks.iter().map(|a| a.0).collect(),
+                    cause: None,
+                });
+                resolve_by(body, asks, true, refused, budget, cx)
+            });
+            if made.as_ref().is_err_and(|e| !e.out_of_work()) {
+                cx.scratch.note_unreported(budget.used());
+            }
+            return made.map(Gated::unpassed);
+        }
     }
+    let out = matches!(offsetting, Offsetting::Body { inset: false, .. });
     let done = match extended(body, asks, offsetting, RunOn::Kept, budget, cx) {
         Ok(done) => done,
         Err(refused) => {
@@ -2639,15 +2646,16 @@ pub(crate) fn wound(
 fn solid(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    (mut brep, changes, warnings): (Brep, Changes, Vec<scx_brep::op::Warning>),
+    made: crate::planar::Made,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    let mut brep = made.body;
     cx.metered(budget, |cx| gate(&mut brep, cx))?;
     within(budget)?;
     let mut report = Report::empty(0);
-    report.warnings = warnings;
-    let mut done = Done::new(brep, changes, report);
+    report.warnings = made.warnings;
+    let mut done = Done::new(brep, made.changes, report);
     done.report.closed = crate::used_up::closures(body, asks, &done, budget, cx.stop)?;
     done.report = done.report.plus_work(budget.used());
     Ok(done)
@@ -2688,17 +2696,22 @@ pub(crate) fn staged(
     for _ in 0..=body.faces().len() {
         let from = done.as_ref().map_or(body, |d| &d.body);
         let now = part(&left, at.unwrap_or(1.));
-        let made = match planar_offset(from, &now, Some(between), budget, cx).map_err(named)? {
-            Some(Planar::Closes { at: sooner }) if at.is_none() => {
-                at = Some(sooner);
-                continue;
-            }
-            Some(Planar::Solid(built)) => solid(from, &now, *built, budget, cx).map_err(named)?,
-            Some(Planar::Empty) => return Err(OffsetError::NoSolid),
-            Some(Planar::Closes { .. } | Planar::Parts { .. }) | None => return Err(refuse()),
-        };
+        let (made, roofs) =
+            match planar_offset(from, &now, Some(between), budget, cx).map_err(named)? {
+                Some(Planar::Closes { at: sooner }) if at.is_none() => {
+                    at = Some(sooner);
+                    continue;
+                }
+                Some(Planar::Solid(mut built)) => {
+                    let roofs = core::mem::take(&mut built.roofs);
+                    let made = solid(from, &now, *built, budget, cx).map_err(named)?;
+                    (made, roofs)
+                }
+                Some(Planar::Empty) => return Err(OffsetError::NoSolid),
+                Some(Planar::Closes { .. } | Planar::Parts { .. }) | None => return Err(refuse()),
+            };
         let rest = match at {
-            Some(k) => going_on(&made, &part(&left, 1. - k)).ok_or_else(refuse)?,
+            Some(k) => going_on(&made, &roofs, &part(&left, 1. - k)).ok_or_else(refuse)?,
             None => Vec::new(),
         };
         let all = match done {
@@ -2716,12 +2729,26 @@ pub(crate) fn staged(
 /// What the faces of `done` still have to go, from what the faces they come from had, `left`.
 /// `None` where faces that go on unlike came to lie on one plane: they are one face now, and the
 /// rest of the move cannot part them.
-fn going_on(done: &Done<Offset>, left: &[(FaceId, Length)]) -> Option<Vec<(FaceId, Length)>> {
+///
+/// `None` too where one of them is a roof this stage left under a wall a corner passed, named by the corner's edge in
+/// `roofs` ([`crate::planar::Made`]): it is no face of the body as given, and goes neither by the wall nor stays.
+fn going_on(
+    done: &Done<Offset>,
+    roofs: &BTreeSet<EdgeId>,
+    left: &[(FaceId, Length)],
+) -> Option<Vec<(FaceId, Length)>> {
     let left: BTreeMap<FaceId, Length> = left.iter().copied().collect();
     let mut rest = Vec::new();
     for face in done.body.faces() {
         let origins = done.changes.faces.origins(face.id());
-        let mut far = origins.into_iter().flat_map(|o| o.iter()).map(|o| match o {
+        let mut origins = origins.into_iter().flat_map(|o| o.iter());
+        if origins
+            .clone()
+            .any(|o| matches!(o, Origin::Edge(e) if roofs.contains(e)))
+        {
+            return None;
+        }
+        let mut far = origins.by_ref().map(|o| match o {
             Origin::Face(f) => left.get(f).map_or(0., |d| d.mm()),
             _ => 0.,
         });
@@ -4801,7 +4828,7 @@ mod tests {
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let block = scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx).unwrap();
-        let none = Changes::default();
+        let none = scx_brep::Changes::default();
         let mut made: Done<Offset> = Done::new(block.body, none, Report::empty(0));
         let ids: Vec<FaceId> = made.body.faces().map(Face::id).collect();
         let open = Undecided::FacesCross {
