@@ -260,12 +260,8 @@ impl<K: Copy + Ord> Sides<K> {
         let mut add: Vec<(FaceId, K)> = Vec::new();
         let mut gone: Vec<FaceId> = Vec::new();
         let mut whole = true;
-        for s in &c.split {
-            pay(1 + s.pieces.len())?;
-            if let Some(end) = self.get(s.from) {
-                add.extend(s.pieces.iter().map(|p| (*p, end)));
-            }
-        }
+        // `split` is not read: it lists the pieces that are partly something else as well. The piece that
+        // keeps its id keeps its mark unless a merge below says otherwise, and every new one is in `created`.
         for (f, origins) in &c.created {
             pay(1 + origins.iter().count())?;
             if let Some(end) = one(origins.iter().map(vote)) {
@@ -775,6 +771,90 @@ mod tests {
         let frame = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
         let size = size.map(scx_num::units::Length::from_mm);
         scx_make::block(&frame, size, cx).unwrap().body
+    }
+
+    /// A region's top, cut by a wall, is parted in two by a post of the tool's other member, whose own top
+    /// runs on from one of the two parts. That part is a lip, whether it has kept the face's id (`x` = 4)
+    /// or is new (`x` = -2), and the other is none. With the post alone both are the wall's. A shared
+    /// section is followed in the same way (row PF13512).
+    #[test]
+    fn a_side_partly_another_regions_is_no_walls() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut free = Budget::unlimited();
+        let tol = doc.resolution().approx().mm();
+        let tops = |b: &Brep| -> Vec<FaceId> {
+            let level = |z: f64| (z - 1.0).abs() <= tol;
+            let on = |f: &scx_brep::Face| f.uses().all(|u| level(u.start().point().z));
+            b.faces()
+                .filter(|f| on(f))
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        // (the two members run together only within y from 0 to 2)
+        let wide = |b: &Brep, f: FaceId| {
+            let mut uses = b.face(f).unwrap().uses();
+            uses.any(|u| u.start().point().y < -tol)
+        };
+        for (slab, swapped) in [Some(4.0), Some(-2.0), None]
+            .into_iter()
+            .flat_map(|x| [(x, false), (x, true)])
+        {
+            let long = bar([0.0; 3], [10.0, 2.0, 2.0], &mut cx);
+            let under = bar([-2.0, -2.0, -1.0], [14.0, 6.0, 2.0], &mut cx);
+            let cut = boolean(&long, &under, BooleanOp::Intersect, &mut cx).unwrap();
+            let mut walled = Walled::default();
+            walled
+                .cut(&cut.changes, &cut.body, &mut free, &stop)
+                .unwrap();
+            let top = tops(&cut.body);
+            assert_eq!(walled.of.keys().copied().collect::<Vec<_>>(), top);
+            let mut shared = Sides::default();
+            shared.insert(top[0], (0, 1));
+            let mut other = bar([4.0, -1.0, 0.25], [2.0, 4.0, 1.75], &mut cx);
+            if let Some(x) = slab {
+                let slab = bar([x, -1.0, 0.25], [8.0, 4.0, 0.75], &mut cx);
+                other = boolean(&slab, &other, BooleanOp::Union, &mut cx)
+                    .unwrap()
+                    .body;
+            }
+            let of = |b: &Brep, m: usize| b.faces().map(|f| (f.id(), (m, false))).collect();
+            let of_cut = of(&cut.body, 0);
+            let a = (cut.body, of_cut, (shared, walled));
+            let of_other = of(&other, 1);
+            let b = (other, of_other, (Sides::default(), Walled::default()));
+            let (a, b) = if swapped { (b, a) } else { (a, b) };
+            let (body, faces, (sides, walled)) =
+                super::super::united(a, b, &[], 0, &mut free, &mut cx).unwrap();
+            let parts = tops(&body);
+            let mixed = parts.iter().filter(|f| wide(&body, **f)).count();
+            assert_eq!((parts.len(), mixed), (2, usize::from(slab.is_some())));
+            for f in parts {
+                let pure = !wide(&body, f);
+                let told = (walled.get(f), sides.get(f));
+                let want = (pure.then_some(()), pure.then_some((0, 1)));
+                assert_eq!(told, want, "{slab:?} {swapped} {f:?}");
+            }
+            let tool = Tool {
+                members: vec![0, 1],
+                body,
+                faces,
+                sides,
+                walled,
+            };
+            let plate = bar([-5.0, -5.0, -1.0], [22.0, 12.0, 1.5], &mut cx);
+            let done = boolean(&plate, &tool.body, BooleanOp::Union, &mut cx).unwrap();
+            let beside = Beside::of(&plate, &[], &mut free, &stop).unwrap();
+            let step = (&done.changes, &done.body);
+            let lips = lips(step, &tool, &beside, tol, &mut free, &stop).unwrap();
+            let parts = tops(&done.body);
+            assert_eq!(parts.len(), 2);
+            for f in parts {
+                let lip = wide(&done.body, f);
+                assert_eq!(lips.contains(&f), lip, "{slab:?} {swapped} {f:?}");
+            }
+        }
     }
 
     /// Two regions in one tool stand out over a plate. A wall of radius 20 cut the first; the side of the
