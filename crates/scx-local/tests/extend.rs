@@ -3965,8 +3965,17 @@ fn a_long_smooth_chain_proves_each_seam_once_and_runs_out_by_name() {
     };
     let (first, all) = least(Measure::AllAlong);
     assert_eq!((first, all), least(Measure::AtMiddle));
+    // what comes before the first seam is on the same grant
+    for limit in 0..first {
+        let err = grow(Measure::AllAlong, limit).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ErrorKind::Exhausted,
+            "{limit} of {first}: {err}"
+        );
+    }
     // eleven seams, a unit at least each
-    assert!(all >= first + 10, "{first} {all}");
+    assert!(all >= first + 11, "{first} {all}");
     for part in 0..16 {
         let limit = first + (all - first) * part / 16;
         let err = grow(Measure::AllAlong, limit).unwrap_err();

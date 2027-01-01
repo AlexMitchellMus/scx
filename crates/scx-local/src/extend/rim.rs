@@ -17,10 +17,12 @@
 use core::f64::consts::TAU;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Refusal, UseGeom};
+use scx_brep::{Brep, Face, Refusal, UseGeom, Why};
 use scx_curve::CurveError;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_nurbs_surface::Boundary;
+
+use crate::paid::poles;
 
 use super::{
     BTreeMap, BTreeSet, Curve, EdgeId, EdgeShape, ExtendRefusal, Extended, Extent1d, Extent2d,
@@ -70,6 +72,7 @@ impl Grow<'_, '_> {
         let mut open: BTreeSet<EdgeId> = BTreeSet::new();
         let mut round: BTreeSet<EdgeId> = BTreeSet::new();
         for &e in picked {
+            self.pay(1)?;
             if round.contains(&e) {
                 continue;
             }
@@ -233,13 +236,16 @@ impl Grow<'_, '_> {
     pub(super) fn side_of(&mut self, f: FaceId, e: EdgeId) -> Result<Option<Boundary>, LocalError> {
         let fv = self.work.body.face(f).ok_or_else(|| absent(f.into()))?;
         let own_box = match fv.surface() {
-            Surface::Procedural(_) => pcurve_box(fv),
+            Surface::Procedural(_) => self.own_box(fv)?,
             _ => None,
         };
         for u in fv.uses() {
             self.pay(1)?;
             if u.record().edge != e {
                 continue;
+            }
+            if let UseGeom::Pcurve { curve, .. } = u.geom() {
+                self.pay(poles(curve) as u64)?;
             }
             return Ok(match u.geom() {
                 UseGeom::Pcurve { curve: c, interval } if straight_between(fv.surface(), c) => {
@@ -257,6 +263,22 @@ impl Grow<'_, '_> {
             });
         }
         Ok(None)
+    }
+
+    /// The box of the pcurves of face `f` ([`pcurve_box`]), walked once a face.
+    fn own_box(&mut self, f: Face<'_>) -> Result<Option<Extent2d>, LocalError> {
+        if let Some(&own) = self.boxes.get(&f.id()) {
+            return Ok(own);
+        }
+        self.pay_uses(f)?;
+        for u in f.uses() {
+            if let UseGeom::Pcurve { curve, .. } = u.geom() {
+                self.pay(poles(curve) as u64)?;
+            }
+        }
+        let own = pcurve_box(f);
+        self.boxes.insert(f.id(), own);
+        Ok(own)
     }
 
     fn kind(&self, f: FaceId) -> Result<Kind, LocalError> {
@@ -285,12 +307,19 @@ impl Grow<'_, '_> {
     }
 
     /// `units` of work.
-    fn pay(&mut self, units: u64) -> Result<(), LocalError> {
+    pub(super) fn pay(&mut self, units: u64) -> Result<(), LocalError> {
         step(units, self.work.budget, self.work.stop)
     }
 
+    /// A walk over the uses of face `f`.
+    pub(super) fn pay_uses(&mut self, f: Face<'_>) -> Result<(), LocalError> {
+        walk(f, self.work.budget, self.work.stop)
+    }
+
     /// The sheet with the edges at each of `rims`' joints joined, or `None` where it has none, or two
-    /// edges there do not join (their curves are not one): the sheet is then grown as it stands.
+    /// edges there do not join (their curves are not one, or the joined edge has no pcurve proved
+    /// as near as they are): the sheet is then grown as it stands. A short grant, a stop and a defect
+    /// are the call's.
     pub(super) fn rims_in_one(
         &mut self,
         rims: Rims,
@@ -300,8 +329,9 @@ impl Grow<'_, '_> {
             return Ok(None);
         }
         let body = self.work.body;
-        // each join looks for its edges among all and compares their curves
-        let size = body.edges().len() as u64;
+        // the copy, and what each join goes through: the edges for those at its vertex, the uses of
+        // their faces, and a copy to go back to where it writes pcurves
+        let size = size_of(body, self.work.budget, self.work.stop)?;
         self.pay(size)?;
         let mut draft = body.edit();
         // the edge each absorbed one is part of now
@@ -312,7 +342,7 @@ impl Grow<'_, '_> {
             let at = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
             // two pieces of one edge keep the pcurves they have; others get new ones
             let mut join = draft.join_edges_at(v, &BTreeSet::new(), cx.doc);
-            if join.is_err() {
+            if matches!(join, Err(Refusal::Left(Why::Uses))) {
                 self.pay(size)?;
                 join = draft.join_edges_at_fitting(v, cx.doc, self.work.budget, cx.stop);
             }
@@ -323,15 +353,20 @@ impl Grow<'_, '_> {
                 }
                 Err(Refusal::Exhausted(e)) => return Err(CurveError::Exhausted(e).into()),
                 Err(Refusal::Stopped) => return Err(LocalError::Stopped),
+                Err(Refusal::Absent(a)) => return Err(absent(a.entity)),
+                Err(Refusal::Left(Why::Pcurves(e))) => return Err(LocalDefect::Pcurves(e).into()),
                 Err(_) => return Ok(None),
             }
         }
-        let now = |mut e: EdgeId| {
-            while let Some(&s) = part_of.get(&e) {
-                e = s;
-            }
-            e
-        };
+        // An edge joined has a lower id than the one it took in, so in rising order the edge that
+        // one is part of is known already.
+        let mut last: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+        for (gone, into) in part_of {
+            let into = last.get(&into).copied().unwrap_or(into);
+            last.insert(gone, into);
+        }
+        let now = |e: EdgeId| last.get(&e).copied().unwrap_or(e);
+        self.pay(size)?;
         let (sheet, changes) = draft
             .finish(cx.doc)
             .map_err(|u| LocalError::from(LocalDefect::Finish(u.cause)))?;
@@ -372,6 +407,9 @@ impl Joined {
             at.entry(e).or_default().push(t);
         }
         let zone = cx.doc.resolution().zone().mm();
+        // the copy, and the check of it once it is cut
+        let size = size_of(&grown.body, budget, cx.stop)?;
+        step(2 * (size + self.cuts.len() as u64), budget, cx.stop)?;
         let mut draft = grown.body.edit();
         for (e, mut ts) in at {
             let edge = grown.body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -387,6 +425,14 @@ impl Joined {
                     before = t;
                 }
             }
+            for fin in edge.fins() {
+                let face = grown.body.face(fin.face);
+                walk(
+                    face.ok_or_else(|| absent(fin.face.into()))?,
+                    budget,
+                    cx.stop,
+                )?;
+            }
             draft
                 .split_edge_at(e, &ts)
                 .map_err(|_| ExtendRefusal::Flips(e))?;
@@ -397,6 +443,23 @@ impl Joined {
         let cut = Done::new(body, changes, Report::empty(0));
         Ok(self.done.then(grown).then(cut))
     }
+}
+
+/// What a copy of `body` and a check of it go through: every id, whether anything has it still or
+/// not, and every use. Counting them is paid here.
+fn size_of(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<u64, LocalError> {
+    let slots = crate::part::slots(body) as u64;
+    step(slots, budget, stop)?;
+    let uses: usize = body.edges().map(|e| e.fins().len()).sum();
+    Ok(slots + uses as u64)
+}
+
+/// A walk over the loops and uses of `f`, paid loop by loop.
+fn walk(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    for l in f.loops() {
+        step(1 + l.len() as u64, budget, stop)?;
+    }
+    Ok(())
 }
 
 /// How a face's rim is read.
@@ -435,3 +498,6 @@ fn side_in_uv(own: Extent2d, ends: [Point2; 2]) -> Option<Boundary> {
         Boundary::VMax => on(v.max(), v, vs),
     })
 }
+
+#[cfg(test)]
+mod tests;

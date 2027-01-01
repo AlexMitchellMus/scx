@@ -473,7 +473,8 @@ pub fn extend_sheet(
     measure: Measure,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
-    grow_sheet(sheet, edges, by, how, measure, true, cx)
+    let mut budget = cx.budget();
+    grow_sheet(sheet, edges, by, how, measure, true, &mut budget, cx)
 }
 
 /// [`extend_sheet`] for a sheet the caller cuts back afterwards, as an extension up to a target
@@ -493,10 +494,14 @@ pub fn extend_sheet_to_cut(
     measure: Measure,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
-    grow_sheet(sheet, edges, by, how, measure, false, cx)
+    let mut budget = cx.budget();
+    grow_sheet(sheet, edges, by, how, measure, false, &mut budget, cx)
 }
 
-/// [`extend_sheet`]; `whole`: the sheet is the result, so no grown face may cross itself.
+/// [`extend_sheet`]; `whole`: the sheet is the result, so no grown face may cross itself. All of it
+/// is paid from `budget`: a rim in arcs is joined, grown in one piece by a second call, and cut
+/// again, each step on what the one before left.
+#[allow(clippy::too_many_arguments)]
 fn grow_sheet(
     sheet: &Brep,
     edges: &[EdgeId],
@@ -504,6 +509,7 @@ fn grow_sheet(
     how: Continuation,
     measure: Measure,
     whole: bool,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
     let res = cx.doc.resolution();
@@ -533,18 +539,15 @@ fn grow_sheet(
     }
     let proofs = cx.settings.proofs;
     let mark = cx.scratch.owed_mark();
-    let mut budget = cx.budget();
     let stop = cx.stop;
-    let mut x = Grow::new(sheet, res, &mut budget, stop, d, None, measure);
+    let mut x = Grow::new(sheet, res, &mut *budget, stop, d, None, measure);
     let rims = x.rims(&picked)?;
     if let Some(joined) = x.rims_in_one(rims, cx)? {
         // perf: a copy of the sheet, joined, and one of the grown sheet, cut again, only for a rim
         // or a side in several edges, which no route below takes.
         let (body, edges) = (&joined.done.body, &joined.picked);
-        let grown = cx.metered(&mut budget, |cx| {
-            grow_sheet(body, edges, by, how, measure, whole, cx)
-        })?;
-        return joined.cut_again(grown, &mut budget, cx);
+        let grown = grow_sheet(body, edges, by, how, measure, whole, &mut *budget, cx)?;
+        return joined.cut_again(grown, budget, cx);
     }
     x.corners = x.corners()?;
     let band = NEAR * x.work.tol;
@@ -596,7 +599,7 @@ fn grow_sheet(
         } else {
             x.by_kind(&picked, proofs, how)?
         };
-        let (made, changes, _) = build(sheet, &plan, None, cx)?;
+        let (made, changes, _) = build(sheet, &plan, x.work.budget, cx)?;
         let cut = x.cut_faces()?;
         check_loops(&made, &plan.faces, &cut)?;
         let free = core::mem::take(&mut x.free);
@@ -604,7 +607,7 @@ fn grow_sheet(
             // perf: one face taken alone per face and an intersection per pair, only where a side
             // runs on free past a corner: one the pin's `runs_free` reads (refused before), or the
             // longer face's at a step (D108), or a neighbour was cut back at an inner corner.
-            crosses_nothing_now(&made, &free, &cut, cx)?;
+            crosses_nothing_now(&made, &free, &cut, x.work.budget, cx)?;
         }
         (made, changes, plan.faces)
     };
@@ -612,7 +615,7 @@ fn grow_sheet(
     if whole {
         // perf: nothing for a face still on an analytic surface; else the enclosures that prove
         // its surface one to one or apart, and a crossing searched for where parts come near.
-        own_face::runs_back(sheet, &made, &grew, proofs, cx)?;
+        own_face::runs_back(sheet, &made, &grew, proofs, x.work.budget, cx)?;
     }
     for o in x.take_owed() {
         cx.scratch.owe(o.owed, o.at);
@@ -735,7 +738,7 @@ fn mated_edges(
         x.plan(picked, cx.settings.proofs)?
     };
     let owed = x.take_owed();
-    let (mut made, changes, raised) = build(sheet, &plan, Some(&mut *budget), cx)?;
+    let (mut made, changes, raised) = build(sheet, &plan, budget, cx)?;
     let work = budget.used();
     check_loops(&made, &plan.faces, &BTreeSet::new())?;
     for o in owed {
@@ -782,6 +785,8 @@ struct Grow<'a, 'b> {
     along: BTreeSet<VertexId>,
     /// Which of the sheet's seams are smooth, as far as they were asked.
     seams: Seams,
+    /// The box of each procedural face's pcurves, as far as it was asked ([`Grow::side_of`]).
+    boxes: BTreeMap<FaceId, Option<Extent2d>>,
     /// Where the distance is met: all along, two faces that carry a seam on by different
     /// lengths end in a step ([`Step`]); at the middle, the nearer moves on to the farther
     /// ([`Grow::meet_corners`], [`Grow::corner_distances`]).
@@ -1141,6 +1146,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             free: BTreeSet::new(),
             along: BTreeSet::new(),
             seams: Seams::default(),
+            boxes: BTreeMap::new(),
             measure,
         }
     }
@@ -3245,6 +3251,12 @@ impl Grow<'_, '_> {
         how: Continuation,
     ) -> Result<Plan, LocalError> {
         let body = self.work.body;
+        // each piece's box, for several picks
+        let mut boxes: BTreeMap<FaceId, Extent2d> = BTreeMap::new();
+        if picked.len() > 1 {
+            self.pay(pieces.faces.len() as u64)?;
+            boxes.extend(pieces.faces.iter().copied());
+        }
         let mut first: Option<(FaceId, EdgeId, Boundary)> = None;
         for &e in picked {
             let face = body
@@ -3259,8 +3271,9 @@ impl Grow<'_, '_> {
             }
             // Several picks are one where they lie on one side of the whole: all of it moves.
             let side = self.side_of(face, e)?;
-            let bx = pieces.faces.iter().find(|&&(f, _)| f == face);
-            let on_whole = side.zip(bx).filter(|&(s, &(_, b))| pieces.on_side(b, s));
+            let on_whole = side
+                .zip(boxes.get(&face))
+                .filter(|&(s, &b)| pieces.on_side(b, s));
             match (on_whole, first) {
                 (Some((side, _)), None) => first = Some((face, e, side)),
                 (Some((side, _)), Some((.., other))) if side == other => {}
@@ -3284,7 +3297,7 @@ impl Grow<'_, '_> {
     ) -> Result<(Brep, scx_brep::Changes, BTreeSet<FaceId>), LocalError> {
         let sheet = self.work.body;
         let plan = self.curved_trim(picked, proofs, how)?;
-        let (made, changes, _) = build(sheet, &plan, None, cx)?;
+        let (made, changes, _) = build(sheet, &plan, self.work.budget, cx)?;
         check_loops(&made, &plan.faces, &self.cut_faces()?)?;
         curved::laps(sheet, &made, &plan.faces)?;
         Ok((made, changes, plan.faces))
@@ -4084,12 +4097,12 @@ impl Grow<'_, '_> {
                 .map_err(SurfaceError::Nurbs)?;
                 let mut curve = Curve::Nurbs(Arc::new(iso));
                 let [a, b] = ends;
-                if a == b
-                    && on_side
-                    && let Some(span) = span_on(body, *f, h, side)
-                {
-                    new_edges.insert(h, ring_over(h, curve, span)?);
-                    continue;
+                if a == b && on_side {
+                    self.pay_uses(body.face(*f).ok_or_else(|| absent((*f).into()))?)?;
+                    if let Some(span) = span_on(body, *f, h, side) {
+                        new_edges.insert(h, ring_over(h, curve, span)?);
+                        continue;
+                    }
                 }
                 let (pa, pb) = (place(a)?, place(b)?);
                 let mut t0 = curve
@@ -4177,7 +4190,9 @@ impl Grow<'_, '_> {
             moved.insert(le, self.wall(le, leg)?);
             corners.push((le, corner));
         }
-        // Any other face has to stay whole: none of its corners moves.
+        // Any other face has to stay whole: none of its corners moves. The walk steps over the ids
+        // no face has any more.
+        self.pay((plan.vertices.len() + moved.len() + body.face_slots()) as u64)?;
         let mut moving: BTreeSet<VertexId> = plan.vertices.keys().copied().collect();
         for le in moved.keys() {
             moving.extend(body.edge(*le).ok_or_else(|| absent((*le).into()))?.ends());
@@ -4186,6 +4201,7 @@ impl Grow<'_, '_> {
             if other.id() == face || legs.contains(&other.id()) {
                 continue;
             }
+            self.pay_uses(other)?;
             if other.uses().any(|u| moving.contains(&u.start().id())) {
                 return Err(ExtendUnsupported::Surface(other.id()).into());
             }
@@ -4850,12 +4866,11 @@ fn slot(
 /// The phase told before a moved face's pcurves are fitted.
 const FIT: &str = "extend: fit";
 
-/// The draft of the plan, finished. The pcurves that are fitted are charged to `budget`, each face's to
-/// a fresh one of the context's where none is given.
+/// The draft of the plan, finished; its fits are paid from `budget`.
 fn build(
     body: &Brep,
     plan: &Plan,
-    mut budget: Option<&mut Budget>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, scx_brep::Changes, Vec<Raise>), LocalError> {
     let mut draft = body.edit();
@@ -4935,8 +4950,6 @@ fn build(
     for f in &plan.faces {
         if plan.fitted.contains(f) {
             cx.trace.event(Event::Phase(FIT));
-            let mut own = cx.budget();
-            let budget = budget.as_deref_mut().unwrap_or(&mut own);
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
