@@ -375,9 +375,9 @@ impl<'j, 'a> Router<'j, 'a> {
     /// Every run planned and routed, of the path cut at `c`; `meet` ([`Taking::meet`]): the pieces it
     /// is cut at both ends of, to which this may add.
     ///
-    /// Every run is routed up front: a run whose leads' cutters would take a part of the sweep
-    /// (or whose own mitre would leave some out) keeps main's boxes, and
-    /// then so does every run of the sweep but one swept by sides ([`all_boxed`]).
+    /// Every run is routed up front: a run whose two leads cross in the gap past defined mitres,
+    /// neither taking a part of the sweep, keeps the plain boxes, and then so does every run of the
+    /// sweep but one swept by sides ([`all_boxed`]).
     ///
     /// A run whose two leads are swept alone (PF3954) ends square at both its corners; where
     /// its lines' mitres then meet inside the section (the walls' `MitresMeet` with square ends

@@ -56,11 +56,13 @@
 //!   decided before any sweep and named by a `CornerNotMitred` warning
 //!   ([`Section::mitre_misses_inner_circle`], PF3722). The route is decided before any run
 //!   is swept from the lead's part past the plane alone (past the plane square to it at the
-//!   joint and within the section's reach across it): where that meets the run's own other
-//!   pieces' sweep (a line's band on its own side of its two ends' planes, or an arc's
-//!   annulus sectors), every run of the sweep but
-//!   one swept by sides is cut by the plain boxes (main's answer, as it was, with no mitre
-//!   cut and so no warning), or refused `TightArc` where the hit is a turning arc's own. But
+//!   joint and within the section's reach across it), and from what the lead keeps up to the
+//!   mitre: where either meets the run's own sweep (a line's band on its own side of its two
+//!   ends' planes, or an arc's annulus sectors, its own arc's included), or where the
+//!   mitre's cut, kept to its own piece, leaves a part of the lead, the lead is swept alone
+//!   and cut by its cutter alone, and the run, ending square at that corner, by the mitre.
+//!   Only an arc of more than a half turn that turns out of the corner's plane is refused
+//!   `TightArc` there. And
 //!   where a run's two leads lie side by side past corners whose mitre is undefined, each
 //!   lead is swept alone, a part of its own cut by its cutter alone, and the run ends square
 //!   at both corners (PF3440, PF3954: the arc's two leads of the 295 degree sector cross in

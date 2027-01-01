@@ -1432,18 +1432,50 @@ fn long_arc(
     (pieces, frame.unwrap())
 }
 
+/// What the bar 8 wide past the corner of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] shares with the
+/// start of the arc, `gap` round from the corner. Seen from the axis at an angle `t` from the corner,
+/// the bar ends at `8 / sin t`. It begins at `22 / cos t`, the ring's near side being 22, or, where the
+/// line turns in, before the ring does at 30. So the area is half the integral of
+/// `min(far^2, 64 / sin^2 t) - near^2`, `near` the greater of the two beginnings.
+fn shared_with_start(gap: f64, inwards: bool) -> f64 {
+    let (w, far) = if inwards {
+        (8.0_f64, 38.0_f64)
+    } else {
+        (8.0, 30.0)
+    };
+    // from where the bar ends within the ring, and to where it leaves it
+    let switch = fmath::asin(w / far).max(gap);
+    let to = if inwards {
+        fmath::asin(w / 30.0)
+    } else {
+        fmath::atan(w / 22.0)
+    };
+    if to <= gap {
+        return 0.0;
+    }
+    let near = if inwards {
+        900.0 * (to - gap)
+    } else {
+        484.0 * (fmath::tan(to) - fmath::tan(gap))
+    };
+    let beyond =
+        far * far * (switch - gap) + w * w * (1.0 / fmath::tan(switch) - 1.0 / fmath::tan(to));
+    (beyond - near) / 2.0
+}
+
 /// A bar 8 wide and 2 high on the outer side of the corners between an arc of radius 30 and a line
 /// square to it, before the arc, after it or both. The volume by hand, `w` the width: the arc's part of
 /// the ring from 22 to 30 (from 30 to 38 where the lines turn in), `w l` for each line and `w^2`
 /// for each corner, the square outside it. The lead past a corner is 8.8 long and seen from the arc's
 /// axis under 21.8 degrees (16.4), so it passes the middle of the gap between the arc's ends from
-/// 316 degrees on (327), and reaches the arc's other end from 338 (344), where the sweep is refused.
+/// 316 degrees on (327), and reaches the arc's other end from 338 (344): what it shares with the
+/// arc there counts once ([`shared_with_start`]).
 ///
 /// With a line at both ends of 335 degrees the two bars, each from 22 out and 8 wide, run through
 /// each other in the gap, which counts once: what each has beyond the gap's middle, `h` round from it, is
 /// the triangle with the legs `w - 22 tan h` and `w / tan h - 22`.
 #[test]
-fn a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused() {
+fn a_bar_round_a_long_arc_is_cut_at_its_corners() {
     let (radius, w) = (30.0_f64, 8.0);
     let bar = polygon(&[[0.0, -1.0], [w, -1.0], [w, 1.0], [0.0, 1.0]]);
     for (inwards, l) in [(false, 20.0), (true, 8.0)] {
@@ -1464,14 +1496,6 @@ fn a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused() {
                     &PLAIN,
                     &mut PlainCx::new().cx(&doc()),
                 );
-                if deg > 340.0 {
-                    let refused = made.map(|_| ());
-                    assert!(
-                        matches!(refused, Err(MakeError::Refused(Refusal::TightArc { .. }))),
-                        "{what}: {refused:?}"
-                    );
-                    continue;
-                }
                 let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
                 let far = if inwards { radius + w } else { radius - w };
                 let ring = (far * far - radius * radius).abs() * phi / 2.0;
@@ -1479,6 +1503,8 @@ fn a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused() {
                 let half_gap = fmath::tan((TAU - phi) / 2.0);
                 let shared = if both && deg == 335.0 {
                     (w - 22.0 * half_gap) * (w / half_gap - 22.0)
+                } else if deg > 340.0 {
+                    shared_with_start(TAU - phi, inwards)
                 } else {
                     0.0
                 };
@@ -1511,10 +1537,9 @@ fn divided(pieces: &[Piece], cuts: &[f64]) -> Vec<Piece> {
     out
 }
 
-/// The arc of 335 degrees of [`a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused`] given as two
+/// The arc of 335 degrees of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] given as two
 /// and as three arcs of one circle, divided near its start, in the middle and near its end: the same
-/// body as in one piece, the volume by hand as there. At 345 degrees with one line it is refused
-/// as in one piece, naming the part beside the corner.
+/// body as in one piece, the volume by hand as there. At 345 degrees with one line too.
 #[test]
 fn a_bar_round_a_long_arc_in_parts_is_cut_as_round_one_arc() {
     let (radius, w) = (30.0_f64, 8.0);
@@ -1567,54 +1592,15 @@ fn a_bar_round_a_long_arc_in_parts_is_cut_as_round_one_arc() {
                 }
                 let phi = f64::to_radians(345.0);
                 let (pieces, frame) = long_arc((radius, phi), (l, FRAC_PI_2), lines, inwards);
-                let refused = |cuts: &[f64]| match swept(&divided(&pieces, cuts), &frame) {
-                    Err(MakeError::Refused(Refusal::TightArc {
-                        piece,
-                        radius,
-                        reach,
-                    })) => Ok((piece, [radius, reach])),
-                    other => Err(format!("{:?}", other.map(|_| ()))),
-                };
-                let (_, whole) = refused(&[]).unwrap();
-                let beside = if lines[1] { cuts.len() } else { 1 };
-                let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
-                match refused(cuts) {
-                    Ok((piece, at))
-                        if piece == beside && near(at[0], whole[0]) && near(at[1], whole[1]) => {}
-                    other => wrong.push(format!("345 degrees, {what}: {other:?}")),
-                }
+                let made = swept(&divided(&pieces, cuts), &frame).unwrap();
+                let ring = (far * far - radius * radius).abs() * phi / 2.0;
+                let want = 2.0 * (ring + w * l + w * w - shared_with_start(TAU - phi, inwards));
+                assert_volume(&made.body, want, &what);
+                assert_full(&made.body, &what);
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// The bar of [`a_bar_round_a_long_arc_in_parts_is_cut_as_round_one_arc`] round 336 degrees with one line
-/// that turns off by 120 degrees: the lead past the corner reaches beyond the arc's far end, so it is
-/// refused in one piece, and in two as well. Divided at a tenth of its length from the end without the
-/// line, the arc was swept here while a lead asked only the part beside the corner.
-#[test]
-fn a_lead_past_the_far_end_of_an_arc_in_parts_is_refused_as_in_one() {
-    let bar = polygon(&[[0.0, -1.0], [8.0, -1.0], [8.0, 1.0], [0.0, 1.0]]);
-    let (phi, turn) = (f64::to_radians(336.0), f64::to_radians(120.0));
-    for (lines, cut) in [([false, true], 33.6), ([true, false], 302.4)] {
-        let (pieces, frame) = long_arc((30.0, phi), (20.0, turn), lines, false);
-        for cuts in [&[][..], &[cut]] {
-            let e = sweep(
-                &region(core::slice::from_ref(&bar)),
-                &frame,
-                &path(&divided(&pieces, cuts)),
-                &PLAIN,
-                &mut PlainCx::new().cx(&doc()),
-            )
-            .map(|_| ())
-            .unwrap_err();
-            assert!(
-                matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-                "lines {lines:?}, cut at {cuts:?}: {e:?}"
-            );
-        }
-    }
 }
 
 /// Two arcs that touch, of 1 radian and of a half turn, the second's centre 9e-6 nearer their joint, with a
@@ -1748,7 +1734,7 @@ fn a_wall_taken_whole_round_an_arc_is_taken_from_its_parts() {
     }
 }
 
-/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused`] with a hole from 2 to 6
+/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] with a hole from 2 to 6
 /// across and 1 high, a line out after the arc. A strip `a` from the path is `a` longer on either
 /// side of the corner, so the hole takes the ring from 24 to 28, `4 l`, and `6^2 - 2^2`.
 #[test]
@@ -1775,7 +1761,7 @@ fn a_holed_bar_round_a_long_arc_is_cut_at_its_corner() {
     }
 }
 
-/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused`] where the line out of the
+/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners`] where the line out of the
 /// arc climbs 1e-7 a unit, too little to move a point of the bar by the zone (38 x 1e-7), and where it
 /// is flat, both ways along the path: one volume, by hand as there.
 #[test]
