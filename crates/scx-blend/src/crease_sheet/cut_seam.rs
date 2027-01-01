@@ -95,23 +95,6 @@ struct End<'a> {
     by: By<'a>,
 }
 
-/// How many entries of the body's lists are read for one unit of the budget ([`Scan`]).
-const LISTED: u64 = 64;
-
-/// Entries of the body's lists read, paid for before they are: a unit each [`LISTED`].
-#[derive(Default)]
-struct Scan(u64);
-
-impl Scan {
-    /// Pays for `n` more entries and hears a stop.
-    fn read(&mut self, n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
-        self.0 += n as u64;
-        let units = self.0 / LISTED;
-        self.0 %= LISTED;
-        Ok(pay(units, budget, stop)?)
-    }
-}
-
 /// The flat whose hole or boss has `run`'s own edge as its rim: the edge is a circle, and the face's normal
 /// is along its axis half way round. `None` where there is none, or it isn't told.
 ///
@@ -280,7 +263,8 @@ struct Reached<'a> {
 /// The two ends of `planned`'s open chain, each with the one face there beside the chain's own;
 /// `None` for one that has not one. Only an end that `plan` puts on the faces across the vertex is cut by one of them. A chain that
 /// meets other blends is closed by their corner, and one whose edge runs on smoothly by a cap across
-/// it: the one plane beside it is the wall run on there, or another blend's support.
+/// it: the one plane beside it is the wall run on there, or another blend's support. With `rims`, only
+/// the ends at a rim on a flat ([`rim_on_flat`]).
 ///
 /// # Errors
 ///
@@ -290,6 +274,7 @@ fn reached<'a>(
     plan: &Plan,
     planned: &'a crate::plan::Planned,
     trace: &'a Trace,
+    rims: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<Reached<'a>>; 2], InsertError> {
@@ -297,15 +282,8 @@ fn reached<'a>(
         return Ok([None, None]);
     }
     let links = planned.chain().links();
-    let mut scan = Scan::default();
-    let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-    for r in trace.runs() {
-        for f in r.pieces().faces(body).chain(r.faces()) {
-            scan.read(1, budget, stop)?;
-            faces.insert(f);
-        }
-    }
-    let faces: Vec<FaceId> = faces.into_iter().collect();
+    // the chain's faces, listed at the first end that is read
+    let mut listed: Option<Vec<FaceId>> = None;
     let mut found = [None, None];
     for (slot, start) in found.iter_mut().zip([true, false]) {
         let end = || {
@@ -332,9 +310,25 @@ fn reached<'a>(
             Some((run, !first, vertex, curve.point(interval.mid())))
         };
         // the runs looked through for the link's own
-        scan.read(trace.runs().len(), budget, stop)?;
+        pay(trace.runs().len() as u64, budget, stop)?;
         let Some((run, top, vertex, keep)) = end() else {
             continue;
+        };
+        let on = rim_on_flat(body, run, budget, stop)?;
+        if rims && on.is_none() {
+            continue;
+        }
+        let faces = if let Some(faces) = &listed {
+            faces
+        } else {
+            let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+            for r in trace.runs() {
+                for f in r.pieces().faces(body).chain(r.faces()) {
+                    pay(1, budget, stop)?;
+                    faces.insert(f);
+                }
+            }
+            listed.insert(faces.into_iter().collect())
         };
         // each fin there is looked for among the chain's faces
         for e in body
@@ -342,12 +336,11 @@ fn reached<'a>(
             .into_iter()
             .flat_map(scx_brep::Vertex::edges)
         {
-            scan.read(e.fins().len() * faces.len(), budget, stop)?;
+            pay((e.fins().len() * faces.len()) as u64, budget, stop)?;
         }
-        let Some(face) = end_face(body, vertex, &faces) else {
+        let Some(face) = end_face(body, vertex, faces) else {
             continue;
         };
-        let on = rim_on_flat(body, run, budget, stop)?;
         // perf: the end is marched only beside such an edge
         let across = if flat_chamfer(body, run) || on.is_none() && !flat(body, face) {
             BTreeSet::new()
@@ -377,7 +370,7 @@ fn ends<'a>(
     cx: &Cx<'_>,
 ) -> Result<[Option<End<'a>>; 2], InsertError> {
     let mut found = [None, None];
-    let at = reached(body, plan, planned, trace, budget, cx.stop)?;
+    let at = reached(body, plan, planned, trace, false, budget, cx.stop)?;
     for (slot, r) in found.iter_mut().zip(at) {
         let Some(r) = r else { continue };
         let by = if r.rim {
@@ -431,7 +424,7 @@ fn ends_on(
     e: EdgeId,
     (at, near): (Point3, f64),
     face: FaceId,
-    (scan, budget): (&mut Scan, &mut Budget),
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
     for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
@@ -439,7 +432,7 @@ fn ends_on(
             continue;
         };
         for y in v.edges() {
-            scan.read(1 + y.fins().len(), budget, stop)?;
+            pay(1 + y.fins().len() as u64, budget, stop)?;
             if y.fins().any(|f| f.face == face) {
                 return Ok(true);
             }
@@ -464,29 +457,31 @@ fn across_seams(
         return Ok(out);
     };
     let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-    let mut scan = Scan::default();
     let own = run.pieces().faces(body).chain(run.faces());
     for f in own.chain(planned.rolled().iter().flat_map(Run::faces)) {
-        scan.read(1, budget, stop)?;
+        pay(1, budget, stop)?;
         faces.insert(f);
     }
     let mut read: BTreeSet<EdgeId> = BTreeSet::new();
     for &f in &faces {
         for lp in body.face(f).into_iter().flat_map(scx_brep::Face::loops) {
             for u in lp.uses() {
-                scan.read(1, budget, stop)?;
+                pay(1, budget, stop)?;
                 let e = u.record().edge;
-                if !read.insert(e)
-                    || run.covers(e)
-                    || !ends_on(body, e, (at, NEAR * size), face, (&mut scan, budget), stop)?
-                {
+                if !read.insert(e) || run.covers(e) {
                     continue;
                 }
                 let mut fins = (body.edge(e).into_iter()).flat_map(scx_brep::Edge::fins);
                 let (Some(p), Some(q)) = (fins.next(), fins.next()) else {
                     continue;
                 };
-                if fins.next().is_none() && one_support(body, p.face, q.face) {
+                let two = fins.next().is_none();
+                // perf: two planes meet at a crease or are one support, whichever the edge's ends
+                pay(2, budget, stop)?;
+                if two && flat(body, p.face) && flat(body, q.face)
+                    || !ends_on(body, e, (at, NEAR * size), face, budget, stop)?
+                    || two && one_support(body, p.face, q.face)
+                {
                     continue;
                 }
                 match crate::sides(body, e, size, budget, stop) {
@@ -1145,21 +1140,22 @@ pub(crate) fn cut_seam_refused(refused: &InsertError) -> Option<EdgeId> {
 /// An end face that cuts the section a chain's foot changes support at.
 #[derive(Clone, Copy)]
 pub(crate) struct Parted {
-    chain: usize,
+    pub(crate) chain: usize,
+    /// Whether it is at the top end of the run's parameters there, as [`End::top`].
+    pub(crate) top: bool,
     /// The chain's edge at that end, or where the chain ran on to it the first one asked.
-    edge: EdgeId,
-    face: FaceId,
-    /// Whether the end face is no plane, so that no sheet is cut by it.
-    curved: bool,
-    /// Whether the change is within the body, a few zones from the end face ([`Parting::Hair`]).
-    hair: bool,
+    pub(crate) edge: EdgeId,
+    pub(crate) face: FaceId,
+    /// Whether no sheet is cut there: the end face is no plane, or the change is within the body a few zones
+    /// from it ([`Parting::Hair`]).
+    pub(crate) uncut: bool,
     /// As [`End::rim`].
     pub(crate) rim: bool,
 }
 
 impl Parted {
     /// The refusal of a blend with such an end ([`cut_seam_refused`]).
-    fn refused(self) -> InsertError {
+    pub(crate) fn refused(self) -> InsertError {
         let Self {
             chain, edge, face, ..
         } = self;
@@ -1171,47 +1167,83 @@ impl Parted {
 }
 
 /// What [`parted_end`] finds.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(crate) struct PartedEnds {
-    /// The last end face that cuts the section a chain changes support at.
-    pub(crate) told: Option<Parted>,
+    /// The ends whose end face cuts the section the chain changes support at, in the order of the chains
+    /// and of their ends.
+    pub(crate) told: Vec<Parted>,
     /// The last that does where the two supports are not told apart ([`Parting::Close`]): the blend on
     /// one of them is right as well, as far as samples say.
     pub(crate) close: Option<Parted>,
 }
 
 /// Whether a face the end's run lies on, or one of those `across` from them, is a spline.
-fn on_net(body: &Brep, run: &Run, across: &BTreeSet<FaceId>) -> bool {
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn on_net(
+    body: &Brep,
+    run: &Run,
+    across: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
     let own = run.pieces().faces(body).chain(run.faces());
-    own.chain(across.iter().copied()).any(|f| {
+    for f in own.chain(across.iter().copied()) {
+        pay(1, budget, stop)?;
         let of = body.face(f).map(scx_brep::Face::surface);
-        matches!(of, Some(Surface::Nurbs(_)))
-    })
+        if matches!(of, Some(Surface::Nurbs(_))) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `end` of the chain numbered `chain`, named by its edge there or, where the chain ran on to that
 /// one, by the first one asked.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 fn asked_at(
     planned: &crate::plan::Planned,
     asks: &[BlendAsk],
     chain: usize,
     end: &End<'_>,
     hair: bool,
-) -> Parted {
-    let asked = |e: &EdgeId| (asks.get(planned.ask())).is_some_and(|a| a.edges.contains(e));
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Parted, InsertError> {
     let lead = end.run.lead();
-    let leads = planned.chain().links().iter().map(Link::lead);
-    Parted {
-        chain,
-        edge: core::iter::once(lead)
-            .chain(leads)
-            .find(asked)
-            .unwrap_or(lead),
-        face: end.face,
-        curved: matches!(end.by, By::Curved(..)),
-        hair,
-        rim: end.rim,
+    let asked: &[EdgeId] = asks.get(planned.ask()).map_or(&[], |a| &a.edges);
+    let mut edge = lead;
+    pay(asked.len() as u64, budget, stop)?;
+    if !asked.contains(&lead) {
+        let asked: BTreeSet<EdgeId> = asked.iter().copied().collect();
+        for of in planned.chain().links().iter().map(Link::lead) {
+            pay(1, budget, stop)?;
+            if asked.contains(&of) {
+                edge = of;
+                break;
+            }
+        }
     }
+    Ok(Parted {
+        chain,
+        top: end.top,
+        edge,
+        face: end.face,
+        uncut: hair || matches!(end.by, By::Curved(..)),
+        rim: end.rim,
+    })
+}
+
+/// Whether a sheet is cut at the ends `told` of `plan`'s chains ([`cut_seam`]): of one chain, by flat end
+/// faces, none a few zones past the change, where the sheet's edge from the change to the end face
+/// would be about as long as a zone.
+pub(crate) fn sheet_asked(plan: &Plan, told: &[Parted]) -> bool {
+    plan.chains().len() == 1 && !told.iter().any(|at| at.uncut)
 }
 
 /// The ends of `plan`'s chains whose end face cuts the section the chain's foot changes support at.
@@ -1240,18 +1272,19 @@ pub(crate) fn parted_end(
                 // a spline ends with its face, so that no section past there says where the
                 // support changes: not known to be clear of it. A drawn face goes on, and there
                 // no ball fits
-                if end.rim && on_net(body, end.run, &end.across) {
-                    parted.told = Some(asked_at(planned, asks, chain, end, true));
+                if end.rim && on_net(body, end.run, &end.across, budget, cx.stop)? {
+                    (parted.told).push(asked_at(planned, asks, chain, end, true, budget, cx.stop)?);
                 }
                 continue;
             };
             let cuts = parting(body, end, &out, budget, cx)?;
             if cuts != Parting::Clear {
-                let at = Some(asked_at(planned, asks, chain, end, cuts == Parting::Hair));
+                let hair = cuts == Parting::Hair;
+                let at = asked_at(planned, asks, chain, end, hair, budget, cx.stop)?;
                 if cuts == Parting::Close {
-                    parted.close = at;
+                    parted.close = Some(at);
                 } else {
-                    parted.told = at;
+                    parted.told.push(at);
                 }
             }
         }
@@ -1287,7 +1320,7 @@ pub(crate) fn parted_on_wider(
         let Some(trace) = planned.trace() else {
             continue;
         };
-        let at = reached(body, plan, planned, trace, budget, cx.stop)?;
+        let at = reached(body, plan, planned, trace, true, budget, cx.stop)?;
         for end in at.iter().flatten().filter(|end| end.rim) {
             let size = end.run.blend().size().length().mm();
             // the faces the foot changes between, and the end face; the rim's wall is held all along
@@ -1325,8 +1358,9 @@ pub(crate) fn parted_on_wider(
         };
         // clear of every change run on so, but not known to be with the splines ending where they do
         let parted = parted_end(&on, &planned, asks, budget, cx)?;
-        let wanted = parted.told.or(parted.close).is_some()
-            || parted_end(body, plan, asks, budget, cx)?.told.is_some();
+        let wanted = !parted.told.is_empty()
+            || parted.close.is_some()
+            || !parted_end(body, plan, asks, budget, cx)?.told.is_empty();
         return Ok(wanted.then_some((on, changes)));
     }
     Ok(None)
@@ -1370,36 +1404,30 @@ fn widened(
     Ok(draft.finish(cx.doc).ok())
 }
 
-/// `body` with `plan`'s one chain, which has the end `parted`, built as the sheet of its pieces.
+/// `body` with `plan`'s one chain built as the sheet of its pieces, cut by the end faces where its foot
+/// changes support ([`sheet_asked`]). `None` where the sheet is refused: its pieces are not marched past the
+/// end faces, not trimmed or not sewn there, or a corner on an end face is not told ([`corners_told`]).
 ///
 /// # Errors
 ///
-/// [`InsertError::Unrolled`] ([`cut_seam_refused`]) where the sheet is refused, as it is of more
-/// than one chain, where the change is a hair inside the end face, or its corner on the end face is not told ([`corners_told`]); a spent budget or a
-/// stop.
+/// A step's own refusal or defect, a spent budget or a stop.
 pub(crate) fn cut_seam(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    parted: Parted,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Creased, InsertError> {
-    let refused = parted.refused();
-    // its edge from the change to the end face would be about as long as a zone
-    if parted.hair || parted.curved {
-        return Err(refused);
-    }
+) -> Result<Option<Creased>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     let reads = plan.reads(cx.settings.proofs);
     let Some(rolled) = super::planned_past(body, asks, reads, tolerance, budget, cx)? else {
-        return Err(refused);
+        return Ok(None);
     };
     let [planned] = rolled.chains() else {
-        return Err(refused);
+        return Ok(None);
     };
     let Some(trace) = planned.trace() else {
-        return Err(refused);
+        return Ok(None);
     };
     let mut to = [None; 2];
     for (slot, end) in to
@@ -1410,22 +1438,19 @@ pub(crate) fn cut_seam(
         if let Some(out) = past(body, &end, budget, cx)? {
             // not on past the end face: no sheet of it is cut by that face
             let Some(on) = out.to else {
-                return Err(refused);
+                return Ok(None);
             };
             *slot = Some(on);
         }
     }
     let Some(sheet) = sheet_of(body, &rolled, to, budget, cx)? else {
-        return Err(refused);
+        return Ok(None);
     };
     let Some(made) = trimmed_in(body, &sheet, &mut *budget, cx)? else {
-        return Err(refused);
+        return Ok(None);
     };
-    if corners_told(body, &made.0, cx)? {
-        Ok(made)
-    } else {
-        Err(refused)
-    }
+    let told = corners_told(body, &made.0, budget, cx)?;
+    Ok(told.then_some(made))
 }
 
 /// Whether the new edges of `made` are told apart from the edges beside them on every face. A round
@@ -1433,25 +1458,43 @@ pub(crate) fn cut_seam(
 /// change of support within a hair of the end face puts two corners so close along that tangent
 /// that the edges between them cannot be told to keep their order.
 ///
+/// The loops are asked on what `budget` has left.
+/// Each face named is looked through once for a new edge.
+///
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn corners_told(body: &Brep, made: &Brep, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
-    let new = |f: FaceId| {
-        let uses = made.face(f).into_iter().flat_map(scx_brep::Face::loops);
-        uses.flat_map(|l| l.uses().map(|u| u.record().edge))
-            .any(|e| body.edge(e).is_none())
-    };
-    let loops = scx_check::loops_cross(made, cx).map_err(crate::room::lift)?;
-    let crossed = loops.list.iter().any(|f| match *f {
-        Finding::LoopsCross { face, .. } | Finding::EdgesOverlap { face, .. } => new(face),
-        _ => false,
+fn corners_told(
+    body: &Brep,
+    made: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let loops =
+        crate::balance::on_balance(budget, cx, |cx| scx_check::loops_cross(made, cx), |_| 0)?
+            .map_err(crate::room::lift)?;
+    let crossed = loops.list.iter().map(|f| match *f {
+        Finding::LoopsCross { face, .. } | Finding::EdgesOverlap { face, .. } => Some(face),
+        _ => None,
     });
-    let open = loops.undecided.iter().any(|u| match *u {
-        Undecided::LoopsCross { face, .. } => new(face),
-        _ => false,
+    let open = loops.undecided.iter().map(|u| match *u {
+        Undecided::LoopsCross { face, .. } => Some(face),
+        _ => None,
     });
-    Ok(!crossed && !open)
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    for f in crossed.chain(open) {
+        pay(1, budget, cx.stop)?;
+        let Some(f) = f.filter(|f| seen.insert(*f)).and_then(|f| made.face(f)) else {
+            continue;
+        };
+        for u in f.uses() {
+            pay(1, budget, cx.stop)?;
+            if body.edge(u.record().edge).is_none() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// How many sections are read over an end run, and how many times finer, twice, where one of its feet
@@ -1462,11 +1505,20 @@ const FINER: usize = 16;
 /// How many times the place where the end face cuts a section is halved in on ([`made_there`]).
 const NARROWED: usize = 24;
 
-/// Whether `made`, built with no sheet cut by the end faces that [`parted_end`] tells ([`cut_seam`] built
-/// none), has its foot where the support changes all the same: the sections the end runs march on
-/// their changing supports are, as far as they are in the body, on its surface within the zone, at the
-/// faces made or beside them. Read in samples, no bound
-/// ([`Owed::SupportKept`](scx_num::cert::Owed::SupportKept)); `false` where a section is not known.
+/// Whether `made`, built with no sheet cut at the ends `told` of `plan`'s chains ([`parted_end`]), has its
+/// foot where the support changes all the same.
+///
+/// At each of those ends the run is marched on past the end face on its changing supports. Each change
+/// there that is inside the end face, or has a foot inside it, needs a witness: a section past the change and
+/// before the next one, read with a part of it inside, which is on `made`. Only a change wholly outside the
+/// end face needs none, as nothing of the support changed to is in the body. Besides, every section read
+/// is on `made` as far as it is inside, within the zone, at the faces made or beside them; so are those
+/// of the chain's other ends beside a smooth edge.
+///
+/// `false` where an end of `told` is not found again, its march stops short or loses a change, no change
+/// is found at it, or a section is not known: nothing says there that the foot has changed.
+///
+/// Read in samples, no bound ([`Owed::SupportKept`](scx_num::cert::Owed::SupportKept)).
 ///
 /// # Errors
 ///
@@ -1475,10 +1527,13 @@ const NARROWED: usize = 24;
 pub(crate) fn foot_changed(
     body: &Brep,
     plan: &Plan,
+    told: &[Parted],
     (made, faces): (&Brep, &[crate::MadeFace]),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
+    pay(told.len() as u64, budget, cx.stop)?;
+    let mut asked: BTreeSet<(usize, bool)> = told.iter().map(|at| (at.chain, at.top)).collect();
     // the faces made, then those beside them
     let mut on: Vec<FaceId> = Vec::with_capacity(faces.len());
     let mut held: BTreeSet<FaceId> = BTreeSet::new();
@@ -1505,7 +1560,7 @@ pub(crate) fn foot_changed(
             }
         }
     }
-    for planned in plan.chains() {
+    for (chain, planned) in plan.chains().iter().enumerate() {
         let Some(trace) = planned.trace() else {
             continue;
         };
@@ -1513,32 +1568,73 @@ pub(crate) fn foot_changed(
             .iter()
             .flatten()
         {
+            let refused = asked.remove(&(chain, end.top));
             if end.across.is_empty() {
+                if refused {
+                    return Ok(false);
+                }
                 continue;
             }
             let Some(out) = past(body, end, budget, cx)? else {
                 return Ok(false);
             };
-            if out.lost || out.to.is_none() {
+            if out.lost || out.to.is_none() || refused && out.seams.is_empty() {
                 return Ok(false);
             }
-            if out.seams.is_empty() {
-                continue;
-            }
-            let Some(at) = sections_inside(body, end, &out, budget, cx)? else {
+            if !out.seams.is_empty() && !held_there(body, (made, &on), end, &out, budget, cx)? {
                 return Ok(false);
-            };
-            for c in at {
-                if !made_there(made, &on, end, &c, budget, cx)? {
-                    return Ok(false);
-                }
             }
         }
     }
-    Ok(true)
+    // an end that was refused and is not read here is not known to be right
+    Ok(asked.is_empty())
 }
 
-/// The sections of `end`'s run over its whole march `out`, closer together where a foot passes the end
+/// Whether `made` has the sections of `end`'s run over its march `out`, and a witness of each change
+/// inside the end face ([`foot_changed`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn held_there(
+    body: &Brep,
+    (made, on): (&Brep, &[FaceId]),
+    end: &End<'_>,
+    out: &Past,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let zone = cx.doc.resolution().zone().mm();
+    // the changes with a foot inside the end face, as they come toward the end, and the witnesses found
+    let mut changes: Vec<(f64, bool)> = Vec::with_capacity(out.seams.len());
+    for (t, c) in &out.seams {
+        let Some([a, b]) = end.by.depths(c, budget, cx.stop)? else {
+            return Ok(false);
+        };
+        changes.push((*t, a.max(b) <= zone));
+    }
+    let Some(at) = sections_inside(body, end, out, budget, cx)? else {
+        return Ok(false);
+    };
+    for (t, c) in &at {
+        let Some(inside) = made_there(made, on, end, c, budget, cx)? else {
+            return Ok(false);
+        };
+        // the change this section is past, the last before it on the way to the end: in increasing
+        // parameters as they are listed
+        let past = if end.top {
+            changes.partition_point(|x| x.0 < *t).checked_sub(1)
+        } else {
+            Some(changes.partition_point(|x| x.0 <= *t))
+        };
+        if inside && let Some((_, seen)) = past.and_then(|k| changes.get_mut(k)) {
+            *seen = true;
+        }
+    }
+    Ok(changes.iter().all(|x| x.1))
+}
+
+/// The sections of `end`'s run over its whole march `out`, each with its parameter, closer together where a foot passes the end
 /// face; `None` where one is not known.
 fn sections_inside(
     body: &Brep,
@@ -1546,7 +1642,7 @@ fn sections_inside(
     out: &Past,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<Vec<Chord>>, InsertError> {
+) -> Result<Option<Vec<(f64, Chord)>>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let zone = cx.doc.resolution().zone().mm();
     let [lo, hi] = out.over;
@@ -1570,7 +1666,7 @@ fn sections_inside(
             inside.push(depths.map(|d| d > zone));
         }
         if !finer {
-            return Ok(Some(at));
+            return Ok(Some(ts.into_iter().zip(at).collect()));
         }
         let mut next = Vec::with_capacity(ts.len() + 2 * FINER);
         let pairs = ts.iter().zip(ts.iter().skip(1));
@@ -1584,7 +1680,8 @@ fn sections_inside(
     Ok(None)
 }
 
-/// Whether the section `c` is on the surface of `made`: its feet and what is between them, as far as it is
+/// Whether any of the section `c` is inside the end face, where all that is so is on the surface of `made`;
+/// `None` where some is not, or is not known: its feet and what is between them, as far as it is
 /// inside the end face, on the faces `on`. Not whether its feet are on the edges there: a round leaves
 /// its support along a tangent, so that an edge far to the side of the foot is the same body.
 fn made_there(
@@ -1594,7 +1691,7 @@ fn made_there(
     c: &Chord,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Option<bool>, InsertError> {
     let [a, b] = c.feet;
     // its places at equal steps, and the last one inside the end face
     let chord = end.run.blend().section() == Section::Chord;
@@ -1609,13 +1706,15 @@ fn made_there(
             .map(|out| c.centre + out.as_vec() * radius)
     };
     let mut before: Option<(f64, bool)> = None;
+    let mut any = false;
     for k in 0..=BETWEEN {
         let w = k as f64 / BETWEEN as f64;
         let Some(inside) = inside_at(end, point(w), budget, cx)? else {
-            return Ok(false);
+            return Ok(None);
         };
+        any |= inside;
         if inside && !on_one(made, on, point(w), budget, cx)? {
-            return Ok(false);
+            return Ok(None);
         }
         if let Some((w0, was)) = before
             && was != inside
@@ -1626,16 +1725,16 @@ fn made_there(
                 match inside_at(end, point(mid), budget, cx)? {
                     Some(true) => within = mid,
                     Some(false) => past = mid,
-                    None => return Ok(false),
+                    None => return Ok(None),
                 }
             }
             if !on_one(made, on, point(within), budget, cx)? {
-                return Ok(false);
+                return Ok(None);
             }
         }
         before = Some((w, inside));
     }
-    Ok(true)
+    Ok(Some(any))
 }
 
 /// Whether `q` is inside `end`'s face by more than a zone; `None` where that is not known.

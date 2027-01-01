@@ -16,9 +16,10 @@
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Event, NoTrace, PlainCx, Scratch, Settings, Trace, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve, Ellipse};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -273,6 +274,64 @@ fn a_rims_foot_changes_at_the_rounds_edge() {
                     (got - truth).abs() < 3e-5,
                     "{rim:?} {section:?} {size}: {got}, not {truth}"
                 );
+            }
+        }
+    }
+}
+
+/// Blends whose change is so close to the side that the route of one support refuses them and only the sheet
+/// of both builds them, volumes integrated as above.
+#[test]
+fn a_rims_blend_that_only_the_sheet_builds_close_to_the_side() {
+    for ((big, r, a, h), seam, size, truth) in [
+        ((10.0, 6.2, 7.7, -1.24), 90.0, 1.609_205, 10.065_202),
+        ((10.0, 2.5, 4.0, -1.75), 270.0, 1.876_062, 4.079_681),
+        ((4.5, 2.5, 2.9, -1.75), 270.0, 0.897_108, 0.806_549),
+        ((3.0, 6.2, 7.7, -4.34), 146.2, 2.648_869, 17.920_739),
+    ] {
+        let rim = Rim {
+            of: Of::Boss,
+            big,
+            r,
+            a,
+            h,
+        };
+        let (body, ring) = part(rim, seam);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = blended(&body, ring.clone(), (size, Section::Circle), proofs);
+            let what = format!("{rim:?} {size} {proofs:?}");
+            right_or_parted(made, (rim.of, &body, truth), false, &what);
+        }
+    }
+}
+
+/// Rounds past the size from which the piece on the corner's round has sections over 113 degrees wide before
+/// the side, so that its net writes them in two halves and the piece on the flat in one arc. Both
+/// pieces share the section at the change. The widest is .006 under the size whose ball is
+/// stuck at the side, `45.8125 / 19`; from there up the change is too close to it, and is refused.
+#[test]
+fn a_rims_round_that_widens_past_its_foots_change_is_sewn() {
+    let rim = Rim {
+        of: Of::Hole,
+        big: 3.0,
+        r: 2.5,
+        a: 4.0,
+        h: -1.75,
+    };
+    for seam in [35.13, 90.0] {
+        let (body, ring) = part(rim, seam);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (size, truth) in [
+                (2.1, 5.269_973),
+                (2.15, 5.562_581),
+                (2.2, 5.866_287),
+                (2.3, 6.511_293),
+                (2.4, 7.218_775),
+                (2.405, 7.256_244),
+            ] {
+                let made = blended(&body, ring.clone(), (size, Section::Circle), proofs);
+                let what = format!("{size}, seam at {seam}, {proofs:?}");
+                right_or_parted(made, (rim.of, &body, truth), false, &what);
             }
         }
     }
@@ -684,6 +743,30 @@ fn a_rims_foot_changes_beside_a_spline_corner() {
     }
 }
 
+/// The part of `rim` whose side is a cylinder of 40 hollowed out of it, touching `y = 0` at the rim's axis.
+fn hollowed(rim: Rim) -> Brep {
+    let raw = bx([0.0, -10.0, 0.0], [60.0, 60.0, TOP]);
+    let corner = edges(&raw, |q| q.x.abs() < 1e-9 && (q.z - TOP).abs() < 1e-9);
+    let rounded = blended(&raw, corner, (rim.big, Section::Circle), Proofs::Prove).unwrap();
+    let doc = Document::default();
+    let tool = |at: Frame, r: f64, height: f64| {
+        cylinder(&at, mm(r), mm(height), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let (x, z) = (
+        rim.big + rim.a,
+        if rim.of == Of::Hole { -1.0 } else { TOP - 5.0 },
+    );
+    let (op, height) = match rim.of {
+        Of::Hole => (BooleanOp::Subtract, TOP + 2.0),
+        Of::Boss => (BooleanOp::Union, 15.0),
+    };
+    let whole = joined(&rounded, &tool(up([x, rim.h, z], 90.0), rim.r, height), op);
+    let side = tool(up([x, -40.0, -20.0], 90.0), 40.0, 80.0);
+    joined(&whole, &side, BooleanOp::Subtract)
+}
+
 /// A side that is no plane, a cylinder of 40 hollowed out of it, touching `y = 0` at the rim's axis: no
 /// sheet is cut by it. The chamfer that ran on over the round there, 0.0027 off, is refused by name.
 #[test]
@@ -696,26 +779,7 @@ fn a_rims_foot_change_cut_by_a_curved_side_is_refused() {
             a: 4.5,
             h: 2.4,
         };
-        let raw = bx([0.0, -10.0, 0.0], [60.0, 60.0, TOP]);
-        let corner = edges(&raw, |q| q.x.abs() < 1e-9 && (q.z - TOP).abs() < 1e-9);
-        let rounded = blended(&raw, corner, (rim.big, Section::Circle), Proofs::Prove).unwrap();
-        let doc = Document::default();
-        let tool = |at: Frame, r: f64, height: f64| {
-            cylinder(&at, mm(r), mm(height), &mut PlainCx::new().cx(&doc))
-                .unwrap()
-                .body
-        };
-        let (x, z) = (
-            rim.big + rim.a,
-            if of == Of::Hole { -1.0 } else { TOP - 5.0 },
-        );
-        let (op, height) = match of {
-            Of::Hole => (BooleanOp::Subtract, TOP + 2.0),
-            Of::Boss => (BooleanOp::Union, 15.0),
-        };
-        let whole = joined(&rounded, &tool(up([x, rim.h, z], 90.0), rim.r, height), op);
-        let side = tool(up([x, -40.0, -20.0], 90.0), 40.0, 80.0);
-        let body = joined(&whole, &side, BooleanOp::Subtract);
+        let body = hollowed(rim);
         let ring = ring(&body, rim);
         let made = blended(&body, ring, (3.2, Section::Chord), Proofs::Prove);
         right_or_parted(made, (of, &body, truth), true, &format!("{of:?}"));
@@ -830,41 +894,312 @@ fn a_rims_foot_change_on_less_than_it_takes_ends_in_the_budget() {
 
 /// A little past the size at which the change comes to the side the flat and the round are not told apart
 /// between the two, in samples: the body is right and says that it owes the bound, in both proof
-/// modes. Where the sheet of both is built, nothing is owed for it.
+/// modes, beside a wall written as a spline too. The boss's round there is refused by the route of one
+/// support and built as the sheet of both after it, which is owed as a second try. Where the sheet of both is built, nothing is owed for it.
 #[test]
 fn a_change_its_supports_are_not_told_apart_at_owes_the_bound() {
     let doc = Document::default();
-    for (r, a, h, size, owes) in [
-        (6.2, 7.7, -1.24, 1.609_205, true),
-        (2.5, 4.5, 2.4, 2.6, false),
+    let (hole, boss) = (Of::Hole, Of::Boss);
+    let (chord, circle) = (Section::Chord, Section::Circle);
+    for (wall, (of, big, r, a, h), section, size, [owes, again]) in [
+        (
+            false,
+            (hole, 10.0, 6.2, 7.7, -1.24),
+            circle,
+            1.609_205,
+            [true, false],
+        ),
+        (
+            false,
+            (boss, 10.0, 6.2, 7.7, -1.24),
+            circle,
+            1.609_205,
+            [true, true],
+        ),
+        (
+            false,
+            (hole, 10.0, 2.5, 4.5, 2.4),
+            circle,
+            2.6,
+            [false, false],
+        ),
+        (
+            true,
+            (boss, 15.0, 2.0, 3.0, -1.5),
+            chord,
+            1.75,
+            [true, false],
+        ),
     ] {
-        let rim = Rim {
-            of: Of::Hole,
-            big: 10.0,
-            r,
-            a,
-            h,
+        let rim = Rim { of, big, r, a, h };
+        let (drawn, _) = part(rim, 90.0);
+        let body = if wall {
+            as_splines(&drawn, Splines::Wall)
+        } else {
+            drawn
         };
-        let (body, ring) = part(rim, 90.0);
+        let size = match section {
+            Section::Chord => Size::Chamfer(Chamfer::Equal(mm(size))),
+            _ => Size::Radius(mm(size)),
+        };
         let asks = [BlendAsk {
-            edges: ring,
-            size: Size::Radius(mm(size)),
-            section: Section::Circle,
+            edges: ring(&body, rim),
+            size,
+            section,
         }];
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let settings = Settings::new().with_proofs(proofs);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let out = blend(&body, &asks, &mut cx).unwrap();
-            let kind = WarningKind::Sampled {
-                owed: Owed::SupportKept,
-            };
-            let said = out.done.report.warnings.iter().any(|w| w.kind == kind);
-            assert_eq!(
-                said, owes,
-                "h {h}, {proofs:?}: {:?}",
-                out.done.report.warnings
-            );
+            let warnings = &out.done.report.warnings;
+            for (owed, owes) in [(Owed::SupportKept, owes), (Owed::ScxRetry, again)] {
+                let kind = WarningKind::Sampled { owed };
+                let said = warnings.iter().any(|w| w.kind == kind);
+                assert_eq!(said, owes, "{rim:?}, {proofs:?}: {owed:?}, {warnings:?}");
+            }
         }
+    }
+}
+
+/// `body` with its circles written as ellipses of two equal axes.
+fn as_ellipses(body: &Brep) -> Brep {
+    let mut draft = body.edit();
+    for e in body.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = e.shape()
+        {
+            let same = Ellipse::new(*c.frame(), c.radius(), c.radius(), c.sense()).unwrap();
+            draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Ellipse(same),
+                interval: *interval,
+            };
+        }
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// The rim's circles written as ellipses with two equal axes, which are not read as a rim there: the volumes of
+/// the circles' part where the foot changes past the side, for a chamfer and a round,. Beside a
+/// corner of 4.5 and of 3, where the change is a hair from the side, the same answer as the circles.
+#[test]
+fn a_rims_circles_written_as_ellipses_give_the_same_blend() {
+    for ((big, r, a, h), size, truths) in [
+        ((10.0, 2.5, 4.5, 2.4), 2.6, [54.328_877, 22.358_412]),
+        ((15.0, 2.5, 3.5, 2.4), 2.3, [41.884_802, 17.573_424]),
+    ] {
+        let rim = Rim {
+            of: Of::Hole,
+            big,
+            r,
+            a,
+            h,
+        };
+        let body = as_ellipses(&part(rim, 90.0).0);
+        for (section, truth) in SECTIONS.into_iter().zip(truths) {
+            let made = blended(&body, ring(&body, rim), (size, section), Proofs::Prove);
+            let what = format!("{big} {section:?}");
+            right_or_parted(made, (rim.of, &body, truth), false, &what);
+        }
+    }
+    // where the circles are refused the ellipses are, and where they build the ellipses build the same
+    for ((big, r, a, h), size) in [((4.5, 2.5, 2.9, -0.5), 0.46), ((3.0, 2.5, 2.9, -0.5), 0.46)] {
+        let rim = Rim {
+            of: Of::Hole,
+            big,
+            r,
+            a,
+            h,
+        };
+        let (body, drawn) = part(rim, 90.0);
+        let copy = as_ellipses(&body);
+        let of = |body: &Brep, ring: Vec<EdgeId>| {
+            let made = blended(body, ring, (size, Section::Circle), Proofs::Prove);
+            assert!(made.is_ok() || parted(&made), "{big}: {made:?}");
+            made.ok().map(|made| moved(rim.of, body, &made))
+        };
+        let (circles, ellipses) = (of(&body, drawn), of(&copy, ring(&copy, rim)));
+        match (circles, ellipses) {
+            (Some(a), Some(b)) => assert!((a - b).abs() < 1e-6, "{big}: {a}, {b}"),
+            (a, b) => assert_eq!(a, b, "{big}"),
+        }
+    }
+}
+
+/// How far a round of `rim`, a ball of `size`, is from the true one where it goes on over one support past
+/// the change of its foot: over the corner's round where `round`, else over the flat. The most over sections
+/// up to `reach` radians about the rim's axis past the change, and over the part of each inside the side: `y = 0`,
+/// or a cylinder of 40 hollowed out of it that touches it at the rim's axis. No kernel in it.
+///
+/// In a section the ball touches the wall, so both balls stand on one upright line; their sections
+/// differ by the height of the centre alone.
+fn off_the_true_round(rim: Rim, size: f64, round: bool, hollow: bool, reach: f64) -> f64 {
+    const SECTIONS: u32 = 1200;
+    const PLACES: u32 = 1200;
+    let Rim { of, big, r, a, h } = rim;
+    let sign = if of == Of::Boss { 1.0 } else { -1.0 };
+    let (axis, out) = (big + a, r + size);
+    let change = fmath::acos(-a / out);
+    // the end below the axis of a rim that goes round the far side of it, or the one above
+    let from = if h > 0.0 {
+        2.0 * core::f64::consts::PI - change
+    } else {
+        change
+    };
+    let mut most = 0.0_f64;
+    for i in 0..=SECTIONS {
+        let (sin, cos) = fmath::sin_cos(from + reach * f64::from(i) / f64::from(SECTIONS));
+        let (x, y) = (axis + out * cos, h + out * sin);
+        let over = x - big;
+        let flat = TOP + sign * size;
+        let rolled = big + sign * size;
+        let corner = TOP - big + (rolled * rolled - over * over).sqrt();
+        let (made, truth) = if round {
+            (corner, flat)
+        } else {
+            (flat, corner)
+        };
+        // from the ball's centre to the wall, and to the support
+        let wall = Vec3::new(-cos, -sin, 0.0);
+        let foot = if round {
+            Vec3::new(over, 0.0, made - (TOP - big)) * (-sign / rolled)
+        } else {
+            Vec3::new(0.0, 0.0, -sign)
+        };
+        let angle = fmath::acos(wall.dot(foot));
+        for k in 0..=PLACES {
+            let u = angle * f64::from(k) / f64::from(PLACES);
+            let on = wall * fmath::sin(angle - u) + foot * fmath::sin(u);
+            let p = Point3::new(x, y, made) + on * (size / fmath::sin(angle));
+            let inside = if hollow {
+                fmath::hypot(p.x - axis, p.y + 40.0) >= 40.0
+            } else {
+                p.y >= 0.0
+            };
+            if inside {
+                let at = p.distance(Point3::new(x, y, truth));
+                most = most.max((at - size).abs());
+            }
+        }
+    }
+    most
+}
+
+/// Rounds that 0.9.0 built right by volume and that are refused now: past the change of the foot they
+/// went on over one support, and were off the true round by a little more than the tolerance of
+/// 1e-5 inside the body. That is read here from the balls alone, at places of their sections: at least so
+/// far. The nearest is 1.18e-5 off.
+#[test]
+fn a_round_refused_at_its_foots_change_was_off_by_more_than_the_tolerance() {
+    let boss = Rim {
+        of: Of::Boss,
+        big: 10.0,
+        r: 2.5,
+        a: 3.5,
+        h: 2.0,
+    };
+    let near = off_the_true_round(boss, 10.0 / 3.0, true, true, 0.12);
+    assert!((1.17e-5..1.19e-5).contains(&near), "{near}");
+    let body = hollowed(boss);
+    let size = (10.0 / 3.0, Section::Circle);
+    let made = blended(&body, ring(&body, boss), size, Proofs::Prove);
+    assert!(parted(&made), "{made:?}");
+    for (big, off) in [(10.0, 1.560e-5), (4.5, 3.685e-5), (3.0, 5.861e-5)] {
+        let rim = Rim {
+            of: Of::Hole,
+            big,
+            r: 2.5,
+            a: 2.9,
+            h: -0.5,
+        };
+        let size = 0.4598;
+        let got = off_the_true_round(rim, size, false, false, 0.12);
+        assert!(
+            (0.99 * off..1.001 * off).contains(&got),
+            "{big}: {got}, not {off}"
+        );
+        let (body, ring) = part(rim, 90.0);
+        let made = blended(&body, ring, (size, Section::Circle), Proofs::Prove);
+        assert!(parted(&made), "{big}: {made:?}");
+    }
+}
+
+/// A trace that sets the stop at the `at`th turn it hears of.
+struct StopAt<'a> {
+    stop: &'a Stop,
+    at: u32,
+    seen: core::sync::atomic::AtomicU32,
+}
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if matches!(event, Event::Progress { .. }) {
+            let seen = 1 + self
+                .seen
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            if seen == self.at {
+                self.stop.set();
+            }
+        }
+    }
+}
+
+/// The rim with the far top edge, whose sheet is refused for the two together and whose chains are then built
+/// in turns: both tries are on one grant. No answer took more than it was given; one unit less than the
+/// whole is a spent budget, as is a grant that the first try leaves too little of; and a stop set as either
+/// turn begins ends the blend there.
+#[test]
+fn a_rim_built_in_turns_is_on_what_the_refused_blend_left() {
+    let rim = Rim {
+        of: Of::Hole,
+        big: 10.0,
+        r: 2.0,
+        a: 3.0,
+        h: -1.5,
+    };
+    let (body, mut asked) = part(rim, 90.0);
+    asked.extend(edges(&body, |q| {
+        (q.x - 60.0).abs() < 1e-9 && (q.z - TOP).abs() < 1e-9
+    }));
+    let asks = [BlendAsk {
+        edges: asked,
+        size: Size::Chamfer(Chamfer::Equal(mm(2.3))),
+        section: Section::Chord,
+    }];
+    let doc = Document::default();
+    let run = |grant: Option<u64>, at: u32| {
+        let settings = grant.map_or_else(Settings::new, |n| Settings::new().with_budget(n));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let trace = StopAt {
+            stop: &stop,
+            at,
+            seen: 0.into(),
+        };
+        let made = {
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+            blend(&body, &asks, &mut cx).map(|b| b.done.report.work)
+        };
+        (made, scratch.charged(), trace.seen.into_inner())
+    };
+    let (made, all, turns) = run(None, 0);
+    assert_eq!((made.unwrap(), turns), (all, 2));
+    for grant in [all / 4, all / 2, all - all / 4, all - 1] {
+        let (made, _, _) = run(Some(grant), 0);
+        let e = made.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {all}: {e:?}");
+    }
+    let mut enough = all;
+    while let (Err(e), _, _) = run(Some(enough), 0) {
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{enough}: {e:?}");
+        enough *= 2;
+        assert!(enough <= 64 * all, "{enough}");
+    }
+    assert_eq!(run(Some(enough), 0).0.unwrap(), all);
+    for at in [1, 2] {
+        let (made, used, turns) = run(None, at);
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::Cancelled);
+        assert!(turns == at && used < all, "{used} of {all}");
     }
 }

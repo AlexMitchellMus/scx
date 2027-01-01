@@ -114,6 +114,7 @@ use crate::{Bend, BlendAsk, GeomError, InsertError, MadeBlend, MadeFace, PlanErr
 mod corner;
 mod cut_seam;
 mod even_rail;
+mod halved_arc;
 mod spent_wall;
 
 use even_rail::{EvenRail, Rail};
@@ -127,7 +128,9 @@ const START: usize = 16;
 mod ring;
 mod touching;
 
-pub(crate) use cut_seam::{cut_seam, cut_seam_refused, foot_changed, parted_end, parted_on_wider};
+pub(crate) use cut_seam::{
+    Parted, cut_seam, cut_seam_refused, foot_changed, parted_end, parted_on_wider, sheet_asked,
+};
 pub(crate) use ring::{net_ring, ring_trim};
 pub(crate) use touching::{Arc1, Rim, Touch, Uncut, rims_trim};
 
@@ -3137,7 +3140,22 @@ fn written(
             } else {
                 (q1 + scale * over.min(), -scale)
             };
-            let Some(pcurve) = line(Point2::new(uq, from), Vec2::new(0.0, dir)) else {
+            // one net's arc may be the other's in two halves, whose `v` is no even map of its own (#2724);
+            // not on a foot at the floor, where the section is a part of the net's
+            let halved = (p.across(end) == p.v && q.across(0) == q.v)
+                .then(|| {
+                    let Some(Curve::Nurbs(own)) = section(q, 0) else {
+                        return None;
+                    };
+                    let Curve::Nurbs(c) = &curve else {
+                        return None;
+                    };
+                    let v = if same { [q0, q1] } else { [q1, q0] };
+                    halved_arc::pcurve((c, over), &own, uq, v)
+                })
+                .flatten();
+            let Some(pcurve) = halved.or_else(|| line(Point2::new(uq, from), Vec2::new(0.0, dir)))
+            else {
                 return Ok(None);
             };
             // the edge proved within the tolerance of the later piece's net there
