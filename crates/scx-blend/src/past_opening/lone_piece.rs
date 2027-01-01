@@ -104,6 +104,9 @@ pub enum BesideWhy {
     /// The opening's side goes on in other faces within the blend, past a fold or over more than one
     /// smooth joint, and the ordinary blend is not known to end on all of them.
     Folds,
+    /// The opening's floor has a hole or a step down that the blend reaches, or so nearly that it is not
+    /// told.
+    HoleInFloor,
     /// A step gave nothing: a fill, the blend that ends in the flat face, or the cut.
     NotBuilt,
 }
@@ -131,6 +134,7 @@ impl std::fmt::Display for BesideWhy {
             Self::FreeForm => {
                 "the faces about it are free-form, and reading them as simpler ones is turned off"
             }
+            Self::HoleInFloor => "the blend reaches a hole or a step down in the opening's floor",
             Self::NotBuilt => "a step of it was not built",
         })
     }

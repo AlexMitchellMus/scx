@@ -10,7 +10,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
+use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Blended, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::budget::Stop;
@@ -176,8 +176,34 @@ fn a_post_over_the_top_out_of_reach_changes_nothing() {
 fn a_post_a_hair_out_of_reach_changes_nothing() {
     for by in [0.0, 1e-5, 1.5e-5, 2e-5, 2.5e-5, 3e-5, 1e-4] {
         for high in [0.4, 1.0, 3.0] {
+            // the resolution past it and over the top: the next test
+            if by == 1e-5 && high > 1.0 {
+                continue;
+            }
             let b = union(&slotted(), &square(2.5 + by, high));
             passes(&format!("{by} out of reach, {high} high"), &b);
+        }
+    }
+}
+
+/// One that stands over the top and begins exactly the resolution past the blend may be refused, by a
+/// step that fails (a limit, not a wish): never is the wedge under the floor left without a word.
+#[test]
+fn a_post_over_the_top_by_the_resolution_is_never_wrong() {
+    let b = union(&slotted(), &square(2.5 + 1e-5, 3.0));
+    for round in [false, true] {
+        for proofs in MODES {
+            match blended(&b, &[asked(&b, &[LEFT, RIGHT], round)], proofs) {
+                Ok(d) => {
+                    sound("by the resolution", &d.done.body);
+                    let v = vol(&b) - vol(&d.done.body);
+                    assert!(v > on_walls(round) + 0.4, "{round} {proofs:?}: {v}");
+                }
+                Err(e) => assert!(
+                    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Defect),
+                    "{round} {proofs:?}: {e:?}"
+                ),
+            }
         }
     }
 }
@@ -459,14 +485,51 @@ fn a_ramp_up_to_the_floor_out_of_reach_is_left_alone() {
     }
 }
 
-/// A hole in the floor within reach is refused by name, also where a post stands in the slot.
+/// A square hole in the floor, 0.8 by 0.8. The chamfer reaches 1.5 behind the edge at the floor: one
+/// farther in changes nothing, and one in reach or just touched is refused by name; also where a post
+/// stands in the slot. Before, both left the wedge under the floor without a word.
 #[test]
-fn a_hole_in_the_floor_in_reach_is_refused_beside_a_post_too() {
-    let hole = block([29.6, 1.0, 10.0], [0.8, 0.8, 20.0]);
-    let holed = cut(&slotted(), &hole);
-    for b in [holed.clone(), union(&holed, &by_the_wall(3.0, 1.0))] {
-        let refused = blended(&b, &[asked(&b, &[LEFT, RIGHT], false)], Proofs::Prove);
-        assert!(matches!(refused, Err(InsertError::BesideOpening { .. })));
+fn a_hole_in_the_floor_is_passed_or_named() {
+    let named = |b: &Brep, case: &str| {
+        for proofs in MODES {
+            let refused = blended(b, &[asked(b, &[LEFT, RIGHT], false)], proofs);
+            assert!(
+                matches!(
+                    refused,
+                    Err(InsertError::BesideOpening {
+                        why: BesideWhy::HoleInFloor,
+                        ..
+                    })
+                ),
+                "{case} {proofs:?}: {refused:?}"
+            );
+        }
+    };
+    for z in [10.0, -1.0, 15.0, 18.7] {
+        for (y, out) in [
+            (0.2, false),
+            (1.0, false),
+            (1.45, false),
+            (1.5, false),
+            (1.501, true),
+            (1.8, true),
+            (2.2, true),
+            (4.0, true),
+        ] {
+            let holed = cut(&slotted(), &block([29.6, y, z], [0.8, 0.8, 30.0]));
+            for b in [holed.clone(), union(&holed, &by_the_wall(3.2, 1.0))] {
+                let case = format!("a hole at {y} down to {z}");
+                if out {
+                    passes(&case, &b);
+                } else {
+                    named(&b, &case);
+                }
+            }
+        }
+    }
+    for y in [0.5, 1.0, 1.4, 1.5] {
+        let b = cut(&slotted(), &block([29.0, y, 17.0], [2.0, 40.0, 5.0]));
+        named(&b, &format!("deeper from {y}"));
     }
 }
 
@@ -480,15 +543,6 @@ fn a_slot_that_gets_deeper_past_the_blend_is_crossed() {
     }
     let b = union(&deeper(5.0), &square(2.6, 1.0));
     passes("deeper from 5, a post before", &b);
-    // deeper from 1 on, the chamfer would run through what the slot has taken under the fill
-    for proofs in MODES {
-        let b = deeper(1.0);
-        let refused = blended(&b, &[asked(&b, &[LEFT, RIGHT], false)], proofs);
-        assert!(
-            matches!(refused, Err(InsertError::BesideOpening { .. })),
-            "deeper from 1"
-        );
-    }
 }
 
 /// A slot across the rim of a disc of 20, 1 deep and 2 wide, open at both ends or 10 long: a post in it

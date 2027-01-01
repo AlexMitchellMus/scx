@@ -17,8 +17,9 @@
 //! floors. A flat face across from the floors, or leaning to the run, bounds the column too. Along
 //! the run it ends at a flat face square to it, or comes out of the part, or, where it goes on past
 //! the blend, the filling stops there. An opening of another shape is not read, and leaves the pieces
-//! to the ordinary blend, whose ends lie on the walls; but one that is not read for a hole in its floor
-//! is refused by name.
+//! to the ordinary blend, whose ends lie on the walls; but one that is not read and has a hole in its
+//! floor is refused by name. Over a hole in the floor or a step down that the blend does not reach the
+//! filling lies and leaves it as it is; one that it reaches is that refusal.
 //!
 //! **Where something stands in it** (a post on the floor, #3597), what counts at a convex edge is
 //! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
@@ -522,9 +523,14 @@ struct Reader<'a> {
     over: bool,
     /// Whether something is seen to stand in the opening of a convex edge.
     stands: bool,
-    /// Whether that opening has a face that is not read and does not stand in it, as a hole in its floor:
-    /// where the blend passes under the floor it may not be left to the ordinary blend.
+    /// Whether that opening has a face that does not stand in it, as a hole's in its floor: if it is not read
+    /// and the blend passes under the floor, it may not be left to the ordinary blend.
     blocked: bool,
+    /// Whether the blend reaches such a hole or step down, or comes too near it to tell.
+    pit: bool,
+    /// Where the blend being read begins on a straight convex edge between flat faces, and what it takes
+    /// there.
+    takes: Option<(Point3, Wedge)>,
 }
 
 impl<'a> Reader<'a> {
@@ -539,6 +545,8 @@ impl<'a> Reader<'a> {
             over: false,
             stands: false,
             blocked: false,
+            pit: false,
+            takes: None,
         }
     }
 }
@@ -934,7 +942,11 @@ fn read_pairs(
             return Err(InsertError::BesideOpening {
                 edge: a.edge,
                 wall: a.wall,
-                why: BesideWhy::NotBuilt,
+                why: if reader.pit {
+                    BesideWhy::HoleInFloor
+                } else {
+                    BesideWhy::NotBuilt
+                },
             });
         }
         // the ordinary blend ends on the two walls' planes and leaves out what lies over the
@@ -1215,6 +1227,18 @@ struct Stop {
     stands: Option<f64>,
 }
 
+/// What a face is to the filling of a convex edge's opening ([`Reader::amid`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Amid {
+    /// The filling stops before it or goes round it.
+    Stands,
+    /// A pit's, a hole in the floor or a step down, that the blend does not reach: the filling lies over
+    /// it and leaves it as it is.
+    Under,
+    /// Not told.
+    Unread,
+}
+
 impl Stop {
     /// Has the filling stop, below or above, before what begins `by` past the blend there; `false` where
     /// it begins no farther than the blend goes.
@@ -1344,6 +1368,11 @@ impl Reader<'_> {
                 && matches!(sides, [Side::Flat(_), Side::Flat(_)])
         });
         let wedge = flat_rails.and_then(|r| Wedge::of(a.ask, r));
+        // (of another section the triangle to the rails, that holds it)
+        self.takes = flat_rails.map(|rails| {
+            let round = false;
+            (a.at, wedge.unwrap_or(Wedge { rails, round }))
+        });
         for &(e, _) in &starts {
             let Some(run) = self.straight(e, near) else {
                 continue;
@@ -2075,20 +2104,21 @@ impl Reader<'_> {
         Ok(false)
     }
 
-    /// Whether the face `g` rises out of the face `f` into the opening at the middle `at` of the edge `e`
-    /// between them, whatever surface it lies on.
+    /// How steeply the face `g` rises out of the face `f` into the opening at the middle `at` of the edge
+    /// `e` between them, whatever surface it lies on: 1 straight up, below 0 down into the part, and 0
+    /// also where that is not told.
     fn rises(
         &mut self,
         (e, at): (EdgeId, Point3),
         [g, f]: [FaceId; 2],
         cx: &Cx<'_>,
-    ) -> Result<bool, InsertError> {
+    ) -> Result<f64, InsertError> {
         let body = self.body;
         let (Some(n), Some(m)) = (self.out(f, at, cx)?, self.out(g, at, cx)?) else {
-            return Ok(false);
+            return Ok(0.0);
         };
         let Some(edge) = body.edge(e) else {
-            return Ok(false);
+            return Ok(0.0);
         };
         self.pay(1 + edge.fins().len() as u64, cx)?;
         let into = || {
@@ -2099,23 +2129,40 @@ impl Reader<'_> {
             let sense = edge.fins().find(|x| x.face == g)?.sense;
             into_face(body, g, m, (sense, along.into()))
         };
-        Ok(into().is_some_and(|d| d.dot(n) > FIND))
+        Ok(into().map_or(0.0, |d| d.dot(n)))
     }
 
-    /// Whether the filling of a convex edge's opening can do with the face `g`, that bounds it as no
-    /// other does: `past` the blend it stops before it, whatever it is; nearer it goes round what rises
-    /// from `f`.
+    /// What the filling of a convex edge's opening does about the face `g`, that bounds it as no other
+    /// does: `past` the blend it stops before it, whatever it is; nearer it goes round what rises from
+    /// `f`, and over what goes down from there where the blend does not reach it.
     fn amid(
         &mut self,
-        at: (EdgeId, Point3),
+        (e, at): (EdgeId, Point3),
         [g, f]: [FaceId; 2],
         past: bool,
+        (near, fine): (f64, f64),
         cx: &Cx<'_>,
-    ) -> Result<bool, InsertError> {
-        let rises = self.rises(at, [g, f], cx)?;
+    ) -> Result<Amid, InsertError> {
+        let rise = self.rises((e, at), [g, f], cx)?;
+        let rises = rise > FIND;
         self.stands |= rises;
         self.blocked |= !rises;
-        Ok(past || rises)
+        if past || rises {
+            return Ok(Amid::Stands);
+        }
+        if rise >= -FIND {
+            return Ok(Amid::Unread);
+        }
+        // the blend goes less far in the deeper it is, so it reaches the pit first at its border on the
+        // floor: a straight one at an end. One it touches, or nearly, counts as reached
+        self.pay(2 * POINTS, cx)?;
+        let clear = self.straight(e, near).is_some()
+            && self.takes.is_some_and(|(from, wedge)| {
+                let by = -2.0 * fine;
+                !(self.points(e).iter()).any(|p| wedge.takes(*p - from, by, by))
+            });
+        self.pit |= !clear;
+        Ok(if clear { Amid::Under } else { Amid::Unread })
     }
 
     /// Whether the blend of a straight convex edge between flat faces takes anything from under the floors
@@ -2568,10 +2615,13 @@ impl Reader<'_> {
                 let (above, below_it) = (least - need[1], need[0] - most);
                 let by = above.max(below_it);
                 let Some(q) = q else {
-                    if !met.contains(&g) && !self.amid((e, middle), [g, f], by > fine, cx)? {
-                        return Ok(None);
+                    if !met.contains(&g) {
+                        match self.amid((e, middle), [g, f], by > fine, (near, fine), cx)? {
+                            Amid::Stands => met.insert(g),
+                            Amid::Under => continue,
+                            Amid::Unread => return Ok(None),
+                        };
                     }
-                    met.insert(g);
                     within |= !Stop::before([&mut low, &mut high], [below_it, above], fine);
                     continue;
                 };
@@ -2634,10 +2684,13 @@ impl Reader<'_> {
                     return Ok(None);
                 } else {
                     // the opening goes on on both sides of it, or round it
-                    if !met.contains(&g) && !self.amid((e, middle), [g, f], by > fine, cx)? {
-                        return Ok(None);
+                    if !met.contains(&g) {
+                        match self.amid((e, middle), [g, f], by > fine, (near, fine), cx)? {
+                            Amid::Stands => met.insert(g),
+                            Amid::Under => continue,
+                            Amid::Unread => return Ok(None),
+                        };
                     }
-                    met.insert(g);
                     within |= !Stop::before([&mut low, &mut high], [below_it, above], fine);
                 }
             }
