@@ -68,7 +68,8 @@ pub enum CdtError {
         /// The point's index.
         point: u32,
     },
-    /// More points than a triangulation indexes (`u32::MAX - 4` at most).
+    /// More points than a triangulation holds: `2^31 - 1` at most, and on a 32-bit target
+    /// `2^25 - 1`, where the table of triangles is as large as an allocation can be.
     TooLarge {
         /// The points given.
         points: usize,
@@ -128,7 +129,7 @@ impl fmt::Display for CdtError {
         match *self {
             Self::NotFinite { point } => write!(f, "point {point}: a coordinate is not finite"),
             Self::TooLarge { points } => {
-                write!(f, "{points} points: more than a triangulation indexes")
+                write!(f, "{points} points: more than a triangulation holds")
             }
             Self::NoSuchPoint { segment } => {
                 write!(f, "segment {segment}: names a point not given")
@@ -359,6 +360,7 @@ impl Triangulation {
                 });
             }
         }
+        t.make_room(order.len(), budget);
         if let Some(cache) = cache {
             cache.build(&mut t, &order, budget)?;
         } else {
@@ -457,6 +459,7 @@ impl Triangulation {
         }
         self.t.grow(points)?;
         let order = hilbert_order(self.t.p.get(slot(n)..slot(n + k)).ok_or(CdtError::Lost)?);
+        self.t.make_room(order.len(), budget);
         let mut todo = Vec::new();
         for i in order {
             budget.charge(1)?;
@@ -593,6 +596,7 @@ impl Triangulation {
             // Reuse the emptied cavity stack for the insertion's flips.
             check_size(q as usize + 1)?;
             self.t.grow(&[centre])?;
+            self.t.make_room(1, budget);
             budget.charge(1)?;
             self.t.insert(q, &mut todo, budget)?;
             added += 1;
@@ -608,11 +612,34 @@ impl Triangulation {
     }
 }
 
+/// Refuses more points than a table of triangles can hold, so that no insertion grows it past
+/// what one allocation or the triangles' numbers allow.
 fn check_size(total: usize) -> Result<(), CdtError> {
-    if total >= (NONE - 3) as usize {
+    if total > most_points(isize::MAX as usize) {
         return Err(CdtError::TooLarge { points: total });
     }
     Ok(())
+}
+
+/// The most triangles in a table of at most `bytes` bytes, each with a number below [`NONE`].
+const fn most_triangles(bytes: usize) -> usize {
+    let fit = bytes / size_of::<Tri>();
+    if fit < NONE as usize {
+        fit
+    } else {
+        NONE as usize
+    }
+}
+
+/// The most points whose triangles are in such a table: each adds two to the first one.
+const fn most_points(bytes: usize) -> usize {
+    most_triangles(bytes).saturating_sub(1) / 2
+}
+
+/// The room a table with room for `held` triangles gets when it has to hold `need`: twice what
+/// it had, so that adding points one by one stays cheap, but no more than `most` unless needed.
+fn table_room(need: usize, held: usize, most: usize) -> usize {
+    need.max(held.saturating_mul(2).min(most))
 }
 
 /// What [`Triangulation::refine_kept`] aims for and how far it may go.
@@ -775,13 +802,11 @@ impl Cdt {
         let mut at = Vec::with_capacity(p.len());
         at.extend([0; 3]);
         at.resize(p.len(), NONE);
-        // Each point adds two triangles to the first one.
-        let mut tris = Vec::with_capacity(2 * points.len() + 1);
-        tris.push(Tri {
+        let tris = vec![Tri {
             v: OUTER,
             n: [NONE; 3],
             c: [0; 3],
-        });
+        }];
         Ok(Self {
             p,
             n,
@@ -799,6 +824,18 @@ impl Cdt {
         self.n += k;
         self.at.resize(self.p.len(), NONE);
         Ok(())
+    }
+
+    /// Makes room for the triangles of those of the next `points` insertions that `budget` can
+    /// pay for, one unit each at the least.
+    fn make_room(&mut self, points: usize, budget: &Budget) {
+        let paid = usize::try_from(budget.remaining()).unwrap_or(usize::MAX);
+        let (len, held) = (self.tris.len(), self.tris.capacity());
+        let need = len.saturating_add(points.min(paid).saturating_mul(2));
+        if need > held {
+            let room = table_room(need, held, most_triangles(isize::MAX as usize));
+            self.tris.reserve_exact(room.saturating_sub(len));
+        }
     }
 
     fn pt(&self, v: u32) -> Result<Point2, CdtError> {
@@ -2010,6 +2047,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The size of the table of triangles, without allocating one.
+    #[test]
+    fn the_table_of_triangles_has_a_size_that_can_be_allocated() {
+        // A 32-bit target: 2^25 - 1 points fit in an allocation, one more does not.
+        let small = i32::MAX as usize;
+        assert_eq!(most_points(small), (1 << 25) - 1);
+        let bytes = |points: usize| (2 * points + 1) * size_of::<Tri>();
+        // An allocation's size, rounded up to its alignment, is at most `isize::MAX`.
+        let largest = small - (align_of::<Tri>() - 1);
+        assert!(bytes(most_points(small)) <= largest);
+        assert!(bytes(most_points(small) + 1) > largest);
+        // A 64-bit one: the triangles' numbers end first.
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(most_points(isize::MAX as usize), (1 << 31) - 1);
+            let points = 1_usize << 31;
+            assert_eq!(check_size(points), Err(CdtError::TooLarge { points }));
+            assert_eq!(check_size(points - 1), Ok(()));
+        }
+        assert_eq!((most_triangles(0), most_points(0)), (0, 0));
+        // Doubled while that fits, then what there is, and never less than needed.
+        assert_eq!(table_room(5, 4, 100), 8);
+        assert_eq!(table_room(61, 60, 100), 100);
+        assert_eq!(table_room(99, 4, 100), 99);
+    }
+
+    /// Room is made for the points the budget can pay for, and only after equal points are
+    /// looked for, which are refused before a budget that is used up.
+    #[test]
+    fn room_is_made_for_points_that_can_be_paid_for() {
+        let pts: Vec<Point2> = (0..1000_u32)
+            .map(|i| p(f64::from(i % 37), f64::from(i)))
+            .collect();
+        let held = |grant: u64| {
+            let mut t = Cdt::new(&pts).unwrap();
+            assert!(t.tris.capacity() < 8);
+            t.make_room(pts.len(), &Budget::new(grant));
+            t.tris.capacity()
+        };
+        assert!(held(0) < 8);
+        assert!((21..32).contains(&held(10)));
+        assert!((2001..2010).contains(&held(1000)));
+        assert!((2001..2010).contains(&held(u64::MAX)));
+        // Enough for the whole run: the table is not moved again.
+        let whole = Triangulation::new(&pts, &[], Lenient::No, &mut Budget::unlimited()).unwrap();
+        assert_eq!(whole.t.tris.len(), 2001);
+        assert!(whole.t.tris.capacity() < 2010);
+
+        let equal = Err(CdtError::Duplicate {
+            first: 0,
+            second: 1,
+        });
+        let twice = [p(1.0, 2.0); 2];
+        assert_eq!(triangulate(&twice, &[], &mut Budget::new(0)), equal);
+        let mut cache = InsertionCache::default();
+        let none = &mut Budget::new(0);
+        let cached = Triangulation::new_cached(&twice, &[], Lenient::No, none, &mut cache);
+        assert_eq!(cached.map(|t| t.len()), equal.map(|_| 0));
+        assert!(matches!(
+            triangulate(&pts, &[], &mut Budget::new(0)),
+            Err(CdtError::Exhausted(_))
+        ));
     }
 
     #[test]
