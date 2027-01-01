@@ -1407,6 +1407,10 @@ pub enum WarningKind {
     /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
     /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
     /// Said once each end.
+    ///
+    /// The plane may lean: at the foot of a wall that runs on past the end of its plate, over an underside that
+    /// rises from there by more than 10 degrees, it is that of the plate's end face (row `PF13257`). `face` is the
+    /// underside, and `by` is `None` where the end face isn't square to the edge.
     BlendStoppedUnderRise {
         /// The end of the edge, a vertex of the body given.
         end: VertexId,
