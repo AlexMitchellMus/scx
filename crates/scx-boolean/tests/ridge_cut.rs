@@ -453,7 +453,7 @@ fn a_flat_cut_across_slight_creases_is_clean() {
             let full = scx_check::check(&piece, &mut cx, scx_check::Scope::Full);
             assert_eq!(listed(full.unwrap()), (0, vec![]), "{rows} {c} {proofs:?}");
             let edited = scx_check::Scope::Feature;
-            let since = scx_check::check_edit(&piece, &body, &mut cx, edited);
+            let since = scx_check::check_edit(&piece, &body, None, &mut cx, edited);
             assert_eq!(listed(since.unwrap()), (0, vec![]), "{rows} {c} {proofs:?}");
         }
     }

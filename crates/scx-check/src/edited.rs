@@ -16,6 +16,8 @@ use scx_brep::{Brep, EdgeId, EdgeUse, FaceId, FaceRecord, LoopRecord};
 pub(crate) struct Edited<'a> {
     /// The body asked about.
     pub(crate) now: &'a Brep,
+    /// The body before.
+    base: &'a Brep,
     /// The faces the edit could have moved ([`crate::touched_faces`]), in id order.
     faces: &'a [FaceId],
     /// Of those, which loops it made or changed, by index. None for a face the base lacks.
@@ -36,14 +38,24 @@ pub(crate) enum Changed<'e> {
 impl<'a> Edited<'a> {
     /// The edit from `base` to `now`, given what differs: `faces` as [`crate::touched_faces`] lists them and
     /// `edges` as [`Brep::edges_since`] does.
-    pub(crate) fn new(now: &'a Brep, base: &Brep, faces: &'a [FaceId], edges: &[EdgeId]) -> Self {
+    pub(crate) fn new(
+        now: &'a Brep,
+        base: &'a Brep,
+        faces: &'a [FaceId],
+        edges: &[EdgeId],
+    ) -> Self {
         let loops = (faces.iter())
             .filter_map(|&f| {
                 let (now, was) = (now.face(f)?.record(), base.face(f)?.record());
                 Some((f, changed(now, was, edges)))
             })
             .collect();
-        Self { now, faces, loops }
+        Self {
+            now,
+            base,
+            faces,
+            loops,
+        }
     }
 
     /// The faces the edit could have moved, in id order.
@@ -59,6 +71,34 @@ impl<'a> Edited<'a> {
         self.loops
             .get(&face)
             .map_or(Changed::Face, |l| Changed::Loops(l))
+    }
+
+    /// Where the loops of `face` stand that are as they were, by their place in the body before. `None` for a face
+    /// one of the two bodies lacks.
+    pub(crate) fn places(&self, face: FaceId) -> Option<BTreeMap<usize, usize>> {
+        let (now, was) = (
+            self.now.face(face)?.record(),
+            self.base.face(face)?.record(),
+        );
+        let fresh = match self.of(face) {
+            Changed::No => return Some((0..now.loops.len()).map(|k| (k, k)).collect()),
+            Changed::Face => return None,
+            Changed::Loops(l) => l,
+        };
+        let first = |l: &LoopRecord| l.uses.first().map(|u| u.edge);
+        let old: BTreeMap<EdgeId, usize> = (was.loops.iter().enumerate())
+            .filter_map(|(k, l)| Some((first(l)?, k)))
+            .collect();
+        let as_it_was = (now.loops.iter().enumerate()).zip(fresh);
+        Some(
+            as_it_was
+                .filter(|(_, fresh)| !**fresh)
+                .filter_map(|((k, l), _)| {
+                    let at = *old.get(&first(l)?)?;
+                    same_run(l, was.loops.get(at)?).then_some((at, k))
+                })
+                .collect(),
+        )
     }
 }
 

@@ -11,14 +11,15 @@
 
 use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Document, Entity};
-use scx_check::{Findings, faces_cross};
+use scx_brep::{CrossProof, CrossWhy, Document, Entity};
+use scx_check::{Finding, Findings, Scope, faces_cross};
 use scx_num::budget::Stop;
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
+use crate::faces_cross::{edited, touched};
 use crate::faces_cross_flat_net::{Leaf, Sewing, along};
 
 /// A sheet over the unit square: its corners at `u, v` = 00, 10, 01, 11 with straight sides but the two
@@ -86,5 +87,43 @@ fn a_wall_that_may_cross_beside_its_touch_leaves_both_faces_unchecked() {
                 assert_eq!(f.is_proved(), low < 0.0, "{name}");
             }
         }
+    }
+}
+
+/// A doubt about the pair alone, with no finding beside it, is a pair that the base's check did not clear: a proof
+/// that the pair is inherited does not stand, and it is asked again. That the shells touch is taken out of the
+/// result by hand, as no body is known to leave the doubt alone.
+#[test]
+fn an_inherited_pair_is_asked_where_the_base_had_only_a_doubt_about_it() {
+    for turned_round in [false, true] {
+        let b = lying(1e-13, turned_round);
+        let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+        let both: Vec<_> = (faces.iter())
+            .map(|&f| (Entity::Face(f), Owed::BesideTangent))
+            .collect();
+        let doc = Document::with_resolution(b.resolution());
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut told = scx_check::check(&b, &mut plain.cx(&doc), Scope::Full).unwrap();
+        told.list
+            .retain(|f| !matches!(f, Finding::ShellsTouch { .. }));
+        assert!(told.is_clean(), "{told:?}");
+        assert_eq!(told.unchecked, both, "{turned_round}");
+
+        // the edit touches one of the two faces: the other's entry is all that is left
+        let now = touched(&b, b.edges().next().unwrap().id(), 2e-5);
+        assert_eq!(scx_check::faces_since(&now, &b).len(), 1);
+        let inherited = [((faces[0], faces[1]), CrossWhy::Inherited)];
+        let proofs = [CrossProof::new(&now, inherited)];
+        let since = |pairs| edited(&now, &b, Some(&told), Some(pairs), Proofs::Prove);
+        for (got, name) in [(since(&proofs), "inherited"), (since(&[]), "asked")] {
+            let is_doubted = both.iter().all(|x| got.unchecked.contains(x));
+            let is_open = is_doubted || !got.undecided.is_empty();
+            assert!(
+                is_open && !got.is_proved(),
+                "{turned_round} {name}: {got:?}"
+            );
+        }
+        assert_eq!(since(&proofs).unchecked, since(&[]).unchecked);
+        assert_eq!(since(&proofs).undecided, since(&[]).undecided);
     }
 }

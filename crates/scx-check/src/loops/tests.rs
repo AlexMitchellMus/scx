@@ -2179,8 +2179,11 @@ fn after(base: &Brep, now: &Brep) -> (Option<Asked>, u64) {
     let found = run(now, Some(&edit), &mut budget, &stop).unwrap();
     assert!(found.list.is_empty() && found.undecided.is_empty());
     let face = now.faces().next().unwrap();
-    let asked =
-        (faces_after(&edit).contains(&face.id())).then(|| Asked::after(&edit, face).unwrap());
+    let asked = (faces_after(&edit).contains(&face.id())).then(|| {
+        Asked::after(&edit, face, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap()
+    });
     (asked, budget.used())
 }
 
@@ -2213,8 +2216,10 @@ fn one_more_hole_reads_its_own_loop_and_those_beside_it() {
         let (same, none) = after(&base, &base.clone());
         assert!(same.is_none() && none == 0);
     }
-    // how far out the body's places stand is a unit for each vertex and edge, where it is asked
-    assert!(work[1] - work[0] <= 8 * 360, "{work:?}");
+    // how far out the body's places stand is a unit for each vertex and edge, where it is asked, and each old edge is
+    // held against the boxes of the four new ones, a look a level, paid by the block
+    let looks = (360_u64 * 4 * 3).div_ceil(BLOCK as u64) + 1;
+    assert!(work[1] - work[0] <= 8 * 360 + looks, "{work:?}");
 }
 
 /// A loop whose edge's box meets a new one's is read whole.
@@ -2232,7 +2237,10 @@ fn a_loop_near_a_new_one_is_read() {
         );
         let edit = Edited::new(&now, &base, &faces, &edges);
         let face = now.faces().next().unwrap();
-        Asked::after(&edit, face).unwrap().loops
+        Asked::after(&edit, face, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap()
+            .loops
     };
     assert_eq!(read(1.5 * zone), [false, true, false, true]);
     assert_eq!(read(1e-2), [false, false, false, true]);

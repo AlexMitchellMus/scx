@@ -887,12 +887,11 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, ContactError, FaceUv, face_uv, faces_contact};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
+    Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
 use scx_curve::circle_gap::{arc_apart, arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -922,6 +921,7 @@ use crate::clearance::{Extent, Limit, Place};
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, VanishingTouch, Why};
 use crate::gaps::{Found, Lifts, NEAR};
+use crate::pair_debt::PairDebt;
 use crate::{Fold, fold};
 
 use self::apart::stand_apart;
@@ -3875,7 +3875,7 @@ fn pair<'n, 'b: 'n>(
             && analytic::ring_rod_sides_sampled(a.surface(), &ea, &sb, &eb_on, reach, res, how)
         {
             out.owed
-                .extend([ia, ib].map(|f| (Entity::Face(f), Owed::RingRodSide)));
+                .extend([ia, ib].map(|f| (f, PairDebt::RingRodSide)));
         }
         match met {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
@@ -6427,10 +6427,10 @@ fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
 
 /// What the pair `faces` owes where its answer `t` leaves open whether they meet beside its tangent
 /// curves ([`Traced::beside`], row PF7402), each face once, whatever else the tracing owes.
-fn beside_owed(t: &Traced, faces: [FaceId; 2]) -> impl Iterator<Item = (Entity, Owed)> + use<> {
+fn beside_owed(t: &Traced, faces: [FaceId; 2]) -> impl Iterator<Item = (FaceId, PairDebt)> + use<> {
     let owes = t.beside.then_some(faces);
     let owes = owes.into_iter().flatten();
-    owes.map(|f| (Entity::Face(f), Owed::BesideTangent))
+    owes.map(|f| (f, PairDebt::BesideTangent))
 }
 
 /// `t` with each branch's bound (a crossing branch's distance from the intersection, or a
@@ -10201,7 +10201,8 @@ fn up_sum(d: f64, c: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use scx_brep::Document;
+    use scx_brep::{Document, Entity};
+    use scx_num::cert::Owed;
     use scx_num::math::Point2;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::{Kind, generate};
@@ -15275,7 +15276,7 @@ mod tests {
             for beside in [false, true] {
                 let mut t = Traced::default();
                 (t.owed, t.beside) = (own, beside);
-                let unchecked: Vec<_> = beside_owed(&t, [a, b]).collect();
+                let unchecked = crate::findings::listed(beside_owed(&t, [a, b]).collect());
                 let want = [a, b].map(|f| (Entity::Face(f), Owed::BesideTangent));
                 assert_eq!(unchecked, if beside { &want[..] } else { &[] }, "{own:?}");
                 let mut found = crate::faces_cross(&body, &mut cx).unwrap();

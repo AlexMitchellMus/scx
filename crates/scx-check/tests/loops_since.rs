@@ -171,6 +171,170 @@ fn a_step_lists_its_own_pairs_and_no_others() {
     }
 }
 
+/// The same steps with each result handed on to the check of the next: what is wrong then, before the step and by it,
+/// is what the whole check finds, in every mode, and no step is proved that is not.
+#[test]
+fn a_result_handed_on_keeps_what_was_wrong_before() {
+    let bow = vec![[30.0, 14.0], [34.0, 18.0], [34.0, 14.0], [30.0, 17.0]];
+    let steps = [
+        square([5.0, 5.0], 3.0),
+        square([40.0, 5.0], 3.0),
+        square([13.0, 6.0], 3.0),
+        square([14.0, 7.0], 3.0),
+        bow,
+        square([25.0, 10.0], 4.0),
+        square([25.0, 10.0], 1.0),
+        square([5.0, 15.0], 3.0),
+    ];
+    let told = |f: &Findings| -> BTreeSet<String> {
+        let all = f.list.iter().chain(&f.carried);
+        all.map(|x| format!("{x:?}")).collect()
+    };
+    let nests = |f: &Findings| {
+        let all = f.list.iter().chain(&f.carried);
+        all.filter(|x| matches!(x, Finding::LoopNotNested { .. }))
+            .count()
+    };
+    for proofs in Proofs::ALL {
+        let full = |b: &Brep| {
+            with_cx(b, proofs, |cx| {
+                scx_check::check(b, cx, Scope::Feature).unwrap()
+            })
+        };
+        let mut base = plate();
+        let mut earlier = [full(&base), full(&base)];
+        for (k, ring) in steps.iter().enumerate() {
+            let b = holed(&base, ring);
+            let all = full(&b);
+            let [e, s] = &earlier;
+            let next = [
+                with_cx(&b, proofs, |cx| {
+                    scx_check::check_edit(&b, &base, Some(e), cx, Scope::Feature).unwrap()
+                }),
+                with_cx(&b, proofs, |cx| {
+                    scx_check::check_since(&b, &base, Some(s), &[], cx, Scope::Feature).unwrap()
+                }),
+            ];
+            assert!(told(&next[1]).is_superset(&told(&all)), "{proofs:?} {k}");
+            assert_eq!(told(&next[0]), told(&all), "{proofs:?} {k}");
+            assert_eq!(next[0].undecided, all.undecided, "{proofs:?} {k}");
+            assert_eq!(nests(&next[0]), nests(&all), "{proofs:?} {k}");
+            for f in &next {
+                assert!(!f.is_proved() || all.is_proved(), "{proofs:?} {k}");
+            }
+            (base, earlier) = (b, next);
+        }
+        assert!(pairs(&full(&base)).len() > 4 && nests(&full(&base)) > 0);
+    }
+}
+
+/// A body of loose sheets has no edge that owes its order. Without the earlier result it says in every mode that it
+/// was not handed over, and with one that says so itself it says it again.
+#[test]
+fn a_loose_sheet_is_not_proved_without_the_earlier_result() {
+    use scx_brep::Entity;
+    use scx_num::cert::Owed;
+    let base = plate();
+    let b = holed(&base, &square([10.0, 10.0], 3.0));
+    for proofs in Proofs::ALL {
+        let ask = |earlier: Option<&Findings>| {
+            with_cx(&b, proofs, |cx| {
+                scx_check::check_edit(&b, &base, earlier, cx, Scope::Feature).unwrap()
+            })
+        };
+        let owes = |f: &Findings| {
+            let at = f.unchecked.iter().find(|x| x.1 == Owed::BaseOrdersNotGiven);
+            at.is_some_and(
+                |x| matches!(x.0, Entity::Region(r) if b.region(r).unwrap().is_outside()),
+            )
+        };
+        let without = ask(None);
+        assert!(owes(&without) && !without.is_proved(), "{proofs:?}");
+        assert!(owes(&ask(Some(&without))), "{proofs:?}");
+        let before = with_cx(&base, proofs, |cx| {
+            scx_check::check(&base, cx, Scope::Feature).unwrap()
+        });
+        let with = ask(Some(&before));
+        assert!(!owes(&with), "{proofs:?}");
+        assert_eq!(with.is_proved(), before.is_proved(), "{proofs:?}");
+    }
+}
+
+/// A grant too short for the looks round the changed loops leaves no pair out in silence: each is listed as open, or
+/// the check ends by name.
+#[test]
+fn a_short_grant_passes_over_no_pair() {
+    let base = holed(&plate(), &square([5.0, 5.0], 3.0));
+    let b = holed(&base, &square([40.0, 5.0], 3.0));
+    let doc = Document::default();
+    let free = edit(&b, &base);
+    assert_eq!(pairs(&free).len(), 2);
+    let (mut ended, mut open) = (0, 0);
+    for grant in (0..=free.spent.work).step_by(3) {
+        let settings = Settings::new().with_budget(grant);
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match scx_check::check_edit(&b, &base, None, &mut cx, Scope::Feature) {
+            Ok(f) if pairs(&f).len() == 2 => {}
+            Ok(f) => {
+                assert!(f.ran_short(), "{grant}");
+                open += 1;
+            }
+            Err(e) => {
+                assert!(
+                    matches!(e, scx_check::CheckError::Exhausted { .. }),
+                    "{e:?}"
+                );
+                ended += 1;
+            }
+        }
+    }
+    assert!(ended > 0 && open > 0, "{ended} {open}");
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    stop.set();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let stopped = scx_check::check_edit(&b, &base, Some(&free), &mut cx, Scope::Feature);
+    assert!(matches!(stopped, Err(scx_check::CheckError::Cancelled)));
+}
+
+/// A crossing the body had before is told under every grant the check ends under: as found before, as found again, or
+/// by a question left open.
+#[test]
+fn a_short_grant_loses_nothing_that_was_wrong_before() {
+    let base = holed(&plate(), &square([40.0, 5.0], 3.0));
+    let b = holed(&base, &square([10.0, 10.0], 3.0));
+    let doc = Document::default();
+    let before = whole(&base);
+    assert_eq!(pairs(&before).len(), 2);
+    let run = |grant: Option<u64>| {
+        let settings = grant.map_or_else(Settings::new, |g| Settings::new().with_budget(g));
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_check::check_edit(&b, &base, Some(&before), &mut cx, Scope::Feature)
+    };
+    let free = run(None).unwrap();
+    let crosses = |x: &&Finding| matches!(x, Finding::LoopsCross { .. });
+    assert_eq!(free.carried.iter().filter(crosses).count(), 2);
+    let mut told = 0;
+    for grant in 0..=free.spent.work + 8 {
+        match run(Some(grant)) {
+            Ok(f) => {
+                let found = f.list.iter().chain(&f.carried).filter(crosses).count();
+                let is_open = (f.undecided.iter())
+                    .any(|u| matches!(u, scx_check::Undecided::LoopsCross { .. }));
+                assert!(found == 2 || is_open, "{grant}: {f:?}");
+                assert!(!f.is_proved(), "{grant}");
+                told += 1;
+            }
+            Err(e) => assert!(
+                matches!(e, scx_check::CheckError::Exhausted { .. }),
+                "{e:?}"
+            ),
+        }
+    }
+    assert!(told > 8, "{told}");
+}
+
 /// A crossing of two loops the edit left as they were is the base's to report, and is not searched again.
 /// Against a body with none of its records it is the plain check.
 #[test]

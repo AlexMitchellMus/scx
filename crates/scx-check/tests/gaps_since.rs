@@ -183,9 +183,11 @@ fn same_as_feature(b: &Brep, base: &Brep, want: &BTreeSet<EdgeId>, planted: bool
     );
     assert!(edited.spent.work <= scoped.spent.work);
     let whole = edit(b, &nothing());
+    // and a look over the edges, to tell what is left of the base, 64 to a unit
+    let looks = b.edges().len().div_ceil(64) as u64;
     assert_eq!(
         (&whole.list, &whole.undecided, whole.spent.work),
-        (&plain.list, &plain.undecided, plain.spent.work)
+        (&plain.list, &plain.undecided, plain.spent.work + looks)
     );
     scoped
 }

@@ -652,11 +652,15 @@ pub(crate) fn edges(
         let [p, q] = e.ends();
         [p.min(q), p.max(q)]
     };
-    if let Some(few) = touched.filter(|t| is_few(body, t)) {
-        for e in few.iter().filter_map(|&e| body.edge(e)).filter(is_drawn) {
-            let pair = ends(e);
+    let few = match touched.filter(|t| is_few(body, t)) {
+        Some(few) => lone_stars(body, few, stop)?,
+        None => None,
+    };
+    if let Some(few) = few {
+        for (pair, at) in few {
+            stop.check().map_err(|_| CheckError::Cancelled)?;
             if let Entry::Vacant(group) = groups.entry(pair)
-                && let Some(v) = body.vertex(pair[0])
+                && let Some(v) = body.vertex(at)
             {
                 group.insert(star(v).filter(|&o| ends(o) == pair).collect());
             }
@@ -712,6 +716,65 @@ pub(crate) fn edges(
 /// grouped.
 fn is_few(body: &Brep, touched: &[EdgeId]) -> bool {
     touched.len() < body.edges().len() / 8
+}
+
+/// The vertex pairs of the edges `touched` that have a curve, each with the one of its two vertices fewer edges
+/// end at. `None` where the edges at those come to more than the body has: every edge is grouped then.
+///
+/// perf: the stars are counted no further than that, so a hub with a side of every face of a fan is not read
+/// once for each of them. The caller has paid for a look at each edge of the body.
+fn lone_stars(
+    body: &Brep,
+    touched: &[EdgeId],
+    stop: &Stop,
+) -> Result<Option<BTreeMap<[VertexId; 2], VertexId>>, CheckError> {
+    let mut left = body.edges().len();
+    let mut out = BTreeMap::new();
+    for e in (touched.iter())
+        .filter_map(|&e| body.edge(e))
+        .filter(is_drawn)
+    {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let [p, q] = e.ends();
+        let Entry::Vacant(at) = out.entry([p.min(q), p.max(q)]) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (body.vertex(p), body.vertex(q)) else {
+            continue;
+        };
+        let (mut of_a, mut of_b) = (a.edges(), b.edges());
+        let fewer = loop {
+            if of_a.next().is_none() {
+                break p;
+            }
+            if of_b.next().is_none() {
+                break q;
+            }
+            let Some(less) = left.checked_sub(1) else {
+                return Ok(None);
+            };
+            left = less;
+        };
+        at.insert(fewer);
+    }
+    Ok(Some(out))
+}
+
+/// Whether the edges at both ends of each of the edges `touched` come to no more than the body has: past that
+/// every edge is grouped by its ends instead of looked up.
+fn are_few_about(body: &Brep, touched: &[EdgeId], stop: &Stop) -> Result<bool, CheckError> {
+    let mut left = body.edges().len();
+    for e in touched.iter().filter_map(|&e| body.edge(e)) {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        for v in [e.start(), e.end()] {
+            let at = v.edges().take(left + 1).count();
+            let Some(less) = left.checked_sub(at) else {
+                return Ok(false);
+            };
+            left = less;
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the edge has a curve.
@@ -1188,7 +1251,9 @@ pub(crate) fn chains(
         }
         Ok::<(), CheckError>(())
     };
-    if let Some(few) = touched.filter(|t| is_few(body, t)) {
+    if let Some(few) = touched.filter(|t| is_few(body, t))
+        && are_few_about(body, few, stop)?
+    {
         for (v, [x, y], e) in triangles(body, few, stop)? {
             stop.check().map_err(|_| CheckError::Cancelled)?;
             let (Some(at), Some(x), Some(y), Some(e)) =

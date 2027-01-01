@@ -232,22 +232,41 @@ impl Asked {
     /// against itself. Two edges whose boxes ([`Edge::bounding_box`], each grown by at least the edge's
     /// reach) stand apart are further apart than their allowance, so no pair the search would open is
     /// passed over. The box is kept with the edge's record from one feature to the next.
-    fn after(edit: &Edited<'_>, f: Face<'_>) -> Option<Self> {
+    ///
+    /// The tree of boxes and the looks into it are paid for by the block before they are made, on `budget`: where it
+    /// has not that much every pair is asked, and runs out by name.
+    fn after(
+        edit: &Edited<'_>,
+        f: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, CheckError> {
         let new = &f.record().loops;
         let mut loops = match edit.of(f.id()) {
             Changed::No => {
-                return Some(Self {
+                return Ok(Some(Self {
                     fresh: BTreeSet::new(),
                     loops: vec![true; new.len()],
-                });
+                }));
             }
-            Changed::Face => return None,
+            Changed::Face => return Ok(None),
             Changed::Loops(l) => l.to_vec(),
         };
         let fresh: BTreeSet<EdgeId> = (new.iter().zip(&loops))
             .filter(|(_, fresh)| **fresh)
             .flat_map(|(l, _)| l.uses.iter().map(|u| u.edge))
             .collect();
+        // a look at each box for every level of the tree, as it is built and at each edge held against it
+        let old: usize = (new.iter().zip(&loops))
+            .filter(|(_, fresh)| !**fresh)
+            .map(|(l, _)| l.uses.len())
+            .sum();
+        let levels = 1 + fresh.len().checked_ilog2().unwrap_or(0) as usize;
+        let looks = ((fresh.len() + old) * levels).div_ceil(BLOCK);
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        if budget.remaining() < looks as u64 || budget.charge(looks as u64).is_err() {
+            return Ok(None);
+        }
         // `None` where a changed edge has no box: every loop is read.
         let near: Option<Vec<Extent3d>> = (fresh.iter())
             .filter_map(|e| edit.now.edge(*e))
@@ -262,16 +281,73 @@ impl Asked {
                 .is_break(),
             _ => true,
         };
+        let mut seen = 0_usize;
         for (l, read) in new.iter().zip(&mut loops).filter(|(_, fresh)| !**fresh) {
             for u in &l.uses {
-                let e = edit.now.edge(u.edge)?;
+                if seen.is_multiple_of(BLOCK) {
+                    stop.check().map_err(|_| CheckError::Cancelled)?;
+                }
+                seen += 1;
+                let Some(e) = edit.now.edge(u.edge) else {
+                    return Ok(None);
+                };
                 if in_two_loops(f.id(), l, e) {
-                    return None;
+                    return Ok(None);
                 }
                 *read = *read || (is_curve(e) && (is_spline(e) || meets(e)));
             }
         }
-        Some(Self { fresh, loops })
+        Ok(Some(Self { fresh, loops }))
+    }
+}
+
+/// The pairs [`run`] leaves unasked after an edit, for a reader of what the check of the body before found.
+pub(crate) struct Unasked<'e> {
+    edit: &'e Edited<'e>,
+    /// What is asked of each face come to, as [`Asked::after`] says it.
+    faces: BTreeMap<FaceId, Option<Asked>>,
+}
+
+impl<'e> Unasked<'e> {
+    pub(crate) const fn new(edit: &'e Edited<'e>) -> Self {
+        Self {
+            edit,
+            faces: BTreeMap::new(),
+        }
+    }
+
+    /// Whether the face still has both edges and the two were left unasked.
+    pub(crate) fn has(
+        &mut self,
+        face: FaceId,
+        [a, b]: [EdgeId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CheckError> {
+        let on_face = |e: EdgeId| {
+            let edge = self.edit.now.edge(e);
+            edge.is_some_and(|e| e.fins().any(|fin| fin.face == face))
+        };
+        // an edge against itself is asked at every edit
+        let (true, Some(f)) = (a != b && on_face(a) && on_face(b), self.edit.now.face(face)) else {
+            return Ok(false);
+        };
+        if self.edit.of(face) == Changed::No {
+            return Ok(true);
+        }
+        let asked = match self.faces.entry(face) {
+            Entry::Occupied(at) => at.into_mut(),
+            Entry::Vacant(at) => {
+                // On a budget of its own: one that ran short here would say that all was asked, and what was wrong
+                // before would be lost. The looks are those `run` made at this face, so they are bounded.
+                let mut own = Budget::new(u64::MAX);
+                let asked = Asked::after(self.edit, f, &mut own, stop)?;
+                budget.record(own.used().min(budget.remaining()));
+                at.insert(asked)
+            }
+        };
+        let apart = |o: &Asked| !o.fresh.contains(&a) && !o.fresh.contains(&b);
+        Ok(asked.as_ref().is_some_and(apart))
     }
 }
 
@@ -318,12 +394,16 @@ pub(crate) fn run(
     let (mut read, far) = (Read::new(), Extent::of(body, stop));
     for (i, f) in faces.into_iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
-        let asked = edit.and_then(|e| Asked::after(e, f));
-        if asked.as_ref().is_some_and(|a| !a.loops.contains(&true)) {
-            continue;
-        }
         let share = budget.remaining() / (n - i).max(1) as u64;
         let mut sub = Budget::new(share);
+        let asked = match edit {
+            Some(e) => Asked::after(e, f, &mut sub, stop)?,
+            None => None,
+        };
+        if asked.as_ref().is_some_and(|a| !a.loops.contains(&true)) {
+            budget.record(sub.used().min(share));
+            continue;
+        }
         let asked = (f, asked.as_ref());
         face((body, &far), asked, &mut read, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.

@@ -476,7 +476,10 @@ fn proving_edit(b: &Brep, base: &Brep, earlier: Option<&Findings>) -> Findings {
     let mut cx = Cx::new(&doc, &settings, &mut two, &stop, &NoTrace);
     let since = check_since(b, base, earlier, &[], &mut cx, Scope::Feature).unwrap();
     assert_eq!(orders_owed(&edited), orders_owed(&since));
-    assert_eq!(edited.is_proved(), since.is_proved());
+    // the one that asks pairs of faces owes those of an earlier result that asked none
+    let pairs = (since.unchecked.iter()).any(|x| x.1 == Owed::CrossPairs);
+    assert_eq!(since.is_proved(), edited.is_proved() && !pairs);
+    assert!(!pairs || earlier.is_some());
     edited
 }
 
@@ -650,6 +653,118 @@ fn a_proved_body_is_proved_after_an_edit_with_its_earlier_result() {
     let edited = proving_edit(&recorded(&wrong, away, 2e-5), &wrong, Some(&earlier));
     assert_eq!(orders_owed(&edited), [Entity::Edge(edge)]);
     assert!(!edited.is_proved());
+}
+
+/// Two sheets that touch along the line `x = 0`, `y` from 0 to 10, each of two faces that end there: a plate and a
+/// spline wall `z = x^2 / 100`, 20 wide to each side. With `gap`, the plate has a square hole that far beside the line.
+fn wall_on_a_plate(gap: Option<f64>) -> (Brep, EdgeId) {
+    use scx_brep::{EdgeGeom, FaceRecord, RegionId, ShellRecord, VertexRecord};
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_nurbs::NurbsCurve;
+    use scx_surface::Plane;
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let at = |d: &mut Draft, x: f64, y: f64, z: f64| {
+        let p = Point3::new(x, y, z);
+        (d.add_vertex(VertexRecord::new(p)).unwrap(), p)
+    };
+    let edge = |d: &mut Draft, curve: Curve, [lo, hi]: [f64; 2], ends| {
+        let interval = Extent1d::new(lo, hi).unwrap();
+        let shape = EdgeShape::Curve { curve, interval };
+        d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+    };
+    let line = |d: &mut Draft, a: (_, Point3), b: (_, Point3)| {
+        let curve = Curve::Line(Line::new(a.1, b.1 - a.1).unwrap());
+        edge(d, curve, [0.0, 1.0], [a.0, b.0])
+    };
+    let knots = || KnotVector::new(2, vec![-20.0, -20.0, -20.0, 20.0, 20.0, 20.0]).unwrap();
+    let rim = |y: f64| [[-20.0, y, 4.0], [0.0, y, -4.0], [20.0, y, 4.0]];
+    let across = |y: f64| {
+        let curve = NurbsCurve::<3>::new(knots(), rim(y).to_vec(), None).unwrap();
+        Curve::Nurbs(Arc::new(curve))
+    };
+    let poles = [0, 1, 2].map(|i| [rim(0.0)[i], rim(10.0)[i]]).concat();
+    let long = KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap();
+    let wall = NurbsSurface::new(knots(), long, Net::new(3, 2, poles).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(Arc::new(wall));
+    let flat = Surface::Plane(Plane::new(Frame::WORLD));
+
+    let (low, high) = (at(&mut d, 0.0, 0.0, 0.0), at(&mut d, 0.0, 10.0, 0.0));
+    let own = line(&mut d, low, high);
+    // each face's loop counter-clockwise from above
+    let round = |right: bool, [from, side, back]: [EdgeId; 3], [fore, aft]: [Sense; 2]| {
+        let (along, against) = (Sense::Forward, Sense::Reversed);
+        if right {
+            vec![(from, fore), (side, along), (back, aft), (own, against)]
+        } else {
+            vec![(own, along), (back, aft), (side, against), (from, fore)]
+        }
+    };
+    let mut faces = Vec::new();
+    for right in [true, false] {
+        let x = if right { 20.0 } else { -20.0 };
+        let (along, against) = (Sense::Forward, Sense::Reversed);
+        let far = [0.0, 10.0].map(|y| at(&mut d, x, y, 0.0));
+        let of = [
+            line(&mut d, low, far[0]),
+            line(&mut d, far[0], far[1]),
+            line(&mut d, far[1], high),
+        ];
+        // from the line out at `y = 0` and back at 10, or the other way round
+        let senses = if right { [along; 2] } else { [against; 2] };
+        let mut loops = vec![round(right, of, senses)];
+        if let (Some(gap), true) = (gap, right) {
+            let ring = [[gap, 4.0], [gap, 6.0], [gap + 2.0, 6.0], [gap + 2.0, 4.0]];
+            let ring = ring.map(|[x, y]| at(&mut d, x, y, 0.0));
+            let side = |i: usize| (ring[i], ring[(i + 1) % 4]);
+            let sides = [0, 1, 2, 3].map(side);
+            loops.push(sides.map(|(a, b)| (line(&mut d, a, b), along)).to_vec());
+        }
+        faces.push((flat.clone(), loops));
+        let up = [0.0, 10.0].map(|y| at(&mut d, x, y, 4.0));
+        let span = if right { [0.0, 20.0] } else { [-20.0, 0.0] };
+        let ends = |a: (_, Point3), b: (_, Point3)| if right { [a.0, b.0] } else { [b.0, a.0] };
+        let of = [
+            edge(&mut d, across(0.0), span, ends(low, up[0])),
+            line(&mut d, up[0], up[1]),
+            edge(&mut d, across(10.0), span, ends(high, up[1])),
+        ];
+        // both of these run towards `+x`
+        faces.push((wall.clone(), vec![round(right, of, [along, against])]));
+    }
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    // counter-clockwise about the line: the plate's two halves, then the wall's from the far side back
+    for k in [0, 2, 3, 1] {
+        let (on, loops) = &faces[k];
+        let loops = d.exact_loops(on, loops, &doc).unwrap();
+        d.add_face(FaceRecord::new(on.clone(), [shell, shell], loops))
+            .unwrap();
+    }
+    (finish(d), own)
+}
+
+/// The order of faces that leave an edge tangent to each other is read as far out as their next boundary. So a hole
+/// made close beside such an edge, or closed there, is an edit of its order, though the edge is as it was: the scoped
+/// checks ask it again, and say of it what the whole check does.
+#[test]
+fn a_hole_beside_a_tangent_edge_asks_its_order_again() {
+    let (open, edge) = wall_on_a_plate(None);
+    let (near, same) = wall_on_a_plate(Some(1e-4));
+    assert_eq!(edge, same);
+    assert_eq!(open.edge(edge).unwrap().fins().len(), 4);
+    let told = |b: &Brep| order_undecided(&found(b, Scope::Feature)).len();
+    assert_eq!((told(&open), told(&near)), (0, 1));
+    for (b, base) in [(&near, &open), (&open, &near)] {
+        let listed = b.edges_since(base, &b.changed_since(base).unwrap());
+        assert!(!listed.contains(&edge));
+        let whole = found(b, Scope::Feature);
+        let edited = proving_edit(b, base, Some(&found(base, Scope::Feature)));
+        assert_eq!(order_undecided(&edited), order_undecided(&whole));
+        assert_eq!(order_findings(&edited), order_findings(&whole));
+        assert_eq!(orders_owed(&edited), []);
+    }
 }
 
 #[test]

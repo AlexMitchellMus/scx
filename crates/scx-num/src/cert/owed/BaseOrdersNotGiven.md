@@ -1,12 +1,13 @@
-What the check of the body before an edit found was not handed to the check of the edit (issue
-#2468, `scx_check::check_edit`, `scx_check::check_since`): it does not ask the radial order of an
-edge the edit left alone again, and only that earlier result says whether one of them was left open
-there. It is no debt at a place of the body. The outside region carries it, in one entry for all
-those edges, in `Findings::unchecked`, under `Proofs::Prove` alone: in the other modes each such
-edge is listed itself (`RadialOrderAtPoint`). A result of a check that asked less than
-`Scope::Feature` does (one of one part, or one under `Scope::Import` or `Scope::Stitched`) counts as
-none. The body reads clean and not proved. Handed on to the check of the next edit, a result with
-this entry passes it on. Nothing is recorded on the body. The pin has no such question.
-Owed: the radial orders of the edges the edit left alone, by handing in what the check of the body
-before found (`earlier`), itself without this entry, or by a check at `Scope::Full`.
+What the check of the body before an edit left open, in a check of the edited body that was not handed that result
+(row `PF13699`, `scx_check::check_edit` and `scx_check::check_since` at `Scope::Feature`). After an edit the radial
+order of an edge, and a pair of edges, vertices or loops, is asked only where the edit could have changed the answer;
+any other question has the answer it had before. Whether that was "proved" the check of the body before knows. Without
+its result (`earlier`), or with one that did not ask all of it, this is listed once in `Findings::unchecked`, at the
+outside region, and stands for all of them: no single edge is meant. The check records nothing on the body. The entry
+is handed on from edit to edit. A check that does not prove lists it only for a body with no unchanged edge of two
+fins or more, as each of those owes `RadialOrderAtPoint` there by itself. The pin's check of a feature asks the whole
+body again, so the pin method is `none`.
+Arms: pending (Prove has it too: no arm can know what was not handed in).
+Owed: the result of the check of the body before handed in, or the whole body asked (`scx_check::check` at
+`Scope::Full` under Prove).
 Twin: scx-check::radial_order::an_undecided_order_is_owed_after_an_edit_elsewhere
