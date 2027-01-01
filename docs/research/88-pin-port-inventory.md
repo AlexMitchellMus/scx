@@ -182388,6 +182388,6 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
   again at its corners, and the body was refused. `flatten_holding` leaves the faces at such a corner on their surfaces, with their edges kept.
 - **Curvature rounds** over such a floor build too. Checked against what the same round takes of the block without a slot, less the slot's share.
 - **Left, as before.** A front of another width than the slot, a floor closed by the slot's end inside the blend's reach, and a post close to the step on some
-  floors are refused. A nose as wide as the slot, stored as a spline copy, is not shown sound by the full check before any blend. A round hole in the slot's mouth: #4736.
+  floors are refused. A post that stands in the blend's way ends it on the slot's walls, by the rule of #3597. A nose as wide as the slot, stored as a spline copy, is not shown sound by the full check before any blend. A round hole in the slot's mouth: #4736.
 - pin-shape: none. sampled: none new. retries: none. splits: none.
 - Tests: `slot_steps.rs`.
