@@ -6674,7 +6674,8 @@ fn all_into_walls(
         let alone = column.feet.len() == 1;
         if opts.wall_foot == WallFoot::Stop {
             let ahead = column.ends.iter().filter_map(|end| end.front);
-            let ahead: Vec<fronts::Front> = ahead.filter(|f| f.strip != Some(0.0)).collect();
+            let ahead: Vec<fronts::Front> =
+                ahead.filter(|f| f.stands != fronts::Ahead::Kept).collect();
             if ahead.is_empty() {
                 returns.push((column.outer.clone(), above.clone(), None));
             } else {

@@ -22618,9 +22618,11 @@ fn hung_at(
                 Some(g) if concave(g.id(), budget)? => Some(g),
                 _ => None,
             };
-            let Some((g, (curve, interval))) = on.and_then(|g| match g.shape() {
-                EdgeShape::Curve { curve, interval } => Some((g, (curve, interval))),
-                _ => None,
+            let Some((g, (curve, interval))) = on.and_then(|g| {
+                let EdgeShape::Curve { curve, interval } = g.shape() else {
+                    return None;
+                };
+                Some((g, (curve, interval)))
             }) else {
                 // (on the line, the rib ends with the run)
                 if let Some(foot) = foot.filter(|_| met) {
@@ -22677,7 +22679,7 @@ pub(crate) fn ends_on_front(
     cx: &Cx<'_>,
 ) -> Result<Option<(Vec3, f64, bool)>, InsertError> {
     let size = ask.size.scale().mm();
-    let Some(ends) = body.edge(edge).map(|e| e.ends()) else {
+    let Some(ends) = body.edge(edge).map(scx_brep::Edge::ends) else {
         return Ok(None);
     };
     if !concave_foot(body, foot, size, budget, cx)? {

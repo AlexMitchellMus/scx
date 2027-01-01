@@ -22,6 +22,17 @@ use crate::insert::{InsertError, ends_on_front};
 use crate::opening::pay;
 use crate::{BlendAsk, BlendOptions, EndStyle};
 
+/// What stands ahead of a front's line within the blend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Ahead {
+    /// Nothing, or a rib that holds the blend.
+    Kept,
+    /// Feet, all in a strip this wide, which ends a part of the way to what stands at the edge's other end.
+    Strip(f64),
+    /// Feet that are not apart from those at the edge's other end, or not read.
+    Unread,
+}
+
 /// An end of a picked edge that stops on the plane of the wall it ends on, where the feet behind that wall leave
 /// its line within the blend.
 #[derive(Debug, Clone, Copy)]
@@ -32,9 +43,7 @@ pub(super) struct Front {
     along: Vec3,
     /// Square to the foot on the face, to the side the edge is on.
     ahead: Vec3,
-    /// How far ahead of the front's line the feet there stand within the blend, and a part of the way from there to
-    /// what stands at the edge's other end; 0 where none stands ahead, or a rib does. `None` where the two are not apart.
-    pub(super) strip: Option<f64>,
+    pub(super) stands: Ahead,
 }
 
 /// The [`Front`]s, each by its face, the front's foot and the pick.
@@ -159,14 +168,14 @@ pub(super) fn stopping(
                     back,
                     tol,
                 };
-                let wide = strip(body, &walk, &mut flats, budget, cx)?;
-                out.extend(wide.map(|strip| {
+                let stands = strip(body, &walk, &mut flats, budget, cx)?;
+                out.extend(stands.map(|stands| {
                     let front = Front {
                         pick: p.edge,
                         from,
                         along,
                         ahead,
-                        strip,
+                        stands,
                     };
                     ((face, foot, p.edge), front)
                 }));
@@ -176,7 +185,7 @@ pub(super) fn stopping(
     Ok(out)
 }
 
-/// [`Front::strip`] by the feet from the front round the face's loop; `None` where they keep to the front's line as
+/// [`Front::stands`] by the feet from the front round the face's loop; `None` where they keep to the front's line as
 /// deep as the blend is.
 ///
 /// # Errors
@@ -188,7 +197,7 @@ fn strip(
     flats: &mut crate::flat::Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<Option<f64>>, InsertError> {
+) -> Result<Option<Ahead>, InsertError> {
     let &Walk { back, tol, .. } = walk;
     let ring = flats.loops.of(body, walk.face, budget, cx.stop)?;
     let seen = |p: Point3| {
@@ -204,7 +213,7 @@ fn strip(
         crate::trace::sets_the_stop(cx.stop, budget.used());
         pay(budget, cx.stop)?;
         let (Some(g), Some(places)) = (body.edge(at), places(body, at)) else {
-            return Ok(Some(None));
+            return Ok(Some(Ahead::Unread));
         };
         let places: Vec<(f64, f64)> = places.into_iter().map(seen).collect();
         if places.iter().any(|&(_, deep)| deep < back - tol) {
@@ -225,7 +234,7 @@ fn strip(
         vertex = to.id();
         here &= seen(to.point()).1 < back - tol;
         let Some([before, after]) = ring.beside(at) else {
-            return Ok(Some(None));
+            return Ok(Some(Ahead::Unread));
         };
         at = if walk.on { after } else { before };
     }
@@ -233,14 +242,17 @@ fn strip(
         return Ok(None);
     }
     if walk.rib || forward <= tol {
-        return Ok(Some(Some(0.0)));
+        return Ok(Some(Ahead::Kept));
     }
     let room = clear - forward;
-    let wide = forward + (0.5 * room).min(back);
-    Ok(Some((room > 2.0 * tol).then_some(wide)))
+    Ok(Some(if room > 2.0 * tol {
+        Ahead::Strip(forward + (0.5 * room).min(back))
+    } else {
+        Ahead::Unread
+    }))
 }
 
-/// What the column gives back above the face beside the ends `fronts` that have a strip: all its run holds but
+/// What the column gives back above the face beside the ends `fronts` with feet ahead of them: all its run holds but
 /// the strip ahead of each front's line, and that strip for each other pick of `protected`. `None` where a region is
 /// not made.
 ///
@@ -264,7 +276,9 @@ pub(super) fn held(
     for f in fronts {
         let from = seen(&column.frame, f.from);
         let unit = |way: Vec3| way_seen(&column.frame, way).normalized().map(Vec2::from);
-        let (Some(along), Some(ahead), Some(wide)) = (unit(f.along), unit(f.ahead), f.strip) else {
+        let (Some(along), Some(ahead), Ahead::Strip(wide)) =
+            (unit(f.along), unit(f.ahead), f.stands)
+        else {
             return Ok(None);
         };
         let reach = column.outer.iter().map(|s| (s.start() - from).length());
