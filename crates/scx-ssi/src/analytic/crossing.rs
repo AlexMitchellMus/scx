@@ -58,7 +58,7 @@ use scx_num::fmath;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::bezier::split;
+use scx_nurbs::bezier::{part, split};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Closed;
 
@@ -161,8 +161,7 @@ impl Cubic {
 
     /// The part from `t0` to `t1`.
     fn between(&self, [t0, t1]: [f64; 2]) -> Option<Self> {
-        let (head, _) = split(&self.p, t1).ok()?;
-        let (_, p) = split(&head, t0 / t1).ok()?;
+        let p = part(&self.p, [t0, t1]).ok()?;
         // The ends in the pair's axes, by the same cubic there.
         let [from, to] = self.ends;
         let q = hermite(&from, &to)?.0;

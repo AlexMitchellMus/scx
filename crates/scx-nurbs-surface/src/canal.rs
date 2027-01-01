@@ -20,7 +20,7 @@ use core::fmt;
 use scx_algo::bernstein::binomial;
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
-use scx_nurbs::bezier::{bezier_spans, split};
+use scx_nurbs::bezier::{bezier_spans, part};
 use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsCurve};
 
 use crate::bezier::patches;
@@ -184,26 +184,14 @@ fn breaks(knots: &[f64]) -> Vec<f64> {
     b
 }
 
-/// The homogeneous Bezier piece `seg` cut to `[lo, hi]` of its `[0, 1]` (de Casteljau at
-/// `hi`, then the right part at `lo / hi`), reversed when `lo > hi` (the pin's
-/// `sub_segment`).
+/// The homogeneous Bezier piece `seg` cut to `[lo, hi]` of its `[0, 1]` ([`part`]), reversed
+/// when `lo > hi` (the pin's `sub_segment`).
 fn sub_segment(seg: &[[f64; 4]], lo: f64, hi: f64) -> Option<Bez> {
-    let (from, to, reversed) = if lo <= hi {
-        (lo, hi, false)
-    } else {
-        (hi, lo, true)
-    };
-    let mut cut = if to < 1.0 {
-        split(seg, to).ok()?.0
-    } else {
-        seg.to_vec()
-    };
-    if from > 0.0 && to > 0.0 {
-        cut = split(&cut, from / to).ok()?.1;
+    if lo <= hi {
+        return part(seg, [lo, hi]).ok();
     }
-    if reversed {
-        cut.reverse();
-    }
+    let mut cut = part(seg, [hi, lo]).ok()?;
+    cut.reverse();
     Some(cut)
 }
 
@@ -227,13 +215,7 @@ fn spine_piece(segs: &[Bez], spine_breaks: &[f64], map: SpineMap, w0: f64, w1: f
         let slack = span_tol(s) / (kb - ka);
         (t >= -slack && t <= 1.0 + slack).then(|| t.clamp(0.0, 1.0))
     };
-    let (t0, t1) = (local(s0)?, local(s1)?);
-    #[allow(clippy::float_cmp)] // the clamped ends themselves: the whole piece
-    if t0 == 0.0 && t1 == 1.0 {
-        Some(seg.clone())
-    } else {
-        sub_segment(seg, t0, t1)
-    }
+    sub_segment(seg, local(s0)?, local(s1)?)
 }
 
 /// A curve's Bezier pieces, homogeneous and moved by `-o w` (about `o`).

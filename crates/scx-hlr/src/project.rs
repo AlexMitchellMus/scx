@@ -693,7 +693,8 @@ impl Spans {
     }
 
     /// Points whose hull holds the curve over `r`: the control points of its Bézier spans cut
-    /// to `r` (de Casteljau); `None` when no span holds any of `r` or a weight is not positive.
+    /// to `r` ([`scx_nurbs::bezier::part`]); `None` when no span holds any of `r` or a weight is
+    /// not positive.
     fn hull(&self, r: [f64; 2]) -> Option<Vec<Point3>> {
         let first = self.spans.partition_point(|(s, _)| s[1] <= r[0]);
         let mut out = Vec::new();
@@ -706,16 +707,11 @@ impl Spans {
             if !(b > a && len > 0.0) {
                 continue;
             }
-            let (fa, fb) = (
-                ((a - span[0]) / len).clamp(0.0, 1.0),
-                ((b - span[0]) / len).clamp(0.0, 1.0),
-            );
+            let (fa, fb) = ((a - span[0]) / len, (b - span[0]) / len);
             if fb <= fa {
                 continue;
             }
-            let (left, _) = scx_nurbs::bezier::split(ctrl, fb).ok()?;
-            let (_, part) = scx_nurbs::bezier::split(&left, fa / fb).ok()?;
-            for q in part {
+            for q in scx_nurbs::bezier::part(ctrl, [fa, fb]).ok()? {
                 if q[3] <= 0.0 || !q[3].is_finite() {
                     return None;
                 }

@@ -776,7 +776,9 @@ fn split1(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
     (left, right)
 }
 
-/// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]`.
+/// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]`: as
+/// [`scx_nurbs::bezier::part`], but on plain numbers and cut at `a` first. The proofs here read
+/// a polynomial piece by piece, and would copy it into points and back for each.
 pub(super) fn restrict1(c: &[f64], a: f64, b: f64) -> Vec<f64> {
     let mut p = c.to_vec();
     if a > 0.0 {

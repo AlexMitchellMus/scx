@@ -1308,7 +1308,9 @@ fn split(p: [Point2; 4], t: f64) -> ([Point2; 4], [Point2; 4]) {
     ([p0, a, d, f], [f, e, c, p3])
 }
 
-/// The Bézier `p` between parameters `lo` and `hi`.
+/// The Bézier `p` between parameters `lo` and `hi`. Not `scx_nurbs::bezier::part`: by [`lerp`] a
+/// coordinate that two neighbours share stays as it is to the bit, so what is drawn square to an
+/// axis is cut square to it.
 fn cubic_part(p: [Point2; 4], lo: f64, hi: f64) -> [Point2; 4] {
     let head = if hi < 1.0 { split(p, hi).0 } else { p };
     if lo <= 0.0 || hi <= 0.0 {

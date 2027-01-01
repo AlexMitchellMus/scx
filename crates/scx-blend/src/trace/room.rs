@@ -288,7 +288,9 @@ impl Piece {
     }
 }
 
-/// The cubic Bézier `k` over `[s0, s1]` of its own `[0, 1]`, as a cubic Bézier.
+/// The cubic Bézier `k` over `[s0, s1]` of its own `[0, 1]`, as a cubic Bézier. Not
+/// `scx_nurbs::bezier::part`: a coordinate that two neighbours share stays as it is to the bit
+/// here ([`split`]), so a rail along a domain's side is not read a rounding outside it.
 fn sub_bezier(k: [Point2; 4], s0: f64, s1: f64) -> [Point2; 4] {
     // the part `[0, s1]`, then of it the part `[s0 / s1, 1]`
     let left = split(k, s1).0;
