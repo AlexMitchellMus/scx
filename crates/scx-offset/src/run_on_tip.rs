@@ -12,7 +12,12 @@
 //! face, where the Full check, which reads what stands beside the face's edge, may settle nothing. So the
 //! offset stops short of its own tip too.
 //!
-//! Both are places to stop at and prove nothing: the offset is asked again whether it is defined over what
+//! Where the offset's tip doesn't come first, as on the wide side of the wall, the offset stops a hundredth of
+//! the way short of the net's ([`CLEAR_OF_TIP`]). Nearer to it the rounding of the net's own points decides
+//! whether its normal is bounded, so that a wall built where the part was drawn and was refused once the part
+//! was turned.
+//!
+//! All are places to stop at and prove nothing: the offset is asked again whether it is defined over what
 //! is left, and the join is made of that and gated as any other. Where it isn't built, the wall may need
 //! the run-on past the point, and it is refused as it was with the whole of it.
 
@@ -30,6 +35,10 @@ use scx_surface::{Surface, SurfaceError, ruled_short_of_crossing};
 use crate::error::OffsetSurfaceError;
 use crate::meets::surface_error;
 use crate::surface::{clamped, implicit};
+
+/// How much of the way from the net's own side to where its run-on is cut, just short of its tip, the offset
+/// leaves free.
+const CLEAR_OF_TIP: f64 = 0.01;
 
 /// `grown`, the net `own` continued Ruled, short of where its lines come together, and of the box `over` of
 /// it what lies short of where those of its offset by `along` do. `None` where the net itself loses nothing
@@ -61,7 +70,29 @@ pub(crate) fn short_of_tip(
         return Ok(None);
     };
     let moved = offset_short_of_tip(&cut, own, along, left, budget, stop)?;
-    Ok(moved.map(|moved| (cut, moved)))
+    let clear = clear_of_tip(own.domain(), left, over);
+    Ok(moved
+        .zip(clear)
+        .and_then(|(moved, clear)| clamped(moved, &clear))
+        .map(|moved| (cut, moved)))
+}
+
+/// The box `left`, what a cut left of `over`, each side that was cut drawn in by [`CLEAR_OF_TIP`] of its way
+/// from `own`.
+fn clear_of_tip(own: Extent2d, left: Extent2d, over: Extent2d) -> Option<Extent2d> {
+    let end = |side: f64, left: f64, over: f64| {
+        if left == over {
+            left
+        } else {
+            side + (1.0 - CLEAR_OF_TIP) * (left - side)
+        }
+    };
+    Extent2d::from_bounds(
+        end(own.x_min(), left.x_min(), over.x_min()),
+        end(own.y_min(), left.y_min(), over.y_min()),
+        end(own.x_max(), left.x_max(), over.x_max()),
+        end(own.y_max(), left.y_max(), over.y_max()),
+    )
 }
 
 /// Pays for `n` reads, the stop asked first.
@@ -174,7 +205,7 @@ mod tests {
 
     /// A thousandth of the way short of the tip, the net of its own and the offset of the offset's: moved
     /// in by 1 the radius is `10 - 5 v - 2 / √5`, none at `v = 1.821_115`; moved out the offset's tip lies
-    /// past the net's. A run-on that ends before the tip is left as it is.
+    /// past the net's, and the offset stops a hundredth of the way short of where the net does. A run-on that ends before the tip is left as it is.
     #[test]
     fn a_run_on_stops_before_the_tip_of_the_net_and_of_its_offset() {
         let near = |got: Option<[f64; 2]>, by_hand: [f64; 2]| {
@@ -186,7 +217,7 @@ mod tests {
             );
         };
         near(stops(20.0, -1.0), [1.999, 1.820_293]);
-        near(stops(20.0, 1.0), [1.999, 1.999]);
+        near(stops(20.0, 1.0), [1.999, 1.989_01]);
         assert_eq!(stops(5.0, -1.0), None);
     }
 

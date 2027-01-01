@@ -21,6 +21,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, WallLimit, shell};
 use scx_planar::Segment;
 use scx_surface::Surface;
+use scx_testkit::relations;
 
 fn with_cx<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
@@ -109,6 +110,7 @@ fn shelled(b: &Brep, open: f64, t: f64, proofs: Proofs, [by_hand, within, rim]: 
     assert!(found.undecided.is_empty(), "t {t}: {:?}", found.undecided);
     let v = vol(&made);
     assert!((v - by_hand).abs() < within, "t {t}: {v} by hand {by_hand}");
+    is_thick(&made, t);
     let rims: Vec<f64> = made
         .edges()
         .map(|e| e.start().point())
@@ -117,6 +119,95 @@ fn shelled(b: &Brep, open: f64, t: f64, proofs: Proofs, [by_hand, within, rim]: 
         .collect();
     let is_rim = |r: f64| rims.iter().any(|x| (x - r).abs() < 1e-4);
     assert!(is_rim(rim) && is_rim(10.0), "t {t}: {rims:?} by hand {rim}");
+}
+
+/// The side's outline at `v`: its radius and its height.
+fn outline(v: f64) -> [f64; 2] {
+    let past = (v - 0.5).max(0.0);
+    let r = 10.0 + v * (160.0 + v * (-640.0 + v * 640.0)) - 1280.0 * past * past * past;
+    [r, 40.0 * v - 10.0]
+}
+
+/// How far the point of radius `r` at the height `z` lies from the side's outline, and whether an end of it is
+/// nearest.
+fn off_outline(r: f64, z: f64) -> (f64, bool) {
+    let off = |v: f64| {
+        let [a, b] = outline(v);
+        hypot(r - a, z - b)
+    };
+    let n = 2000_u32;
+    let at = |i: u32| f64::from(i) / f64::from(n);
+    let near = (0..=n)
+        .min_by(|&a, &b| off(at(a)).total_cmp(&off(at(b))))
+        .unwrap();
+    let (mut lo, mut hi) = (at(near.saturating_sub(1)), at((near + 1).min(n)));
+    for _ in 0..80 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if off(a) < off(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    (off(lo), lo < 1e-9 || lo > 1.0 - 1e-9)
+}
+
+/// The wall of `made` is `t` thick, measured from points all over its moved side to the outline.
+fn is_thick(made: &Brep, t: f64) {
+    let mut read = 0;
+    for f in made.faces() {
+        if matches!(f.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let b = f.uv_box().unwrap();
+        let (lo, size) = (b.min(), b.max() - b.min());
+        for (i, j) in (0..5).flat_map(|i| (0..=40).map(move |j| (i, j))) {
+            let (u, v) = (f64::from(i) / 5.0, f64::from(j) / 40.0);
+            let p = f
+                .surface()
+                .point(Point2::new(lo.x + u * size.x, lo.y + v * size.y));
+            let (off, end) = off_outline(hypot(p.x, p.y), p.z);
+            // the loft's own side, or a place on the straight run-on
+            if off < 1e-3 || end {
+                continue;
+            }
+            read += 1;
+            assert!((off - t.abs()).abs() < 2e-4, "t {t}: {off} thick at {p:?}");
+        }
+    }
+    assert!(read > 100, "t {t}: {read} places read");
+}
+
+/// The part turned, and a million off as well: the walls are the same. Outward the turned part was refused,
+/// as its run-on went on to a thousandth short of the tip.
+#[test]
+fn a_part_turned_or_far_off_takes_the_same_walls() {
+    let b = waisted(LoftRules::as_saved());
+    let top = cap(&b, TOP);
+    for (map, t, by_hand) in [
+        (relations::turned(), 1.5, 9_878.695_040),
+        (relations::turned(), -1.5, 10_969.763_270),
+        (relations::far(), -2.42, 18_209.044_093),
+    ] {
+        let moved = relations::moved(&b, &map).unwrap();
+        let made = with_cx(Proofs::Sample, |cx| {
+            shell(&moved, &top, Length::from_mm(-t), Join::Extend, cx)
+        })
+        .unwrap_or_else(|e| panic!("{} t {t}: {e:?}", map.name))
+        .body;
+        let found = with_cx(Proofs::Sample, |cx| {
+            scx_check::check(&made, cx, Scope::Full)
+        })
+        .unwrap();
+        assert_eq!(found.class, Class::Solid, "{} t {t}", map.name);
+        assert!(found.list.is_empty() && found.undecided.is_empty());
+        let v = vol(&made);
+        assert!(
+            (v - by_hand).abs() < 5e-3,
+            "{} t {t}: {v} by hand {by_hand}",
+            map.name
+        );
+    }
 }
 
 #[test]
