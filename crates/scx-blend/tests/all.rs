@@ -31,6 +31,7 @@ mod bands_rolled_off;
 mod bar_ends_under_boss;
 mod basin_walls;
 mod bend_ends;
+mod bent_end_walls;
 mod between_chains;
 mod between_faces;
 mod between_faces_beside;
