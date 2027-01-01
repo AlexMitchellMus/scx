@@ -318,7 +318,7 @@ pub(crate) fn roll(
             let picks: BTreeMap<EdgeId, EdgeId> = (remnants.iter())
                 .filter_map(|&x| Some((x, *concave.iter().find(|&&b2| left_of(x, b2))?)))
                 .collect();
-            let e = e.end_as_asked(body, &first.done.changes, &picks, 0);
+            let e = e.end_as_asked(body, (at, &first.done.changes), &picks, 0);
             return Err(chained(e, plan));
         }
         // its one ask is every concave round's, of one size: the ask named is the first that

@@ -2543,39 +2543,124 @@ impl InsertError {
         }
     }
 
-    /// An end whose place was not told ([`GeomError::EndUnread`]), met on the body the edits `before` made of
-    /// `body`, by the edge, face and vertex of `body`; `picks` gives the pick each edge blended there is of,
-    /// and `chains` is how many were blended before. Any other error is as it was.
+    /// An end whose place was not told ([`GeomError::EndUnread`]), met by a pass on `at`, which the edits
+    /// `before` made of `body`, as the caller of `body` is told of it. By the edge, face and vertex of `body`
+    /// where it has all three, `chains` blended before it. Else what it names stays as it is on `at`, the cause
+    /// of the pick's own refusal ([`Self::end_on_part`]). `picks` gives the pick each edge blended on `at` is of;
+    /// for an edge of none it is that of one that meets it, or the first. Any other error is as it was.
     pub(crate) fn end_as_asked(
         mut self,
         body: &Brep,
-        before: &Changes,
+        (at, before): (&Brep, &Changes),
         picks: &BTreeMap<EdgeId, EdgeId>,
         chains: usize,
     ) -> Self {
-        fn within(e: &mut InsertError, on: &AsAsked<'_>, chains: usize) {
-            match e {
-                InsertError::Geom {
-                    chain,
-                    cause: GeomError::EndUnread { edge, face, end },
-                } => {
-                    *chain += chains;
-                    (*edge, *face, *end) = (on.edge(*edge), on.face(*face), on.vertex(*end));
-                }
-                InsertError::EndFaces { vertex, cause, .. } if cause.end_unread() => {
-                    *vertex = on.vertex(*vertex);
-                    within(cause, on, chains);
-                }
-                _ => {}
-            }
+        if !self.end_unread() {
+            return self;
         }
         let on = AsAsked {
             body,
             before,
             picks,
         };
-        within(&mut self, &on, chains);
-        self
+        let pick = |edge: EdgeId| {
+            let named = on.edge(edge);
+            if body.edge(named).is_some() {
+                return Some(named);
+            }
+            let ends = at.edge(edge).map(scx_brep::Edge::ends);
+            let meets = |now: EdgeId| {
+                let (Some(ends), Some(now)) = (ends, at.edge(now)) else {
+                    return false;
+                };
+                now.ends().iter().any(|v| ends.contains(v))
+            };
+            let beside = picks.iter().find(|&(&now, _)| meets(now));
+            beside.or_else(|| picks.iter().next()).map(|(_, &e)| e)
+        };
+        // already the cause of an edge's own refusal: that edge alone is the caller's to know
+        if let Self::RunOutDefect { edge, .. }
+        | Self::BallEnds { edge, .. }
+        | Self::Swallowed { edge, .. } = &mut self
+        {
+            *edge = pick(*edge).unwrap_or(*edge);
+            return self;
+        }
+        let Some(met) = self.unread_at().map(|(_, edge, _, _)| *edge) else {
+            return self;
+        };
+        let mut named = self.clone();
+        if let Self::EndFaces { vertex, .. } = &mut named {
+            *vertex = on.vertex(*vertex);
+        }
+        if let Some((chain, edge, face, end)) = named.unread_at() {
+            *chain += chains;
+            (*edge, *face, *end) = (on.edge(*edge), on.face(*face), on.vertex(*end));
+        }
+        if named.end_known_on(body) {
+            return named;
+        }
+        match pick(met) {
+            Some(edge) => self.end_on_part(edge),
+            None => self,
+        }
+    }
+
+    /// The chain, edge, face and vertex of the end not told that this names itself, also within
+    /// [`InsertError::EndFaces`]; `None` for any other error, and where an edge's own refusal holds it.
+    fn unread_at(&mut self) -> Option<(&mut usize, &mut EdgeId, &mut FaceId, &mut VertexId)> {
+        match self {
+            Self::Geom {
+                chain,
+                cause: GeomError::EndUnread { edge, face, end },
+            } => Some((chain, edge, face, end)),
+            Self::EndFaces { cause, .. } => cause.unread_at(),
+            _ => None,
+        }
+    }
+
+    /// Whether `body` has what this names of an end not told: all of it, or the edge whose own refusal holds it.
+    fn end_known_on(&self, body: &Brep) -> bool {
+        match self {
+            Self::Geom {
+                cause: GeomError::EndUnread { edge, face, end },
+                ..
+            } => {
+                body.edge(*edge).is_some()
+                    && body.face(*face).is_some()
+                    && body.vertex(*end).is_some()
+            }
+            Self::EndFaces { vertex, cause, .. } => {
+                body.vertex(*vertex).is_some() && cause.end_known_on(body)
+            }
+            Self::RunOutDefect { edge, .. }
+            | Self::BallEnds { edge, .. }
+            | Self::Swallowed { edge, .. } => body.edge(*edge).is_some(),
+            _ => false,
+        }
+    }
+
+    /// An end whose place was not told, met on a body made of `body` before the first pass (a pick cut, two
+    /// faces joined), as the cause of the pick's own refusal where `body` has not all it names: the pick by the
+    /// name it has by now, or the first of `asks`. Any other error is as it was.
+    fn end_to_caller(mut self, body: &Brep, asks: &[BlendAsk]) -> Self {
+        if !self.end_unread() || self.end_known_on(body) {
+            return self;
+        }
+        let met = self.unread_at().map(|(_, edge, _, _)| *edge);
+        let first = || asks.iter().flat_map(|a| &a.edges).next().copied();
+        match met.filter(|&e| body.edge(e).is_some()).or_else(first) {
+            Some(edge) => self.end_on_part(edge),
+            None => self,
+        }
+    }
+
+    /// [`Self::end_on_part`] for the first of `picks`, as it is where there is none.
+    pub(crate) fn end_on_part_of(self, picks: &[EdgeId]) -> Self {
+        match picks.first() {
+            Some(&edge) => self.end_on_part(edge),
+            None => self,
+        }
     }
 
     /// An end whose place was not told, met by a blend on a part made for the pick `edge`: what it names are
@@ -3695,6 +3780,7 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     crate::picked_wedge::blended(body, asks, opts, blend_plain, cx)
+        .map_err(|e| e.end_to_caller(body, asks))
 }
 
 /// [`blend_with`] of asks whose every edge is one wedge.
@@ -3883,6 +3969,7 @@ pub fn blend_step(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     crate::picked_wedge::blended(body, asks, opts, step_blended, cx)
+        .map_err(|e| e.end_to_caller(body, asks))
 }
 
 /// [`blend_step`] of asks whose every edge is one wedge.
@@ -4190,7 +4277,7 @@ fn uprights_then(
     let then = noted(since, cx, |cx| step_styled(at, &now, &own, cx), work)
         .map_err(|e| {
             let chains = first.made.iter().map(|x| x.chain + 1).max().unwrap_or(0);
-            let e = e.end_as_asked(body, changes, &of, chains);
+            let e = e.end_as_asked(body, (at, changes), &of, chains);
             asks_as_given(of_the_whole(e, before), &then_places)
         })
         .map_err(|e| inherited.as_given(e))?;
@@ -10592,7 +10679,7 @@ fn full_round_in_turns(
         // a refusal of the user's picks (row PF5961) is the request's, not this route's
         Err(e) if e.is_final() || matches!(e, InsertError::CornerPick { .. }) => {
             let chains = first.made.iter().map(|x| x.chain + 1).max().unwrap_or(0);
-            let e = e.end_as_asked(body, changes, &BTreeMap::new(), chains);
+            let e = e.end_as_asked(body, (at, changes), &picks_themselves(asks), chains);
             return Err(inherited.as_given(e));
         }
         Err(_) => return Ok(None),
@@ -12015,7 +12102,7 @@ fn in_turns(
         let done = done.map_err(|e| {
             let e = of_the_whole(e, spent);
             match &changes {
-                Some(before) => e.end_as_asked(body, before, &picks, chains),
+                Some(before) => e.end_as_asked(body, (&at, before), &picks, chains),
                 None => e,
             }
         })?;
@@ -12120,6 +12207,12 @@ fn places_in_turns(
         }
     }
     Ok(Some(places))
+}
+
+/// Each edge of `asks` as the pick it is, for a pass that blends them under their own names.
+pub(crate) fn picks_themselves(asks: &[BlendAsk]) -> BTreeMap<EdgeId, EdgeId> {
+    let edges = asks.iter().flat_map(|a| &a.edges);
+    edges.map(|&e| (e, e)).collect()
 }
 
 /// The entities of `body` that those of the body the edits `before` made of it are pieces of.
@@ -18655,7 +18748,7 @@ pub(crate) fn after_lead(
         )
         .map_err(|e| {
             let picks = of.iter().map(|&(p, e, _)| (p, e)).collect();
-            let e = e.end_as_asked(body, &done.changes, &picks, 0);
+            let e = e.end_as_asked(body, (at, &done.changes), &picks, 0);
             let e = crate::rollover::cusp::chained(e, plan);
             as_main(asks_as_given(e, &places))
         })
@@ -20394,7 +20487,7 @@ fn saddle_passes(
             })
             .map_err(|e| {
                 let picks = origin.iter().map(|&(p, e, _)| (p, e)).collect();
-                let e = e.end_as_asked(body, &done.changes, &picks, 0);
+                let e = e.end_as_asked(body, (at, &done.changes), &picks, 0);
                 crate::rollover::cusp::chained(e, plan)
             })
             .map_err(|e| match asks_as_given(inherited.as_given(e), &places) {

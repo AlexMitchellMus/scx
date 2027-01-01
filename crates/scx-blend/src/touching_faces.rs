@@ -863,10 +863,11 @@ pub(crate) fn first(
                 .map(|(round, _)| round),
             _ => None,
         };
-        match still {
-            Some(round) => refuse(round, TouchingError::StandsStill),
-            None => e,
+        if let Some(round) = still {
+            return refuse(round, TouchingError::StandsStill);
         }
+        let picks = of.iter().copied().collect();
+        e.end_as_asked(body, (&at, &changes), &picks, 0)
     })?;
     work += done.report.work;
     // a face made along what the cut left of an asked edge names the asked edge

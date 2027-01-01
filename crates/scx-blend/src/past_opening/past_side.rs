@@ -1517,7 +1517,8 @@ fn on_columns_built(
         Ok(done) => done,
         // a stop, the budget's end or a defect is the answer
         Err(e) if e.is_final() || e.kind() == scx_num::error::ErrorKind::Defect => {
-            return Err(e.end_as_asked(body, &before, &BTreeMap::new(), 0));
+            let picks = crate::insert::picks_themselves(asks);
+            return Err(e.end_as_asked(body, (&filled, &before), &picks, 0));
         }
         // the law is too steep for a ball to roll, on this part as on the other: the edges are
         // the same

@@ -1151,6 +1151,7 @@ fn filled(
         |cx| {
             let earlier = crate::plan::Earlier::default();
             crate::insert::blend_placed(&wide.body, &[on_wide], &opts, earlier, cx)
+                .map_err(|e| e.end_as_asked(body, (&wide.body, &wide.changes), &edges, 0))
         },
         |b| b.done.report.work,
     )??;
