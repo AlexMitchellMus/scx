@@ -20,10 +20,11 @@ use std::collections::BTreeMap;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
+use scx_local::PastEnd;
 use scx_num::Proofs;
 use scx_num::budget::Stop;
 use scx_num::fmath::hypot;
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces, offset_faces_with};
 
 use crate::sc_b12::{
     block, cut, extrude_in, extrude_xy, face_at, frame, mm, polygon, rel, sound, vol, with_cx,
@@ -206,15 +207,26 @@ fn both(told: &str, it: &Shape, bar: f64) -> [Brep; 2] {
     [one, hole]
 }
 
-/// The faces at the points of `asks` moved in one go, each by its distance, on the body and on the hole: what is not as
-/// `due` says. The shape gets `more` larger.
+/// The faces at the points of `asks` moved in one go, each by its distance, on the body and on the hole, as before there was a
+/// choice past an end: what is not as `due` says. The shape gets `more` larger.
 fn tried(
     told: &str,
-    [one, hole]: &[Brep; 2],
+    both: &[Brep; 2],
     asks: &[([f64; 3], f64)],
     more: f64,
     due: Due,
     bar: f64,
+) -> Vec<String> {
+    tried_as(PastEnd::AsBefore, told, both, asks, (more, due, bar))
+}
+
+/// The same with the choice `past`.
+fn tried_as(
+    past: PastEnd,
+    told: &str,
+    [one, hole]: &[Brep; 2],
+    asks: &[([f64; 3], f64)],
+    (more, due, bar): (f64, Due, f64),
 ) -> Vec<String> {
     let mut wrong = Vec::new();
     for (b, sign) in [(one, 1.0), (hole, -1.0)] {
@@ -231,7 +243,7 @@ fn tried(
             let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let told = format!("{told}, {sign} {proofs:?}");
-            match offset_faces(b, &asks, Join::Extend, &mut cx) {
+            match offset_faces_with(b, &asks, Join::Extend, past, &mut cx) {
                 Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) if may => {
                 }
                 Ok(m) if must => {
@@ -685,6 +697,54 @@ fn a_face_beside_a_fold_through_an_outside_corner_moves() {
         }
         none(&wrong(&format!("outside {s}"), &it, &cases, 1e-9));
     }
+}
+
+/// The choice for a new move, to stop at the plane of the face beside the moved one, where the same move as before runs on to the next
+/// roof. By hand: a wall moved in by `d` leaves what rises over its roof's plane, by `s` times `d^3 / 6`. The flat roof raised by `h` at a
+/// valley stands out past the next wall of each outside corner on the fold, as a lip of `h^3 / (6 s^2)`.
+#[test]
+fn a_stop_at_the_fold_keeps_what_stands_past_it() {
+    let s = 0.5;
+    let outside = Shape {
+        plan: vec![[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]],
+        way: [1.0, -1.0],
+        high: 60.0,
+        fold: 0.0,
+        s: -s,
+        ramp: false,
+    };
+    let mut bad = Vec::new();
+    for (told, it, lips) in [("outside", outside, 1.0), ("valley", ell(-s, 0.0), 2.0)] {
+        let bodies = both(told, &it, 1e-9);
+        for d in [0.2, 1.5, 3.0] {
+            let was = it.volume();
+            let left = s * d * d * d / 6.0;
+            let front = it.plan_moved([0, 1], [0.0, d]).volume() - was + left;
+            let (side, at) = if lips < 2.0 {
+                (it.plan_moved([3, 0], [d, 0.0]), [0.0, 15.0, 20.0])
+            } else {
+                (it.plan_moved([1, 2], [d, 0.0]), [20.0, -10.0, 30.0])
+            };
+            let side = side.volume() - was + left;
+            let lip = d * d * d / (6.0 * s * s);
+            let up = it.roof_up(d, true).volume() - was + lips * lip;
+            let flat = if lips < 2.0 {
+                vec![([5.0, 25.0, 60.0], d)]
+            } else {
+                vec![([5.0, 5.0, 60.0], d), ([30.0, -15.0, 60.0], d)]
+            };
+            for (what, asks, more) in [
+                ("front", vec![([10.0, 0.0, 30.0], -d)], front),
+                ("side", vec![(at, -d)], side),
+                ("flat roof", flat, up),
+            ] {
+                let told = format!("{told}, {what} by {d}");
+                let due = (more, Due::Right, 1e-9);
+                bad.extend(tried_as(PastEnd::Stop, &told, &bodies, &asks, due));
+            }
+        }
+    }
+    none(&bad);
 }
 
 /// `b` turned and moved as a whole, so that no face lies square to an axis.
