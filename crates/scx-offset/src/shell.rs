@@ -3346,8 +3346,8 @@ fn rings_left(
 
 /// Whether what `top` leaves of `own` is the `rings`, one face each, proved in uv: the cavity's loop of
 /// each ring lies inside `own`; of that loop and the face's own one goes round the other; and no two
-/// rings' cavity loops meet or lie in each other's rings. Every loop of neither ring is one the two faces
-/// share, so these say that the cavity's face is a part of `own` and that nothing else is left.
+/// rings' cavity loops meet or lie in each other's rings. Every other loop is one the two faces share, and
+/// lies in no ring nor in the hole of one. So the cavity's face is a part of `own` and nothing else is left.
 ///
 /// Every step is paid for first. `false` is no proof of the contrary; nor is anything proved on a chart
 /// that repeats.
@@ -3418,6 +3418,20 @@ fn rings_stand(
                 || of_b.side_of_point_by(*from, &mut *pays)? != Some(UvSide::Outside)
                 || !all_on(b, of_a, UvSide::Outside, pays)?
             {
+                return Ok(false);
+            }
+        }
+    }
+    // A loop that leaves no ring lies in none, nor in the hole of one.
+    let ringed: BTreeSet<usize> = rings.iter().map(|r| r.own).collect();
+    let others = (own.loops.iter().enumerate()).filter(|(i, _)| !ringed.contains(i));
+    for (_, l) in others {
+        pays(1)?;
+        let Some(at) = l.uses.first().map(|u| uv_ends(u).0) else {
+            return Ok(false);
+        };
+        for (_, _, _, of_ring) in &mut sides {
+            if of_ring.side_of_point_by(at, &mut *pays)? != Some(UvSide::Outside) {
                 return Ok(false);
             }
         }
@@ -7245,6 +7259,23 @@ mod tests {
                 assert!(matches!(said, Err(OffsetError::Stopped)));
                 rings.reverse();
             }
+        }
+    }
+
+    /// A ring that goes round another hole too, one that leaves no ring of its own, is not taken.
+    #[test]
+    fn a_ring_round_a_hole_without_one_is_not_taken() {
+        let (a, b) = ([5.0, 5.0, 2.0], [11.0, 6.0, 2.0]);
+        let own = holed(20.0, &[a, b]);
+        for (grown, stands) in [([5.0, 5.0, 2.5], true), ([9.0, 6.0, 7.0], false)] {
+            let top = holed(25.0, &[grown]);
+            let ring = Ring {
+                own: hole_at(&own, a),
+                cavity: hole_at(&top, grown),
+            };
+            let look = &mut Budget::unlimited();
+            let said = rings_stand(&own, &top, &[ring], look, &Stop::new());
+            assert_eq!(said.unwrap(), stands, "{grown:?}");
         }
     }
 
