@@ -12,6 +12,8 @@
 //! looked for in the finished blend ([`capped`]). An end of the rule before on the first wall's plane, or one that
 //! went up the wall already, is as it was. So is one whose wall bends along the edge (a step, row `PF8133`).
 
+use std::collections::BTreeSet;
+
 use super::super::end_reads::three_edges;
 use super::{ALONG, Lie, Rise, Run, Top, unit};
 use scx_brep::{Brep, EdgeId, Face, FaceId, VertexId};
@@ -67,40 +69,53 @@ pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Ben
     read().unwrap_or_default()
 }
 
-/// The first of `bends` at which `made`, a blend of `body` as wide as `size`, is capped: a flat face square to the
-/// edge that the part does not have, with a corner no farther from the bend than that. Another blend's cap may lie in
-/// the same plane, farther off; one beside this may have taken the corner at the bend itself. `pay` is asked before
-/// each face is read, and each corner of one in such a plane.
+/// The first of `bends` at which the blend whose own faces in `made` are `own` is capped, and its caps there: flat
+/// faces square to the edge that `body` does not have, each meeting one of `own` along an edge. Another blend's cap in
+/// the same plane, however near, meets none of them, and one that another blend took away is not there. `pay` is asked
+/// before each edge of `own` is read, and for each face met at it.
 ///
 /// # Errors
 ///
 /// `pay`'s.
 pub(crate) fn capped<E>(
     bends: &[Bend],
+    own: &[FaceId],
     (body, made): (&Brep, &Brep),
-    (size, tol): (f64, f64),
+    tol: f64,
     mut pay: impl FnMut() -> Result<(), E>,
-) -> Result<Option<Bend>, E> {
-    for f in made.faces() {
-        pay()?;
-        let Surface::Plane(p) = f.surface() else {
-            continue;
-        };
-        let square = |b: &Bend| {
+) -> Result<Option<(Bend, Vec<FaceId>)>, E> {
+    let mut beside: BTreeSet<FaceId> = BTreeSet::new();
+    for f in own.iter().filter_map(|f| made.face(*f)) {
+        for u in f.uses() {
+            pay()?;
+            let Some(e) = made.edge(u.record().edge) else {
+                continue;
+            };
+            for fin in e.fins().filter(|o| o.face != f.id()) {
+                pay()?;
+                beside.insert(fin.face);
+            }
+        }
+    }
+    for b in bends {
+        let cap = |f: &FaceId| {
+            let Some(Surface::Plane(p)) = made.face(*f).map(Face::surface) else {
+                return false;
+            };
+            let was = body.face(*f).map(Face::surface);
             Vec3::from(p.frame().z()).cross(b.out).length() <= ALONG
                 && (p.frame().origin() - b.at).dot(b.out).abs() <= tol
+                && !was.is_some_and(|s| matches!(s, Surface::Plane(q) if q == p))
         };
-        for b in bends.iter().copied().filter(square) {
-            let was = body.face(f.id()).map(Face::surface);
-            if was.is_some_and(|s| matches!(s, Surface::Plane(q) if q == p)) {
-                continue;
+        let mut caps = Vec::new();
+        for f in &beside {
+            pay()?;
+            if cap(f) {
+                caps.push(*f);
             }
-            for u in f.uses() {
-                pay()?;
-                if u.start().point().distance(b.at) <= size + tol {
-                    return Ok(Some(b));
-                }
-            }
+        }
+        if !caps.is_empty() {
+            return Ok(Some((*b, caps)));
         }
     }
     Ok(None)

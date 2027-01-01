@@ -44,7 +44,7 @@
 mod capped;
 mod whole;
 
-pub(crate) use capped::{bends, capped};
+pub(crate) use capped::{Bend, bends, capped};
 pub(crate) use whole::whole;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1119,7 +1119,7 @@ pub(super) fn only_rises(
 }
 
 /// `made`, the blend that ends on the level face at each of `rises`, or at the cap its pieces begin at, run on up the
-/// top there: their pieces joined, or taken.
+/// top there: their pieces joined, or taken. Of `caps`, faces of `made`, it leaves what is still there, in every part.
 ///
 /// # Errors
 ///
@@ -1131,6 +1131,7 @@ pub(crate) fn join(
     rises: &[Rise],
     body: &Brep,
     made: Blended,
+    caps: &mut Vec<FaceId>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
@@ -1174,6 +1175,15 @@ pub(crate) fn join(
                 }
             }
             let kept = going.on(rise, step, budget, cx)?;
+            let mut left = Vec::with_capacity(caps.len());
+            for f in caps.iter() {
+                crate::opening::pay(budget, cx.stop)?;
+                for g in kept.of(*f) {
+                    crate::opening::pay(budget, cx.stop)?;
+                    left.push(g);
+                }
+            }
+            *caps = left;
             let mut still: BTreeSet<FaceId> = open.into_iter().collect();
             for f in bare {
                 crate::opening::pay(budget, cx.stop)?;

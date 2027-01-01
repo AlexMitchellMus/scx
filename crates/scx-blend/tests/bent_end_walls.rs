@@ -623,6 +623,52 @@ fn a_blend_beside_another_that_takes_the_bends_corner_goes_up_too() {
     assert!(take(EndStyle::Square).unwrap() < on - 1e-3);
 }
 
+/// The two lower edges beside a slot cut from below, in one request: at the bend both blends are capped in one plane,
+/// as far apart as the slot is wide, and each goes up the wall whatever the other's cap does. The slots are narrower
+/// and wider than the blends.
+#[test]
+fn two_blends_beside_a_slot_both_go_up_the_wall() {
+    for (walls, bent) in [([BENT, UPRIGHT], 1), ([BENT; 2], 2)] {
+        let block = Block::of(walls);
+        for gap in [0.25, 2.4, 2.5, 2.500_02, 2.6] {
+            let slot = crate::sc::block([-30.0, 0.0, -1.0], [30.0, gap, 7.0]);
+            let body = cut(&block.body(), &slot);
+            let edges = [0.0, gap].map(|y| edge_at(&body, [0.0, y, 0.0]));
+            let [a, b] = edges;
+            for flat in [true, false] {
+                let blend = Blend { flat, size: 2.5 };
+                for picks in [
+                    vec![vec![a, b]],
+                    vec![vec![b, a]],
+                    vec![vec![a], vec![b]],
+                    vec![vec![b], vec![a]],
+                ] {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        for ends in STYLES {
+                            let case = format!("{bent} bent, {gap} {blend:?} {picks:?} {ends:?}");
+                            let made = blended((block, &body), &picks, blend, ends, proofs);
+                            let solid = &made.done.body;
+                            let taken = vol(&body) - vol(solid);
+                            let want = 2.0 * block.takes(blend, ends);
+                            assert!((taken - want).abs() < 1e-6, "{case}: {taken} for {want}");
+                            let report =
+                                under(proofs, |cx| scx_check::check(solid, cx, Scope::Full));
+                            assert!(report.unwrap().is_clean(), "{case}");
+                            let caps = if ends == EndStyle::Square {
+                                2 * bent
+                            } else {
+                                0
+                            };
+                            let faces = body.faces().len() + 2 + caps;
+                            assert_eq!(solid.faces().len(), faces, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The rule before reads the end and takes the piece past the bend on the operation's one allowance: any less than
 /// the blend needs ends as spent, a stop ends it, and a part with more faces to look through takes more.
 #[test]
@@ -635,39 +681,43 @@ fn the_rule_before_goes_up_the_wall_on_one_allowance() {
     let holed = holes.fold(body.clone(), |b, [x, y]| {
         cut(&b, &cylinder([x, y, -1.0], [0.0, 0.0, 1.0], 0.5, 12.0))
     });
-    let blend = Blend {
-        flat: true,
-        size: 2.5,
-    };
-    let run = |body: &Brep, budget: u64, stopped: bool| -> Result<Blended, InsertError> {
-        let asks = asks(block, &[vec![block.lower_edge(body, -HALF)]], blend);
-        let (doc, settings) = (Document::default(), Settings::new().with_budget(budget));
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        if stopped {
-            stop.set();
+    for flat in [true, false] {
+        let blend = Blend { flat, size: 2.5 };
+        let run =
+            |body: &Brep, budget: u64, stopped: bool| -> Result<(Blended, u64), InsertError> {
+                let asks = asks(block, &[vec![block.lower_edge(body, -HALF)]], blend);
+                let (doc, settings) = (Document::default(), Settings::new().with_budget(budget));
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                if stopped {
+                    stop.set();
+                }
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = blend_with(body, &asks, &BlendOptions::default(), &mut cx)?;
+                Ok((made, cx.scratch.charged()))
+            };
+        let all = u64::MAX / 4;
+        let (made, charged) = run(&body, all, false).unwrap();
+        let (taken, want) = (
+            vol(&body) - vol(&made.done.body),
+            block.takes(blend, EndStyle::RunOn),
+        );
+        assert!((taken - want).abs() < 1e-6, "{taken} for {want}");
+        let work = made.done.report.work;
+        // what is stated is enough, and hides nothing of what was charged
+        assert!(work >= charged, "{flat}: {work} of {charged}");
+        assert!(run(&body, work, false).is_ok(), "{flat}: {work}");
+        assert!(run(&holed, all, false).unwrap().0.done.report.work > work);
+        let steps = (0..40).map(|k| work * k / 40);
+        for grant in steps.chain(work - 64..work) {
+            match run(&body, grant, false) {
+                // (a reading that tells no more on less, as at every blend: a unit or two under the whole)
+                Ok(_) => assert!(grant + 8 > work, "{grant} of {work}"),
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {work}"),
+            }
         }
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        blend_with(body, &asks, &BlendOptions::default(), &mut cx)
-    };
-    let all = u64::MAX / 4;
-    let made = run(&body, all, false).unwrap();
-    let (taken, want) = (
-        vol(&body) - vol(&made.done.body),
-        block.takes(blend, EndStyle::RunOn),
-    );
-    assert!((taken - want).abs() < 1e-6, "{taken} for {want}");
-    let work = made.done.report.work;
-    assert!(run(&holed, all, false).unwrap().done.report.work > work);
-    let steps = (0..40).map(|k| work * k / 40);
-    for grant in steps.chain(work - 64..work) {
-        match run(&body, grant, false) {
-            // (a reading that tells no more on less, as at every blend: a unit or two under the whole)
-            Ok(_) => assert!(grant + 8 > work, "{grant} of {work}"),
-            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {work}"),
-        }
+        assert_eq!(
+            run(&body, all, true).unwrap_err().kind(),
+            ErrorKind::Cancelled
+        );
     }
-    assert_eq!(
-        run(&body, all, true).unwrap_err().kind(),
-        ErrorKind::Cancelled
-    );
 }
