@@ -1863,6 +1863,12 @@ fn first_derivative(curve: &Curve, t: f64, side: Approach) -> Vec3<Ivl> {
     d1
 }
 
+/// The middle of `[a, b]` where it lies inside, `None` where it rounds to an end.
+fn inside(a: f64, b: f64) -> Option<f64> {
+    let mid = 0.5 * a + 0.5 * b;
+    (a < mid && mid < b).then_some(mid)
+}
+
 /// A run of the curve between two cuts, `C^1` inside.
 struct Run<'a> {
     curve: &'a Curve,
@@ -1900,7 +1906,11 @@ impl Run<'_> {
     }
 
     fn radius_excess(&self, t: f64, tol: f64) -> Ivl {
-        let (d1, d2) = derivs(self.curve, t, self.side(t));
+        self.radius_excess_from(t, self.side(t), tol)
+    }
+
+    fn radius_excess_from(&self, t: f64, side: Approach, tol: f64) -> Ivl {
+        let (d1, d2) = derivs(self.curve, t, side);
         let c = Vec3::new(
             d1.y * d2.z - d1.z * d2.y,
             d1.z * d2.x - d1.x * d2.z,
@@ -2034,7 +2044,13 @@ impl Run<'_> {
                 }
                 match *z {
                     Zero::At(t) => {
-                        let before = self.speed_rate(0.5 * prev + 0.5 * t);
+                        // the rate keeps its sign from the last jump before the zero on
+                        let jump = breaks.jumps_between(prev, t).last();
+                        let from = jump.copied().unwrap_or(prev);
+                        let before = match inside(from, t) {
+                            Some(mid) => self.speed_rate(mid),
+                            None => self.speed_rate_from(from, Approach::Above),
+                        };
                         if before.hi < 0.0 {
                             if s.hi < tol {
                                 return Ok(Some(Verdict::Fails(t)));
@@ -2205,7 +2221,9 @@ impl Run<'_> {
     /// ([`ShapeCheck::cleared`]): `tol κ - 1` ([`Property::Radius`]) keeps one sign between its
     /// zeros and the knots where the curvature jumps ([`Breaks::jumps`]), which it passes without a
     /// zero. A proved crossing fails, and so does a part between two of these whose middle reads a
-    /// radius below `tol`: at the knot it starts at, or else at its middle.
+    /// radius below `tol`: at the knot it starts at, or else at its middle. Far from the parameter 0 a
+    /// part may hold no number between its ends, and its middle rounds to one of them: it is read at
+    /// both, each from inside the part, and fails at its start.
     fn radius_test(
         &self,
         tol: f64,
@@ -2276,7 +2294,22 @@ impl Run<'_> {
                 if from > x {
                     charge_units(budget, stop, units)?;
                 }
-                let mid = 0.5 * from + 0.5 * end;
+                let Some(mid) = inside(from, end) else {
+                    // no number lies inside the part: read at both its ends, from inside it
+                    for (t, side) in [(from, Approach::Above), (end, Approach::Below)] {
+                        if t > from {
+                            charge_units(budget, stop, units)?;
+                        }
+                        let f = self.radius_excess_from(t, side, tol);
+                        if f.lo > 0.0 {
+                            return Ok(Some(Verdict::Fails(from)));
+                        }
+                        if f.hi >= 0.0 {
+                            undecided.get_or_insert(Undecided::AtThreshold);
+                        }
+                    }
+                    continue;
+                };
                 let f = self.radius_excess(mid, tol);
                 if f.lo > 0.0 {
                     return Ok(Some(Verdict::Fails(if from > x { from } else { mid })));
@@ -2499,6 +2532,53 @@ mod tests {
             let stopped = test(u64::MAX, &stop).0;
             assert!(matches!(stopped, Err(PropertyError::Stopped)));
         }
+    }
+
+    /// A part that holds no number between its knots is read at both, and each reading is paid for before
+    /// it is made: a straight quadratic of five spans, each the last bit of its knots long.
+    #[test]
+    fn a_part_without_an_inside_pays_for_both_its_ends() {
+        // 2^35 and its last bit, 2^-17
+        let (far, h) = (34_359_738_368.0, 1.0 / 131_072.0);
+        let at = |i: u32| far + f64::from(i) * h;
+        let knots = [0, 0, 0, 1, 2, 3, 4, 5, 5, 5];
+        let points = (0..7)
+            .map(|i| [0.5 * h * f64::from(knots[i + 1] + knots[i + 2]), 0.0, 0.0])
+            .collect();
+        let knots = KnotVector::new(2, knots.map(at).to_vec()).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let breaks = Breaks {
+            at: (1..5).map(at).collect(),
+            jumps: (1..5).map(at).collect(),
+            ..Breaks::default()
+        };
+        let run = Run {
+            curve: &curve,
+            a: at(0),
+            b: at(5),
+            inner: [false; 2],
+            edge: 0.0,
+        };
+        let test = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = run.radius_test(1e-3, [None; 2], None, &breaks, &mut budget, stop);
+            (got, budget.used())
+        };
+        let (got, used) = test(u64::MAX, &Stop::new());
+        assert!(got.unwrap().is_none());
+        let mut search = Budget::unlimited();
+        let (over, radius) = (Extent1d::new(at(0), at(5)).unwrap(), Property::Radius(1e-3));
+        curve
+            .property_zeros_to_positive(over, radius, EFF_ZERO, &mut search, &Stop::new())
+            .unwrap();
+        assert_eq!(used - search.used(), 9 * enclosure_units(&curve));
+        assert!(test(used, &Stop::new()).0.unwrap().is_none());
+        let short = test(used - 1, &Stop::new()).0;
+        assert!(matches!(short, Err(PropertyError::Exhausted(_))));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = test(u64::MAX, &stop).0;
+        assert!(matches!(stopped, Err(PropertyError::Stopped)));
     }
 
     /// Row PF10355: on the same curve the corners and the runs' first readings are paid for as they
