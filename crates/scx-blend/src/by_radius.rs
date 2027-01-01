@@ -1518,6 +1518,11 @@ impl Read {
                 _ => {}
             },
             InsertError::EndFaces { cause, .. } => self.radii(cause),
+            InsertError::Kept { cause, .. } => {
+                if let Some(why) = cause.carried() {
+                    self.radii(why);
+                }
+            }
             InsertError::RailsCross { rolled, .. }
             | InsertError::MixedRounds { rolled, .. }
             | InsertError::MixedOfFourEdges { rolled, .. } => {

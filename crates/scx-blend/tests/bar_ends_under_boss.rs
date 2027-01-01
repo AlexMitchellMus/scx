@@ -646,6 +646,52 @@ fn only_picked_edges_are_named_where_a_round_wraps_round_another() {
     }
 }
 
+/// The block's far corner is cut off by a sliver 0.2 wide. The round of 0.02 along the sliver's top goes whole into
+/// the rounds of 2 on either side of it, so that pick has no face of its own. It is on the boss's own face all the
+/// same: it is no candidate where the boss stands in what the near upright's round takes, and where the boss stands
+/// clear it is built. By hand: what the front's round takes under the boss.
+#[test]
+fn a_pick_on_the_boss_s_face_that_left_no_face_is_no_candidate() {
+    let outline = [
+        [0.0, 0.0],
+        [39.8, 0.0],
+        [40.0, 0.2],
+        [40.0, 24.0],
+        [0.0, 24.0],
+    ];
+    let at = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let body = extrude_in(&at, polygon(&outline), vec![], 0.0, 20.0);
+    let bare = union(&body, &block([-10.0, -10.0, -5.0], [60.0, 44.0, 5.0]));
+    let sizes = [
+        ([0.0, 0.0, 10.0], 5.0),
+        ([40.0, 12.0, 20.0], 2.0),
+        ([39.9, 0.1, 20.0], 0.02),
+        ([20.0, 0.0, 20.0], 2.0),
+    ];
+    let back: Vec<_> = sizes.iter().rev().copied().collect();
+    let still = Affine::rotation(p3([0.0; 3]), Vec3::Z, 0.0).unwrap();
+    let down = |y: f64| 2.0 - (4.0 - (2.0 - y) * (2.0 - y)).sqrt();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let without = vol(&asked(&bare, &sizes, (false, false), proofs).unwrap());
+        let want = without + 0.7 * (0.7 * 3.0 + integral(0.2, 0.9, down));
+        for sizes in [&sizes[..], &back] {
+            let what = format!("{proofs:?}, {:?} first", sizes[0].0);
+            let with = |x: f64| union(&bare, &block([x, 0.2, 19.0], [0.7, 0.7, 4.0]));
+            let b = with(18.0);
+            let settings = Settings::new().with_proofs(proofs);
+            let (made, _) = whole(&b, sizes, false, &settings, &Stop::new());
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let sliver = edges_at(&b, &[[39.9, 0.1, 20.0]])[0];
+            assert!(made.made.iter().all(|m| m.edge() != sliver), "{what}");
+            is(&what, Ok(made.done.body), want);
+
+            let b = with(0.2);
+            let made = asked(&b, sizes, (false, false), proofs);
+            among(&what, &b, made, &still, &[[0.0, 0.0, 10.0]]);
+        }
+    }
+}
+
 /// A boss of 5 x 5 whose stock ends on the face of the round of one upright, at the left end of the block or at
 /// the right, with both uprights rounded. That round is seen in the way, so its face is the one named, never the
 /// other's, whichever edge is first.

@@ -611,6 +611,26 @@ pub enum KeepError {
 }
 
 impl KeepError {
+    /// The refusal of another blend of the same call that this one carries: whoever gives the asks, the edges or
+    /// the sizes of a refusal other names does the same with it.
+    pub(crate) fn carried(&mut self) -> Option<&mut InsertError> {
+        match self {
+            Self::RoundsNotTold { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
+    /// The edges that may be in the way, each named by `to`, least first and once each.
+    pub(crate) fn candidates_as(&mut self, to: &dyn Fn(scx_brep::EdgeId) -> scx_brep::EdgeId) {
+        if let Self::OneOfRounds { edges, .. } | Self::RoundsNotTold { edges, .. } = self {
+            for e in edges.iter_mut() {
+                *e = to(*e);
+            }
+            edges.sort();
+            edges.dedup();
+        }
+    }
+
     /// What kind of failure.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {

@@ -4117,7 +4117,8 @@ fn uprights_then(
     let before = spent(cx);
     let then = noted(since, cx, |cx| step_styled(at, &now, &own, cx), work)
         .map_err(|e| asks_as_given(of_the_whole(e, before), &then_places))
-        .map_err(|e| inherited.as_given(e))?;
+        .map_err(|e| inherited.as_given(e))
+        .map_err(|e| picked_if_kept(e, &of))?;
     // both steps' lists and histories as one blend's, on the same allowance
     let noted = cx.scratch.take_warnings(mark);
     let steps = crate::upright_first::Steps {
@@ -6332,6 +6333,12 @@ fn unnamed(refused: InsertError) -> InsertError {
             wall,
             why: crate::BesideWhy::WallEnds { fits: Length::ZERO },
         },
+        InsertError::Kept { face, mut cause } => {
+            if let Some(why) = cause.carried() {
+                *why = unnamed(why.clone());
+            }
+            InsertError::Kept { face, cause }
+        }
         refused => refused,
     }
 }
@@ -7172,8 +7179,8 @@ impl OnePickEach {
 
 /// `e`, a refusal of a blend of some of a request's asks, with each ask it names the index
 /// `places` gives it: the ask's place in the request, by its place in the blend. The refusals
-/// it carries (an [`InsertError::EndFaces`] pass's cause, a corner's Roll-over refusal) are
-/// named so too.
+/// it carries (an [`InsertError::EndFaces`] pass's cause, a corner's Roll-over refusal, what
+/// stopped the look at a boss's stock, [`KeepError::RoundsNotTold`]) are named so too.
 ///
 /// Every pass over a shortened list of asks names its refusal so before it is shown or read:
 /// [`at_named_fit`] takes the ask as an index in the caller's list (row `PF6158`).
@@ -7188,6 +7195,11 @@ pub(crate) fn asks_as_given(mut e: InsertError, places: &[usize]) -> InsertError
             ) => *ask = given(*ask),
             InsertError::BreaksThrough(b) => b.ask_as(given),
             InsertError::EndFaces { cause, .. } => within(cause, places),
+            InsertError::Kept { cause, .. } => {
+                if let Some(why) = cause.carried() {
+                    within(why, places);
+                }
+            }
             InsertError::RailsCross { rolled, .. }
             | InsertError::MixedRounds { rolled, .. }
             | InsertError::MixedOfFourEdges { rolled, .. } => {
@@ -9372,6 +9384,12 @@ pub(crate) fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>
             | InsertError::AtPole { cause, .. }
             | InsertError::BesidePole { cause, .. }
             | InsertError::RibUse { cause, .. } => within(cause, to),
+            InsertError::Kept { cause, .. } => {
+                cause.candidates_as(to);
+                if let Some(why) = cause.carried() {
+                    within(why, to);
+                }
+            }
             InsertError::CornerSolve { cause, .. } => *cause = cause.on(to),
             InsertError::Overflow(over) => **over = over.on(to),
             InsertError::Unrolled { overflow, why } => {
@@ -9384,6 +9402,15 @@ pub(crate) fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>
     let mut refused = refused;
     within(&mut refused, &|e| back.get(&e).copied().unwrap_or(e));
     refused
+}
+
+/// [`picked_named`] of a refusal at a boss alone ([`InsertError::Kept`]), any other as it is: for a later pass,
+/// whose picks are pieces of what an earlier one left, `back` the pick of each.
+fn picked_if_kept(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> InsertError {
+    match refused {
+        e @ InsertError::Kept { .. } => picked_named(e, back),
+        e => e,
+    }
 }
 
 /// `blended`, made on `cut`'s body, told on the body that was cut.
@@ -11925,13 +11952,19 @@ fn in_turns(
             Some(before) => earlier_cut::told(body, before, &at, &asked, earlier.cut, cx, pass),
             None => pass(earlier.cut, cx),
         };
-        let done = on_balance(&mut left, cx, step, |m| m.done.report.work)
-            .map_err(|e| of_the_whole(e, spent))?;
+        let done = on_balance(&mut left, cx, step, |m| m.done.report.work);
         // the pick each blended edge is of
         let mut picks: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
         for &(now, asked) in &of {
             picks.entry(now).or_insert(asked);
         }
+        let done = done.map_err(|e| match of_the_whole(e, spent) {
+            e @ InsertError::Kept { .. } => {
+                let given: Vec<usize> = places.iter().map(|p| p.unwrap_or(0)).collect();
+                picked_if_kept(asks_as_given(e, &given), &picks)
+            }
+            e => e,
+        })?;
         // what a turn says names the pick and what is beside it as asked, not their pieces of now
         if let Some(before) = &changes {
             for mut w in cx.scratch.take_warnings(warned) {
@@ -20287,6 +20320,10 @@ fn saddle_passes(
                             of.map_or(edge, |&(_, asked, _)| asked)
                         }),
                     })
+                }
+                e @ InsertError::Kept { .. } => {
+                    let back = origin.iter().map(|&(piece, asked, _)| (piece, asked));
+                    picked_if_kept(e, &back.collect())
                 }
                 e => e,
             })?;
@@ -51542,6 +51579,40 @@ mod tests {
         }
     }
 
+    /// Issue #4102: the look at a boss's stock blends some of the asks (three of the four that are left of five, the
+    /// second picking an edge again), and what stopped it is named by its place in the five: through the list of the
+    /// four, then through the five. The candidate edges stay as they are.
+    #[test]
+    fn what_stopped_the_look_at_a_boss_names_the_ask_as_given() {
+        use super::{InsertError, KeepError, OnePickEach, PlanError, asks_as_given};
+        use scx_brep::{EdgeId, FaceId};
+        let once = OnePickEach {
+            asks: Vec::new(),
+            given: vec![0, 2, 3, 4],
+        };
+        let (face, edges) = (FaceId::from_raw(0), vec![EdgeId::from_raw(9)]);
+        let not_told = |why: InsertError| InsertError::Kept {
+            face,
+            cause: KeepError::RoundsNotTold {
+                support: face,
+                edges: edges.clone(),
+                why: Box::new(why),
+            },
+        };
+        let plan = |ask| InsertError::Plan(PlanError::SweptNotRound { ask });
+        let through = |ask| {
+            let of = crate::room::BreaksThrough::of_round(EdgeId::from_raw(3), ask);
+            InsertError::BreaksThrough(Box::new(of))
+        };
+        for (ask, kept, given) in [(0, 1, 2), (1, 2, 3), (2, 3, 4)] {
+            for of in [&plan as &dyn Fn(usize) -> InsertError, &through] {
+                let why = asks_as_given(of(ask), &[1, 2, 3]);
+                assert_eq!(why, of(kept));
+                assert_eq!(once.error_as_given(not_told(why)), not_told(of(given)));
+            }
+        }
+    }
+
     /// Row `PF7081`: two limits, read at 1.5 and at the first one, meet at the limit of an ask
     /// that takes its uprights down with it, a thousandth under; not over the last one read, and
     /// nowhere where the limit falls as fast as the size, or to nothing first.
@@ -52809,6 +52880,42 @@ mod fit_named {
                 InsertError::InTheWay { edge: want }
             );
         }
+    }
+
+    /// So do the edges that may be in a boss's way, two pieces of one pick once and least first, and what
+    /// stopped the look at them; where no size is named, it names none either.
+    #[test]
+    fn the_candidates_of_a_cut_body_are_the_picks() {
+        use crate::KeepError;
+        let [picked, near, far, other] = [20, 22, 23, 14].map(EdgeId::from_raw);
+        let back = BTreeMap::from([(near, picked), (far, picked)]);
+        let face = FaceId::from_raw(0);
+        let kept = |cause| InsertError::Kept { face, cause };
+        let one = |edges| {
+            kept(KeepError::OneOfRounds {
+                support: face,
+                edges,
+            })
+        };
+        let not_told = |edges, why| {
+            kept(KeepError::RoundsNotTold {
+                support: face,
+                edges,
+                why: Box::new(why),
+            })
+        };
+        let folds = |edge, fits| {
+            trace(TraceError::BallFolds {
+                edge,
+                radius: 1.5,
+                fits,
+            })
+        };
+        let (cut, whole) = (vec![near, far, other], vec![other, picked]);
+        assert_eq!(picked_named(one(cut.clone()), &back), one(whole.clone()));
+        let named = picked_named(not_told(cut, folds(far, Some(1.25))), &back);
+        assert_eq!(named, not_told(whole.clone(), folds(picked, Some(1.25))));
+        assert_eq!(unnamed(named), not_told(whole, folds(picked, None)));
     }
 
     /// Every cause that names a fit (row `PF3343`) is read in the ask's own size, and named
