@@ -287,6 +287,30 @@ pub(crate) fn fold_on(
         .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
 }
 
+/// How much tighter than the wall, of its thickness, a bend is read before the wall is taken to fold
+/// there. Where a surface bends alike every way the reading takes the root of a difference that is
+/// nothing but rounding, and comes out tighter by a few 1e-8.
+const READ_TO_FOLD: f64 = 1e-6;
+
+/// Whether `surface` is read to bend tighter than `d` somewhere on the face's own part (`region`) of
+/// its box `regular`, by more than rounding ([`READ_TO_FOLD`], [`Offset::least_bend_read`]): its offset folds there, which
+/// a fold check stopped at its cap doesn't say. Read at samples, so `false` says nothing.
+///
+/// # Errors
+///
+/// The budget's and the stop's, and [`Offset::least_bend_read`]'s.
+pub(crate) fn read_to_fold(
+    surface: &Surface,
+    d: Length,
+    (regular, region): (Extent2d, &dyn FaceRegion),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetSurfaceError> {
+    Offset::least_bend_read(surface, d, (regular, region), budget, stop)
+        .map(|least| least < d.mm().abs() * (1.0 - READ_TO_FOLD))
+        .map_err(|e| from_surface(OffsetError::Definition(e), d.mm()))
+}
+
 /// A surface's refusal in this crate's terms: a collapse or fold named as a collapse.
 fn from_surface(e: OffsetError, d: f64) -> OffsetSurfaceError {
     match e {
@@ -1049,5 +1073,32 @@ mod tests {
                 assert_eq!(got, over(kept), "{axis:?} {corners:?}: {given:?}");
             }
         }
+    }
+
+    /// A wall as thick as the radius a surface bends with every way at its tightest, 0.5 for `z = x^2 + y^2`,
+    /// isn't read to fold by the rounding of that reading (2e-8 there); one a little thicker is.
+    #[test]
+    fn a_wall_as_thick_as_the_least_bend_is_not_read_to_fold() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = [1.0, -1.0, 1.0];
+        let at = |i: usize| i as f64 - 1.0;
+        let points = (0..9)
+            .map(|n| [at(n / 3), at(n % 3), c[n / 3] + c[n % 3]])
+            .collect();
+        let net = NurbsSurface::new(k(), k(), Net::new(3, 3, points).unwrap(), None).unwrap();
+        let (s, whole) = (
+            Surface::from(net),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+        );
+        let folds = |d: f64| {
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            let region = &WholeBox;
+            read_to_fold(&s, Length::from_mm(d), (whole, region), budget, &stop).unwrap()
+        };
+        assert!(!folds(0.5));
+        assert!(folds(0.5 + 1e-5));
+        assert!(!folds(-0.5 - 1e-5));
     }
 }

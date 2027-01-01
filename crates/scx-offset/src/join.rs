@@ -1843,7 +1843,9 @@ enum RunOn {
     CutAway,
 }
 
-/// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one).
+/// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one). Where a face's run-on was cut
+/// back for them ([`crate::run_on_tip`]) and they are refused, the refusal names what the whole run-on lacks
+/// ([`named`]).
 fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1852,11 +1854,35 @@ fn extended(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    let mut whole = None;
+    extended_noting(body, asks, offsetting, run_on, &mut whole, budget, cx)
+        .map_err(|e| named(e, whole))
+}
+
+/// `e`, or `whole` where a run-on was cut back and `e` says that the body can't be made with the shorter one.
+/// A stop, a spent budget and a defect are told as they are.
+fn named(e: OffsetError, whole: Option<OffsetError>) -> OffsetError {
+    match whole {
+        Some(whole) if e.declines() && !e.out_of_work() => whole,
+        _ => e,
+    }
+}
+
+/// [`extended`], `whole` given the refusal of the first face whose run-on is cut back.
+fn extended_noting(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    run_on: RunOn,
+    whole: &mut Option<OffsetError>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     // Analytic faces read no aim and no budget (OF2's closed forms); a NURBS face's offset
     // stands on its certified net, fitted within the approximation tolerance (OF3n). An edge
     // is fitted out to its extension margin (PT80), the one growth.
     let aim = body.resolution().approx().mm();
-    let done = replaced_on_nets(body, asks, offsetting, run_on, aim, budget, cx)?
+    let done = replaced_on_nets(body, asks, offsetting, (run_on, aim), whole, budget, cx)?
         .map_err(|e| replaced(body, asks, e, budget))?;
     // A plane face whose loops now cross (an inner loop's wall moved past the outer loop's)
     // is rebuilt from the stretches that bound it, as the pin's `resolve_crossing_loops`
@@ -1994,12 +2020,14 @@ fn one_distance_opened<'a>(
 /// are grown by the gap's width ([`crate::stations::gaps`]), so the offsets meet at the carried
 /// edge. The gap is read from the source faces' moves alone, before any face is offset: decided
 /// up front from the geometry, each face made once.
+///
+/// `whole` is given the refusal of the first face whose run-on is cut back ([`crate::meets::Ask`]).
 fn replaced_on_nets(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
-    run_on: RunOn,
-    aim: f64,
+    (run_on, aim): (RunOn, f64),
+    whole: &mut Option<OffsetError>,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Result<Done<scx_local::Replaced>, LocalError>, OffsetError> {
@@ -2064,22 +2092,29 @@ fn replaced_on_nets(
         &crate::stations::gaps(body, &alongs, &on_nets, budget, stop)?,
     );
     let made = offsets_by(body, asks, stop, |face, along| {
-        match revolved.remove(&face.id()) {
-            Some(meet) => Ok(meet),
-            None => meet_surface(
-                face,
-                along,
-                &distances,
-                (aim, proofs),
-                (
-                    zone,
-                    ruled,
-                    room.get(&face.id()).copied().unwrap_or_default(),
-                ),
-                budget,
-                stop,
-            ),
+        if let Some(meet) = revolved.remove(&face.id()) {
+            return Ok(meet);
         }
+        let mut meet = meet_surface(
+            face,
+            along,
+            &distances,
+            (aim, proofs),
+            (
+                zone,
+                ruled,
+                room.get(&face.id()).copied().unwrap_or_default(),
+            ),
+            budget,
+            stop,
+        )?;
+        if let Meet::Ask(ask) = &mut meet
+            && let Some(cause) = ask.whole.take()
+        {
+            let face = face.id();
+            whole.get_or_insert(OffsetError::Faces(OffsetFacesError::Face { face, cause }));
+        }
+        Ok(meet)
     })
     .map_err(OffsetError::Faces)?;
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());
@@ -4374,6 +4409,21 @@ pub(crate) fn plane_loops_reading(
 mod tests {
 
     use super::*;
+
+    /// Only what says that no wall comes of the shorter run-on is told as the whole run-on's refusal.
+    #[test]
+    fn a_defect_with_a_shorter_run_on_stays_a_defect() {
+        let whole = || Some(OffsetError::NoSolid);
+        assert_eq!(named(OffsetError::NotSolid, whole()), OffsetError::NoSolid);
+        assert_eq!(named(OffsetError::NotSolid, None), OffsetError::NotSolid);
+        for e in [
+            OffsetError::Defect(crate::error::OffsetDefect::Geometry),
+            OffsetError::Stopped,
+            OffsetError::Exhausted,
+        ] {
+            assert_eq!(named(e.clone(), whole()), e);
+        }
+    }
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)

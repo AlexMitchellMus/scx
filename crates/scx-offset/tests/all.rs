@@ -343,6 +343,7 @@ mod shell_keeps_splits;
 mod shell_l_extend;
 mod shell_law_corner_in_wall;
 mod shell_lip_at_tangent;
+mod shell_loft_run_on_tip;
 mod shell_moved_crease;
 mod shell_notched_cup;
 mod shell_open_features;

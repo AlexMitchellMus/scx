@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Method;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
@@ -2337,6 +2337,67 @@ fn paraboloid() -> Surface {
     }
     let n = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
     Surface::Nurbs(Arc::new(n))
+}
+
+/// A square hole a quarter of the box wide each way from its middle, that places nothing; the stop is
+/// set by the first piece placed or the first point asked, as `sets` says.
+struct Holed<'a> {
+    stop: &'a Stop,
+    sets: [bool; 2],
+}
+
+impl FaceRegion for Holed<'_> {
+    fn place(&self, _: Extent2d) -> Place {
+        if self.sets[0] {
+            self.stop.set();
+        }
+        Place::Unknown
+    }
+    fn contains(&self, at: Point2) -> bool {
+        if self.sets[1] {
+            self.stop.set();
+        }
+        (at.x - 0.5).abs().max((at.y - 0.5).abs()) >= 0.25
+    }
+}
+
+/// The least bend is read on the face alone. The paraboloid bends tightest at its middle, 0.5; with a
+/// hole there its least radius is `sqrt(1 + 4 r^2) / 2` at `r = 0.5`, the middle of the hole's sides.
+/// (It was 0.5, searched from the box's middle.) It is paid for before it is read and hears a stop set
+/// while it is.
+#[test]
+fn the_least_bend_read_is_on_the_face() {
+    let (s, whole) = (paraboloid(), boxed(0.0, 0.0, 1.0, 1.0));
+    let read = |region: &dyn FaceRegion, d: f64, budget: &mut Budget, stop: &Stop| {
+        Offset::least_bend_read(&s, Length::from_mm(d), (whole, region), budget, stop)
+    };
+    let stop = Stop::new();
+    let holed = |sets| Holed { stop: &stop, sets };
+    let mut paid = Budget::unlimited();
+    let got = read(&WholeBox, 0.6, &mut paid, &stop).unwrap();
+    // alike every way there: the root of rounding
+    assert!((got - 0.5).abs() < 1e-7, "{got}");
+    let got = read(&holed([false; 2]), 0.6, &mut Budget::unlimited(), &stop).unwrap();
+    assert!((got - 0.5_f64.sqrt()).abs() < 1e-9, "{got}");
+    // it bends away from the other side
+    let away = read(&holed([false; 2]), -0.6, &mut Budget::unlimited(), &stop).unwrap();
+    assert_eq!(away, f64::INFINITY);
+    let limit = paid.used() - 1;
+    assert_eq!(
+        read(&WholeBox, 0.6, &mut Budget::new(limit), &stop),
+        Err(ProceduralError::Fit(ApproximateError::Exhausted(
+            Exhausted { limit }
+        )))
+    );
+    for sets in [[true, false], [false, true]] {
+        let stop = Stop::new();
+        let region = Holed { stop: &stop, sets };
+        assert_eq!(
+            read(&region, 0.6, &mut Budget::unlimited(), &stop),
+            Err(ProceduralError::Fit(ApproximateError::Stopped(Stopped))),
+            "{sets:?}"
+        );
+    }
 }
 
 /// Row PF4321: a net base's fold check asks the pin's polynomial test first. The dipped
