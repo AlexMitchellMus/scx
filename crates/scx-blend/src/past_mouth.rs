@@ -809,7 +809,7 @@ struct Region {
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget, a stop, a defect of the blend, or an end whose place was not told.
 fn region(
     body: &Brep,
     asks: &[BlendAsk],
@@ -865,6 +865,12 @@ fn region(
     let made = match made {
         Ok(made) => made,
         Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(e) if e.end_unread() => {
+            return Err(match of.values().next() {
+                Some(r) => e.end_on_part(r.edge),
+                None => e,
+            });
+        }
         Err(e) if e.kind() == ErrorKind::Defect => return Err(e),
         Err(_) => return Ok(None),
     };

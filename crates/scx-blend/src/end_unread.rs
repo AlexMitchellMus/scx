@@ -7,6 +7,7 @@
 //! bore between them, so one of the two is moved.
 
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -15,11 +16,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
-use crate::{BlendAsk, Chamfer, Size};
+use crate::{BlendAsk, Chamfer, InsertError, Size};
 
 /// The one blend a test watches, known by its stop, so that no other test's blend beside it is touched.
 struct Watched {
@@ -59,6 +60,48 @@ impl Watched {
 
 /// The blend whose search for a rail's first end is cut short; one test uses it.
 static CUT: Watched = Watched::new();
+/// The blend one of whose passes has an end whose place is not told ([`with_unread_pass`]).
+static PASS: Watched = Watched::new();
+/// Which pass of it, counted from 0.
+static UNREAD: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Held while [`PASS`] is in use: several tests use it.
+static USED: Mutex<()> = Mutex::new(());
+
+/// What `f` gives while pass `unread` of the blends of `stop`, in the order they are made, has an end whose
+/// place is not told, and how many passes were made.
+pub(crate) fn with_unread_pass<T>(
+    stop: &Stop,
+    unread: Option<u32>,
+    f: impl FnOnce() -> T,
+) -> (T, u32) {
+    let _used = USED.lock().unwrap_or_else(PoisonError::into_inner);
+    UNREAD.store(unread.unwrap_or(u32::MAX), Ordering::SeqCst);
+    PASS.during(stop, f)
+}
+
+/// What a blend's pass gave, `made`, or where it is the one [`with_unread_pass`] names an end whose place was
+/// not told: the start of its plan's first edge.
+pub(crate) fn unread_pass<T>(
+    made: Result<T, InsertError>,
+    body: &Brep,
+    plan: &crate::Plan,
+    stop: &Stop,
+) -> Result<T, InsertError> {
+    if !PASS.comes(stop) || PASS.times.load(Ordering::SeqCst) - 1 != UNREAD.load(Ordering::SeqCst) {
+        return made;
+    }
+    let edge = plan.chains()[0].chain().links()[0].lead();
+    let on = body.edge(edge).unwrap();
+    Err(InsertError::Geom {
+        chain: 0,
+        cause: crate::GeomError::EndUnread {
+            edge,
+            face: on.fins().next().unwrap().face,
+            end: on.start().id(),
+        },
+    })
+}
+
 /// The blend whose readings of a support for being flat are counted; one test uses it.
 static FLAT: Watched = Watched::new();
 
@@ -167,7 +210,7 @@ fn blended(b: &Brep, ask: &BlendAsk, proofs: Proofs, stop: &Stop) -> Result<Brep
     crate::blend(b, core::slice::from_ref(ask), &mut cx)
         .map(|made| made.done.body)
         .map_err(|e| match &e {
-            crate::InsertError::Geom { cause, .. } => cause.name(),
+            InsertError::Geom { cause, .. } => cause.name(),
             e => e.name(),
         })
 }
@@ -197,6 +240,79 @@ fn an_end_whose_search_did_not_finish_declines_the_blend() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A ledge's edge with a bore and the concave edge of the ledge and the wall behind it, rounded in two passes, the
+/// second refused at first and made on the part with its two end faces in one plane joined: whichever pass has an end
+/// whose place is not told, the blend is declined for it by the part's own names, and no pass is made after it.
+#[test]
+fn no_pass_is_made_after_one_with_an_unread_end() {
+    let p = Point2::new;
+    let corners = [
+        p(0.0, 0.0),
+        p(-24.0, 0.0),
+        p(-24.0, 12.0),
+        p(-30.0, 12.0),
+        p(-30.0, -20.0),
+        p(6.0, -20.0),
+        p(6.0, 12.0),
+        p(0.0, 12.0),
+        p(0.0, 0.0),
+    ];
+    let mut outline = vec![Segment::arc(
+        p(-12.0, 0.0),
+        corners[0],
+        corners[1],
+        scx_planar::Sense::Reversed,
+    )];
+    outline.extend(corners[1..].windows(2).map(|w| Segment::line(w[0], w[1])));
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let mm = Length::from_mm;
+    let on = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let whole = extrude(&region, &on, Span::new(mm(-18.0), mm(9.0)), &mut cx).unwrap();
+    let at = Frame::new(Point3::new(-40.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let front = scx_make::block(&at, [60.0, 20.0, 30.0].map(mm), &mut cx).unwrap();
+    let cut = scx_boolean::BooleanOp::Subtract;
+    let b = scx_boolean::boolean(&whole.body, &front.body, cut, &mut cx)
+        .unwrap()
+        .body;
+    let near = |x, y| crate::corner::missed_side_halts::nearest(&b, Point3::new(x, y, 0.0));
+    let ask = BlendAsk {
+        edges: vec![near(0.0, -4.5), near(3.0, 0.0)],
+        size: Size::Radius(mm(0.5)),
+        section: Section::Circle,
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let run = |unread| {
+            let stop = Stop::new();
+            with_unread_pass(&stop, unread, || {
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                crate::blend(&b, core::slice::from_ref(&ask), &mut cx).map(|_| ())
+            })
+        };
+        let (got, passes) = run(None);
+        assert_eq!(got, Ok(()));
+        // the ledge's round, the wall's refused, and the wall's again on the part joined
+        assert_eq!(passes, 3, "{proofs:?}");
+        for k in 0..passes {
+            let (got, came) = run(Some(k));
+            let Err(InsertError::Geom {
+                chain,
+                cause: crate::GeomError::EndUnread { edge, face, end },
+            }) = got
+            else {
+                panic!("{proofs:?} {k}: {got:?}");
+            };
+            assert_eq!(came, k + 1, "{proofs:?}");
+            assert_eq!(edge, ask.edges[usize::from(k > 0)], "{proofs:?} {k}");
+            assert!(chain < 2 && b.face(face).is_some() && b.vertex(end).is_some());
+        }
+    }
 }
 
 /// The walls of a round are read for being flat only where its rail's end has to be capped: never on a box, its
@@ -274,7 +390,6 @@ fn two_rounds_that_end_beside_each_other_state_their_gap() {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::{EdgeShape, UseGeom};
     use scx_num::math::Affine;
-    use scx_num::vector3d::Vec3;
     use scx_surface::Surface;
 
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
