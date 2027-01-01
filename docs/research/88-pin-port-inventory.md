@@ -162160,6 +162160,27 @@ point where the crease meets the rim. Every round there was refused (`ViaSetback
   arch is refused because `delete_faces` finds no meet for the strip beside a half-turn net (`GapDoesNotClose NoMeet`).
 - Tests: `passed_strip`. sampled: `RollSections` (142) at one more site, pending. retries: none. slow-downs: a face deletion and 65 ball sections an edge where a strip is found, a look
   at the edges beside each asked edge where one is no line or circle; not measured.
+## PF13600 as built (01-01): a wide round beside a passed strip (follows `PF7802` above)
+
+On the tunnel of `climbing_bore.rs` (radius 2, climb 0.2, a wall leaning 0.08 over the crease, the strip 0 to 0.064 wide) rounds from 0.3 were refused (`ViaSetback Turn(Mitre)
+NotPlanar`) and 0.2 built. The ball is the same there: it never touches the strip.
+
+- **Cause.** `beside` took a face for a strip where its far crease came within the flat contact's distance of the edge's middle, in any direction. The crease ends at the vertex
+  where the climbing part's own edge starts. Once the ball reaches from that edge's middle to the vertex the climbing part was a strip too, with the level one beyond it, and `ahead` declines two
+  strips that name each other.
+- **Now** the crease must meet the section square to the edge at its middle, on the face's side and nearer than the flat contact: where the ball's contact would be. The
+  pin asks its solved ball which face holds the contact (`nearest_contact`); this is the same question at one section, and the 65 balls of `passes` decide after it as before.
+- **The crossing** (`Square::crossed`). A straight crease's is solved from its two ends; on any other the span is halved until it is no longer than the resolution and then solved as a straight one.
+  Within a resolution of the flat contact's distance (or of the edge itself) no side is told and there is no strip, so equality is a no for a crease drawn either way and for the mirrored part.
+  A crossing found decides, however near the section the crease's end lies; an end near it without a crossing tells no side. Two
+  crossings within one 64th of a curved crease are still not seen.
+- **The ends.** Two more refusals over the same body, met from 1.2 on and, where the block ends at the circle's lowest point, from 0.1 on. A section near an end whose contact is off the climbing
+  part may now also lie past an edge that part had before the strip went. That test is local: it asks for an old edge at one point, not for the same edge along a stretch. And what lies past the last section is measured from the last ball that
+  touches the part, which rolls on straight, not from one whose contact was read on the surface run on past its edge.
+- Tests: `climbing_bore.rs` (`a_wide_round_...`), eight in `passed_strip.rs`. Volumes by the integral of that file. sampled: none new (`RollSections` as before). retries: none. slow-downs: the far edges of a
+  face beside an asked edge that is no line or circle are read as before, a straight one at its ends alone, a crossing halved as often as its span needs; each point is charged and polls the stop.
+- **Left:** from 1.62998 (by hand; 1.629 builds, 1.63 doesn't) the round runs off the block's side at `y = 3.5` and is refused (`Unrolled`), as on a tunnel of one slope.
+
 ## PF8471 as built: a seam beside a knife tip (12-24, `area-lab-seam-ball-1`)
 
 The body of `PF7410` (sphere 25 less bar 15), plain: rounds of 6 and 7 refused with the sphere's seam at 135 or 225 degrees, where the pin
