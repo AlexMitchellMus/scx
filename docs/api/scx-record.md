@@ -70,6 +70,7 @@
 | `Sink::u64` | `fn u64(&mut self, v: u64)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a `u64`. |
 | `Sink::f64` | `fn f64(&mut self, v: f64) -> Result<(), WriteError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a finite `f64`, exactly. A NaN or an infinity is refused (`WriteCause::NonFinite`) and nothing is written. |
 | `Sink::tag` | `fn tag<T: Tag>(&mut self, t: T)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write an enum's tag. |
+| `Sink::owed` | `fn owed(&mut self, owed: Owed)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write the proof a record owes: its code (`Owed::record_code`) as a `u16`, in text its word (`Owed::record_word`). |
 | `Sink::depth` | `fn depth(&mut self) -> &mut u32` | [wire.rs](../../crates/scx-record/src/wire.rs) | How many surfaces the next field lies inside, kept by `Surface`'s record alone; 0 in a new sink. |
 | `Sink::line` | `fn line(&mut self)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Start the next field on a new line. Layout only: binary writes nothing, and the reader states the same breaks with `Source::line`. |
 | `Sink::header` | `fn header(&mut self, magic: Magic)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a top-level record's header: `magic` and `FORMAT_VERSION`. |
@@ -91,6 +92,7 @@
 | `Source::u64` | `fn u64(&mut self) -> Result<u64, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a `u64`. |
 | `Source::f64` | `fn f64(&mut self) -> Result<f64, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an `f64`, exactly, refusing a NaN or an infinity (`ReadCause::NonFinite`). |
 | `Source::tag` | `fn tag<T: Tag>(&mut self) -> Result<T, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an enum's tag, refusing one that names no variant. |
+| `Source::owed` | `fn owed(&mut self) -> Result<Owed, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read the proof a record owes (`Sink::owed`). |
 | `Source::depth` | `fn depth(&mut self) -> &mut u32` | [wire.rs](../../crates/scx-record/src/wire.rs) | How many surfaces the next field lies inside, kept by `Surface`'s record alone; 0 in a new source. |
 | `Source::line` | `fn line(&mut self)` | [wire.rs](../../crates/scx-record/src/wire.rs) | The next field starts on a new line, as the writer's `Sink::line`. |
 | `Source::finish` | `fn finish(self) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | The record is over: refuse anything after it (`ReadCause::Trailing`). |

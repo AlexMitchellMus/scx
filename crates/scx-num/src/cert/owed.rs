@@ -6,7 +6,7 @@
 // `bound(in_place)` or `bound(rerun)` for a bound site (`Basis::Deferred`: F4 proves it on the
 // body as built, or only a re-run settles it), `decision` for a decision site
 // (`Basis::Decided`). A line with no class does not build. A new kind is a new last line and a
-// new doc file; its code is the record byte the coordinator gives it ("Owed 117"), never reused. Git merges this file
+// new doc file; its code is the number the coordinator gives it ("Owed 300"), up to 65535, never reused. Git merges this file
 // as a union of lines (`.gitattributes`), so keep every entry on one line and change nothing
 // else here: an edited line merged against another edit keeps both and fails to build.
 owed_kinds! {

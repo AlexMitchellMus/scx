@@ -765,9 +765,12 @@ fn a_strip_saved_before_debts_were_stays_unproved() {
     // Version 38 added the empty list of crossings' runs.
     assert_eq!(bytes.split_off(bytes.len() - 4), [0; 4]);
     // The debt, before the note, the flag and the empty list of contacts.
-    let at = bytes.len() - 4 - 1 - (4 + 2) - 2;
-    let gone: Vec<u8> = bytes.drain(at..at + 2).collect();
-    assert_eq!(gone, [1, 192]);
+    let at = bytes.len() - 4 - 1 - (4 + 3) - 3;
+    let gone: Vec<u8> = bytes.drain(at..at + 3).collect();
+    assert_eq!(gone, [1, 192, 0]);
+    // The note's code took one byte until version 42.
+    let high = bytes.len() - 4 - 1 - 1;
+    assert_eq!((bytes[high - 1], bytes.remove(high)), (192, 0));
     bytes[4..6].copy_from_slice(&33_u16.to_le_bytes());
     let text = scx_record::write_text(&b).unwrap();
     let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);

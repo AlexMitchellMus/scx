@@ -210,7 +210,7 @@ impl Written {
             at,
             ReadCause::BadTag {
                 record: T::RECORD,
-                found: tag.code(),
+                found: tag.code().into(),
             },
         ))
     }
@@ -1491,7 +1491,7 @@ pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, R
                 at_fit,
                 ReadCause::BadTag {
                     record: "blend fit",
-                    found,
+                    found: found.into(),
                 },
             ));
         }

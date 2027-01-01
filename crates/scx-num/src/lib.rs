@@ -33,7 +33,7 @@
 //! moved from solidcore at commit `22ba5d37ce4c33bd1e109fc25ee869cf294da123` (its header).
 
 // `cert`'s `owed_sites!` takes one line of the Owed table a step.
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod affine_fit;

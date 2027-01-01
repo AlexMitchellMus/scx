@@ -17,11 +17,12 @@
 use core::fmt::{self, Write as _};
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::units::Resolution;
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
-use crate::wire::{Magic, Sink, Source, WrittenBy};
+use crate::wire::{Magic, OWED, Sink, Source, WrittenBy};
 
 /// Writes a record's text.
 #[derive(Debug, Clone)]
@@ -110,6 +111,11 @@ impl Sink for TextWriter {
     fn tag<T: Tag>(&mut self, t: T) {
         self.start();
         self.out.push_str(t.name());
+    }
+
+    fn owed(&mut self, owed: Owed) {
+        self.start();
+        self.out.push_str(owed.record_word());
     }
 
     fn depth(&mut self) -> &mut u32 {
@@ -329,6 +335,12 @@ impl Source for TextReader<'_> {
                 },
             )
         })
+    }
+
+    fn owed(&mut self) -> Result<Owed, ReadError> {
+        let (at, word) = self.word(OWED)?;
+        Owed::from_record_word(word)
+            .ok_or_else(|| ReadError::new(at, ReadCause::BadToken { expected: OWED }))
     }
 
     fn depth(&mut self) -> &mut u32 {
