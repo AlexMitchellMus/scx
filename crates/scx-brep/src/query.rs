@@ -337,11 +337,15 @@ impl UseGeom {
         stays
     }
 
-    /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next,
-    /// at most [`READ_AT_ONCE`] and one more; its error ends the read. A chart's spline whose knots
+    /// [`UseGeom::stays`], told by `charge` how many weights, control points or spans it reads next:
+    /// at most 256 weights or points, or 257 spans. Its error ends the read. A chart's spline whose knots
     /// crowd on the pcurve's parameter, so that a part of it takes in more, is not read and not said to
     /// stay.
-    pub(crate) fn stays_by<E>(
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn stays_by<E>(
         &self,
         axis: ParamAxis,
         knot: f64,
