@@ -372,8 +372,8 @@ fn a_flat_past_one_groove_and_a_wall_past_the_next_lose_no_second_crest() {
 fn three_faces_moved_at_once_lose_no_second_crest() {
     let body = part(Made::Hole, &TWO, 0.0);
     let plane = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
-    let far = body.faces().filter(plane).map(|f| f.id());
-    let far = far.into_iter().find(|&f| f != flat(&body)).unwrap();
+    let mut flats = body.faces().filter(plane).map(scx_brep::Face::id);
+    let far = flats.find(|&f| f != flat(&body)).unwrap();
     for out in [-0.5, 0.2] {
         let asks = |d: f64| [(wall(&body), d), (flat(&body), -0.02), (far, out)];
         let done = offset(&body, &asks(0.04), Proofs::Sample).unwrap();
