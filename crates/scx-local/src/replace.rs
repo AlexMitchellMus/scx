@@ -4542,7 +4542,7 @@ impl Work<'_, '_> {
     }
 
     /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]).
-    fn lifts(&self, e: EdgeId) -> bool {
+    pub(crate) fn lifts(&self, e: EdgeId) -> bool {
         self.balls.values().any(|b| b.own.contains(&e))
     }
 

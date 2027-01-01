@@ -13,9 +13,15 @@
 //! joined, and what one has past it stays an edge of that face alone (solidcraft#37149).
 //!
 //! A closed rim is one edge on each, begun where a seam lies on one and somewhere else on the other: it
-//! is begun anew, or cut, so that both begin at one place (`closed_cuts`). A face on a spline that is
-//! a plane, cylinder or cone is read as that surface first, so a copy is joined as what it copies. A ball cut
-//! flat isn't read so from its copy yet, and is refused by its edge there.
+//! is begun anew, or cut, so that both begin at one place (`closed_cuts`).
+//!
+//! A ball's rim may pass over the ball's poles as it moves: its two sides are cut to match as a whole
+//! (`rims`). A ball cut by two planes that cross on it is joined too, but refused where a pole then
+//! comes into the round face or leaves it.
+//!
+//! A face on a spline that is a plane, cylinder or cone is read as that surface first, so a copy is
+//! joined as what it copies. A ball cut flat isn't read so from its copy yet, and is refused by its
+//! edge there.
 //! A wall that is no such surface isn't joined to a flat face yet, nor at more than one edge.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +44,8 @@ use scx_surface::Surface;
 use super::{DefectCause, OffsetSheetsError, SheetFace, absent};
 use crate::faces::FaceOffset;
 use crate::join::left_open;
+
+mod rims;
 
 /// What becomes of a sharp edge between two faces offset together
 /// ([`offset_sheets_with`](super::offset_sheets_with)).
@@ -125,7 +133,8 @@ pub(super) struct Met {
 pub(super) struct Meetings {
     /// Every edge that is to be one edge of the result, with the middle of the part its sheets share.
     pub(super) met: Vec<(Met, Point3)>,
-    /// The second pieces of closed edges cut in two.
+    /// The pairs `images` doesn't name: the second pieces of closed edges cut in two, and those of
+    /// the balls' rims.
     pub(super) halves: Vec<Seam>,
     /// What the mating of each sheet said, with the sheet's place.
     pub(super) said: Vec<(usize, Report<Extended>)>,
@@ -208,6 +217,7 @@ pub(super) fn meet(
         }
         sharp.push((met, [*a, b]));
     }
+    let rims = rims::read(sheets, made, &sharp, sew, budget, cx.stop)?;
     // Each sheet's edges move together: two arcs of one rim, or a line that runs into an arc, can't
     // move one after the other.
     let mut onto: BTreeMap<usize, Vec<(&Met, EdgeId, &Surface)>> = BTreeMap::new();
@@ -246,10 +256,23 @@ pub(super) fn meet(
         };
         *sheets.get_mut(k).ok_or_else(absent)? = mated;
     }
+    // A ball's edges on one circle are cut and matched as one, and not edge by edge.
+    let mut more = Vec::new();
+    let mut whole = BTreeSet::new();
+    for rim in &rims {
+        whole.extend(rim.edges.iter().map(|&(n, _)| n));
+        for (met, seam) in rims::match_up(rim, sheets, &sharp, sew, budget, cx)? {
+            joined.push((met, seam.edges[0]));
+            more.push(seam);
+        }
+    }
     // Every cut is found before any is made, and each sheet is cut once for all its edges.
     let mut cuts: BTreeMap<usize, Vec<(usize, usize, Cut)>> = BTreeMap::new();
     for (n, (met, edges)) in sharp.iter().enumerate() {
         pay(budget, cx.stop, 1)?;
+        if whole.contains(&n) {
+            continue;
+        }
         let [i, j] = met.sheets;
         let on = [(sheet(sheets, i)?, edges[0]), (sheet(sheets, j)?, edges[1])];
         let found = match (ends(on[0].0, on[0].1)?, ends(on[1].0, on[1].1)?) {
@@ -318,8 +341,11 @@ pub(super) fn meet(
             .map_err(|u| defect(DefectCause::Finish(u.cause)))?;
         *sheets.get_mut(k).ok_or_else(absent)? = made;
     }
-    let mut more = Vec::new();
     for (n, (met, [a, b])) in sharp.into_iter().enumerate() {
+        if whole.contains(&n) {
+            images.remove(&met.edge);
+            continue;
+        }
         let [i, j] = met.sheets;
         images.insert(met.edge, vec![(i, a), (j, b)]);
         if let Some(&edges) = halves.get(&n) {

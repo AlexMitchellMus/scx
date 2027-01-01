@@ -69,6 +69,27 @@ pub(crate) fn lifted<'s>(
     new: impl Fn(FaceId) -> Option<&'s Surface>,
     zone: f64,
 ) -> Option<Lifted> {
+    let beside = |u: &EdgeUse| {
+        let mut others = body.edge(u.edge)?.fins().map(|f| f.face);
+        others.find_map(|f| (f != face.id()).then(|| new(f)).flatten())
+    };
+    // (a wall beside it that is itself a moved ball is not taken here)
+    let balls = |u: &EdgeUse| matches!(beside(u), Some(Surface::Sphere(_)));
+    let mut uses = face.record().loops.iter().flat_map(|l| &l.uses);
+    if uses.any(balls) {
+        return None;
+    }
+    lifted_onto(body, face, beside, zone)
+}
+
+/// As [`lifted`], for rims moved onto the surfaces `onto` gives their edges: planes, balls, and
+/// cylinders and cones whose axis runs through the ball's centre.
+pub(crate) fn lifted_onto<'s>(
+    body: &Brep,
+    face: Face<'_>,
+    onto: impl Fn(&EdgeUse) -> Option<&'s Surface>,
+    zone: f64,
+) -> Option<Lifted> {
     let Surface::Sphere(sphere) = face.surface() else {
         return None;
     };
@@ -95,8 +116,7 @@ pub(crate) fn lifted<'s>(
         let mut to: Option<&Surface> = None;
         let mut moved = 0;
         for u in &chain {
-            let others = body.edge(u.edge)?.fins().map(|f| f.face);
-            let Some(s) = others.filter(|&f| f != face.id()).find_map(&new) else {
+            let Some(s) = onto(u) else {
                 continue;
             };
             // the arcs of one rim still lie on one circle
@@ -114,6 +134,11 @@ pub(crate) fn lifted<'s>(
             Surface::Plane(p) => p.frame().z().as_vec(),
             Surface::Cylinder(c) => ball.through(c.frame(), zone)?,
             Surface::Cone(c) => ball.through(c.frame(), zone)?,
+            Surface::Sphere(s) => {
+                let d = s.frame().origin() - ball.centre;
+                let far = d.length();
+                (far > zone).then(|| d * (1.0 / far))?
+            }
             _ => return None,
         };
         leans |= !scx_num::tol::are_parallel(axis, ball.z, PARALLEL_ANGLE_RAD);
