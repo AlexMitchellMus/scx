@@ -181746,3 +181746,11 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **A plane or quadric** leaves `clear` empty.
 - **Callers that need every part on a side** ask `Sides::all_on_a_side` and refuse what they refused before: the blends, the offsets and the STEP reader.
 - Tests: scx-boolean `split` and `split_carried`, scx-blend `net_wall`. sampled: none. retries: none. slow-downs: none.
+
+## PF12101 as built (2027-01-01), PR #3233 (maxwxyz), issue #2996: a corner of four faces that comes apart
+
+- **The rule.** A corner of four faces whose place is within the tolerance of all of them but off one of its smooth edges comes apart into two (scx-local `replace/split.rs`, `came_apart`). A curve whose crossings with the third surface are not decided no longer ends the search for the corner (`triple`).
+- **The second fit** (scx-offset `meets.rs`, `Ask::fit`). A sampled net that misses is fitted once more certified. Where the second fit answers No, its own reason is given; where it is refused, the first miss stands; a defect, a spent budget and a stop come out as themselves. solidcore's retry goes over the whole evaluation (`certified_retry_follows`).
+- sampled: none new. retries: the second fit, `Owed::PinRetry` (RD115). slow-downs: that fit, in Sample. splits: none.
+- Open: a wall of 1 outside at leans of 1, 2 and 5 is refused for the plain bar and built for its spline copy.
+- Tests: `scx-offset/tests/leaning_chamfered_end.rs`, `rim_tangent_chamfer.rs`; `meets.rs`.
