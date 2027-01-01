@@ -920,6 +920,23 @@ fn a_budget_spent_in_the_union_of_a_prisms_regions_is_told_as_itself() {
     };
     let squares = [0.0, 1.0].map(|at| square([at, at], [at + 2.0, at + 2.0]));
     assert_eq!(kind(&squares, 0), ErrorKind::Exhausted);
-    let circles = [0.0, 10.0].map(|x| circle_shape([x, 0.0], 5.0));
-    assert_eq!(kind(&circles, u64::MAX), ErrorKind::Unsupported);
+    // A tip 1.5e-5 past a side of the other region: where it stands is undecided at the resolution,
+    // as in scx-planar's `a_tip_past_a_line_under_twice_the_zone_is_cut_at_the_finer_band`.
+    let e = 1.5e-5;
+    let pts = [
+        [e - 6.0, -3.0],
+        [e, 0.0],
+        [e - 6.0, 3.0],
+        [e - 10.0, 3.0],
+        [e - 10.0, -3.0],
+    ];
+    let side = |i: usize| Seg::Line {
+        start: pts[i],
+        end: pts[(i + 1) % 5],
+    };
+    let tip = Shape {
+        loops: vec![(0..5).map(side).collect()],
+    };
+    let beside = [tip, square([0.0, -100.0], [100.0, 100.0])];
+    assert_eq!(kind(&beside, u64::MAX), ErrorKind::Unsupported);
 }
