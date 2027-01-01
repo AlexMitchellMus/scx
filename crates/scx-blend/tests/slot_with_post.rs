@@ -22,7 +22,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::between_faces::moved;
 use crate::curved_setback::refined_twin;
-use crate::sc::b5::{chamfer_ask, round_ask};
+use crate::sc::b5::{chamfer_ask, g2_ask, round_ask};
 use crate::sc::{
     block, cut, cylinder, edges_at, extrude_in, extrude_xy, frame, mm, polygon, sound, union, vol,
     with_cx,
@@ -167,6 +167,56 @@ fn a_post_over_the_top_out_of_reach_changes_nothing() {
     for from in [4.0, 2.6] {
         let b = union(&slotted(), &square(from, 3.0));
         passes(&format!("{from} behind, 3 high"), &b);
+    }
+}
+
+/// Nor does one that begins the resolution past the blend, or a little more, whether it ends under the
+/// block's top, level with it or over it.
+#[test]
+fn a_post_a_hair_out_of_reach_changes_nothing() {
+    for by in [0.0, 1e-5, 1.5e-5, 2e-5, 2.5e-5, 3e-5, 1e-4] {
+        for high in [0.4, 1.0, 3.0] {
+            let b = union(&slotted(), &square(2.5 + by, high));
+            passes(&format!("{by} out of reach, {high} high"), &b);
+        }
+    }
+}
+
+/// A ball that stands with its seam away from the edge: none of its corners, nor of the points between
+/// them, is near the blend, and the bulge between them tells whether the blend takes some of it. Its
+/// middle is 0.7 under the top: the chamfer's plane touches it where that is `1.8 + 0.6 sqrt 2` behind.
+#[test]
+fn a_ball_is_read_between_its_points_too() {
+    let touch = 1.8 + 0.6 * core::f64::consts::SQRT_2;
+    for (by, out) in [
+        (-0.2, false),
+        (-1e-3, false),
+        (-1e-4, false),
+        (1e-5, true),
+        (1e-3, true),
+    ] {
+        let at = frame([30.0, touch + by, 19.3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        let ball = with_cx(|cx| scx_make::sphere(&at, mm(0.6), cx).unwrap().body);
+        let b = union(&slotted(), &ball);
+        let case = format!("a ball {by} from the chamfer");
+        if out {
+            passes(&case, &b);
+        } else {
+            stays(&case, &b, false);
+        }
+    }
+}
+
+/// A round of continuous curvature goes on past a post as it does across the slot alone.
+#[test]
+fn a_g2_round_crosses_the_slot_too() {
+    let ask = |b: &Brep| [g2_ask(edges_at(b, &[LEFT, RIGHT]), SIZE)];
+    let plain = slotted();
+    let whole = blended(&plain, &ask(&plain), Proofs::Prove).unwrap();
+    let truth = vol(&plain) - vol(&whole.done.body);
+    for (from, high) in [(4.0, 1.0), (2.6, 1.0), (2.6, 3.0)] {
+        let b = union(&plain, &square(from, high));
+        takes(&format!("G2, {from}, {high}"), &b, &ask(&b), truth);
     }
 }
 
@@ -372,10 +422,7 @@ fn a_wide_slot_at_a_slant_is_crossed_past_a_post() {
             let lost = cut(&post(3.0, 1.0), &d.done.body);
             lost.faces().len() == 0
         };
-        assert!(
-            near.map_or_else(|e| by_name(&e), whole),
-            "slanted {side}"
-        );
+        assert!(near.map_or_else(|e| by_name(&e), whole), "slanted {side}");
     }
 }
 
