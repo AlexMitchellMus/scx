@@ -53,4 +53,4 @@ pub(super) fn measured(
 
 #[cfg(test)]
 #[path = "seam_rail/tests.rs"]
-mod tests;
+pub(super) mod tests;

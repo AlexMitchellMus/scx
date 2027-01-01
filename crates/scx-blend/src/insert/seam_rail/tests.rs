@@ -22,7 +22,7 @@ use std::sync::Arc;
 const TOL: f64 = 5e-6;
 
 /// A tube 1 high over a square of side 2 rounded by four parabolas, its height the net's `v`.
-fn tube() -> (Brep, NurbsSurface<3>) {
+pub(in crate::insert) fn tube() -> (Brep, NurbsSurface<3>) {
     let c = [[1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0]];
     let mid = |k: usize| [0, 1].map(|x| 0.5 * (c[k % 4][x] + c[(k + 1) % 4][x]));
     let ring = (0..4)

@@ -737,7 +737,7 @@ fn spans(curve: &Curve) -> u64 {
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: paid for before, each pair of pieces the
 /// search may look at as a reading of all spans of both.
-fn stand_apart(
+pub(super) fn stand_apart(
     (a, on_a): (&Curve, Extent1d),
     (b, on_b): (&Curve, Extent1d),
     reach: f64,
