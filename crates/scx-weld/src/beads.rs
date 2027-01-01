@@ -1184,7 +1184,11 @@ fn weld_groups(
         let mut leaning = Vec::new();
         for (at, ends, wraps) in planned
             .iter()
-            .filter(|(_, ends, _)| ends.first().is_some_and(|e| members.contains(&e.joint)))
+            // the group lists its joints in ascending order
+            .filter(|(_, ends, _)| {
+                ends.first()
+                    .is_some_and(|e| members.binary_search(&e.joint).is_ok())
+            })
         {
             for w in wraps {
                 let (Some(e), Some(other)) = (ends.get(w.end), ends.get(w.other)) else {
