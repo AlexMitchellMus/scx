@@ -181430,7 +181430,7 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - **Chosen up front, from the faces** (`beside_a_net`): only beside a blend or a spline. Between planes, cylinders and tori the Boolean has closed forms and is quicker, so an upright box goes there as before.
 - **Times** (a loaded machine, the shell alone; 60 x 40 x 20, uprights 5, foot 2, wall 0.5). Exact proofs, leaning 2 or -2 degrees: 3.0 and 3.1 s; foot 4: 3.6 s; the spline copy: 33 s. Sampled, against the Boolean on the same base: upright 0.09 to 0.10 s on both, leaning about the same.
 - **Slow-down.** The spline copy of an upright box also goes this way, as its corner tori are nets: 0.29 to 0.37 s for 0.22 to 0.29 s.
-- **Not covered.** A hole through the opening keeps the shell on the cut, so leaning sides with exact proofs are still slow there.
+- **Not covered.** A hole through the opening kept the shell on the cut: cured under "PF13391 as built".
 - **What the choice reads** is paid for first: both loops' uses, the fins of the edges, and a spline edge's poles. A face with several loops is left out by its record. The faces beside the opening come from the fins alone: asking for a fin's use on a face of more than 64 builds a table over all the body's face slots.
 - **Flats that touch at a corner.** Two openings on one plane that share only a corner, or one flat whose loop passes a corner twice, are refused, as the cavity would touch itself along a line. With only one of the two open a solid exists, and the offset refuses it all the same, before the rim is chosen; so it does two openings on planes tilted apart.
 - Tests: `rounded_foot_open`. sampled: none new. retries: none.
@@ -181841,3 +181841,24 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - sampled: none. retries: none. slow-downs: none expected (the rule is asked less often); not measured.
 - Tests: `scx-offset/tests/slanted_runs.rs`: ten pairs of moves, on a bar and a pocket, flat and on nets, both modes, either order,
   volumes and corners by hand. `shell_under_bevel.rs` and `wall_past_round_under_post.rs` hold PF13144's shells.
+
+## PF13391 as built (01-01), issue #4117: an opening with holes through it is cut down to rings, without a Boolean
+
+- **Was.** `Rim::Whole` (PF13179) took an opening of one loop only. A hole through the open foot of a leaning box sent the shell to the Boolean, which traces the blends against the cavity's: over ten minutes with exact proofs.
+- **Now.** A loop the cavity left as it was goes, as before. A loop it moved, as round a hole, leaves a ring of the opening between itself and the cavity's (`Rim::Whole(rings)`, `write_rings`): the first ring keeps the face's id, the others are pieces of it.
+- **Proved before anything is written** (`rings_stand`), in the opening's uv by enclosures: each cavity loop lies inside the opening, goes round its own hole, and meets no other ring. Where that is not shown, as where the walls round two holes run together, the Boolean cuts the shell as before.
+- **Chosen up front**, as before, only beside a blend or a spline. Where one opening goes this way, another with several loops is cut down to its rings as well.
+- **Two openings with a bore between them** leave the bore's tube apart from the rest: it becomes a solid of its own (`Draft::split_lumps`), as the Boolean makes it on an upright box.
+- **Work, the shell alone** (instructions in user mode, one machine; 60 x 40 x 20, uprights 5, foot 2, exact proofs; solidcore ad0b97bd24):
+
+| lean, wall, holes | solidcore | scx |
+|---|---|---|
+| 2, 0.5, none | 29.4 G | 32.2 G |
+| 2, 0.5, one of radius 4 | 29.6 G | 32.3 G |
+| 2, 0.5, three | 30.1 G | 32.3 G |
+| -2, 0.5, one | 20.5 G | 35.3 G |
+| 2, 1.5, one | 33.5 G | 24.4 G |
+| 2, 0.5, one, a single upright rounded | 9.6 G | 8.3 G |
+
+- **Left.** A hole whose wall runs into the foot's round, two holes whose walls run together, and the spline copy of the whole part are still slow or refused with exact proofs.
+- Tests: `rounded_foot_open` (one and three holes, a hole with a rounded mouth, both ends open, work against the part without holes, the exact grant and one unit less), `shell.rs` (`rings_are_proved_apart_and_round_their_holes`, `many_rings_cost_what_they_are`). sampled: none new. retries: none. splits: none.
