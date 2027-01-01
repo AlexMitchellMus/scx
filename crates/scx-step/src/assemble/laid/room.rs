@@ -10,15 +10,21 @@
 //!   (their boxes are, split where they are not: [`Room::apart`]);
 //! - an edge that shares its corner leaves that at 45 degrees or more, seen on the wall. As long as
 //!   both turn by no more than 20 degrees from there, proved by their tangents' cones ([`Run`]), they
-//!   meet at most once, at the corner or as near it as the line's end moves: no turning back. Every
-//!   other piece of it is farther than half the way the line moves from the line as drawn and from the
-//!   new one: so it is not between the two, where each point is as near as that to one of them;
+//!   are proved to meet at most once and near the corner, or within the zone of it, or not at all
+//!   ([`parted`]). Their ends may lie apart: the line's end moves along the wall as well as onto it.
+//!   Every other piece of that edge is farther than half the way the line moves from the line as drawn
+//!   and from the new one: so it is not between the two, where each point is as near as that to one of
+//!   them;
 //! - the new line leaves its ends the way the old one did, seen on the wall;
 //! - the wall is wider there than twice what the line may move to either side, or is at its pole
 //!   ([`narrow`]).
 //!
-//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing.
+//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. Two
+//! laid from one corner both start from its foot, each moved along one parameter of the wall only, and
+//! run along the other. At one fixed value of the same parameter they start at one point and go apart;
+//! at two values they do not meet; and one along each parameter meet at most once.
 
+use core::f64::consts::{FRAC_PI_2, PI};
 use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 
@@ -38,12 +44,21 @@ use super::super::seam::Work;
 use super::super::{Assembler, Result, box_over};
 use super::Laid;
 
-/// The cosine of the least angle at which a neighbour may leave the corner of a seam.
+/// The cosine of the least angle at which a neighbour may leave the corner of a seam, and of the least
+/// between it and the seam run on backwards for the two to count as crossing ways.
 const LEAST_ANGLE: f64 = core::f64::consts::FRAC_1_SQRT_2;
 
 /// The most a run may turn, in radians: with [`LEAST_ANGLE`] between two of them, neither reaches the
 /// other.
 const TURN: f64 = 0.349;
+
+/// The least angle between the tangents of two runs that go crossing ways, in radians: where they meet is
+/// then no farther from the corner, along either, than twice what their ends are apart.
+const CROSSING: f64 = core::f64::consts::FRAC_PI_6;
+
+/// Less than the cosine of half the angle between a way and another reversed, 45 degrees at most
+/// between them, and [`TURN`]: 42.5 degrees.
+const ONWARD: f64 = 0.73;
 
 /// How often a run is halved before it is said to turn too much.
 const HALVINGS: u32 = 16;
@@ -78,15 +93,17 @@ pub(super) struct Room {
 struct Run {
     over: Extent1d,
     /// The way it goes there, seen along the wall's normal at the corner. Every tangent of it, seen so,
-    /// is within [`TURN`] of that.
+    /// is within `turn` of that.
     way: Vec3,
+    /// No more than [`TURN`].
+    turn: f64,
 }
 
 /// An end of a seam.
 struct End {
     vertex: VertexId,
-    /// Where the line as drawn ends.
-    at: Point3,
+    /// Where the line as drawn ends, and the new one.
+    at: [Point3; 2],
     /// The wall's normal there, where it has one, and the first runs of the old line and the new.
     runs: Option<(UnitVec3, [Run; 2])>,
 }
@@ -175,13 +192,15 @@ impl Room {
                 .get(k)
                 .and_then(|&p| surface.normal(p, [Approach::Above; 2]));
             let t = if k == 0 { old.1.min() } else { old.1.max() };
-            let at = old.0.point(t);
+            let at = [
+                old.0.point(t),
+                new.0.point(if k == 0 { new.1.min() } else { new.1.max() }),
+            ];
             let runs = match normal {
                 Some(n) => {
-                    let from = |c: Piece<'_>| c.0.point(if k == 0 { c.1.min() } else { c.1.max() });
                     let ([a, b], true) = (
                         [run(old, k == 0, n, work)?, run(new, k == 0, n, work)?],
-                        aside(from(new) - at, n) <= by,
+                        aside(at[1] - at[0], n) <= by,
                     ) else {
                         return Ok(false);
                     };
@@ -211,7 +230,7 @@ impl Room {
                 let clear = self.edges.get(k).map_or(Ok(true), |other| {
                     let beside = other.id != id && other.faces.iter().any(|f| faces.contains(f));
                     if beside {
-                        Self::clear_of(other, [old, new], &ends, by, work)
+                        Self::clear_of(other, [old, new], &ends, [by, zone], work)
                     } else {
                         Ok(true)
                     }
@@ -233,7 +252,7 @@ impl Room {
         other: &Drawn,
         [old, new]: [Piece<'_>; 2],
         ends: &[End],
-        by: f64,
+        [by, zone]: [f64; 2],
         work: &mut Work<'_>,
     ) -> Result<bool> {
         let (piece, far) = ((&other.curve, other.interval), 2.0 * by);
@@ -244,17 +263,22 @@ impl Room {
                 if v != end.vertex {
                     continue;
                 }
-                let Some((n, [was, now])) = &end.runs else {
+                let Some((n, runs)) = &end.runs else {
                     return Ok(false);
                 };
                 let t = if first { piece.1.min() } else { piece.1.max() };
                 let Some(own) = run(piece, first, *n, work)? else {
                     return Ok(false);
                 };
-                let apart = [was, now].iter().all(|x| own.way.dot(x.way) <= LEAST_ANGLE);
-                if !apart || aside(piece.0.point(t) - end.at, *n) > by {
+                let from = piece.0.point(t);
+                let apart = runs.iter().zip(end.at).all(|(x, at)| {
+                    let off = from - at;
+                    parted(x, &own, off - **n * off.dot(**n), zone)
+                });
+                if !apart || aside(from - end.at[0], *n) > by {
                     return Ok(false);
                 }
+                let [was, now] = runs;
                 before.push((was.over, own.over));
                 after.push((now.over, own.over));
             }
@@ -330,6 +354,38 @@ fn aside(v: Vec3, normal: UnitVec3) -> f64 {
     (v - *normal * v.dot(*normal)).length()
 }
 
+/// Whether the runs `a` and `b`, `b` starting `off` from where `a` does, both seen along one normal, are
+/// proved to meet nowhere but where two edges that share a corner may.
+///
+/// Where they meet, the way along `a` to there less the way along `b` is `off`. Each of the two ways is in
+/// the cone of its run's tangents, which is convex. So, with `least` the least angle between two
+/// tangents, one of these holds:
+///
+/// - the meeting is within `|off| / sin(least)` along `a`, or `|off|` where they are square or more. Within
+///   the zone of the corner, that is the corner;
+/// - going crossing ways, also with one of them reversed, no chord of one is along a chord of the other.
+///   They meet at most once, and no farther along either than [`CROSSING`] says;
+/// - going opposite ways, `off` is more than 42.5 degrees from the middle between the way of `a` and the
+///   reverse of that of `b`: they meet nowhere. Where it is less, they run past each other for a stretch
+///   and could meet there many times, so that is not said to be apart.
+fn parted(a: &Run, b: &Run, off: Vec3, zone: f64) -> bool {
+    let cos = a.way.dot(b.way).clamp(-1.0, 1.0);
+    if cos > LEAST_ANGLE {
+        return false;
+    }
+    let least = fmath::acos(cos) - (a.turn + b.turn);
+    let apart = off.length();
+    if apart < zone * fmath::sin(least.min(FRAC_PI_2)) {
+        return true;
+    }
+    if cos >= -LEAST_ANGLE {
+        let other = PI - fmath::acos(cos) - (a.turn + b.turn);
+        return least.min(other) >= CROSSING;
+    }
+    let onward = a.way - b.way;
+    off.dot(onward) < ONWARD * apart * onward.length()
+}
+
 /// The run of `piece` from its start (`first`) or its end, seen along `normal`: the whole of it, or a half,
 /// a quarter and so on, the longest whose tangents are all proved within [`TURN`] of its chord. `None`
 /// where none is.
@@ -363,6 +419,7 @@ fn run(
                 return Ok(Some(Run {
                     over: part,
                     way: flat / seen,
+                    turn: fmath::asin(cone.half_angle / seen),
                 }));
             }
         }
@@ -398,4 +455,97 @@ fn narrow(surface: &Surface, end: Point2, across_u: bool, [by, zone]: [f64; 2]) 
         .into_iter()
         .fold(0.0, |m: f64, q| m.max(p.distance(q)));
     wide > zone && wide <= 4.0 * by
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs of two straight legs that turn as far as they may, either way, from starts a unit apart: two
+    /// that are said to be parted meet at most once, and then within two units of the corner along either;
+    /// two that go opposite ways nowhere. Some of the others meet twice.
+    #[test]
+    fn runs_said_to_be_parted_meet_at_most_once_and_near() {
+        let way = |a: f64| Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let degrees = |k: u32, step: f64| (f64::from(k) * step).to_radians();
+        // the legs of a run and how far along each starts
+        let legs = |from: Vec3, a: f64, turn: f64, [p, q]: [f64; 2]| {
+            let (first, second) = (way(a + turn) * p, way(a - turn) * q);
+            [(from, first, 0.0), (from + first, second, p)]
+        };
+        let sizes = [0.3, 1.1, 5.0].map(|p| [0.4, 2.3, 30.0].map(|q| [p, q]));
+        let (mut parts, mut opposite, mut twice) = (0, 0, 0);
+        for (between, toward) in (0..=24).flat_map(|i| (0..24).map(move |j| (i, j))) {
+            let angle = degrees(between, 7.5);
+            let off = way(degrees(toward, 15.0) + 0.01);
+            for turn in [0.0, 0.17, TURN] {
+                let run = |a: f64| Run {
+                    over,
+                    way: way(a),
+                    turn,
+                };
+                let told = parted(&run(0.0), &run(angle), off, 1e-5);
+                let back = parted(&run(angle), &run(0.0), -off, 1e-5);
+                assert_eq!(told, back, "{between} {toward} {turn}");
+                parts += usize::from(told);
+                for (s, t) in [(turn, turn), (turn, -turn), (-turn, turn), (-turn, -turn)] {
+                    for (&x, &y) in (sizes.iter().flatten())
+                        .flat_map(|x| sizes.iter().flatten().map(move |y| (x, y)))
+                    {
+                        let mut met = Vec::new();
+                        for (p, d, l) in legs(Vec3::ZERO, 0.0, s, x) {
+                            for (q, e, m) in legs(off, angle, t, y) {
+                                let n = d.cross(e).z;
+                                let (i, k) = ((q - p).cross(e).z / n, (q - p).cross(d).z / n);
+                                if n.abs() > 1e-9
+                                    && (0.0..1.0).contains(&i)
+                                    && (0.0..1.0).contains(&k)
+                                {
+                                    met.push((l + i * d.length()).max(m + k * e.length()));
+                                }
+                            }
+                        }
+                        twice += usize::from(met.len() > 1);
+                        if told {
+                            assert!(met.len() <= 1, "{between} {toward} {turn}: {met:?}");
+                            // two legs are longer than what they span by 1 / cos(turn) at most
+                            let far = 2.0 / fmath::cos(turn) + 1e-9;
+                            assert!(met.iter().all(|&l| l <= far), "{between} {toward}: {met:?}");
+                            if angle > 0.75 * PI + 1e-9 {
+                                opposite += 1;
+                                assert_eq!(met.len(), 0, "{between} {toward} {turn}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            parts > 100 && opposite > 100 && twice > 100,
+            "{parts} {opposite} {twice}"
+        );
+    }
+
+    /// Starts a hair apart are one corner: any angle from 45 degrees on will do, and what is not less
+    /// than the zone is no hair.
+    #[test]
+    fn runs_from_one_corner_are_parted_from_45_degrees_on() {
+        let run = |a: f64| Run {
+            over: Extent1d::new(0.0, 1.0).unwrap(),
+            way: Vec3::new(fmath::cos(a), fmath::sin(a), 0.0),
+            turn: 0.0,
+        };
+        let told =
+            |deg: f64, off: f64| parted(&run(0.0), &run(deg.to_radians()), Vec3::X * off, 1e-5);
+        for off in [0.0, 1e-15, 9e-6] {
+            assert!(!told(0.0, off) && !told(44.9, off), "{off}");
+            assert!(
+                told(90.0, off) && told(135.1, off) && told(180.0, off),
+                "{off}"
+            );
+        }
+        assert!(told(45.1, 0.0) && told(180.0, -1.0));
+        assert!(!told(180.0, 1e-5) && !told(180.0, 1.0));
+    }
 }

@@ -453,6 +453,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
 
     use super::super::{BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
@@ -799,6 +800,78 @@ mod tests {
                     .unwrap();
                 let raised = asm.raised.iter().filter(|r| r.after < 1.5 * GAP);
                 assert_eq!(raised.count(), laid);
+            }
+        }
+    }
+
+    /// A flat wall whose chart is skew, its point at (u, v) at x = u + `shear` v: laid at the v of its
+    /// middle, the seam's line starts up to 0.015 beside its corner along itself. A neighbour that goes on
+    /// the other way from there then runs beside the line for that stretch and could cross it twice,
+    /// however narrow the cone it stays in: the seam stays as drawn. Without the shear the line starts at
+    /// its corner and is laid. At either end, either way round, with a neighbour that comes back to the
+    /// corner and with one that is a seam to be laid too.
+    #[test]
+    fn a_seam_that_would_start_beside_its_corner_and_pass_a_neighbour_stays() {
+        let doc = Document::default();
+        let wall = |shear: f64| {
+            let knots = || KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+            let at = |u: f64, v: f64| [u + shear * v, v, 0.0];
+            let net = vec![at(-2.0, -2.0), at(-2.0, 2.0), at(2.0, -2.0), at(2.0, 2.0)];
+            let net = Net::new(2, 2, net).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+            ))
+        };
+        let through = |points: &[[f64; 3]], turned: bool| {
+            let mut points = points.to_vec();
+            if turned {
+                points.reverse();
+            }
+            let n = points.len();
+            let mut knots: Vec<f64> = (0_u32..).take(n).map(f64::from).collect();
+            knots.insert(0, 0.0);
+            knots.push(knots[n]);
+            let end = knots[n];
+            let knots = KnotVector::new(1, knots).unwrap();
+            let way = NurbsCurve::new(knots, points, None).unwrap();
+            (Curve::Nurbs(Arc::new(way)), [0.0, end])
+        };
+        let corner = [0.015, 0.0006, 0.0];
+        let weaving = |dip: f64| {
+            [
+                corner,
+                [0.007, dip, 0.0],
+                [0.001, 0.0005, 0.0],
+                [-1.0, 0.0005, 0.0],
+            ]
+        };
+        let back = [[-1.0, 1.0, 0.0], [0.015, 1.0, 0.0], corner];
+        let neighbours = [
+            ("crosses twice", weaving(-0.0005).to_vec()),
+            // it crosses nowhere, which the cones cannot tell
+            ("beside", weaving(0.0005).to_vec()),
+            ("closed", [&weaving(-0.0005)[..], &back[..]].concat()),
+            ("a seam too", vec![corner, [-0.955, 0.0018, 0.04]]),
+        ];
+        for (shear, laid) in [(25.0, false), (0.0, true)] {
+            for (name, points) in &neighbours {
+                for turned in [[false, false], [true, false], [false, true], [true, true]] {
+                    let ends = [corner, [0.985, -0.0006, 0.04]];
+                    let (seam, over) = through(&ends, turned[0]);
+                    let (way, along) = through(points, turned[1]);
+                    for seam_first in [true, false] {
+                        let mut both = [(&seam, over), (&way, along)];
+                        if !seam_first {
+                            both.reverse();
+                        }
+                        let mut asm = seamed(&doc, &wall(shear), &both, true);
+                        asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
+                            .unwrap();
+                        let entity = if seam_first { 12 } else { 13 };
+                        let was = asm.raised.iter().any(|r| r.entity == entity);
+                        assert_eq!(was, laid, "{shear} {name} {turned:?} {seam_first}");
+                    }
+                }
             }
         }
     }
