@@ -207,6 +207,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", net_goal: Approx"),
     ("opts", ", wedges: []"),
     ("opts", ", old_ends: []"),
+    ("opts", ", built_on: []"),
     ("opts", ", rim_corner: AsBefore"),
 ];
 

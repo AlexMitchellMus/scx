@@ -32,6 +32,9 @@
 //! the floor's level; what rises over that, or stands apart, is a post and is kept whole
 //! ([`Slot::posts`]). A floor that ends before the blend does is a sill, which is a post too. Two such
 //! floors count where one leads down from the other; else the blend is refused by name.
+//! A slot whose floor is not read so is refused by name too, since ends on its walls would leave what the
+//! blend reaches of it. Not where both ends are run on ([`crate::EndStyle::RunOn`]) and each piece is built on
+//! over the floor after the blend ([`crate::crease::rising`]), or refused by that.
 //!
 //! **Where something stands in it** (a post on the floor, #3597), what counts at a convex edge is
 //! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
@@ -931,10 +934,17 @@ pub(super) fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) ->
         })
 }
 
+/// Which ends of the picked edges are asked to stop there, and from which the blend is built on up after it is made.
+#[derive(Clone, Copy)]
+pub(crate) struct Styles<'a> {
+    pub(crate) stops_at: &'a dyn Fn(EdgeId, VertexId) -> bool,
+    pub(crate) built_on: &'a dyn Fn(EdgeId, VertexId) -> bool,
+}
+
 /// The slots between picked pieces of one edge that their blend reaches past
 /// ([module docs](self)). A pair is read by its own two asks, one constant size and section;
 /// what else the call asks, and at what size, does not matter to it. `spent` is what the reading of
-/// the lone ends took of the same limit; `stops_at` tells the ends asked to stop.
+/// the lone ends took of the same limit; `style` tells the ends asked to stop, and those the blend is built on from.
 ///
 /// # Errors
 ///
@@ -942,7 +952,7 @@ pub(super) fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) ->
 /// read as simpler ones, a spent budget and a stop.
 pub(crate) fn slots(
     body: &Brep,
-    (asks, stops_at): (&[BlendAsk], &dyn Fn(EdgeId, VertexId) -> bool),
+    (asks, style): (&[BlendAsk], Styles<'_>),
     forms: &mut Forms,
     spent: u64,
     cx: &mut Cx<'_>,
@@ -962,7 +972,7 @@ pub(crate) fn slots(
     let found = read_all(
         body,
         (&ask_of, &picked, free),
-        stops_at,
+        style,
         forms,
         (spent, &mut budget),
         cx,
@@ -982,7 +992,7 @@ type Free = (EdgeId, VertexId, [FaceId; 2], FaceId);
 fn read_all(
     body: &Brep,
     (ask_of, picked, free): (&BTreeMap<EdgeId, &BlendAsk>, &BTreeSet<EdgeId>, Vec<Free>),
-    stops_at: &dyn Fn(EdgeId, VertexId) -> bool,
+    style: Styles<'_>,
     forms: &mut Forms,
     (spent, budget): (u64, &mut Budget),
     cx: &Cx<'_>,
@@ -1015,13 +1025,13 @@ fn read_all(
         }
     }
     let pairs = pairs(body, &ends, budget, cx)?;
-    let slots = read_pairs(body, (&pairs, picked), forms, budget, cx)?;
+    let slots = read_pairs(body, (&pairs, picked, style.built_on), forms, budget, cx)?;
     let paired: BTreeSet<(EdgeId, VertexId)> = pairs
         .iter()
         .flat_map(|(a, b, _)| [(a.edge, a.v), (b.edge, b.v)])
         .collect();
     for end in ends.iter().filter(|e| !paired.contains(&(e.edge, e.v))) {
-        open_end(body, (end, picked), stops_at, forms, budget, cx)?;
+        open_end(body, (end, picked), style.stops_at, forms, budget, cx)?;
     }
     Ok(slots)
 }
@@ -1082,7 +1092,11 @@ fn pairs<'e, 'a>(
 /// As [`slots`].
 fn read_pairs(
     body: &Brep,
-    (pairs, picked): (&[(&End<'_>, &End<'_>, Way)], &BTreeSet<EdgeId>),
+    (pairs, picked, built_on): (
+        &[(&End<'_>, &End<'_>, Way)],
+        &BTreeSet<EdgeId>,
+        &dyn Fn(EdgeId, VertexId) -> bool,
+    ),
     forms: &mut Forms,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -1104,7 +1118,9 @@ fn read_pairs(
             });
         }
         // so it would where a slot is not read for a hole in its floor
-        if reader.blocked && reader.under && slot.is_none() {
+        // (run on, each piece is built on from there over the floor, or refused by that)
+        let joined = built_on(a.edge, a.v) && built_on(b.edge, b.v);
+        if reader.blocked && reader.under && slot.is_none() && !joined {
             return Err(InsertError::BesideOpening {
                 edge: a.edge,
                 wall: a.wall,
@@ -3711,6 +3727,12 @@ mod tests {
     use super::*;
     use crate::Chamfer;
 
+    /// No end asked for a style.
+    const UNASKED: Styles<'static> = Styles {
+        stops_at: &|_, _| false,
+        built_on: &|_, _| false,
+    };
+
     /// Of three pieces of a block's edge, two parted by a slot 1 deep and the third by a bore, the
     /// two beside the slot are picked for a chamfer of 2: one pair across a slot and one lone end.
     /// Both readings are on one balance: what they take together is enough, a unit less is not,
@@ -3754,7 +3776,7 @@ mod tests {
             let mut forms = Forms::default();
             let ends = lone_ends(&body, &asks, &mut forms, &mut cx).unwrap();
             let first = cx.scratch.charged();
-            let found = slots(&body, (&asks, &|_, _| false), &mut forms, first, &mut cx);
+            let found = slots(&body, (&asks, UNASKED), &mut forms, first, &mut cx);
             (
                 ends.len(),
                 first,
@@ -3817,13 +3839,7 @@ mod tests {
         let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-        let found = slots(
-            body,
-            (asks, &|_, _| false),
-            &mut Forms::default(),
-            0,
-            &mut cx,
-        );
+        let found = slots(body, (asks, UNASKED), &mut Forms::default(), 0, &mut cx);
         (cx.scratch.charged(), found.map(|(s, _)| s.len()))
     }
 
@@ -3908,10 +3924,8 @@ mod tests {
             },
             ..ask
         }];
-        let (mut found, _) = in_cx(|cx| {
-            let none = |_, _| false;
-            slots(&body, (&asks, &none), &mut Forms::default(), 0, cx).unwrap()
-        });
+        let (mut found, _) =
+            in_cx(|cx| slots(&body, (&asks, UNASKED), &mut Forms::default(), 0, cx).unwrap());
         (body, found.remove(0))
     }
 
@@ -4022,13 +4036,7 @@ mod tests {
             let settings = Settings::new().with_budget(limit);
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-            let found = slots(
-                &body,
-                (&asks, &|_, _| false),
-                &mut Forms::default(),
-                0,
-                &mut cx,
-            );
+            let found = slots(&body, (&asks, UNASKED), &mut Forms::default(), 0, &mut cx);
             (cx.scratch.charged(), found.map(|(s, _)| s.len()))
         };
         let (whole, found) = read(u64::MAX / 2, &Stop::new());
