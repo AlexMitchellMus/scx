@@ -231,9 +231,10 @@ fn beside_arc(hull: &[[f64; 4]], at: f64) -> Option<sweep::Beside> {
     };
     let plane = sweep::Height::of(&Surface::Plane(flat(Point3::ORIGIN, Vec3::Y))).unwrap();
     let mut beside = sweep::Beside::along(Vec3::X);
-    beside.add(Point3::new(-1., hull[0][1].min(hull[2][1]), 0.));
-    for h in [hull[0], hull[2]] {
-        beside.add(Point3::new(h[0], h[1], h[2]));
+    let ends = [hull[0], hull[2]].map(|[x, y, z, w]| Point3::new(x / w, y / w, z / w));
+    beside.add(Point3::new(-1., ends[0].y.min(ends[1].y), 0.));
+    for p in ends {
+        beside.add(p);
     }
     (beside.add_arc(&hull.to_vec(), (plane, at), Vec3::Z, 1e-5)).then_some(beside)
 }
@@ -290,6 +291,35 @@ fn an_arc_side_counts_with_its_whole_circle() {
             // A plane past it has no corner with it.
             assert!(beside_arc(&hull, r + 1e-3).is_none(), "{a}, {turn}");
             hull.reverse();
+        }
+    }
+}
+
+/// All three weights times one factor are the same curve. At 2e-162 the product of the outer two holds no digit, and the weight read
+/// from it was that of an arc: a curve that reaches 2.82 was taken for one that ends at 2.67.
+#[test]
+fn a_side_with_tiny_or_huge_weights_is_no_other_curve() {
+    for (weight, arc) in [(0.889_103_499_794_031_1, false), (0.8, true)] {
+        for scale in [1., 2e-162, 1e-158, 1e-310, 1e170] {
+            let v = weight * scale;
+            let mut hull = vec![
+                [0., -8. * scale, 0., scale],
+                [6. * v, 0., 0., v],
+                [0., 8. * scale, 0., scale],
+            ];
+            for turn in ["on", "back"] {
+                let told = beside_arc(&hull, 1.);
+                assert!(
+                    told.is_none() || arc,
+                    "{weight}, {scale:e}, {turn}: {told:?}"
+                );
+                assert!(told.is_some() || scale != 1. || !arc, "{turn}");
+                // Half way along it is there.
+                let reach = 6. * weight / (1. + weight);
+                let clear = told.is_some_and(|b| b.clears(&post(reach - 0.07), 1e-5));
+                assert!(!clear, "{weight}, {scale:e}, {turn}: {told:?}");
+                hull.reverse();
+            }
         }
     }
 }

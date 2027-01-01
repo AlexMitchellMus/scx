@@ -378,9 +378,12 @@ pub(super) fn circle(hull: &Hull) -> Option<Round> {
     let &[[ax, ay, az, u], [bx, by, bz, v], [cx, cy, cz, w]] = hull.as_slice() else {
         return None;
     };
-    if u <= 0. || v <= 0. || w <= 0. {
+    // Two weights far below one have a product that holds few digits of it, or none.
+    let product = u * w;
+    if u <= 0. || v <= 0. || w <= 0. || ![u, v, w, product].iter().all(|x| x.is_normal()) {
         return None;
     }
+    let weight = v / product.sqrt();
     let p = Point3::new(ax / u, ay / u, az / u);
     let top = Point3::new(bx / v, by / v, bz / v);
     let q = Point3::new(cx / w, cy / w, cz / w);
@@ -393,8 +396,7 @@ pub(super) fn circle(hull: &Hull) -> Option<Round> {
         .fold(0.0_f64, |far, c| far.max((*c - Point3::ORIGIN).length()));
     let round = ROUND * far;
     // Off by `d` in the weight, no point of it lies farther from the circle than a quarter of a leg by `d / cos`.
-    let arc =
-        (first - second).abs() <= round && (v / (u * w).sqrt() - cos).abs() * first <= round * cos;
+    let arc = (first - second).abs() <= round && (weight - cos).abs() * first <= round * cos;
     // From the corner of the legs the middle of the circle is as far as a leg over the sine.
     let sin = high / first;
     if !arc || sin <= 1e-9 {
@@ -404,7 +406,10 @@ pub(super) fn circle(hull: &Hull) -> Option<Round> {
     // Each corner may be off by `round`, so half the chord by that and the height of the corner over the chord by twice
     // that. The conic over the half chord `c` with its corner at the height `h` and the middle weight `w` has its middle
     // `h w^2 / (1 - w^2)` under the chord, and half axes `c / sqrt(1 - w^2)` and `h w / (1 - w^2)`. Both grow with all three.
-    let weight = v / (u * w).sqrt();
+    // These are lengths of the vectors `C / sqrt(1 - w^2)` and `H w / (1 - w^2)`, `C` half the chord and `H` from its middle to the
+    // corner. With legs that differ the two are not square to each other: `4 C.H` is the difference of the legs' squares. The
+    // part of `H` along `C` shifts the second one by no more than `shear`. The legs differ by `round` at most, and by four more as
+    // their ends may be off.
     let turn = 4. * round / first;
     let (low, top_weight) = (weight.min(cos) - turn, weight.max(cos) + turn);
     let (flat, steep) = (1. - top_weight * top_weight, 1. - low * low);
@@ -419,11 +424,14 @@ pub(super) fn circle(hull: &Hull) -> Option<Round> {
     ];
     let least = (((chord - round).max(0.)) / steep.sqrt()).min(short * low / steep);
     let most = ((chord + round) / flat.sqrt()).max(tall * top_weight / flat);
+    let apart = 5. * round;
+    let shear = apart * (2. * first + apart) / (4. * chord) * top_weight / flat;
     // The way from the chord to the middle turns by twice what its ends are off over its length.
     let off = round
         + (under[1] - under[0])
         + under[1] * (4. * round / high)
         + (most - least)
+        + shear
         + ROUND * (far + under[1] + most);
     off.is_finite().then(|| Round {
         middle: top + (middle - top) * (first / sin / high),

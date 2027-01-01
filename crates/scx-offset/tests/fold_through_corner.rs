@@ -786,6 +786,68 @@ fn a_stop_at_the_fold_keeps_what_stands_past_it() {
     none(&bad);
 }
 
+/// The L under a ridge through its inside corner, with a slot in the lower wall x = 20 that ends past the fold: the second piece of the flat
+/// roof ends early there, and a third lies behind the slot. The first piece, lowered with the second or with both, leaves nothing past the
+/// inside corner. What lies behind the slot's end, between its sides, no piece has beside it: that stays, and so does the third where it is
+/// not moved. By hand from the plan; refused by name where it goes round two faces (#4108), and never another body.
+#[test]
+fn a_roof_piece_that_ends_early_at_a_slot_takes_no_more_than_its_own() {
+    let s = 0.5;
+    let (mut bad, mut built) = (Vec::new(), 0);
+    for (near, far, end, steps) in [
+        (1.0, 2.0, 24.0, [0.5, 1.2, 3.0]),
+        (5.0, 10.0, 32.0, [0.5, 2.0, 4.0]),
+    ] {
+        let mut it = ell(s, 0.0);
+        it.plan.splice(
+            2..2,
+            [[20.0, -near], [end, -near], [end, -far], [20.0, -far]],
+        );
+        let bodies = both("slot", &it, 1e-9);
+        let under = |x: f64, y: [f64; 2]| Shape {
+            plan: vec![[x, y[0]], [40.0, y[0]], [40.0, y[1]], [x, y[1]]],
+            ..it.clone()
+        };
+        let first = [5.0, 5.0, 60.0];
+        let second = [20.0 + 0.3 * near, -0.6 * near, 60.0];
+        let third = [21.0, -18.0, 60.0];
+        for d in steps {
+            let taken = |of: &Shape| of.volume() - of.roof_up(-d, true).volume();
+            let between = taken(&under(end, [-far, -near]));
+            let behind = taken(&under(20.0, [-20.0, -far]));
+            for (picks, stays) in [
+                (vec![first, second, third], between),
+                (vec![third, second, first], between),
+                (vec![first, second], between + behind),
+            ] {
+                for (b, sign) in [(&bodies[0], 1.0), (&bodies[1], -1.0)] {
+                    let told = format!("slot to {end}, {} by {d}, {sign}", picks.len());
+                    let asks: Vec<_> = (picks.iter())
+                        .map(|&p| (face_at(b, p), mm(-sign * d)))
+                        .collect();
+                    let want = vol(b) - sign * (taken(&it) - stays);
+                    match with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx)) {
+                        Ok(made) => {
+                            sound(&told, &made.body);
+                            built += 1;
+                            if rel(vol(&made.body), want) > 1e-9 {
+                                bad.push(format!("{told}: {} for {want}", vol(&made.body)));
+                            }
+                        }
+                        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                            MoveRefusal::PastFold { .. },
+                        )))) => println!("SLOT {told}: refused, stays {stays}"),
+                        Err(e) => bad.push(format!("{told}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    println!("SLOT built {built}");
+    none(&bad);
+    assert!(built > 0);
+}
+
 /// The sloping roof raised at a valley comes over the flat one and past the walls beside that: to stop there leaves lips round two faces,
 /// which is refused by name (#4108), and so is the cut through. The move as before builds it, with no lip.
 #[test]
