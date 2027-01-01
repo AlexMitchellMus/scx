@@ -13225,8 +13225,16 @@ fn samples_from_end(
     Ok(true)
 }
 
+/// The part of a link's length down to which a step longer than the link is cut where no box is
+/// proved over it ([`Tracer::aimed`], row PF12088).
+const LINK_PARTS: f64 = 0.0625;
+
 /// The most Newton steps [`rails_cross`] takes.
 const CROSS_STEPS: usize = 32;
+
+/// The most a step of [`rails_cross_within`] is halved: past the digits of a parameter it moves
+/// nothing.
+const CROSS_HALVINGS: usize = 64;
 
 /// Where the exact rails of runs `a` and `b` (each with its edge's end at their turn) cross
 /// on the one support they share (row PF2811): the spine parameters `[ta, tb]` whose
@@ -13242,7 +13250,24 @@ const CROSS_STEPS: usize = 32;
 /// [`Exhausted`] where the budget runs out.
 pub(crate) fn rails_cross(
     body: &Brep,
+    ends: [(&Run, usize); 2],
+    budget: &mut Budget,
+) -> Result<Option<[f64; 2]>, Exhausted> {
+    rails_cross_within(body, ends, 0.0, budget)
+}
+
+/// [`rails_cross`] with the feet held to `room` beside their rounding: two rails that cross at a
+/// ten-thousandth of a radian, each solved to its station's residual, never meet to the rounding of
+/// a point (row PF12088). The crossing is then off by up to `room` over the angle between them, so
+/// it only tests on which side of it something lies, proving nothing, and makes no net's station.
+///
+/// # Errors
+///
+/// [`Exhausted`] where the budget runs out.
+pub(crate) fn rails_cross_within(
+    body: &Brep,
     [(a, ea), (b, eb)]: [(&Run, usize); 2],
+    room: f64,
     budget: &mut Budget,
 ) -> Result<Option<[f64; 2]>, Exhausted> {
     let shared: Vec<FaceId> = a
@@ -13290,7 +13315,7 @@ pub(crate) fn rails_cross(
             return Ok(None);
         };
         let r = pa - pb;
-        if r.length() <= ROUNDING_FEET * (1.0 + pa.to_vec().length()) {
+        if r.length() <= ROUNDING_FEET * (1.0 + pa.to_vec().length()) + room {
             return Ok(Some([ta, tb]));
         }
         let slope = |run: &Run, i: usize, t: f64| -> Option<Vec3> {
@@ -13308,9 +13333,19 @@ pub(crate) fn rails_cross(
         if !(det > 0.0) {
             return Ok(None);
         }
-        ta += (ga * bb - gb * ab) / det;
-        tb += (aa * gb - ab * ga) / det;
+        let (mut da, mut db) = ((ga * bb - gb * ab) / det, (aa * gb - ab * ga) / det);
         let inside = |t: f64, [lo, hi]: [f64; 2]| t > lo && t < hi;
+        // where the rails start almost along each other a step may pass their crossing by far:
+        // halved until it stays in both runs
+        if room > 0.0 {
+            for _ in 0..CROSS_HALVINGS {
+                if inside(ta + da, sa) && inside(tb + db, sb) {
+                    break;
+                }
+                (da, db) = (0.5 * da, 0.5 * db);
+            }
+        }
+        (ta, tb) = (ta + da, tb + db);
         if !(inside(ta, sa) && inside(tb, sb)) {
             return Ok(None);
         }
@@ -16147,6 +16182,12 @@ impl<'a> Tracer<'a> {
         back <= self.tol
     }
 
+    /// Whether the run's own edge is shorter than a step of `h`, in the spine's parameter.
+    fn shorter_than(&self, h: f64) -> bool {
+        let [a, b] = self.edge_t;
+        b - a < h
+    }
+
     fn inside_edge(&self, t: f64) -> bool {
         let [a, b] = self.edge_t;
         a <= t && t <= b
@@ -18837,6 +18878,13 @@ impl<'a> Tracer<'a> {
                         cause: RailError::NoSeries { past, .. },
                         ..
                     }) if *past || first => 0.5,
+                    // a link shorter than the least step (row PF12088): refused from its middle,
+                    // that step says nothing of where the link's rails run out, which may be past
+                    // its end by a part of its own length
+                    Err(TraceError::Rail {
+                        cause: RailError::NoBox { .. },
+                        ..
+                    }) if self.shorter_than(least) && self.shorter_than(h / LINK_PARTS) => 0.5,
                     // no proof at this length: a wider span kept stands, being proved
                     Err(
                         TraceError::Station {

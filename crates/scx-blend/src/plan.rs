@@ -49,6 +49,7 @@
 //! run's [`Leave`]s ([`onto_links`], row `PF528`).
 
 use core::fmt;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -84,6 +85,7 @@ use crate::{Chain, Leave, Run, Size, SurfaceExtension, Trace, TraceEnd, TraceErr
 
 #[cfg(test)]
 mod met_backs;
+mod over;
 mod rolls;
 mod sampled;
 
@@ -240,6 +242,7 @@ pub struct Corner {
     /// At a [`CornerKind::Turn`] across one of [`Corner::turn_seams`]: whether its rib is the
     /// line on both rounds ([`crate::turn::slight`], row `PF7802`). Decided once, here, as the
     /// two rounds' rails may then reach the split as far apart as the pin's corner tolerance.
+    /// So too across a crease that opens from nothing at the vertex (row `PF12088`).
     slight: bool,
     /// At an [`EndKind::OnEndFace`] end of one round: an edge not asked continues the round's
     /// tangentially along one of its faces, the round run on past the vertex running out of
@@ -1157,7 +1160,18 @@ pub(crate) fn swing_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, TraceError> {
-    let [a, b] = read(body, l.edge(), l.at(), budget, stop)?.n;
+    swing_at(body, (l.edge(), l.at()), size, budget, stop)
+}
+
+/// [`swing_over`] at the parameter `t` of `edge`.
+pub(crate) fn swing_at(
+    body: &Brep,
+    (edge, t): (EdgeId, f64),
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, TraceError> {
+    let [a, b] = read(body, edge, t, budget, stop)?.n;
     Ok(size * fmath::atan2(a.cross(b).length(), a.dot(b)))
 }
 
@@ -1205,7 +1219,7 @@ fn chained_seams(
 /// where the turn's mitre takes it, and no piece rolls on past it.
 fn split_turn(
     body: &Brep,
-    asks: &[BlendAsk],
+    ask_of: &BTreeMap<EdgeId, usize>,
     runs: &[Run],
     run: &Run,
     l: &Leave,
@@ -1227,13 +1241,15 @@ fn split_turn(
     {
         return false;
     }
-    asks.iter().flat_map(|a| a.edges.iter()).any(|&e| {
-        let f = faces(e);
-        !run.covers(e)
+    let mut round = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+    round.any(|x| {
+        let e = x.id();
+        let on = |f: FaceId| x.fins().any(|fin| fin.face == f);
+        ask_of.contains_key(&e)
+            && on(onto)
+            && !on(from)
+            && !run.covers(e)
             && !runs.iter().any(|r| r.covers(e))
-            && f.contains(&onto)
-            && !f.contains(&from)
-            && body.edge(e).is_some_and(|x| x.ends().contains(&v))
     })
 }
 
@@ -3590,6 +3606,11 @@ pub struct Plan {
 #[allow(clippy::struct_excessive_bools)] // independent readings of one blend
 struct Rest {
     chains: Vec<Planned>,
+    /// The chains and their runs by the edges they go over.
+    over: over::Over,
+    /// The place of each corner in the plan's list, by its vertex. No corner is added, taken away or moved
+    /// once the plan is made.
+    corner_at: BTreeMap<VertexId, usize>,
     /// Row `PF10873`: for each chain that blends a boss's foot, the other feet's blends it meets.
     feet: Vec<Option<Beside>>,
     overflows: Vec<Overflow>,
@@ -4074,7 +4095,8 @@ impl Plan {
     /// rolled on over it to the End (row `PF1002`) is dropped, the corner's patch covering
     /// the ground it rolled over (the pin blends the corner in one pass, with no roll-on).
     pub(crate) fn end_on_round(&mut self, vertex: VertexId, round: FaceId) -> bool {
-        match self.corners.iter_mut().find(|c| c.vertex == vertex) {
+        let place = self.rest.corner_at.get(&vertex).copied();
+        match place.and_then(|i| self.corners.get_mut(i)) {
             Some(c) if matches!(c.kind, CornerKind::End(EndKind::AtSmooth { .. })) => {
                 c.kind = CornerKind::End(EndKind::OnRound { round });
                 let rest = Arc::make_mut(&mut self.rest);
@@ -4093,7 +4115,28 @@ impl Plan {
     /// The corner at `vertex`, if an asked edge ends there.
     #[must_use]
     pub fn corner(&self, vertex: VertexId) -> Option<&Corner> {
-        self.corners.iter().find(|c| c.vertex == vertex)
+        let place = *self.rest.corner_at.get(&vertex)?;
+        self.corners.get(place)
+    }
+
+    /// The first traced run over `e`, in the order of the chains and their runs, with its leaves.
+    pub(crate) fn first_run(&self, e: EdgeId) -> Option<(&Run, &[Leave])> {
+        let at = self.rest.over.runs(e).next()?;
+        let found = over::found(&self.rest.chains, at)?;
+        let leaves = found.planned.leaves.get(found.at[1]);
+        Some((found.run, leaves.map_or(&[][..], Vec::as_slice)))
+    }
+
+    /// The first chain with `e` in a link.
+    pub(crate) fn chain_over(&self, e: EdgeId) -> Option<&Planned> {
+        self.rest.chains.get(self.rest.over.chains(e).next()?)
+    }
+
+    /// The first traced run over `e` in the first chain with `e` in a link.
+    pub(crate) fn run_in_chain(&self, e: EdgeId) -> Option<&Run> {
+        let i = self.rest.over.chains(e).next()?;
+        let k = self.rest.over.run_in(i, e)?;
+        Some(over::found(&self.rest.chains, [i, k])?.run)
     }
 
     /// The other edges round `vertex` its end faces are read from: the corner's, less a
@@ -4170,6 +4213,19 @@ impl Plan {
     /// The poles in a chain's band ([`Self::with_poles_gone`]).
     pub(crate) fn poles_gone(&self) -> &[crate::pole_in_band::PolesGone] {
         &self.poles_gone
+    }
+
+    /// The plan without the overflows at the places `drop` of its list, its chains' leaves as they
+    /// are (row `PF12088`, crossings not found past a join whose turn ends the rails short of them).
+    #[must_use]
+    pub(crate) fn without_overflows(mut self, drop: &BTreeSet<usize>) -> Self {
+        let rest = Arc::make_mut(&mut self.rest);
+        let mut place = 0;
+        rest.overflows.retain(|_| {
+            place += 1;
+            !drop.contains(&(place - 1))
+        });
+        self
     }
 
     /// The plan without the leaves `drop` (chain, run, leave): each one's
@@ -5009,9 +5065,12 @@ fn plan_body(
         }
         bridges.push(b.into());
     }
+    // the vertices the bridges end at, which every run's ends and every corner are looked up in
+    let mut bridged_at = BTreeSet::new();
     for b in &bridges {
         for v in b.vertices {
             links.remove(&v);
+            bridged_at.insert(v);
         }
     }
     let partner = |v: VertexId, e: EdgeId| -> Option<EdgeId> {
@@ -5089,7 +5148,7 @@ fn plan_body(
             // closed edge is its own loop
             let mut chain = rolled(edges, !closed && edges.len() > 1)?
                 .joined_across(&across, &behind)
-                .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
+                .cornered(!closed && edges.len() == 1 && at_a_corner(body, &ask_of, first));
             if !closed && let Some((group, open)) = wedge_chain(body, edges, &mitred)? {
                 chain = chain.wedged(Some(rolled(&group, open)?));
             }
@@ -5280,7 +5339,7 @@ fn plan_body(
                         body,
                         &t,
                         off.opening.then_some(off.face),
-                        &bridges,
+                        &bridged_at,
                         neighbours,
                         budget,
                         stop,
@@ -5511,9 +5570,7 @@ fn plan_body(
                     let ev = stretch_ends(body, run.pieces())?;
                     // an open end's rails stop at its section, no crossing read (the free
                     // edge has no face across)
-                    let bridged = ev.map(|v| {
-                        bridges.iter().any(|b| b.vertices.contains(&v)) || open_at(body, v)
-                    });
+                    let bridged = ev.map(|v| bridged_at.contains(&v) || open_at(body, v));
                     let crate::leave::Leaves {
                         read: mut ls,
                         unsettled,
@@ -5858,7 +5915,7 @@ fn plan_body(
                         // rows PF7673, PF7884: one past the end face's surface where the rail's
                         // support is split at the vertex runs out on that surface
                         if let Some(v) = at
-                            && past_split(body, (asks, &bend_of), run, l, v, budget, stop)?
+                            && past_split(body, (&ask_of, &bend_of), run, l, v, budget, stop)?
                         {
                             pasts.push(Some(Past::Split));
                             continue;
@@ -5949,7 +6006,7 @@ fn plan_body(
                             && (cut_at_seam(body, &ls, l, tolerance, budget, stop)?
                                 || match ev.get(l.end()) {
                                     Some(&v) => {
-                                        split_turn(body, asks, t.runs(), run, l, v)
+                                        split_turn(body, &ask_of, t.runs(), run, l, v)
                                             || capped_at_end(
                                                 body,
                                                 t.runs(),
@@ -6331,19 +6388,22 @@ fn plan_body(
     }
 
     // The corners, each vertex once, in the order the chains reach them.
-    let mut seen = BTreeSet::new();
-    let mut corners = Vec::new();
+    let over = over::Over::of(&chains, budget, stop)?;
+    let mut place_of = BTreeMap::new();
+    let mut corners: Vec<Corner> = Vec::new();
     for planned in &chains {
         for link in planned.chain.links() {
             let [s, t] = stretch_ends(body, link.pieces())?;
             let (entry, exit) = if link.is_forward() { (s, t) } else { (t, s) };
             for v in [entry, exit] {
-                if !seen.insert(v) {
+                // (each vertex passed here gets one corner)
+                let Entry::Vacant(new) = place_of.entry(v) else {
                     continue;
-                }
+                };
+                new.insert(corners.len());
                 stop.check()?;
                 let blended = at.get(&v).cloned().unwrap_or_default();
-                if bridges.iter().any(|b| b.vertices.contains(&v)) {
+                if bridged_at.contains(&v) {
                     let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
                     let others = vertex
                         .edges()
@@ -6371,6 +6431,7 @@ fn plan_body(
                     blended,
                     &Ctx {
                         chains: &chains,
+                        over: &over,
                         bend_of: &bend_of,
                         links: &links,
                         across: &across,
@@ -6396,6 +6457,8 @@ fn plan_body(
     }
     let rest = Rest {
         chains,
+        over,
+        corner_at: place_of,
         feet,
         overflows,
         beyond,
@@ -6555,6 +6618,7 @@ fn bridges_in(
 /// What a corner reads from the plan so far.
 struct Ctx<'a> {
     chains: &'a [Planned],
+    over: &'a over::Over,
     bend_of: &'a BTreeMap<EdgeId, Bend>,
     links: &'a BTreeMap<VertexId, [EdgeId; 2]>,
     /// The linked vertices joined across a sharp side edge ([`SideAt::JoinsAcross`]).
@@ -6565,6 +6629,31 @@ struct Ctx<'a> {
     earlier: Earlier<'a>,
     /// The approximation tolerance, mm.
     tolerance: f64,
+}
+
+impl<'a> Ctx<'a> {
+    /// The traced runs over `e`, in the order of the chains and their runs.
+    ///
+    /// # Errors
+    ///
+    /// [`PlanError::Exhausted`] and [`PlanError::Stopped`]: the look and each run found after the first
+    /// are paid for before they are read.
+    fn runs_over(
+        &self,
+        e: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<over::Found<'a>>, PlanError> {
+        over::step(budget, stop)?;
+        let mut runs = Vec::new();
+        for at in self.over.runs(e) {
+            if !runs.is_empty() {
+                over::step(budget, stop)?;
+            }
+            runs.extend(over::found(self.chains, at));
+        }
+        Ok(runs)
+    }
 }
 
 fn corner_at(
@@ -6586,12 +6675,16 @@ fn corner_at(
         .iter()
         .map(|&e| (e, asked_reach(ctx.ask_of, ctx.asks, e)))
         .collect();
+    let mut over = Vec::with_capacity(blended.len());
+    for &e in &blended {
+        over.push(ctx.runs_over(e, budget, stop)?);
+    }
     let (mut others, mut own_seams) = corner_edges(body, v, &rounds)?;
     // where only seams that are no edges stand between two links of an open chain, the chain runs
     // on through no corner (row PF7490)
     if let [a, b] = blended[..]
         && ctx.links.contains_key(&v)
-        && !one_closed_chain(ctx, a, b)
+        && !one_closed_chain(ctx, [a, b], budget, stop)?
     {
         let (rest, seams) = crate::ball_seam::parted(body, v, others, &rounds);
         others = rest;
@@ -6644,11 +6737,20 @@ fn corner_at(
     let mut retried = None;
     let mut runs_out = false;
     let kind = match blended.as_slice() {
-        _ if vanishes_at(v, &blended, ctx) => CornerKind::End(EndKind::Vanishes),
+        _ if vanishes_at(v, &over) => CornerKind::End(EndKind::Vanishes),
         [e] if is_closed(body, *e)? => join(spans, budget)?,
         [e] => {
-            let (kind, past) =
-                end_at(body, v, *e, &others, (size, reach), ctx, budget, stop)?.owing(&mut retried);
+            let (kind, past) = end_at(
+                body,
+                v,
+                (*e, over.first().map_or(&[][..], Vec::as_slice)),
+                &others,
+                (size, reach),
+                ctx,
+                budget,
+                stop,
+            )?
+            .owing(&mut retried);
             runs_out = past;
             kind
         }
@@ -6689,7 +6791,7 @@ fn corner_at(
     // (a rim split into two edges, row PF1599)
     let whole = match (kind, blended.as_slice()) {
         (CornerKind::Join(_), [e]) if is_closed(body, *e)? => Some(*e),
-        (CornerKind::Join(_), [a, b]) if one_closed_chain(ctx, *a, *b) => Some(*a),
+        (CornerKind::Join(_), [a, b]) if one_closed_chain(ctx, [*a, *b], budget, stop)? => Some(*a),
         _ => None,
     };
     let short_seams = match whole.map(|e| (e, bend(&e), ctx.ask_of.get(&e))) {
@@ -6717,7 +6819,7 @@ fn corner_at(
     for o in others {
         let split = kind == CornerKind::Turn && split_support(body, o, &blended);
         let at_once = if split {
-            rails_cross_once(body, v, o, &blended, ctx)?
+            rails_cross_once(body, v, o, &blended, &over, ctx)?
         } else {
             None
         };
@@ -6739,6 +6841,14 @@ fn corner_at(
     } else {
         (turn_seams, others)
     };
+    // the crease two smooth faces open up between them, beside a wall both rounds roll on (row
+    // PF12088)
+    if let (CornerKind::Turn, &[a, b], &[o]) = (kind, blended.as_slice(), others.as_slice())
+        && let [Some(ra), Some(rb)] = [0, 1].map(|i| over.get(i).and_then(|r| r.first()))
+    {
+        let runs = [ra.run, rb.run];
+        slight |= crate::turn::slight::beside_crease(body, (v, o), [a, b], runs, budget, stop)?;
+    }
     let sides = match (kind, blended.as_slice()) {
         (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
             Some(mine) => same_sides(body, v, *e, &others, mine, size, budget, stop)?
@@ -7188,23 +7298,18 @@ fn closes_at(
     Ok(unread.map_or(Closing::Closes, |edge| Closing::Unread { edge }))
 }
 
-/// Whether every run of the `blended` edges at `v` vanishes there, both rails
-/// ([`TraceEnd::Vanishes`]).
-fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
-    let runs: Vec<&Run> = ctx
-        .chains
-        .iter()
-        .filter_map(|p| p.trace.as_ref())
-        .flat_map(Trace::runs)
-        .filter(|r| blended.iter().any(|&e| r.covers(e)))
-        .collect();
+/// Whether every run of the blended edges at `v` vanishes there, both rails
+/// ([`TraceEnd::Vanishes`]): `over`, the runs over each.
+fn vanishes_at(v: VertexId, over: &[Vec<over::Found<'_>>]) -> bool {
+    // a run over two of the edges is one
+    let runs: BTreeMap<[usize; 2], &Run> = over.iter().flatten().map(|f| (f.at, f.run)).collect();
     let at_v = |r: &Run| {
         r.ends().iter().all(|rail| {
             rail.iter()
                 .any(|x| matches!(x, TraceEnd::Vanishes { vertex } if *vertex == v))
         })
     };
-    !runs.is_empty() && runs.len() == blended.len() && runs.into_iter().all(at_v)
+    !runs.is_empty() && runs.len() == over.len() && runs.into_values().all(at_v)
 }
 
 /// The end of the chain holding `e` at its open end `v`, with whether the round run on past
@@ -7214,7 +7319,7 @@ fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
 fn end_at(
     body: &Brep,
     v: VertexId,
-    e: EdgeId,
+    (e, over): (EdgeId, &[over::Found<'_>]),
     others: &[EdgeId],
     size: (f64, Reach),
     ctx: &Ctx<'_>,
@@ -7226,7 +7331,7 @@ fn end_at(
     if open_at(body, v) {
         return Ok(Retried::clean((CornerKind::End(EndKind::Open), false)));
     }
-    if let Some(edge) = held_to_tangent_end(body, v, e, others, ctx, budget, stop)? {
+    if let Some(edge) = held_to_tangent_end(body, v, (e, over), others, budget, stop)? {
         return Ok(Retried::clean((
             CornerKind::End(EndKind::AtSmooth { edge }),
             false,
@@ -7273,13 +7378,9 @@ fn end_at(
     let side = usize::from(s != v);
     // a link past the chain's end (row PF997) runs on to the march's limit: its End is the
     // end face's
-    let run = ctx
-        .chains
-        .iter()
-        .filter(|p| p.past_end.is_none_or(|at| at.link != e))
-        .filter_map(|p| p.trace.as_ref())
-        .flat_map(Trace::runs)
-        .find(|r| r.covers(e));
+    let run = (over.iter())
+        .find(|f| f.planned.past_end.is_none_or(|at| at.link != e))
+        .map(|f| f.run);
     let runs_out = run.is_some_and(|r| {
         // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
         // out there: the roll-on piece past the exit carries it on
@@ -7656,17 +7757,12 @@ fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
 fn held_to_tangent_end(
     body: &Brep,
     v: VertexId,
-    e: EdgeId,
+    (e, over): (EdgeId, &[over::Found<'_>]),
     others: &[EdgeId],
-    ctx: &Ctx<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<EdgeId>, PlanError> {
-    let held = (ctx.chains.iter())
-        .filter_map(|p| p.trace.as_ref())
-        .flat_map(Trace::runs)
-        .any(|r| r.covers(e) && r.blend().held_along());
-    if !held {
+    if !over.iter().any(|f| f.run.blend().held_along()) {
         return Ok(None);
     }
     runs_on_tangent(body, v, e, others, budget, stop).map_err(|cause| match cause {
@@ -8300,15 +8396,30 @@ pub(crate) fn capped_past_both(
 }
 
 /// Whether `a` and `b` are links of one closed chain, asked as one.
-fn one_closed_chain(ctx: &Ctx<'_>, a: EdgeId, b: EdgeId) -> bool {
-    ctx.ask_of.get(&a).is_some()
-        && ctx.ask_of.get(&a) == ctx.ask_of.get(&b)
-        && ctx.chains.iter().any(|p| {
-            let links = p.chain().links();
-            p.chain().is_closed()
-                && links.iter().any(|l| l.covers(a))
-                && links.iter().any(|l| l.covers(b))
-        })
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`]: the look and each chain found after the first are
+/// paid for before they are read.
+fn one_closed_chain(
+    ctx: &Ctx<'_>,
+    [a, b]: [EdgeId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    if ctx.ask_of.get(&a).is_none() || ctx.ask_of.get(&a) != ctx.ask_of.get(&b) {
+        return Ok(false);
+    }
+    over::step(budget, stop)?;
+    for (n, i) in ctx.over.chains(a).enumerate() {
+        if n > 0 {
+            over::step(budget, stop)?;
+        }
+        if ctx.chains.get(i).is_some_and(|p| p.chain().is_closed()) && ctx.over.has(i, b) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `o` is a seam of a face both `blended` edges run along: both its fins on that one
@@ -8364,32 +8475,28 @@ fn rails_cross_once(
     v: VertexId,
     o: EdgeId,
     blended: &[EdgeId],
+    over: &[Vec<over::Found<'_>>],
     ctx: &Ctx<'_>,
 ) -> Result<Option<bool>, PlanError> {
     let &[a, b] = blended else {
         return Ok(None);
     };
-    let crossing = |e: EdgeId| -> Result<Option<(&Run, Leave)>, PlanError> {
-        for planned in ctx.chains {
-            let Some(trace) = planned.trace() else {
+    let crossing = |i: usize, e: EdgeId| -> Result<Option<(&Run, Leave)>, PlanError> {
+        for f in over.get(i).into_iter().flatten() {
+            let Some(ls) = f.planned.leaves().get(f.at[1]) else {
                 continue;
             };
-            for (run, ls) in trace.runs().iter().zip(planned.leaves()) {
-                if !run.covers(e) {
-                    continue;
-                }
-                let ev = ends(body, e)?;
-                if let Some(l) = ls
-                    .iter()
-                    .find(|l| l.edge() == o && ev.get(l.end()) == Some(&v))
-                {
-                    return Ok(Some((run, *l)));
-                }
+            let ev = ends(body, e)?;
+            if let Some(l) = ls
+                .iter()
+                .find(|l| l.edge() == o && ev.get(l.end()) == Some(&v))
+            {
+                return Ok(Some((f.run, *l)));
             }
         }
         Ok(None)
     };
-    let (Some((ra, la)), Some((rb, lb))) = (crossing(a)?, crossing(b)?) else {
+    let (Some((ra, la)), Some((rb, lb))) = (crossing(0, a)?, crossing(1, b)?) else {
         return Ok(None);
     };
     let apart = (la.on_edge() - lb.on_edge()).length();
@@ -9600,7 +9707,7 @@ enum Past {
 /// The budget's and the stop's.
 fn past_split(
     body: &Brep,
-    (asks, bend_of): (&[BlendAsk], &BTreeMap<EdgeId, Bend>),
+    (ask_of, bend_of): (&BTreeMap<EdgeId, usize>, &BTreeMap<EdgeId, Bend>),
     run: &Run,
     l: &Leave,
     v: VertexId,
@@ -9631,8 +9738,7 @@ fn past_split(
         .map(scx_brep::Edge::id)
         .filter(|&x| !run.covers(x))
         .collect();
-    let asked = |x: &EdgeId| asks.iter().any(|a| a.edges.contains(x));
-    if others.len() != 3 || others.iter().any(asked) {
+    if others.len() != 3 || others.iter().any(|x| ask_of.contains_key(x)) {
         return Ok(false);
     }
     let sides = crate::free_cap::ledge_sides(body, v, e, &others, budget, stop);
@@ -10157,9 +10263,8 @@ fn past_end_faces(
                 if !convex(body, x, size, budget, stop)? {
                     return Ok(false);
                 }
-                let asked: BTreeSet<EdgeId> = bend_of.keys().copied().collect();
                 let over = rolled.iter().any(|r| run.covers(r.edge));
-                return cut_in_turn(body, &asked, (run, over), [l, other], x, v, budget, stop);
+                return cut_in_turn(body, bend_of, (run, over), [l, other], x, v, budget, stop);
             }
             Ok(b0.dot(b1) <= 0.0)
         }
@@ -10197,7 +10302,7 @@ fn past_first_blend(
 #[allow(clippy::too_many_arguments)]
 fn cut_in_turn(
     body: &Brep,
-    asked: &BTreeSet<EdgeId>,
+    asked: &BTreeMap<EdgeId, Bend>,
     (run, over): (&Run, bool),
     ls: [&Leave; 2],
     fold: EdgeId,
@@ -10210,10 +10315,10 @@ fn cut_in_turn(
         let edges = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
         edges
             .map(scx_brep::Edge::id)
-            .partition(|e| asked.contains(e))
+            .partition(|e| asked.contains_key(e))
     };
     let trimmed = asked
-        .iter()
+        .keys()
         .filter_map(|&e| body.edge(e))
         .flat_map(scx_brep::Edge::ends)
         .all(|w| {
@@ -10674,7 +10779,7 @@ fn lone_on_end_faces(
     body: &Brep,
     t: &Trace,
     opening: Option<FaceId>,
-    bridges: &[crate::tight::Bridge],
+    bridged_at: &BTreeSet<VertexId>,
     neighbours: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -10685,7 +10790,7 @@ fn lone_on_end_faces(
     let Some(ev) = run.along(body).ok().and_then(|e| e.ends(body).ok()) else {
         return Ok(false);
     };
-    let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)) || open_at(body, v));
+    let bridged = ev.map(|v| bridged_at.contains(&v) || open_at(body, v));
     let got = crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)?;
     Ok(got.read.iter().all(|l| {
         ev.get(l.end())
@@ -10699,15 +10804,15 @@ fn lone_on_end_faces(
     }))
 }
 
-/// Row `PF2602`: whether edge `e` ends at a vertex where another edge asked in `asks` ends (a
+/// Row `PF2602`: whether edge `e` ends at a vertex where another edge asked, one of `ask_of`, ends (a
 /// corner of the blend).
-fn at_a_corner(body: &Brep, asks: &[BlendAsk], e: EdgeId) -> bool {
+fn at_a_corner(body: &Brep, ask_of: &BTreeMap<EdgeId, usize>, e: EdgeId) -> bool {
     let Some(edge) = body.edge(e) else {
         return false;
     };
     [edge.start(), edge.end()].iter().any(|v| {
         v.edges()
-            .any(|o| o.id() != e && asks.iter().any(|a| a.edges.contains(&o.id())))
+            .any(|o| o.id() != e && ask_of.contains_key(&o.id()))
     })
 }
 

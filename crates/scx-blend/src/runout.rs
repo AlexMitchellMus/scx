@@ -3585,14 +3585,7 @@ pub(crate) fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<usize> {
 
 /// The traced run of `e`, with its leaves.
 pub(crate) fn run_of(plan: &Plan, e: EdgeId) -> Option<(&Run, &[Leave])> {
-    for c in plan.chains() {
-        let Some(trace) = c.trace() else { continue };
-        if let Some(i) = trace.runs().iter().position(|r| r.covers(e)) {
-            let leaves = c.leaves().get(i).map_or(&[][..], Vec::as_slice);
-            return Some((trace.runs().get(i)?, leaves));
-        }
-    }
-    None
+    plan.first_run(e)
 }
 
 /// The run of `e` that reaches its end at `v`, with its leaves: the piece it rolled on to

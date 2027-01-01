@@ -4811,9 +4811,7 @@ fn is_arc(body: &Brep, e: EdgeId) -> bool {
 
 /// The planned chain holding `e`.
 pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
-    plan.chains()
-        .iter()
-        .find(|c| c.chain().links().iter().any(|l| l.covers(e)))
+    plan.chain_over(e)
 }
 
 /// The faces of `run`'s rails at its end `end`. Row PF2402: where a rail crossed a split of its

@@ -8,6 +8,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, InsertError, Size};
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
@@ -180,7 +181,9 @@ fn a_chamfer_running_on_into_a_leaning_end_keeps_its_size() {
 /// upright edge. The seams of the top and of the chamfer cross that edge at a slant there, one rail
 /// of the round meeting its seam before the joint of the two links and the other past it (lean past
 /// square), or the round's rail meeting the slight crease between the chamfer's two faces past the
-/// joint (lean back, where only the smallest builds). Every such cell was refused (`RollOn`, `Rib`).
+/// joint (lean back: the ball of 0.05 rolls over the crease, the larger ones swing over it by more
+/// than the zone and their rounds meet on a rib, row `PF12088`). Every such cell was refused
+/// (`RollOn`, `Rib`).
 /// The round is tangent to faces that meet at 135 degrees: it takes `r^2 (tan(pi / 8) - pi / 8)` by
 /// the mm along the top, and about that by the mm round the end, whose upright's wedge is up to 1.5
 /// degrees off.
@@ -195,13 +198,15 @@ fn a_small_round_along_that_chamfer_runs_on_round_the_end() {
                 let what = format!("{top:?} lean {degrees} r {r}");
                 let chain = chain_at(&b, &[edge_at(&b, [-10.0, d - 8.0, 8.0])], 0.17);
                 let got = round(&b, &chain, r);
-                // open: the ball swings over the crease by more than the zone (1.02e-5 at 0.1)
-                if degrees < 0.0 && r > 0.05 {
-                    assert!(got.is_err(), "{what}: refused until the crease is crossed");
-                    continue;
-                }
                 let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                sound(&what, &got);
+                if degrees < 0.0 && r == 0.1 {
+                    // the pair of rounds beside the crease is left undecided there, no finding
+                    let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
+                    assert!(report.list.is_empty(), "{what}: {report:?}");
+                    assert!(report.undecided.len() <= 1, "{what}: {report:?}");
+                } else {
+                    sound(&what, &got);
+                }
                 let taken = |lo: [f64; 3], size: [f64; 3]| {
                     let slab = block(lo, size);
                     vol(&common(&b, &slab)) - vol(&common(&got, &slab))
@@ -268,7 +273,8 @@ fn crease_at(b: &Brep, chain: &[EdgeId], off: f64) -> f64 {
 
 /// Leaning back, a round asked by its chord's width, that of the ball of 0.1 between faces at 135
 /// degrees: the ball swings over the crease by more than the zone, the width by less, so the width
-/// must not be read as the ball's radius. Refused, as the round of 0.1 is.
+/// must not be read as the ball's radius. Refused, where the round of 0.1 turns at the crease and
+/// builds (row `PF12088`).
 #[test]
 fn a_chord_s_width_is_not_the_ball_that_swings_over_the_crease() {
     let r = 0.1;
@@ -282,13 +288,13 @@ fn a_chord_s_width_is_not_the_ball_that_swings_over_the_crease() {
             r * angle > zone && width * angle < zone,
             "{top:?}: {angle} radians at the crossing"
         );
-        for size in [Size::ChordWidth(mm(width)), Size::Radius(mm(r))] {
-            let got = blended(&b, &chain, size.clone(), Section::Circle);
-            assert!(
-                matches!(got, Err(InsertError::Rib { .. })),
-                "{top:?} {size:?}: {:?}",
-                got.map(|b| vol(&b))
-            );
-        }
+        let got = blended(&b, &chain, Size::ChordWidth(mm(width)), Section::Circle);
+        assert!(
+            matches!(got, Err(InsertError::Rib { .. })),
+            "{top:?} by its width: {:?}",
+            got.map(|b| vol(&b))
+        );
+        let round = blended(&b, &chain, Size::Radius(mm(r)), Section::Circle);
+        assert!(round.is_ok(), "{top:?} by its radius: {:?}", round.err());
     }
 }

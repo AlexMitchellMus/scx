@@ -17203,6 +17203,7 @@ fn swept_short(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Plan, InsertError> {
+    let plan = settled_past_turns(body, plan, asks, opts, budget, stop)?;
     let mut drop = Vec::new();
     for o in plan.overflows() {
         let Overflow::Leaves { chain, run, leave } = *o else {
@@ -17251,6 +17252,142 @@ fn swept_short(
     } else {
         plan.without_leaves(&drop)
     })
+}
+
+/// Row `PF12088`: `plan` without the crossings not found ([`Overflow::Unsettled`]) on a run's reach
+/// past its mitre turns: where the two rounds' rails on the support they share are found to meet
+/// ([`crate::trace::rails_cross_within`]) at a place the march or one more foot has on the face
+/// ([`ends_before`], which says what that leaves open), the mitre is taken to end the rail there, and
+/// what it would cross further on is no crossing of the turn's ([`past_mitre`], where the crossing is
+/// read). A round along the bend of a chamfer round a tapered
+/// block's upright runs on past the bend's end over the line where the upright's round meets the
+/// flat side, a smooth line across which no crossing is certified. Dropped only where that is so at
+/// every end of the run left open.
+fn settled_past_turns(
+    body: &Brep,
+    plan: Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, InsertError> {
+    let mut drop = BTreeSet::new();
+    for (place, o) in plan.overflows().iter().enumerate() {
+        budget.charge(1)?;
+        stop.check()?;
+        let Overflow::Unsettled {
+            chain,
+            run,
+            cause: crate::TraceError::NoCrossing { .. },
+            open,
+        } = *o
+        else {
+            continue;
+        };
+        let Some((r, read)) = plan.chains().get(chain).and_then(|c| {
+            let r = c.trace()?.runs().get(run)?;
+            Some((r, c.leaves().get(run)?))
+        }) else {
+            continue;
+        };
+        let mut all = true;
+        for (end, v) in open.into_iter().enumerate() {
+            let Some(v) = v else { continue };
+            all = all && ends_before(body, &plan, asks, opts, (r, read), (end, v), budget, stop)?;
+        }
+        if all {
+            drop.insert(place);
+        }
+    }
+    Ok(if drop.is_empty() {
+        plan
+    } else {
+        plan.without_overflows(&drop)
+    })
+}
+
+/// Whether the mitre turn at `v`, the end `end` of run `r`, ends each rail that the march found off
+/// its face there with no crossing among the leaves `read` ([`settled_past_turns`]): the two exact
+/// rails come within `room` of each other at a place `t`, and the rail's last foot the march has on the
+/// face stands past `t`, or `t` lies in the rail's last bracket and the foot there is on the face.
+///
+/// This is a test and no proof: `room` between two nearly parallel rails does not bound where along
+/// them they meet, one foot is read in the bracket, and a rail that left the face and came back before
+/// `t` is not noticed.
+#[allow(clippy::too_many_arguments)]
+fn ends_before(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (r, read): (&crate::Run, &[crate::Leave]),
+    (end, v): (usize, VertexId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    budget.charge(1)?;
+    stop.check()?;
+    let Some(c) = plan.corner(v) else {
+        return Ok(false);
+    };
+    let &[a, b] = c.blended() else {
+        return Ok(false);
+    };
+    let CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) =
+        classify_within(body, plan, asks, c, opts, budget, stop)?
+    else {
+        return Ok(false);
+    };
+    let f = if r.covers(a) { b } else { a };
+    budget.charge(1)?;
+    stop.check()?;
+    let Some((other, _)) = plan.first_run(f) else {
+        return Ok(false);
+    };
+    let Some(at) = body
+        .edge(f)
+        .and_then(|x| x.ends().iter().position(|&w| w == v))
+    else {
+        return Ok(false);
+    };
+    // round the split's angle, seen at the rounds' radius, the crossing is off by less than a
+    // ten-thousandth of that radius
+    let room = 1e-4 * body.resolution().zone().mm();
+    let ends = [(r, end), (other, at)];
+    let Some([t, _]) = crate::trace::rails_cross_within(body, ends, room, budget)? else {
+        return Ok(false);
+    };
+    for (j, ends) in r.ends().iter().enumerate() {
+        let Some(TraceEnd::Boundary {
+            bracket: [inside, outside],
+        }) = ends.get(end)
+        else {
+            continue;
+        };
+        budget.charge(read.len() as u64)?;
+        stop.check()?;
+        if read.iter().any(|l| l.rail() == j && l.end() == end) {
+            continue;
+        }
+        let Some(&face) = r.faces().get(j).filter(|g| other.faces().contains(g)) else {
+            return Ok(false);
+        };
+        let past = |x: f64| if end == 0 { x < t } else { x > t };
+        // the march's last foot on the face stands past the crossing, or its bracket holds the
+        // crossing and the rail is still on the face there
+        if past(*inside) {
+            continue;
+        }
+        let seed = r.blend().supports().each_ref().map(|s| s.rail().point(t));
+        let station = r.blend().station_from(t, seed).ok();
+        let Some(foot) = station.and_then(|s| s.feet().get(j).copied()) else {
+            return Ok(false);
+        };
+        if !past(*outside) || not_on(scx_bodyq::face_contains(body, face, foot, budget, stop))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Row `PF3422`: whether `leave` of run `r` at the mitre turn `c` lies wholly past the crossing of

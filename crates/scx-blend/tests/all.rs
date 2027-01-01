@@ -353,6 +353,7 @@ mod lead_in;
 mod lean_boss_round_past_rod_end;
 mod lean_cylinders_joint;
 mod lean_rims;
+mod leaning_chamfer_bend;
 mod leaning_end_chamfer;
 mod leaning_foot_features;
 mod leaning_post_corner;
