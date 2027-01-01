@@ -28,6 +28,7 @@ use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_make::Turn;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -445,6 +446,41 @@ fn the_winding_loop_is_not_a_size_limit() {
     ] {
         let a = delta.to_degrees();
         near_crossing(&place(), [u - a, v - a], 1, expected);
+    }
+}
+
+/// A budget that ends in either cut, and a stop, come out as what they are beside the crossing too: never as
+/// a refusal at the seam or a size that fits. With the whole of the work granted the solid is built.
+#[test]
+fn a_spent_budget_beside_the_crossing_is_no_refusal_at_the_seam() {
+    let [u, _] = crossing(9.4, [0.5; 2]);
+    let body = bored(&place(), 9.4, [u - 3e-6_f64.to_degrees(), 180.0]);
+    let asks = rims(&body, &place(), 9.4).map(|rim| BlendAsk {
+        edges: vec![rim],
+        size: Size::Radius(mm(0.5)),
+        section: Section::Circle,
+    });
+    let doc = Document::default();
+    for proofs in BOTH {
+        let run = |settings: Settings, stop: &Stop| {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            blend(&body, &asks, &mut cx).map(|out| out.done.report.work)
+        };
+        let free = Settings::new().with_proofs(proofs);
+        let whole = run(free, &Stop::new()).unwrap();
+        for k in 0..16 {
+            let short = run(free.with_budget(whole * k / 16), &Stop::new());
+            let kind = short.as_ref().map_err(InsertError::kind);
+            assert_eq!(
+                kind,
+                Err(ErrorKind::Exhausted),
+                "{k} of 16, {proofs:?}: {short:?}"
+            );
+        }
+        let halt = Stop::new();
+        halt.set();
+        assert_eq!(run(free, &halt).unwrap_err().kind(), ErrorKind::Cancelled);
     }
 }
 

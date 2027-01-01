@@ -9366,6 +9366,15 @@ pub(crate) fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>
                 }
             }
             InsertError::BandsCross { edges, .. } => *edges = edges.map(to),
+            InsertError::Crease {
+                cause: CreaseError::RidgeSeam { edge, other, .. },
+                ..
+            } => {
+                *edge = to(*edge);
+                if let Some((rim, _)) = other {
+                    *rim = to(*rim);
+                }
+            }
             InsertError::Plan(cause) => *cause = cause.on(to),
             InsertError::Geom { cause, .. } => *cause = cause.on(to),
             InsertError::EndFaces { cause, .. }
@@ -53436,6 +53445,33 @@ mod fit_named {
                     Err(InsertError::Stopped | InsertError::Plan(PlanError::Stopped))
                 ));
             });
+        }
+    }
+
+    /// A cut refused beside two rims' seams (#4243), told on a body whose picked edges were cut, names both
+    /// rims by the edges that were picked and keeps its vertices and its cause.
+    #[test]
+    fn rims_named_at_their_seams_are_the_ones_picked() {
+        use crate::crease::CreaseError;
+        use scx_boolean::{BooleanError, BooleanRefusal};
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let disc = bored(-1.0, &[([9.9, 0.0], 5.0, 1.0)], &mut own.cx(&doc));
+        let [a, b] = [top_rim(&disc, 0.0, 15.0), top_rim(&disc, 9.9, 5.0)];
+        let [v, w] = [a, b].map(|e| disc.edge(e).unwrap().start().id());
+        let at = |edge, other| InsertError::Crease {
+            chain: 1,
+            cause: CreaseError::RidgeSeam {
+                edge,
+                vertex: v,
+                other,
+                cause: Box::new(BooleanError::Refused(BooleanRefusal::ShorterThanResolution)),
+            },
+        };
+        let back = BTreeMap::from([(a, b), (b, a)]);
+        for (given, want) in [(Some((b, w)), Some((a, w))), (None, None)] {
+            let told = picked_named(at(a, given), &back);
+            assert_eq!(format!("{told:?}"), format!("{:?}", at(b, want)));
         }
     }
 
