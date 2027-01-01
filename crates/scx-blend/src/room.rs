@@ -1188,11 +1188,15 @@ fn settled<T>(
 ) -> Result<Option<T>, InsertError> {
     let paid = budget.charge(used);
     match asked {
-        Err(e @ CheckError::Cancelled) => Err(lift(e)),
-        asked => {
+        Ok(found) => {
             paid?;
-            Ok(asked.ok())
+            Ok(Some(found))
         }
+        Err(CheckError::Exhausted { .. }) => {
+            paid?;
+            Ok(None)
+        }
+        Err(e) => Err(lift(e)),
     }
 }
 
