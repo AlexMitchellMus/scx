@@ -1191,6 +1191,7 @@ mod region;
 mod restated;
 mod rim_along;
 mod rim_and_crossing;
+mod rim_clear;
 mod rim_contact;
 mod rim_contact_start;
 mod rim_corner;
