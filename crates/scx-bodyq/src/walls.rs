@@ -191,7 +191,8 @@ fn lean(surface: &Surface, nu: Vec3, n: Vec3, stop: &Stop) -> Result<Option<f64>
 
 /// Whether `net` is a straight extrusion along the unit `n`, its rows running along u or along v:
 /// [`rows_moved_along`] or [`columns_stand_along`]. The stop is asked at every [`BLOCK`] points
-/// that are copied, and before each of the two tests.
+/// that are copied and between the two tests. The first test starts at once after the copy, and neither
+/// asks the stop while it runs.
 fn extruded_along(net: &NurbsSurface<3>, n: Vec3, stop: &Stop) -> Result<bool, BodyqError> {
     let points = net.points();
     let (rows, cols) = (points.nrows(), points.ncols());

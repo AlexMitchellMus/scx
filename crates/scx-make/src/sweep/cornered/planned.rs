@@ -144,7 +144,10 @@ impl Planned {
     }
 }
 
-/// Whether `a` comes before `b`, by the first coordinate they differ in by more than `zone`.
+/// Whether `a` comes before `b`, by the first coordinate they differ in by more than `zone`. That is an
+/// order of the points only where no coordinate of two of them is tied within `zone` without being the
+/// same: with such ties, even on points farther apart than `zone`, `a` can come before `b`, `b` before
+/// `c` and `c` before `a`, and which of them is first hangs on the order they are asked in.
 fn comes_first(a: Point3, b: Point3, zone: f64) -> bool {
     let by = [b.x - a.x, b.y - a.y, b.z - a.z];
     by.into_iter()
@@ -175,7 +178,7 @@ impl Cornered<'_> {
     /// It is a smooth joint, not one inside a line or an arc drawn in two, that neither side's cut at
     /// the corner reaches, so the two runs are cut as the one would be: of those the one farthest from
     /// where the two cuts end, along the path. That is read from the corner, not from the path's start
-    /// or its way, and of two as far the first by its place is taken.
+    /// or its way, and of two as far the first by its place is taken ([`comes_first`], with its limit).
     ///
     /// Where the two runs meet on their locus ([`Located`]) there is always one while the section keeps
     /// short of the arcs' axes: what the cuts leave of the path, moved in as far as the section
@@ -251,7 +254,7 @@ impl Cornered<'_> {
             }
         }
         // the most room first, then the place among all that have as much, so the way the joints are
-        // walked says nothing where their places differ by more than the zone
+        // walked says nothing where no coordinate of two places is tied within the zone
         let mut best: Option<(Point3, usize)> = None;
         for (room, place, k) in joints {
             crossing::charge(asks, 1, stop)?;

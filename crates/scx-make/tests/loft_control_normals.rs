@@ -254,6 +254,37 @@ fn walls_leave_by_the_normals_of_the_control_points() {
     }
 }
 
+/// Three circles of radius 8 on one axis, 10 apart, both ends leaving at 30 degrees with a strength of
+/// sec 30: by symmetry the wall is level at the middle one, and its radius over the first half is
+/// 8 + A t (1 - t)^2 with A = 10 tan 30, so the volume is 20 pi (64 + 4 A / 3 + A^2 / 105).
+#[test]
+fn a_loft_through_three_circles_leaves_at_both_ends() {
+    let strength = 1.0 / scx_num::fmath::cos(30f64.to_radians());
+    let ends = [leave(30.0, strength); 2];
+    for (place, on) in places().iter().enumerate() {
+        for back in [false, true] {
+            for turned in [false, true] {
+                let mut sections = [0.0, 10.0, 20.0].map(|z| {
+                    let mut o = circle(8.0);
+                    if back {
+                        o = o.iter().rev().map(Segment::reversed).collect();
+                    }
+                    Section::new(on(z), o)
+                });
+                if turned {
+                    sections.reverse();
+                }
+                let what = format!("place {place}, back {back}, turned {turned}");
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let m = made(&sections, ends, LeaveRule::ControlNormals, proofs).unwrap();
+                    near(vol(&m.body), 4_524.865_047_080_186, &what);
+                    clean(&m.body, proofs, &what);
+                }
+            }
+        }
+    }
+}
+
 fn clean(b: &Brep, proofs: Proofs, what: &str) {
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());

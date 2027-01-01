@@ -300,11 +300,11 @@ const NEAR_THE_LINE: [f64; 3] = [-0.05, 0.15, 1.0];
 
 /// The corner leaves the face by less than the resolution and comes back into it: at y = 0.29 by at
 /// most 0.0000035, on the first 0.02 of its path. That part of the front is left out, and one piece is
-/// swept. The limit is just above y = 0.2831, where it gets out of the plane by a hair less than the
+/// swept. The limit is just below y = 0.2831, where it gets out of the plane by a hair less than the
 /// resolution and a little past the face's side with it.
 #[test]
 fn a_box_whose_front_part_stays_within_the_resolution_is_the_slice_truth() {
-    for y in [0.2835, 0.29, 0.295, 0.299, 0.2999] {
+    for y in [0.2831, 0.2835, 0.29, 0.295, 0.299, 0.2999] {
         box_turned([11.0, y, -1.0], [3.0; 3], NEAR_THE_LINE, &[90.0], 1);
     }
 }
