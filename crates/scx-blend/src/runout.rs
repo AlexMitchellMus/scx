@@ -3331,6 +3331,12 @@ fn comes_near_paid(
     let Some(ahead) = Extent1d::spanning(t_v, limit).filter(|x| x.length() > 0.0) else {
         return Ok(None);
     };
+    // a trace that stopped at the vertex itself leaves no way ahead on which the distance could fall and grow by the
+    // resolution
+    let speed = rail.jet::<1>(t_v, Approach::Above).d[0].length();
+    if ahead.length() * speed <= 2.0 * tol {
+        return Ok(None);
+    }
     // a spline that is a line or a circle's arc runs on as that, as the line or the arc itself does
     let line = curve.as_line().map(Curve::Line);
     let curve = line.as_ref().unwrap_or(curve);
@@ -3413,6 +3419,8 @@ struct Turn {
     d: f64,
     t: f64,
     place: Option<usize>,
+    /// Whether it belongs to a [`Place`] that is not ahead: beside another part of the rail, or before the way starts.
+    elsewhere: bool,
     /// Whether the distance may have turned unseen since the point before.
     unseen: bool,
 }
@@ -3592,6 +3600,7 @@ impl Beside<'_> {
             d: foot.distance,
             t: foot.at + turns,
             place: None,
+            elsewhere: false,
             unseen: false,
         })
     }
@@ -3622,6 +3631,7 @@ impl Beside<'_> {
             && (first - self.way[0]) * sign > 0.0;
         let mark = |x: Turn| Turn {
             place: own.then_some(i),
+            elsewhere: !own,
             ..x
         };
         let mut last = mark(self.turn_at(a, mid, budget, stop)?);
@@ -3806,6 +3816,10 @@ impl Beside<'_> {
                         return Err(Missed::Unread);
                     }
                     (high, at_start, low) = (x.d, false, None);
+                    // nearest there beside a part of the rail that is not ahead
+                    if l.elsewhere {
+                        continue;
+                    }
                     // the distance turned where no place was found
                     if l.place.is_none() {
                         return Err(Missed::Unread);
