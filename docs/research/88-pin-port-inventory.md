@@ -182434,3 +182434,11 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **A cut that does not do.** Where a net was cut back and a face of the result folds all the same, its own or another, the shell is refused by 0.11.0's name (`ContinuationUndefined`, the same face): leaning in by 1 and 1.3 degrees at a wall of 3.2, under Prove.
 - **Left:** a lean of 0.01 degrees, refused at once as before (`ContinuationUndefined`).
 - Tests: scx-offset `drafted_foot_chamfer.rs`, `leaning_chamfered_end.rs`; scx-nurbs and scx-nurbs-surface `step.rs`; scx-surface `extend.rs`, `margin_cut.rs`, `fit_pcurve_tests.rs`, and `procedural/offset/tests.rs` (a fold that the health reading and the net's rows both miss has no proved normal). sampled: none new (the stations only choose how far the net goes on). retries: none new (the question whether a net is cut is asked before anything is made of it). slow-downs: a net that is cut is asked twice for its normals; every fitted net is now asked for its health after the join, where only one that turns back was: 0.1 to 0.5% more instructions on four shells that built before (20 to 90 G). At 0.3 degrees and a wall of 1 a shell takes 33 G where its refusal took 73 G (Sample).
+
+## PF14021 as built (2027-01-01), after PR #4742 (donmahallem): a saved blend face's range out of order is refused as `Range`
+
+- PR #4742 gives the records of procedural faces one set of readers and writers (`scx_record`, `geom.rs`, `offset.rs`, `sweep.rs`): no byte, no refusal and no offset changes, format 42.
+- Left by it, ours: a blend face's range with its ends out of order was `ProceduralError::NotFinite`, every other face's `ProceduralError::Range { min, max }`. All go through `geom::face_range` now: the part of the section a face is over, a revolved one's run, the net's run and the part of a round held on an edge, and the run of a record without its net (format versions 1 and 2).
+- A reserve that is negative stays `NotFinite`. An end that is NaN never gets that far: it is `ReadCause::NonFinite` at the number, as for every face.
+- **Changed refusal:** a caller that matches on `NotFinite` for these sees `Range`. No record is read that was refused, and none refused that was read.
+- Tests: `a_blend_faces_range_out_of_order_is_refused_as_any_faces`, `held::a_held_faces_range_out_of_order_is_refused_as_any_faces`.
