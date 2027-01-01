@@ -182233,3 +182233,32 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
 - What is read of the rounds, their corners and the faces the piece lies against is counted and polls the stop (`Near`).
 - The pin (ad0b97bd24, own probe, every fix on): the rounds of 5 and 5 on the bar of 24 in one call as here, 10588.110937. Its chamfers cut on under the boss (9696.002127), which is ruled otherwise here (D69). It refuses the small boss at the block's corner (`CutsThePart`).
 - Tests: `tests/bar_ends_under_boss.rs`, the volumes integrated by hand: the issue's table chamfered and rounded, in one ask and in two, under Prove and Sample; the seam at 0, 90 and 180 degrees, nets, bars askew; a boss on each end; bars of 10.5 and 10, whose wall the two blends use up; a step in a bore under the boss; the case in the way; and the small boss on the wider foot, unturned and turned four ways, on planes and nets, refused at the corner and built clear of it; stock that ends on a leaning side of a taller block; and three rounds of 3 that meet in a ball under a boss, each turned the same ways. sampled: none. retries: none.
+
+## PF13345 as built (2027-01-01): work inside a blend is paid once and told once (#4077)
+
+**Seen.** In an optimised build a blend given exactly the work it was charged ran out of it. In every build the steps inside a blend that are operations of their own (Booleans, splits, sweeps, face replacements, inner blends) often took a fresh full budget, and their work was told nowhere or twice.
+
+**Causes.**
+- The room check asked a blend face's neighbours in debug builds only, and charged for it there. No charge depends on `debug_assertions` any more: no `cfg` on it is left in a crate's `src`.
+- A pair's share in the room check depended on what was left of the budget, so the same pair could be decided on one grant and not on another.
+- The check whether a blend cuts the part (`band_cut::judge`) told nobody its work, which was often most of a blend's.
+
+**Cure.**
+- `balance.rs` holds the one way to run an operation inside a blend: `on_balance`, with `nested`, `nested_blend` and `swept` for the usual kinds. It gives the operation what is left, charges what it spent to the budget and notes it in the scratch, built or not.
+- `Budget::record_counted` marks such work as told already, and `Budget::uncounted` is what is still to be told.
+- A pair's share is `Budget::part`, the same on every grant.
+- `blend_with` reports no less than the scratch counted.
+
+**Measured.** The first built blend of 1,343 tests against main 0aca3340fe, debug build:
+
+| | main | now |
+|---|---|---|
+| Least grant that builds lies over 2 % above the reported work | 537 of 1,332 | 25 of 1,370 |
+| Calls that charge a budget, median of now / main | | 1.0002 |
+| The same, most | | 1.007, and at most 94 calls more |
+| Least grant, median of now / main | | 1.22 |
+| Least grant over twice main's | | 72 |
+
+So a tight limit has to be higher, up to 8.5 times, for work that was always done.
+
+**Not covered.** The readings before a route is chosen and the search for a size a refusal names still take the whole limit each, and several tell nobody. `tight_box` and `tight_boxes` tell no work.

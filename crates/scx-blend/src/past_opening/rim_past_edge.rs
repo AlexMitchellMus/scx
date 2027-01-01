@@ -262,7 +262,7 @@ fn falls_away(
         |cx| {
             let mut budget = cx.budget();
             let bend = character(body, e, size, &mut budget, cx.stop);
-            cx.scratch.note_charged(budget.used());
+            cx.scratch.note_charged(budget.uncounted());
             bend
         },
         |_| 0,

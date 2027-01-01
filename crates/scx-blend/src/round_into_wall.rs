@@ -790,7 +790,7 @@ impl EndWall {
             };
             give(found, Some(self.pick));
         }
-        cx.scratch.note_charged(budget.used());
+        cx.scratch.note_charged(budget.uncounted());
         Ok(Some(out))
     }
 
@@ -1051,7 +1051,7 @@ fn lowest_pick<'a>(
         })
     });
     // what a stopped or spent search read is charged too
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     lowest
 }
 
@@ -1549,7 +1549,7 @@ fn beside(
     let mut budget = cx.budget();
     let read = loops.of(body, face, &mut budget, cx.stop);
     let next = read.map(|ring| ring.beside(e).map(|[a, b]| if ahead { b } else { a }));
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     Ok(next?)
 }
 
@@ -1953,7 +1953,7 @@ fn ends_on(
         };
         Ok(Some((bound, stopped)))
     });
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     read
 }
 
@@ -2973,7 +2973,7 @@ fn leaning_solid(
     let mut kept = leaning.convex.then_some(slab.clone());
     let mut budget = cx.budget();
     let read = off_rounds(leaning, column.tolerance, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let (walls, rounds) = read?;
     if !rounds.is_empty() && !leaning.convex {
         return Ok(None);
@@ -3116,7 +3116,7 @@ fn nearest(
     nearest_by(picked, cx, |e, cx| {
         let mut budget = cx.budget();
         let found = closest_to_point(body, &[], &[e], p, &mut budget, cx.stop);
-        cx.scratch.note_charged(budget.used());
+        cx.scratch.note_charged(budget.uncounted());
         found.map(|n| n.map(|n| n.distance.mm()))
     })
 }
@@ -3302,7 +3302,7 @@ fn plan(
                 }
                 let mut budget = cx.budget();
                 let concave = concave_edge(body, g, size, &mut budget, cx);
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 if concave? != Some(true) {
                     continue;
                 }
@@ -3401,7 +3401,7 @@ fn plan(
                         break;
                     }
                 }
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 if inside_pick? {
                     continue;
                 }
@@ -3454,7 +3454,7 @@ fn plan(
                     cx.stop,
                 )
             };
-            cx.scratch.note_charged(budget.used());
+            cx.scratch.note_charged(budget.uncounted());
             let beside_feet = beside_feet?;
             let (joined, left_out) = if slanted.is_empty() {
                 (Vec::new(), Vec::new())
@@ -3471,7 +3471,7 @@ fn plan(
                 let mut budget = cx.budget();
                 let set = (size, blend, &frame);
                 let read = rounded_runs(body, up, (&open, &curved), &on_face, set, &mut budget, cx);
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 read?
             };
             leant.extend(left_out);
@@ -3501,7 +3501,7 @@ fn plan(
                         }
                     }
                 }
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 read?;
             } else {
                 let runs = joined.into_iter();
@@ -3531,7 +3531,7 @@ fn plan(
                     } else {
                         proved_far(body, &feet, &on_face, REACH * size, &mut budget, cx)
                     };
-                    cx.scratch.note_charged(budget.used());
+                    cx.scratch.note_charged(budget.uncounted());
                     if far? {
                         continue;
                     }
@@ -3542,7 +3542,7 @@ fn plan(
                     let mut budget = cx.budget();
                     let on = (up, &frame, size);
                     let read = leaning_walls(body, &run, on, (&mut budget, cx.stop));
-                    cx.scratch.note_charged(budget.used());
+                    cx.scratch.note_charged(budget.uncounted());
                     read?
                 };
                 let Some((mut walls, mut outline)) = read else {
@@ -3563,7 +3563,7 @@ fn plan(
                     let of = (&*run, &*rounds);
                     let mut budget = cx.budget();
                     let read = covered_until(body, of, walls.convex, beside, &mut budget, cx);
-                    cx.scratch.note_charged(budget.used());
+                    cx.scratch.note_charged(budget.uncounted());
                     match read? {
                         Covered::ByWalls => {}
                         Covered::To(station) => walls.until = Some(station),
@@ -3576,7 +3576,7 @@ fn plan(
                 }
                 let mut budget = cx.budget();
                 let arcs = outline_rounds(body, &rounds, (&frame, GROW * size), &mut budget, cx);
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 let Some(arcs) = arcs? else {
                     leant.extend(&feet);
                     continue;
@@ -3584,7 +3584,7 @@ fn plan(
                 outline.extend(arcs);
                 let mut budget = cx.budget();
                 let read = feet_of_run(&feet, &beside_feet, &mut budget, cx.stop);
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 let (of_run, at_ends) = read?;
                 // one flat wall on one straight foot that ends several picks holds the blend of each on its
                 // whole plane, which it is then the only bound of (row PF13424)
@@ -3791,7 +3791,7 @@ fn plan(
                     }
                     let mut budget = cx.budget();
                     let concave = concave_edge(body, g, size, &mut budget, cx);
-                    cx.scratch.note_charged(budget.used());
+                    cx.scratch.note_charged(budget.uncounted());
                     // a bend that is not read may be a wall's
                     if concave? == Some(false) {
                         continue;
@@ -3820,7 +3820,7 @@ fn plan(
                 let run: Vec<EdgeId> = chain.iter().map(|&(g, _)| g).collect();
                 let mut budget = cx.budget();
                 let read = feet_of_run(&run, &BTreeMap::new(), &mut budget, cx.stop);
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 let (of_run, _) = read?;
                 // carried on with a leaning wall it runs on into (above)
                 if run.iter().any(|g| leant.contains(g)) {
@@ -3856,7 +3856,7 @@ fn plan(
                         }
                         let mut budget = cx.budget();
                         let concave = concave_edge(body, g, size, &mut budget, cx);
-                        cx.scratch.note_charged(budget.used());
+                        cx.scratch.note_charged(budget.uncounted());
                         let mut next_blended = false;
                         for w in faces_of(body, g) {
                             if w != f && blended(body, w, g, picked, size, cx)? {
@@ -4161,7 +4161,7 @@ impl Groups {
             Ok(())
         });
         // what a stopped or spent walk read is charged too
-        cx.scratch.note_charged(budget.used());
+        cx.scratch.note_charged(budget.uncounted());
         grown.map(|()| Self { of })
     }
 
@@ -4726,7 +4726,7 @@ fn lies_on(
         };
         let mut budget = cx.budget();
         let read = scx_bodyq::face_contains(other, on, m, &mut budget, cx.stop);
-        cx.scratch.note_charged(budget.used());
+        cx.scratch.note_charged(budget.uncounted());
         match read {
             Ok(true) => {}
             Ok(false) => return Ok(false),
@@ -4809,7 +4809,7 @@ fn section_of(
 ) -> Result<Option<(Wedge, [f64; 2])>, InsertError> {
     let mut budget = cx.budget();
     let w = wedge(body, p.edge, p.reach, &mut budget, cx);
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     let Some(w) = w? else {
         return Ok(None);
     };
@@ -5689,8 +5689,9 @@ pub(crate) fn blend_into_walls(
     let since = cx.scratch.charged();
     let edges = asks.iter().flat_map(|a| a.edges.iter().copied());
     let mut budget = cx.budget();
-    let with = crate::flat::wall_flats(body, edges, &mut budget, cx)?;
-    cx.scratch.note_charged(budget.used());
+    let with = crate::flat::wall_flats(body, edges, &mut budget, cx);
+    cx.scratch.note_charged(budget.uncounted());
+    let with = with?;
     if with.is_empty() {
         return into_walls(body, asks, opts, (route, at_end), since, cx);
     }
@@ -5859,7 +5860,7 @@ fn walls_past_ends(
         &mut budget,
         cx,
     );
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     read
 }
 
@@ -5975,7 +5976,7 @@ fn all_into_walls(
     for p in &each {
         let mut budget = cx.budget();
         let concave = concave_edge(body, p.edge, p.reach, &mut budget, cx);
-        cx.scratch.note_charged(budget.used());
+        cx.scratch.note_charged(budget.uncounted());
         if concave? != Some(false) {
             return Ok(None);
         }
@@ -6738,7 +6739,7 @@ fn all_into_walls(
         tolerance,
         (&mut budget, cx),
     );
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     match on_walls? {
         standing::Ends::AsAsked => {}
         standing::Ends::These(ends) => moved_opts.edge_extensions = ends,

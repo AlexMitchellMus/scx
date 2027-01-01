@@ -258,7 +258,7 @@ fn blend_on(
     let Some(part) = on_surfaces(body, &taken.walls, cx) else {
         return Ok(None);
     };
-    let cut = crate::set_aside::cut_of(&part, &|e| e == first, &taken.body, Some(left), cx);
+    let cut = crate::set_aside::cut_of(&part, &|e| e == first, &taken.body, left, cx);
     #[cfg(test)]
     let cut = tests::injected(cut, tests::At::Cut, cx.stop);
     let Some(cut) = step(cut, first, cx)?.flatten() else {

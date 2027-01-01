@@ -210,6 +210,7 @@ mod lone;
 mod narrow_run;
 mod tip;
 
+use crate::balance::{nested, swept};
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, Halt, line_of};
@@ -289,6 +290,12 @@ pub enum CreaseError {
     Exhausted(Exhausted),
     /// Stopped.
     Stopped,
+}
+
+impl From<Exhausted> for CreaseError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
 }
 
 impl CreaseError {
@@ -4103,7 +4110,7 @@ fn prepare(
             let crowded = rounds
                 .iter()
                 .any(|o| o.chain == r.chain && o.taper.is_some());
-            let p = carried_foot(body, &f, cx).map_err(|cause| InsertError::Crease {
+            let p = carried_foot(body, &f, budget, cx).map_err(|cause| InsertError::Crease {
                 chain: r.chain,
                 cause,
             })?;
@@ -4279,7 +4286,14 @@ fn prepare(
                     let Some(x0) = out else {
                         return Err(refuse(RollWhy::Concave));
                     };
-                    match behind_walls(piece, &walls, (at, t.axis, x0), 4.0 * size + 1.0, cx) {
+                    match behind_walls(
+                        piece,
+                        &walls,
+                        (at, t.axis, x0),
+                        4.0 * size + 1.0,
+                        budget,
+                        cx,
+                    ) {
                         Ok(Ok(p)) => p,
                         Ok(Err(why)) => return Err(refuse(why)),
                         Err(cause) => return Err(crease(cause)),
@@ -4289,12 +4303,11 @@ fn prepare(
             };
             if let (Some(chain), Some(rc), Some(oc)) = (near, ends_cuts.get(i), ends_cuts.get(j)) {
                 budget.charge(1)?;
-                let stays = clear::piece_stays(&piece, [(rc, k), (oc, m)], body, gap, cx).map_err(
-                    |cause| InsertError::Crease {
-                        chain: r.chain,
-                        cause,
-                    },
-                )?;
+                let stays = clear::piece_stays(&piece, [(rc, k), (oc, m)], body, gap, budget, cx)
+                    .map_err(|cause| InsertError::Crease {
+                    chain: r.chain,
+                    cause,
+                })?;
                 if !stays {
                     return Err(refuse(RollWhy::Interacts { chain }));
                 }
@@ -4527,10 +4540,7 @@ fn united(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Part, InsertError> {
-    let done = boolean(&a, &b, BooleanOp::Union, cx).map_err(|e| InsertError::Crease {
-        chain,
-        cause: CreaseError::Boolean(e),
-    })?;
+    let done = step_of((&a, &b), BooleanOp::Union, chain, budget, cx)?;
     let mut faces: BTreeMap<FaceId, (usize, bool)> = BTreeMap::new();
     let edge = |k: usize| rounds.get(k).map(|r| r.edge);
     let mut give = |f: FaceId, (k, round): (usize, bool)| {
@@ -4708,11 +4718,8 @@ fn take(
     };
     let tools: Vec<&Brep> = ready.tools.iter().map(|t| &t.body).collect();
     let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
-    let failed = |e| InsertError::Crease {
-        chain,
-        cause: CreaseError::Boolean(e),
-    };
-    let way = crate::set_aside::in_the_way(body, &picked, &tools, None, cx).map_err(failed)?;
+    let way = crate::set_aside::in_the_way(body, &picked, &tools, budget, cx)
+        .map_err(|e| of_chain(CreaseError::Boolean(e), chain, cx))?;
     let parts = match way {
         Way::Clear => None,
         Way::Aside(_) if ready.fill => return Err(blocked),
@@ -4751,14 +4758,19 @@ fn step_of(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, InsertError> {
-    let made = paid_whole(budget, cx, |cx| {
+    let made = nested(budget, cx, |cx| {
         boolean(a, b, how, cx).map_err(CreaseError::Boolean)
     });
-    made.map_err(|cause| match cause {
+    made.map_err(|cause| of_chain(cause, chain, cx))
+}
+
+/// `cause` as the blend's refusal at `chain`: a stop and a spent budget are the blend's own.
+fn of_chain(cause: CreaseError, chain: usize, cx: &Cx<'_>) -> InsertError {
+    match cause {
         CreaseError::Exhausted(x) => InsertError::Exhausted(x),
         cause if crate::carry_on::stops(cause.kind()) => crate::carry_on::stopped(cause.kind(), cx),
         cause => InsertError::Crease { chain, cause },
-    })
+    }
 }
 
 /// `ready` with each region that goes on past a wall something stands on ended at that wall
@@ -4826,9 +4838,7 @@ fn short_of_walls(
                 let line = (r.start, r.dir);
                 // the block past the wall: its six faces, twelve edges and eight vertices
                 budget.charge(26)?;
-                let past = cx.metered(budget, |cx| {
-                    crate::carry_on::beyond((at, n), line, long, r.edge, cx)
-                })?;
+                let past = crate::carry_on::beyond((at, n), line, long, r.edge, budget, cx)?;
                 let Some(past) = past else {
                     return Err(blocked);
                 };
@@ -4912,12 +4922,8 @@ fn taken(
         // The lines shared with faces left nets are kept where they are proved on both, not
         // traced (row PF838).
         let given = crate::flat::kept_lines(body, &with, tol, budget, cx.stop);
-        let done = scx_local::replace_faces_given(body, &with, given, cx).map_err(|e| {
-            InsertError::Crease {
-                chain,
-                cause: CreaseError::Flatten(e),
-            }
-        })?;
+        let done = crate::flat::replaced(body, &with, given, budget, cx)
+            .map_err(|e| of_chain(CreaseError::Flatten(e), chain, cx))?;
         for (face, _) in &with {
             budget.charge(1)?;
             if moved(body, &done.body, *face, tol) {
@@ -4961,15 +4967,10 @@ fn taken(
             .collect();
         // a Boolean that does not finish, run on or not, answers its own typed cause (row
         // PF1965: a run-on's was named `Cap`, which hid an `SsiPair` refusal)
-        let done = match boolean_given(&at, w, op, &facts, cx) {
-            Ok(done) => done,
-            Err(e) => {
-                return Err(InsertError::Crease {
-                    chain: first.chain,
-                    cause: CreaseError::Boolean(e),
-                });
-            }
-        };
+        let done = nested(budget, cx, |cx| {
+            boolean_given(&at, w, op, &facts, cx).map_err(CreaseError::Boolean)
+        })
+        .map_err(|cause| of_chain(cause, first.chain, cx))?;
         let pick = pick_of(tool, &rounds, asks).unwrap_or(first.edge);
         left_out.extend(done.report.warnings.iter().filter_map(|w| match w.kind {
             scx_brep::op::WarningKind::FeatureRemoved { how } => Some((pick, how)),
@@ -5597,10 +5598,7 @@ pub(crate) fn tangent_ring(
     let Ok((w, round)) = region else {
         return Err(corner);
     };
-    let done = boolean(body, &w, BooleanOp::Union, cx).map_err(|e| InsertError::Crease {
-        chain: 0,
-        cause: CreaseError::Boolean(e),
-    })?;
+    let done = step_of((body, &w), BooleanOp::Union, 0, budget, cx)?;
     // a face of the region alone, other than its round and its side on the cliff's plane
     // (which runs the cliff on over the round), is a lip standing where the body is not
     let on_cliff = |f: FaceId| {
@@ -13600,9 +13598,7 @@ fn corner_piece(
         let (Some(a), Some(b)) = (window(r, rb.reach, cx)?, window(o, ob.reach, cx)?) else {
             return Ok(Err(RollWhy::NotMirror { vertex: v }));
         };
-        return Ok(Ok(boolean(&a, &b, BooleanOp::Intersect, cx)
-            .map_err(CreaseError::Boolean)?
-            .body));
+        return Ok(Ok(combined(&a, &b, BooleanOp::Intersect, budget, cx)?));
     }
     let a = match past(r, rb.reach, cx, budget)? {
         Ok((a, _)) => a,
@@ -13612,9 +13608,7 @@ fn corner_piece(
         Ok((b, _)) => b,
         Err(why) => return Ok(Err(why)),
     };
-    Ok(Ok(boolean(&a, &b, BooleanOp::Intersect, cx)
-        .map_err(CreaseError::Boolean)?
-        .body))
+    Ok(Ok(combined(&a, &b, BooleanOp::Intersect, budget, cx)?))
 }
 
 /// `slab` with the parts of `r`'s region past its neighbours' walls ([`Gap`]) joined to it, each
@@ -13713,7 +13707,7 @@ fn end_walls(
             return Ok(Err(RollWhy::Crowded { vertex: v }));
         }
         walled = Some(v);
-        w = match ended_on(&w, &e, body, cx)? {
+        w = match ended_on(&w, &e, body, budget, cx)? {
             Ok(w) => w,
             Err(why) => return Ok(Err(why)),
         };
@@ -13731,17 +13725,21 @@ fn ended_on(
     w: &Brep,
     e: &EndWall,
     body: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
     let Some(b) = w.bounding_box() else {
         return Ok(Err(RollWhy::Section));
     };
-    let made = if e.is_capped() {
-        e.solid.hull_made(cx)
-    } else {
-        e.solid.made_on(&b, body, cx)
-    };
-    let Some(solid) = made.map_err(CreaseError::Make)? else {
+    let made = swept(budget, cx, |cx| {
+        let made = if e.is_capped() {
+            e.solid.hull_made(cx)
+        } else {
+            e.solid.made_on(&b, body, cx)
+        };
+        made.map_err(CreaseError::Make)
+    })?;
+    let Some(solid) = made else {
         return Ok(Err(RollWhy::Section));
     };
     let op = if e.inside {
@@ -13750,8 +13748,7 @@ fn ended_on(
         BooleanOp::Subtract
     };
     let Some(c) = e.crease() else {
-        let cut = boolean(w, &solid, op, cx).map_err(CreaseError::Boolean)?;
-        return Ok(Ok(cut.body));
+        return combined(w, &solid, op, budget, cx).map(Ok);
     };
     // past a crease the plane face beyond it ends the region (row PF7049): the region is
     // split at the crease, and each surface cuts its own side only
@@ -13765,33 +13762,26 @@ fn ended_on(
     let Some(along) = unit(c.beyond.cross(c.up)) else {
         return Ok(Err(RollWhy::Section));
     };
-    let near = keep_side(w, c.at, -c.beyond, along, big, cx)?;
-    let near = boolean(&near, &solid, op, cx)
-        .map_err(CreaseError::Boolean)?
-        .body;
-    let beyond = keep_side(w, c.at, c.beyond, along, big, cx)?;
+    let near = keep_side(w, c.at, -c.beyond, along, big, budget, cx)?;
+    let near = combined(&near, &solid, op, budget, cx)?;
+    let beyond = keep_side(w, c.at, c.beyond, along, big, budget, cx)?;
     let beyond = if c.both {
-        boolean(&beyond, &solid, op, cx)
-            .map_err(CreaseError::Boolean)?
-            .body
+        combined(&beyond, &solid, op, budget, cx)?
     } else {
         beyond
     };
     // a second crease parts what lies beyond the first in two (row PF6974)
     // perf: three half-space cuts and a union more, at an end past two creases only
     let beyond = if let Some((at, up)) = c.then {
-        let mid = keep_side(&beyond, at, -c.beyond, along, big, cx)?;
-        let mid = keep_side(&mid, c.at, c.up, along, big, cx)?;
-        let last = keep_side(&beyond, at, c.beyond, along, big, cx)?;
-        let last = keep_side(&last, at, up, along, big, cx)?;
-        boolean(&mid, &last, BooleanOp::Union, cx)
-            .map_err(CreaseError::Boolean)?
-            .body
+        let mid = keep_side(&beyond, at, -c.beyond, along, big, budget, cx)?;
+        let mid = keep_side(&mid, c.at, c.up, along, big, budget, cx)?;
+        let last = keep_side(&beyond, at, c.beyond, along, big, budget, cx)?;
+        let last = keep_side(&last, at, up, along, big, budget, cx)?;
+        combined(&mid, &last, BooleanOp::Union, budget, cx)?
     } else {
-        keep_side(&beyond, c.at, c.up, along, big, cx)?
+        keep_side(&beyond, c.at, c.up, along, big, budget, cx)?
     };
-    let whole = boolean(&near, &beyond, BooleanOp::Union, cx).map_err(CreaseError::Boolean)?;
-    Ok(Ok(whole.body))
+    combined(&near, &beyond, BooleanOp::Union, budget, cx).map(Ok)
 }
 
 /// Whether the solid `w` holds together: its faces are joined over edges of two uses. One of two
@@ -13886,7 +13876,7 @@ fn region_behind(
                 // (read off the wall's own plane, whose origin may lie far off along it)
                 let level = past_rims::Level::of(body, wall.face, (at, normal));
                 let foot = c - normal * level.height(c).mid();
-                paid_whole(budget, cx, |cx| half_of(&w, foot, n, e1, big, cx))?
+                nested(budget, cx, |cx| half_of(&w, foot, n, e1, big, cx))?
             }
             Continued::Cone {
                 origin,
@@ -13894,7 +13884,7 @@ fn region_behind(
                 radius,
                 tan,
                 inside,
-            } => match cut_by_cone(&w, r.start, origin, axis, (radius, tan), inside, cx)? {
+            } => match cut_by_cone(&w, r.start, origin, axis, (radius, tan), inside, budget, cx)? {
                 Some(done) => done,
                 None => continue,
             },
@@ -14178,9 +14168,7 @@ fn region(
     let prism = extrude(&reg, &frame, span, cx)
         .map_err(CreaseError::Make)?
         .body;
-    let mut w = boolean(&prism, &slab, BooleanOp::Intersect, cx)
-        .map_err(CreaseError::Boolean)?
-        .body;
+    let mut w = combined(&prism, &slab, BooleanOp::Intersect, budget, cx)?;
     // an end on a curved end face ([`end_wall`])
     w = match end_walls(r, cuts, w, body, budget, cx)? {
         Ok(w) => w,
@@ -14188,7 +14176,7 @@ fn region(
     };
     // a wall's real foot carried down through the chain (row PF4003)
     if let Some(p) = foot {
-        w = less_foot(w, p, cx)?;
+        w = less_foot(w, p, budget, cx)?;
     }
     // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458,
     // [`past_rims`]), and the plane a rail leaves its support through (row PF11822)
@@ -14665,9 +14653,7 @@ fn cone_region(
     let solid = revolve(&reg, &frame, Turn::Full, cx)
         .map_err(CreaseError::Make)?
         .body;
-    let w_body = boolean(&slab, &solid, BooleanOp::Subtract, cx)
-        .map_err(CreaseError::Boolean)?
-        .body;
+    let w_body = combined(&slab, &solid, BooleanOp::Subtract, budget, cx)?;
     let w_body = match region_behind(r, w_body, walls, body, budget, cx)? {
         Ok((w, _)) => w,
         Err(why) => return Ok(Err(why)),
@@ -14768,7 +14754,12 @@ fn crossed_slab(
 /// stands there, or where what stands there is not upright (a face of the slab not a plane
 /// along or square to the face's normal, nor a cylinder along it): the pin's plan asks the
 /// walls to stand upright over the slab (`stands_upright`), else it has no plan.
-fn carried_foot(body: &Brep, f: &Foot, cx: &mut Cx<'_>) -> Result<Option<Brep>, CreaseError> {
+fn carried_foot(
+    body: &Brep,
+    f: &Foot,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, CreaseError> {
     let Some(b) = body.bounding_box() else {
         return Ok(None);
     };
@@ -14798,9 +14789,7 @@ fn carried_foot(body: &Brep, f: &Foot, cx: &mut Cx<'_>) -> Result<Option<Brep>, 
     let slab = polyhedron(&corners, &rings, cx)
         .map_err(CreaseError::Make)?
         .body;
-    let above = boolean(body, &slab, BooleanOp::Intersect, cx)
-        .map_err(CreaseError::Boolean)?
-        .body;
+    let above = combined(body, &slab, BooleanOp::Intersect, budget, cx)?;
     if above.faces().next().is_none() {
         return Ok(None);
     }
@@ -14833,16 +14822,14 @@ fn carried_foot(body: &Brep, f: &Foot, cx: &mut Cx<'_>) -> Result<Option<Brep>, 
 // perf: PF4003: one more Boolean per region of a chain under a foot (and the foot's own slab
 // Boolean and move once per chain); taken only where the wall's face does not cover the band
 // (refused before), 0.08x to 0.11x the pin's op on the 24512 D-wall cases.
-fn less_foot(w: Brep, p: &Brep, cx: &mut Cx<'_>) -> Result<Brep, CreaseError> {
+fn less_foot(w: Brep, p: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<Brep, CreaseError> {
     let (Some(a), Some(b)) = (w.bounding_box(), p.bounding_box()) else {
         return Ok(w);
     };
     if a.min_distance(&b) > 0.0 {
         return Ok(w);
     }
-    Ok(boolean(&w, p, BooleanOp::Subtract, cx)
-        .map_err(CreaseError::Boolean)?
-        .body)
+    combined(&w, p, BooleanOp::Subtract, budget, cx)
 }
 
 /// `w` cut to the side of the plane through `foot` that `n` points to, `e1` a unit direction in
@@ -14853,14 +14840,13 @@ pub(crate) fn keep_side(
     n: Vec3,
     e1: Vec3,
     big: f64,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, CreaseError> {
-    half_of(w, foot, n, e1, big, cx).map(|d| d.body)
+    paid(budget, cx, |cx| half_of(w, foot, n, e1, big, cx))
 }
 
-/// The body of the Boolean `f`, run on what `budget` has left and charged to it, built or not: a
-/// Boolean states its work in its report, and what a failed one spent only the scratch has. `budget`
-/// is noted in the scratch by the blend it is of, so nothing is noted here.
+/// The body of the operation `f`, run on what `budget` has left ([`nested`]).
 ///
 /// # Errors
 ///
@@ -14870,23 +14856,20 @@ fn paid(
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
 ) -> Result<Brep, CreaseError> {
-    paid_whole(budget, cx, f).map(|d| d.body)
+    nested(budget, cx, f).map(|d| d.body)
 }
 
-/// [`paid`], with the changes and the report.
-fn paid_whole(
+/// The body of `a` and `b` by `how` ([`paid`]).
+fn combined(
+    a: &Brep,
+    b: &Brep,
+    how: BooleanOp,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
-) -> Result<Done<NoItems>, CreaseError> {
-    let since = cx.scratch.unreported();
-    let made = cx.metered(budget, f);
-    let work = match &made {
-        Ok(d) => d.report.work,
-        Err(_) => cx.scratch.take_unreported(since),
-    };
-    budget.charge(work).map_err(CreaseError::Exhausted)?;
-    made
+) -> Result<Brep, CreaseError> {
+    paid(budget, cx, |cx| {
+        boolean(a, b, how, cx).map_err(CreaseError::Boolean)
+    })
 }
 
 /// [`keep_side`], with the Boolean's report.
@@ -14933,9 +14916,10 @@ fn keep_in_cone(
     axis: Vec3,
     size: (f64, f64),
     inside: bool,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, CreaseError> {
-    let cut = cut_by_cone(w, centre, origin, axis, size, inside, cx)?;
+    let cut = cut_by_cone(w, centre, origin, axis, size, inside, budget, cx)?;
     Ok(cut.map_or_else(|| w.clone(), |d| d.body))
 }
 
@@ -14948,6 +14932,7 @@ fn cut_by_cone(
     axis: Vec3,
     size: (f64, f64),
     inside: bool,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<NoItems>>, CreaseError> {
     let (radius, tan) = size;
@@ -14998,9 +14983,10 @@ fn cut_by_cone(
     } else {
         BooleanOp::Subtract
     };
-    boolean(w, &solid, op, cx)
-        .map(Some)
-        .map_err(CreaseError::Boolean)
+    nested(budget, cx, |cx| {
+        boolean(w, &solid, op, cx).map_err(CreaseError::Boolean)
+    })
+    .map(Some)
 }
 
 /// A wall a concave turned round's rail runs past ([`fill_walls`]): its surface continued past
@@ -16569,21 +16555,17 @@ fn turned_region(
                 return Ok(Err(RollWhy::Short { edge: r.edge }));
             };
             let foot = t.centre - n * (t.centre - c.at).dot(n);
-            half = keep_side(&half, foot, n, e1, big, cx)?;
+            half = keep_side(&half, foot, n, e1, big, budget, cx)?;
         }
         joined = Some(match joined {
             None => half,
-            Some(w0) => {
-                boolean(&w0, &half, BooleanOp::Union, cx)
-                    .map_err(CreaseError::Boolean)?
-                    .body
-            }
+            Some(w0) => combined(&w0, &half, BooleanOp::Union, budget, cx)?,
         });
     }
     let Some(w_body) = joined else {
         return Err(CreaseError::NoRound);
     };
-    let mut w_body = match behind_walls(w_body, walls, (t.centre, t.axis, x0), big, cx)? {
+    let mut w_body = match behind_walls(w_body, walls, (t.centre, t.axis, x0), big, budget, cx)? {
         Ok(w) => w,
         Err(why) => return Ok(Err(why)),
     };
@@ -16597,16 +16579,17 @@ fn turned_region(
         let Some(b) = w_body.bounding_box() else {
             return Ok(Err(RollWhy::Section));
         };
-        let Some(solid) = e.solid.made(&b, cx).map_err(CreaseError::Make)? else {
+        let made = swept(budget, cx, |cx| {
+            e.solid.made(&b, cx).map_err(CreaseError::Make)
+        })?;
+        let Some(solid) = made else {
             return Ok(Err(RollWhy::Section));
         };
-        w_body = boolean(&w_body, &solid, BooleanOp::Subtract, cx)
-            .map_err(CreaseError::Boolean)?
-            .body;
+        w_body = combined(&w_body, &solid, BooleanOp::Subtract, budget, cx)?;
     }
     // a wall's real foot carried down through the chain (row PF4003)
     if let Some(p) = foot {
-        w_body = less_foot(w_body, p, cx)?;
+        w_body = less_foot(w_body, p, budget, cx)?;
     }
     // the round's face: the torus (the fixed ball's sphere, row PF5630; or the chord's cone,
     // plane or cylinder) through the section's ends and middle, each taken at another angle.
@@ -16677,6 +16660,7 @@ fn behind_walls(
     walls: &[FillWall],
     (centre, axis, x0): (Point3, Vec3, Vec3),
     big: f64,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<Brep>, CreaseError> {
     let mut within: Option<&Arc<Outline>> = None;
@@ -16691,9 +16675,7 @@ fn behind_walls(
             let prism = extrude(&o.region, &o.frame, span, cx)
                 .map_err(CreaseError::Make)?
                 .body;
-            w = boolean(&w, &prism, BooleanOp::Intersect, cx)
-                .map_err(CreaseError::Boolean)?
-                .body;
+            w = combined(&w, &prism, BooleanOp::Intersect, budget, cx)?;
             continue;
         }
         match wall.wall {
@@ -16703,7 +16685,7 @@ fn behind_walls(
                     return Ok(Err(RollWhy::Concave));
                 };
                 let foot = centre - n * (centre - at).dot(n);
-                w = keep_side(&w, foot, n, e1, big, cx)?;
+                w = keep_side(&w, foot, n, e1, big, budget, cx)?;
             }
             Continued::Cone {
                 origin,
@@ -16712,7 +16694,7 @@ fn behind_walls(
                 tan,
                 inside,
             } => {
-                w = keep_in_cone(&w, centre, origin, a, (radius, tan), inside, cx)?;
+                w = keep_in_cone(&w, centre, origin, a, (radius, tan), inside, budget, cx)?;
             }
         }
     }

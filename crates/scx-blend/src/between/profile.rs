@@ -380,14 +380,14 @@ pub(super) fn bent(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, BetweenError> {
-    let before = budget.used();
+    let before = budget.uncounted();
     let mut work = Work {
         budget: &mut *budget,
         stop: cx.stop,
     };
     let paid = bending_paid(&body, face, (seat, heights), &mut work);
     cx.scratch
-        .note_charged(budget.used().saturating_sub(before));
+        .note_charged(budget.uncounted().saturating_sub(before));
     paid?;
     put_in(body, (face, bow), (seat, heights), cx).ok_or(BetweenError::Definition)
 }

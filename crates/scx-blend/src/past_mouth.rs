@@ -259,8 +259,8 @@ fn pay_body(b: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), InsertErro
 }
 
 /// The body with the blends `on` made (module docs); `None` where a step gives nothing, so the refusal
-/// the blend had stands. `in_scratch` grows by what of `budget` the steps have noted in the scratch
-/// themselves, built or not; what they owe and warn of is left there only where the body is.
+/// the blend had stands. What its steps owe and warn of
+/// is left in the scratch only where the body is.
 ///
 /// # Errors
 ///
@@ -270,12 +270,13 @@ pub(crate) fn blend(
     asks: &[BlendAsk],
     on: &Mouths,
     opts: &BlendOptions,
-    (budget, in_scratch): (&mut Budget, &mut u64),
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
-    let (noted, mark) = (cx.scratch.charged(), cx.scratch.owed_mark());
-    let made = blended(body, asks, on, opts, budget, cx);
-    *in_scratch += cx.scratch.charged().saturating_sub(noted);
+    let mark = cx.scratch.owed_mark();
+    let made = crate::balance::told(budget, cx, |budget, cx| {
+        blended(body, asks, on, opts, budget, cx)
+    });
     if !matches!(made, Ok(Some(_))) {
         cx.scratch.take_owed(mark);
     }
@@ -416,7 +417,7 @@ fn taken(
             pay_body(at, budget, cx.stop)?;
         }
     }
-    let done = match crate::set_aside::cut_of(at, &picked, &r.body, Some(budget), cx) {
+    let done = match crate::set_aside::cut_of(at, &picked, &r.body, budget, cx) {
         Ok(done) => done.ok_or(InsertError::InTheWay { edge: first.edge })?,
         Err(e) => return failed(e, first.chain, cx).map(|()| None),
     };

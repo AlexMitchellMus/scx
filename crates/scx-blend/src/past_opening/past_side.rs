@@ -333,7 +333,7 @@ pub(crate) fn carried(
     let wall = passes.first().map(|(p, ..)| p.past);
     let mut meter = Meter::new(cx, budget.used(), true, wall)?;
     let done = whole_after(body, (asks, &own), &plans, (opts, earlier), &mut meter, cx);
-    budget.record(meter.used().saturating_sub(budget.used()));
+    meter.settle(budget);
     let (mut done, whole) = done?.ok_or_else(refused)?;
     if !whole {
         let edge = asks.first().and_then(|a| a.edges.first().copied());

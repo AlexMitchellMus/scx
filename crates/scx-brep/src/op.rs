@@ -106,7 +106,8 @@ impl<'a> Cx<'a> {
 
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
     /// the work the constructors inside charged: for a caller that meters its own budget across
-    /// several calls.
+    /// several calls. The scratch holds that work already, which `budget` keeps apart
+    /// ([`Budget::uncounted`]).
     pub fn metered<R>(&mut self, budget: &mut Budget, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
         let settings = self.settings.with_budget(budget.remaining());
         let before = self.scratch.charged();
@@ -117,7 +118,7 @@ impl<'a> Cx<'a> {
             self.stop,
             self.trace,
         ));
-        budget.record(self.scratch.charged().saturating_sub(before));
+        budget.record_counted(self.scratch.charged().saturating_sub(before));
         made
     }
 

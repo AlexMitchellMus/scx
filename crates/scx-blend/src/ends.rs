@@ -469,7 +469,7 @@ fn ends_listed(
         Some(read) => ends_at(body, &read.asks, opts, &mut budget, cx).map_err(|e| read.refused(e)),
         None => ends_at(body, asks, opts, &mut budget, cx),
     });
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     out
 }
 

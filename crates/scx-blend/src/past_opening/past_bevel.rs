@@ -174,7 +174,7 @@ pub(crate) fn carried(
         &mut meter,
         cx,
     );
-    budget.record(meter.used().saturating_sub(budget.used()));
+    meter.settle(budget);
     let mut done = match done? {
         Some(Some(done)) => done,
         Some(None) => return Ok(Past::Not),
@@ -304,7 +304,7 @@ pub(crate) fn arm(
     }
     let mut meter = Meter::new(cx, budget.used(), false, None)?;
     let found = arm_at(body, &ends, tools, &mut meter, cx);
-    budget.record(meter.used().saturating_sub(budget.used()));
+    meter.settle(budget);
     Ok(found? == Some(true))
 }
 

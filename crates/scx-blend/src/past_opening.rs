@@ -65,6 +65,7 @@ use scx_repair::heal_cusps_kept;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::balance::on_balance;
 use crate::carry_on::{own, stopped, stops};
 use crate::chain::seam_continuation;
 use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
@@ -434,6 +435,12 @@ impl Meter {
         self.budget.used()
     }
 
+    /// What was spent here since [`Self::new`] took over `budget`, on `budget` again: the scratch
+    /// has it already ([`Budget::uncounted`](scx_num::budget::Budget::uncounted)).
+    fn settle(&self, budget: &mut Budget) {
+        budget.record_counted(self.used().saturating_sub(budget.used()));
+    }
+
     /// `work` done outside any step, charged to the balance and the scratch.
     ///
     /// # Errors
@@ -471,17 +478,7 @@ impl Meter {
         f: impl FnOnce(&mut Cx<'_>) -> T,
         work: impl FnOnce(&T) -> u64,
     ) -> Result<T, InsertError> {
-        let before = self.budget.used();
-        let made = cx.metered(&mut self.budget, f);
-        let rest = work(&made).saturating_sub(self.budget.used().saturating_sub(before));
-        cx.scratch.note_charged(rest);
-        self.budget.charge(rest)?;
-        if self.budget.used() > self.budget.limit() {
-            return Err(InsertError::Exhausted(scx_num::budget::Exhausted {
-                limit: self.budget.limit(),
-            }));
-        }
-        Ok(made)
+        Ok(on_balance(&mut self.budget, cx, f, work)?)
     }
 
     /// A step's failure of kind `kind`: a stop or the budget's end always the answer, a
@@ -583,11 +580,11 @@ impl Meter {
 
     /// Where `p` lies in `body`, on the balance.
     fn class(&mut self, body: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step<PointClass> {
-        let before = self.budget.used();
+        let before = self.budget.uncounted();
         cx.rest_on_nets(body);
         let c = classify_point_under(body, p, cx.settings.proofs, &mut self.budget, cx.stop);
         cx.scratch
-            .note_charged(self.budget.used().saturating_sub(before));
+            .note_charged(self.budget.uncounted().saturating_sub(before));
         #[cfg(test)]
         let c = if tests::fails_here(cx.stop, "bodyq") {
             let face = body.faces().next().unwrap().id();
@@ -1488,10 +1485,10 @@ fn plan(
 ) -> Step<(Vec<VertexId>, Vec<PastOpening>)> {
     let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
     for &e in edges {
-        let before = m.budget.used();
+        let before = m.budget.uncounted();
         let read = character(body, e, radius, &mut m.budget, cx.stop);
         cx.scratch
-            .note_charged(m.budget.used().saturating_sub(before));
+            .note_charged(m.budget.uncounted().saturating_sub(before));
         match read {
             Ok(Character::Sharp(Bend::Concave)) => {}
             Err(cause) if stops(cause.kind()) => return Err(InsertError::Plan(cause)),
@@ -1913,7 +1910,7 @@ fn plan_over(
     if !edges.contains(&failed.0) {
         return Ok(None);
     }
-    let before = meter.budget.used();
+    let before = meter.budget.uncounted();
     let mut bend = None;
     let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
     for &e in edges {
@@ -1921,13 +1918,13 @@ fn plan_over(
             Ok(Character::Sharp(b)) if bend.is_none_or(|x| x == b) => bend = Some(b),
             Err(cause) if stops(cause.kind()) => {
                 cx.scratch
-                    .note_charged(meter.budget.used().saturating_sub(before));
+                    .note_charged(meter.budget.uncounted().saturating_sub(before));
                 return Err(InsertError::Plan(cause));
             }
             // a defect is the route's answer (t2's review 1221zzQW); a refusal plans nothing
             Err(cause) => {
                 cx.scratch
-                    .note_charged(meter.budget.used().saturating_sub(before));
+                    .note_charged(meter.budget.uncounted().saturating_sub(before));
                 return meter.failed(
                     cause.kind(),
                     || crate::insert::OverOpeningWhy::Plan(cause),
@@ -1936,7 +1933,7 @@ fn plan_over(
             }
             Ok(_) => {
                 cx.scratch
-                    .note_charged(meter.budget.used().saturating_sub(before));
+                    .note_charged(meter.budget.uncounted().saturating_sub(before));
                 return Ok(None);
             }
         }
@@ -1951,7 +1948,7 @@ fn plan_over(
         }
     }
     cx.scratch
-        .note_charged(meter.budget.used().saturating_sub(before));
+        .note_charged(meter.budget.uncounted().saturating_sub(before));
     let both = bend == Some(Bend::Convex);
     let run = run_of(body, edges, failed.0);
     let openings: Vec<Opened> = seen_at
@@ -2194,7 +2191,7 @@ impl Parted {
         }
         let mut budget = cx.budget();
         let bend = character(body, self.edge, reach, &mut budget, cx.stop);
-        cx.scratch.note_charged(budget.used());
+        cx.scratch.note_charged(budget.uncounted());
         let away = match bend {
             Ok(Character::Sharp(Bend::Convex)) => -1.0,
             Ok(Character::Sharp(_)) => 1.0,
@@ -2783,7 +2780,7 @@ pub(crate) fn edges_beside(body: &Brep, cx: &mut Cx<'_>) -> Result<Beside, Inser
         Ok(Beside(out))
     };
     let got = read();
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     got
 }
 
@@ -2819,7 +2816,7 @@ pub(crate) fn edges_through(
     for (e, faces) in &edges.0 {
         let e = *e;
         if let Err(end) = crate::opposite::pay(&mut budget, cx.stop, 1) {
-            cx.scratch.note_charged(budget.used());
+            cx.scratch.note_charged(budget.uncounted());
             return Err(end);
         }
         let mut on = true;
@@ -2835,7 +2832,7 @@ pub(crate) fn edges_through(
             match read {
                 Ok(true) => {}
                 Err(e) if stops(e.kind()) => {
-                    cx.scratch.note_charged(budget.used());
+                    cx.scratch.note_charged(budget.uncounted());
                     return Err(stopped(e.kind(), cx));
                 }
                 Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
@@ -2855,20 +2852,20 @@ pub(crate) fn edges_through(
                     Ok(true) => out.push(e),
                     Ok(false) => {}
                     Err(e) => {
-                        cx.scratch.note_charged(budget.used());
+                        cx.scratch.note_charged(budget.uncounted());
                         return Err(e);
                     }
                 }
             }
             Err(e) if stops(e.kind()) => {
-                cx.scratch.note_charged(budget.used());
+                cx.scratch.note_charged(budget.uncounted());
                 return Err(stopped(e.kind(), cx));
             }
             Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
             Ok(_) | Err(_) => {}
         }
     }
-    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_charged(budget.uncounted());
     Ok(Some(out))
 }
 
@@ -3456,10 +3453,10 @@ fn new_faces(
         if let Some(&c) = read.get(&e) {
             return Ok(c);
         }
-        let before = m.budget.used();
+        let before = m.budget.uncounted();
         let c = crate::plan::convex(filled, e, size, &mut m.budget, cx.stop);
         cx.scratch
-            .note_charged(m.budget.used().saturating_sub(before));
+            .note_charged(m.budget.uncounted().saturating_sub(before));
         let c = match c {
             Err(cause) if stops(cause.kind()) => return Err(InsertError::Plan(cause)),
             c => c.unwrap_or(false),
@@ -4320,11 +4317,11 @@ fn unpicked_on(
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<Unpicked, InsertError> {
-    let before = m.budget.used();
+    let before = m.budget.uncounted();
     let over = m.hard_wall();
     let found = lying_on(body, picks, (filled, at), (tol, over), &mut m.budget, cx);
     cx.scratch
-        .note_charged(m.budget.used().saturating_sub(before));
+        .note_charged(m.budget.uncounted().saturating_sub(before));
     found
 }
 
