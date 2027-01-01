@@ -33825,7 +33825,8 @@ impl Insert<'_> {
     /// - Each crease edge the rails cross is notched: split at its two crossings (the rails'
     ///   vertices there, the edge's feet within the reach), its middle (inside the round)
     ///   taken out of both its faces. The far face's piece then fills the gap as any piece
-    ///   does ([`Self::splice_piece`]).
+    ///   does ([`Self::splice_piece`]). Two edges crossed once each, one circle parted by a
+    ///   seam that ends on it, are notched together ([`Self::notch_between`]).
     /// - The face the round runs on whole (one piece closed on itself, at the edge's vertex)
     ///   takes the ring in place of the edge's use, and its seam at the vertex is re-ended at
     ///   the ring's vertex ([`Self::reend`]).
@@ -33835,8 +33836,8 @@ impl Insert<'_> {
     ///
     /// # Errors
     ///
-    /// [`InsertError::Trim`] where a crease edge is not crossed at exactly two rail vertices;
-    /// [`InsertError::Loop`] where a face's loops do not close or turn as read.
+    /// [`InsertError::Trim`] where a crease edge is not crossed at exactly two rail vertices, nor two
+    /// of them at one each; [`InsertError::Loop`] where a face's loops do not close or turn as read.
     fn creased_ring(
         &mut self,
         free: Vec<FreePiece>,
@@ -33878,10 +33879,39 @@ impl Insert<'_> {
             let mut ends: Vec<VertexId> = mine.iter().flat_map(|p| p.2).collect();
             ends.sort_unstable();
             ends.dedup();
+            // the edges crossed once: an edge parted by a seam that ended on it (a boss's foot under the
+            // post's seam), which the round leaves the face over in one part and comes back in another
+            let mut once: Vec<(EdgeId, EdgeId)> = Vec::new();
+            let several = creases.len() > 1;
             for crease in creases {
                 budget.charge(1)?;
                 let parts = left.entry(crease).or_insert_with(|| vec![crease]);
+                if several {
+                    let mut met = Vec::with_capacity(2);
+                    for &part in parts.iter() {
+                        let on = self.crossed_on(part, &ends, v, budget)?;
+                        met.extend(on.iter().map(|_| part));
+                    }
+                    if let &[part] = met.as_slice() {
+                        once.push((crease, part));
+                        continue;
+                    }
+                }
                 self.notch_left(crease, parts, &mine, &ends, v, budget)?;
+            }
+            match *once.as_slice() {
+                [] => {}
+                [(a, on_a), (b, on_b)] => {
+                    let tails = self.notch_between([on_a, on_b], &mine, &ends, v, budget)?;
+                    for (crease, tail) in [a, b].into_iter().zip(tails) {
+                        left.entry(crease).or_default().push(tail);
+                    }
+                    for parts in left.values_mut() {
+                        spend(budget, self.stop)?;
+                        parts.retain(|e| self.draft.edge(*e).is_some());
+                    }
+                }
+                [(edge, _), ..] => return Err(InsertError::Trim { edge, vertex: v }),
             }
             rings.push((edge, v, mine));
         }
@@ -33988,18 +34018,9 @@ impl Insert<'_> {
         }
         at.sort_unstable();
         at.dedup();
-        // a seam between two of the rounds comes to a rail at both its ends: only the way each rail
-        // runs says where the loop goes on
-        let rails = if edges.len() > 1 {
-            self.told_on(all, &at, budget)?
-        } else {
-            let mut parts: Vec<FacePiece> = Vec::with_capacity(all.len() + 1);
-            for piece in all {
-                let cut = self.parted_at(piece, &at, budget)?;
-                parts.extend(cut.into_iter().map(|p| (p.1, p.2)));
-            }
-            chained::Rails::Untold(parts)
-        };
+        // the face's own seam may come to a rail at both its ends, or end on an edge crossed: only the
+        // way each rail runs says where the loop goes on there
+        let rails = self.told_on(all, &at, budget)?;
         self.reloop(face, &edges, rails, &at, budget)
     }
 
