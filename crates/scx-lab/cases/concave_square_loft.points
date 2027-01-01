@@ -640,7 +640,7 @@ point seams_base
   expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point seams_base_nurbs
-  note NURBS twin of seams_base: Failure: scx refuses the twin (trace_rail) where it builds the analytic input's round in Sample. The pin rounds its own loft, off the angles (docs/12 loft-leave-creases-circles).
+  note NURBS twin of seams_base: Failure: scx refuses the twin (blend_rib; trace_rail until PF12388, whose rail goes on across a knot line its step begins on) where it builds the analytic input's round in Sample. The pin rounds its own loft, off the angles (docs/12 loft-leave-creases-circles).
   row PF7249
   mode sample
   param a0 15.0
@@ -659,7 +659,7 @@ point seams_base_nurbs
   param top 0.0
   pin {"area":1680.574282104263,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5496.45592955912}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
+  scx {"area":null,"kind":"defect","name":"blend_rib","node":2,"outcome":"blend_rib","rank":0,"volume":null}
   wrong pin
   twin scx PF7249 verdict right=analytic
   equivalence required the round exists on either input: the NURBS images are the same faces, so a refusal of them is no answer
@@ -686,7 +686,7 @@ point design_base
   expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point design_base_nurbs
-  note NURBS twin of design_base: Failure: scx refuses the twin (trace_rail) where it builds the analytic input's round in Sample. The pin refuses too from 0b976da3bc (BlendFailed); before, it rounded its own loft, off the angles.
+  note NURBS twin of design_base: Failure: scx refuses the twin (blend_rib; trace_rail until PF12388, whose rail goes on across a knot line its step begins on) where it builds the analytic input's round in Sample. The pin refuses too from 0b976da3bc (BlendFailed); before, it rounded its own loft, off the angles.
   row PF7249
   mode sample
   param a0 15.0
@@ -705,7 +705,7 @@ point design_base_nurbs
   param top 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":2,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
+  scx {"area":null,"kind":"defect","name":"blend_rib","node":2,"outcome":"blend_rib","rank":0,"volume":null}
   twin scx PF7249 verdict right=analytic
   equivalence required the round exists on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
