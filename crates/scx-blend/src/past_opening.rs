@@ -504,11 +504,11 @@ impl Meter {
         }
     }
 
-    /// Whether the blend's error `e` is the route's answer: a stop or the budget's end
-    /// however wrapped (its kind), or on the round over an opening a defect.
+    /// Whether the blend's error `e` is the route's answer: one that is final however wrapped
+    /// ([`InsertError::is_final`]), or on the round over an opening a defect.
     fn hard_error(&self, e: &InsertError) -> bool {
         let kind = e.kind();
-        stops(kind) || (self.hard && kind == scx_num::error::ErrorKind::Defect)
+        e.is_final() || (self.hard && kind == scx_num::error::ErrorKind::Defect)
     }
 
     /// `a` with `b` by `how` ([`op`]), metered.
@@ -4813,8 +4813,11 @@ fn built(
     )?;
     let rounded = match rounded {
         Ok(done) => done,
-        // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
-        Err(e) if m.hard_error(&e) => return Err(e),
+        // a final error however wrapped, and on PF6211 a defect, is the answer
+        Err(e) if m.hard_error(&e) => {
+            let picks = found_by.iter().chain(&run_on).copied().collect();
+            return Err(e.end_as_asked(body, (&filled, &before), &picks, 0));
+        }
         // the notched part's side folds, or its blend was to end flat once more: named on the part's own
         Err(InsertError::BesideOpening {
             why: why @ lone_piece::BesideWhy::Folds,

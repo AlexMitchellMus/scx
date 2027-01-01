@@ -8823,6 +8823,11 @@ fn kept_in_steps(
                     |b| b.done.report.work,
                 ) {
                     Ok(alone) => alone,
+                    // an end whose place was not told is no word on the boss: it stays the pick's own
+                    Err(why) if why.end_unread() => {
+                        let picks = own.first().map_or(&[][..], |a| &a.edges);
+                        return Err(why.end_on_part_of(picks));
+                    }
                     Err(why) => {
                         let why = crate::insert::asks_as_given(why, &places);
                         return Err(among.not_told(why));

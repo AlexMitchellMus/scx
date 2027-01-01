@@ -1398,9 +1398,10 @@ pub(crate) fn failed(
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     let cause = why.into();
+    let unread = matches!(&cause, RunOutWhy::Blend(e) if e.end_unread());
     match cause.kind() {
         kind if stops(kind) => Err(stopped(kind, cx)),
-        ErrorKind::Defect => Err(InsertError::RunOutDefect {
+        kind if unread || kind == ErrorKind::Defect => Err(InsertError::RunOutDefect {
             edge,
             cause: Box::new(cause),
         }),
