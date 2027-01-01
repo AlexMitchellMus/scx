@@ -260,6 +260,59 @@ fn ring_over(x: f64, rim: f64, r: f64, inside: bool, seam: f64, turn: Turn) -> B
     with_cx(|cx| scx_make::revolve(&section, &frame, turn, cx).unwrap().body)
 }
 
+/// The volume of a ring by Pappus's theorem: the centre of the corner is 0.2234 r
+/// from either side, towards the axis for the disc and away from it for the bore.
+fn taken(rim: f64, r: f64, to: f64) -> f64 {
+    let middle = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+    r * r * (1.0 - PI / 4.0) * 2.0 * PI * (rim + to * middle)
+}
+
+/// The part of the second ring outside the disc after the first cut (#3935). Its
+/// complement in that ring is what the second cut takes from the disc, integrated
+/// independently over the depth. The bore and its ring turn their seams together.
+#[test]
+fn a_ring_less_the_disc_with_the_other_rim_rounded() {
+    let d = 9.9;
+    for r in [[0.8, 0.2], [0.5; 2]] {
+        let both = volume(d, r);
+        let bore_out = taken(BORE, r[1], 1.0) - (volume(d, [r[0], 0.0]) - both);
+        let disc_out = taken(DISC, r[0], -1.0) - (volume(d, [0.0, r[1]]) - both);
+        let disc = ring(0.0, DISC, r[0], true, 180.0);
+        for seam in [
+            0.0, 15.0, 30.0, 41.9, 45.0, 60.0, 75.0, 90.0, 105.0, 120.0, 135.0, 150.0, 165.0, 180.0,
+        ] {
+            let body = bored(&place(), d, [180.0, seam]);
+            let bore = ring(d, BORE, r[1], false, seam);
+            for proofs in BOTH {
+                for (first, second, want, rim) in [
+                    (&disc, &bore, bore_out, "bore"),
+                    (&bore, &disc, disc_out, "disc"),
+                ] {
+                    let case = format!("{rim} ring, {r:?}, seam {seam}, {proofs:?}");
+                    let cut = |a: &Brep, b: &Brep| {
+                        in_mode(proofs, |cx| boolean(a, b, BooleanOp::Subtract, cx))
+                            .unwrap_or_else(|e| panic!("{case}: {e}"))
+                            .body
+                    };
+                    let rounded = cut(&body, first);
+                    let outside = cut(second, &rounded);
+                    // Unlike the whole rounded disc in `holds`, the sliver has no
+                    // undecided pair at the crossing. Check it in the mode that cut it.
+                    let report = in_mode(proofs, |cx| {
+                        scx_check::check(&outside, cx, Scope::Full).unwrap()
+                    });
+                    assert!(
+                        report.is_clean() && report.class == Class::Solid,
+                        "{case}: {report:?}"
+                    );
+                    let got = vol(&outside);
+                    assert!((got - want).abs() < 1e-8, "{case}: {got}, not {want}");
+                }
+            }
+        }
+    }
+}
+
 /// The two rings the rounds take, as Booleans of their own, whichever is cut first: the second is taken
 /// away, met and united.
 fn check_rings(d: f64, r: [f64; 2], seams: [f64; 2]) {
@@ -274,11 +327,6 @@ fn check_rings(d: f64, r: [f64; 2], seams: [f64; 2]) {
 /// [`check_rings`] for the operations `ops` alone.
 fn check_rings_by(d: f64, r: [f64; 2], seams: [f64; 2], ops: &[BooleanOp]) {
     let want = volume(d, r);
-    // what stands under the corner of a rim's round, its middle 0.2234 r from either side
-    let taken = |rim: f64, r: f64, to: f64| {
-        let middle = r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
-        r * r * (1.0 - PI / 4.0) * 2.0 * PI * (rim + to * middle)
-    };
     let body = bored(&place(), d, seams);
     let disc = ring(0.0, DISC, r[0], true, seams[0]);
     let bore = ring(d, BORE, r[1], false, seams[1]);
