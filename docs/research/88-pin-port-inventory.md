@@ -182189,3 +182189,14 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
 - **A cut that does not do.** Where a net was cut back and a face of the result folds all the same, its own or another, the shell is refused by 0.11.0's name (`ContinuationUndefined`, the same face): leaning in by 1 and 1.3 degrees at a wall of 3.2, under Prove.
 - **Left:** a lean of 0.01 degrees, refused at once as before (`ContinuationUndefined`).
 - Tests: scx-offset `drafted_foot_chamfer.rs`, `leaning_chamfered_end.rs`; scx-nurbs and scx-nurbs-surface `step.rs`; scx-surface `extend.rs`, `margin_cut.rs`, `fit_pcurve_tests.rs`, and `procedural/offset/tests.rs` (a fold that the health reading and the net's rows both miss has no proved normal). sampled: none new (the stations only choose how far the net goes on). retries: none new (the question whether a net is cut is asked before anything is made of it). slow-downs: a net that is cut is asked twice for its normals; every fitted net is now asked for its health after the join, where only one that turns back was: 0.1 to 0.5% more instructions on four shells that built before (20 to 90 G). At 0.3 degrees and a wall of 1 a shell takes 33 G where its refusal took 73 G (Sample).
+
+## A round on a chamfer's net as built (2027-01-01): it is found on the chamfer a shell reads on its net
+
+- **Before:** a round rolled on the edge of a chamfer with curved pieces stores the chamfer's net as its support. An offset puts such a
+  chamfer on its net too (`read_nets`), and the two nets agree to about 4e-12 but not to the bit. `on_support` knew a support that is
+  the wall's net run on past its sides, and not one over the same knots, so the round was found on no face beside it and
+  `join`'s `kinds` refused it (`Kind { why: Round }`).
+- **Now:** a support that is a net over the wall's own box is that wall where the wall was `read` from a chamfer or round and the two
+  nets are one within what `on_support` allows. Two nets of one box that no read made are still one record or none.
+- **Not covered:** a wall thicker than the round. It goes another way, and some of those are still refused.
+- Tests: `drafted_foot_chamfer.rs`, against an integral of a program apart. sampled, retries, slow-downs: none new.

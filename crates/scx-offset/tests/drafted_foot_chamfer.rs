@@ -12,6 +12,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Findings, Scope, Undecided};
 use scx_num::budget::Stop;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
 use scx_offset::{Join, OffsetError, shell};
 use scx_planar::{Corner, Region};
 use scx_ssi::SsiError;
@@ -91,6 +92,23 @@ fn shelled_from(
     modes: &[Proofs],
     want: f64,
 ) {
+    let may_leave: Option<MayLeave> = if top_open { None } else { Some(run_on_pairs) };
+    judged(body, h, (degrees, wall, top_open), modes, want, may_leave);
+}
+
+/// Judges what a check under Prove leaves open: the case, the body before and after its shell, and
+/// the findings.
+type MayLeave = fn(&str, (&Brep, &Brep), &Findings);
+
+/// [`shelled_from`], but that under Prove `may_leave`, where there is one, judges what stays open.
+fn judged(
+    body: &Brep,
+    h: f64,
+    (degrees, wall, top_open): (f64, f64, bool),
+    modes: &[Proofs],
+    want: f64,
+    may_leave: Option<MayLeave>,
+) {
     let open = face_at(body, [0.0, 0.0, if top_open { h } else { 0.0 }]);
     for &proofs in modes {
         let case = format!("{degrees} degrees, wall {wall}, top {top_open}, {proofs:?}");
@@ -104,10 +122,9 @@ fn shelled_from(
             report.list.is_empty() && report.class == Class::Solid,
             "{case}: {report:?}"
         );
-        if proofs == Proofs::Prove && !top_open {
-            run_on_pairs(&case, (body, &made), &report);
-        } else {
-            assert!(report.is_clean(), "{case}: {report:?}");
+        match may_leave {
+            Some(judge) if proofs == Proofs::Prove => judge(&case, (body, &made), &report),
+            _ => assert!(report.is_clean(), "{case}: {report:?}"),
         }
         let got = vol(&made);
         assert!((got - want).abs() < 1e-4, "{case}: {got} for {want}");
@@ -134,19 +151,43 @@ fn run_on_pairs(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
             piece(*a) && piece(*b) && size.mm() < 1e-5,
             "{case}: {open:?}"
         );
-        let beside = made.edges().any(|e| {
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return false;
-            };
-            let mut faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-            faces.sort_unstable();
-            faces == [*a.min(b), *a.max(b)]
-                && (0..=4096).any(|k| {
-                    let t = interval.min() + interval.length() * f64::from(k) / 4096.0;
-                    (curve.point(t) - *at).length() < 1e-3
-                })
-        });
+        let beside = share_edge_at(made, [*a, *b], *at);
         assert!(beside, "{case}: {open:?}");
+    }
+}
+
+/// Whether the faces `pair` of `made` share an edge that passes `at`.
+fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], at: Point3) -> bool {
+    pair.sort_unstable();
+    made.edges().any(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let mut faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        faces.sort_unstable();
+        faces == pair
+            && (0..=4096).any(|k| {
+                let t = interval.min() + interval.length() * f64::from(k) / 4096.0;
+                (curve.point(t) - at).length() < 1e-3
+            })
+    })
+}
+
+/// All that `report` leaves open is whether a moved piece of the chamfer and the moved round on it
+/// meet anywhere but at the edge they share, asked at that edge: they are tangent along it.
+fn round_on_piece(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
+    for open in &report.undecided {
+        let Undecided::SsiRefused {
+            a,
+            b,
+            cause: SsiError::Unresolved { at, .. } | SsiError::Untraced { at, .. },
+        } = open
+        else {
+            panic!("{case}: {open:?}");
+        };
+        let moved = body.face(*a).is_none() && body.face(*b).is_none();
+        let beside = share_edge_at(made, [*a, *b], *at);
+        assert!(moved && beside, "{case}: {open:?}");
     }
 }
 
@@ -257,4 +298,18 @@ fn a_net_that_folds_though_it_was_cut_back_is_refused() {
             "{degrees}: {said:?}"
         );
     }
+}
+
+/// A round of 0.5 on the chamfer's lower edge as well. It was rolled on the chamfer's net, and the
+/// shell reads the chamfer on that net: the round is found on it and moved with it, to a radius of
+/// 0.2. The volumes are the integral of the module docs, with the ball's sweep added.
+#[test]
+fn a_round_under_a_foot_chamfer_is_moved_with_it() {
+    let (both, leave) = (
+        [Proofs::Prove, Proofs::Sample],
+        Some(round_on_piece as MayLeave),
+    );
+    let body = fillet(&made(&SMALL, 2.0), &[[0.0, 1.5 - 15.0, 0.0]], 0.5);
+    judged(&body, 14.0, (2.0, 0.3, true), &both, 942.190_50, leave);
+    judged(&body, 14.0, (2.0, 0.3, false), &both, 1_020.300_50, leave);
 }
