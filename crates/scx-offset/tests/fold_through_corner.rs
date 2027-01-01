@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
-use scx_local::PastEnd;
+use scx_local::{LocalError, LocalRefusal, MoveRefusal, PastEnd};
 use scx_num::Proofs;
 use scx_num::budget::Stop;
 use scx_num::fmath::hypot;
@@ -787,26 +787,27 @@ fn a_stop_at_the_fold_keeps_what_stands_past_it() {
 }
 
 /// The sloping roof raised at a valley comes over the flat one and past the walls beside that: to stop there leaves lips round two faces,
-/// which is refused by name, and the text names the other choices. Of these the cut through, and the move as before, build it.
+/// which is refused by name (#4108), and so is the cut through. The move as before builds it, with no lip.
 #[test]
-fn a_sloping_roof_over_a_valley_says_what_is_built() {
+fn a_sloping_roof_over_a_valley_is_built_as_before_alone() {
     let it = ell(-0.5, 0.0);
     let (b, tilt) = (it.body(), 1.5_f64.sqrt());
     for d in [0.2, 1.5, 3.0] {
         let asks = [(face_at(&b, [35.0, 5.0, 70.0]), mm(d))];
         let go = |past| with_cx(|cx| offset_faces_with(&b, &asks, Join::Extend, past, cx));
+        let made = go(PastEnd::AsBefore).unwrap();
+        sound("sloping roof", &made.body);
         let want = it.roof_up(d * tilt, false).volume();
-        for past in [PastEnd::AsBefore, PastEnd::CutThrough] {
-            let made = go(past).unwrap_or_else(|e| panic!("{d} {past:?}: {e:?}"));
-            sound("sloping roof", &made.body);
-            assert!(rel(vol(&made.body), want) < 1e-9, "{d} {past:?}");
+        assert!(rel(vol(&made.body), want) < 1e-9, "{d}");
+        for chosen in [PastEnd::Stop, PastEnd::CutThrough] {
+            let e = go(chosen).unwrap_err();
+            assert!(
+                matches!(&e, OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                    MoveRefusal::PastFold { way, .. }
+                ))) if *way == chosen),
+                "{d}: {e:?}"
+            );
         }
-        let e = go(PastEnd::Stop).unwrap_err();
-        assert!(
-            e.to_string()
-                .contains("the other choices are to cut through to the next face"),
-            "{d}: {e}"
-        );
     }
 }
 
