@@ -327,6 +327,7 @@ mod hollow;
 mod hollow_back;
 mod hollow_roof;
 mod housing_port;
+mod hung_rib;
 mod identify;
 mod insert;
 mod issue_rounds;
