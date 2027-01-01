@@ -13,12 +13,12 @@
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::Scope;
-use scx_make::{MakeError, Path, PathFrame, Piece, Refusal, Shape, sweep};
+use scx_make::{Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, sweep};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 
@@ -84,8 +84,6 @@ enum Section {
     Bar([f64; 4]),
     /// [`Section::Bar`], each side a cubic spline.
     Spline([f64; 4]),
-    /// [`Section::Bar`], each side a spline of degree 4.
-    Quartic([f64; 4]),
     /// A bar with a hole through it.
     Tube([f64; 4], [f64; 4]),
     /// A circle about the path: its radius.
@@ -110,13 +108,6 @@ impl Section {
             Self::Spline(b) => (
                 round(&corners(b), &|a, b| {
                     Segment::cubic(a, a.lerp(b, 0.2), a.lerp(b, 0.7), b)
-                }),
-                vec![],
-            ),
-            Self::Quartic(b) => (
-                round(&corners(b), &|a, b| {
-                    let on = [0.0, 0.1, 0.3, 0.8, 1.0];
-                    Segment::bezier(&on.map(|t| a.lerp(b, t))).unwrap()
                 }),
                 vec![],
             ),
@@ -147,7 +138,7 @@ impl Section {
             to(b) - to(a) + other(-a) - other(-b)
         };
         match self {
-            Self::Bar(b) | Self::Spline(b) | Self::Quartic(b) => bar(b),
+            Self::Bar(b) | Self::Spline(b) => bar(b),
             Self::Tube(b, h) => bar(b) - bar(h),
             Self::Rod(r) => {
                 let chord = |d: f64| 2.0 * (r * r - d * d).max(0.0).sqrt();
@@ -206,10 +197,22 @@ fn swept(
     stand: Stand,
     proofs: Proofs,
 ) -> Result<f64, MakeError> {
-    let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
+    made(&section.region(), 0.0, points, stand, &settings).map(|(_, volume)| volume)
+}
+
+/// The sweep of `profile` through `points` and its volume; its full check must find nothing. The
+/// section's first axis stands turned by `turn` about the path, from its left towards up.
+fn made(
+    profile: &Region,
+    turn: f64,
+    points: &[[f64; 3]],
+    stand: Stand,
+    settings: &Settings,
+) -> Result<(Made<SweepFaces>, f64), MakeError> {
+    let doc = Document::default();
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let cx = &mut Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     let on: Vec<Point3> = points
         .iter()
         .map(|&p| Point3::ORIGIN + stand.place(p))
@@ -228,18 +231,14 @@ fn swept(
         points[1][0] - points[0][0],
         0.0,
     ]);
-    let plane = Frame::new(on[0], along, left).unwrap();
-    let made = sweep(
-        &section.region(),
-        &plane,
-        &path,
-        &PathFrame::Shaped(Shape::PLAIN),
-        cx,
-    )?;
+    let up = along.cross(left) / along.length();
+    let first = left * fmath::cos(turn) + up * fmath::sin(turn);
+    let plane = Frame::new(on[0], along, first).unwrap();
+    let made = sweep(profile, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx)?;
     let found = scx_check::check(&made.body, cx, Scope::Full).unwrap();
     assert!(
         found.is_clean(),
-        "{section:?} {stand:?} {proofs:?}: {:?}",
+        "{profile:?} {stand:?} {settings:?}: {:?}",
         found.list
     );
     let volume = scx_mass::volume(
@@ -249,7 +248,8 @@ fn swept(
         &mut Budget::unlimited(),
         &Stop::new(),
     );
-    Ok(volume.unwrap().value)
+    let volume = volume.unwrap().value;
+    Ok((made, volume))
 }
 
 #[track_caller]
@@ -291,15 +291,94 @@ fn a_bar_beside_a_short_piece_between_opposite_turns_keeps_its_side_whole() {
     }
 }
 
-/// The same bar with every side drawn as a spline of degree 4, which stays a spline in the region: its
-/// level sides neither rise nor fall anywhere, and are taken whole.
+/// Past a first piece of 1, which has nothing left beside the section, the section's heights decide
+/// how the next pieces meet. A hexagon 6 wide and 5 high, its first corner in the middle of its floor
+/// and two of its sides slanted, drawn with lines, with splines of degree 4 run at an uneven speed
+/// and with conics that bow by less than 1e-10, which stay conics. Drawn square to the path, and drawn
+/// turned in a frame turned back, where the level sides are at a slant in the drawing. Run either way
+/// round, with promotion on and off: the volume of the one of lines.
 #[test]
-fn a_bar_of_quartic_sides_is_swept_as_one_of_lines() {
-    let (lens, turns) = ([60.0, 2.0, 60.0], [80.0, -30.0]);
-    for bar in [[0.0, 12.0, 0.0, 5.0], [-7.0, 12.0, -3.0, 5.0]] {
-        for stand in STANDS {
-            right(Section::Quartic(bar), &lens, &turns, stand, Proofs::Sample);
+fn straight_sides_of_every_kind_are_swept_as_lines_where_the_heights_decide() {
+    type Side = fn(Point2, Point2) -> Segment;
+    let uneven: Side =
+        |a, b| Segment::bezier(&[0.0, 0.1, 0.3, 0.8, 1.0].map(|t| a.lerp(b, t))).unwrap();
+    let conic: Side = |a, b| {
+        let along = b - a;
+        let off = Vec2::new(along.y, -along.x) * (1e-10 / along.length());
+        Segment::conic(a, a.lerp(b, 0.4) + off, b, 2.0).unwrap()
+    };
+    let hexagon = [
+        [3.0, 0.0],
+        [5.0, 0.0],
+        [6.0, 2.0],
+        [5.5, 5.0],
+        [0.0, 5.0],
+        [0.0, 0.0],
+    ];
+    let outline = |side: Side, back: bool, turn: f64| -> Vec<Segment> {
+        let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+        let drawn = |[x, y]: [f64; 2]| Point2::new(x * cos + y * sin, y * cos - x * sin);
+        let mut q: Vec<Point2> = hexagon.iter().map(|&p| drawn(p)).collect();
+        if back {
+            q.reverse();
         }
+        let ends = q.iter().zip(q.iter().cycle().skip(1));
+        ends.map(|(&a, &b)| side(a, b)).collect()
+    };
+    let held = |s: &Segment| matches!(s, Segment::Conic { .. });
+    assert!(outline(conic, false, 0.3).iter().all(held));
+    let path = corners(&[1.0, 2.0, 60.0], &[80.0, -30.0]);
+    for (off, back, turn) in [
+        (false, false, 0.0),
+        (false, true, 1.1),
+        (true, false, 0.3),
+        (true, true, 2.0),
+    ] {
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_geometry_promotion_disabled(off);
+        let volume = |side: Side| {
+            let profile = outline(side, back, turn);
+            let profile = Region::new(profile, vec![], Document::default().resolution());
+            made(&profile.unwrap(), turn, &path, Stand::Turned, &settings).map(|(_, v)| v)
+        };
+        let want = volume(Segment::line).unwrap();
+        for (name, side) in [("uneven", uneven), ("conic", conic)] {
+            let row = format!("{name}, back {back}, turned {turn}, promotion off {off}");
+            let got = volume(side).unwrap_or_else(|e| panic!("{row}: {e:?}"));
+            assert!((got - want).abs() <= 1e-9 * want, "{row}: {got}, {want}");
+        }
+    }
+}
+
+/// On the same path a bar 6 by 5 whose top bows up by 1e-3 or 0.4 in a parabola, drawn as a cubic and
+/// as the same curve of degree 4: one volume, and more than the flat bar's.
+#[test]
+fn a_side_that_bows_is_swept_alike_as_a_cubic_and_raised() {
+    let path = corners(&[1.0, 2.0, 60.0], &[80.0, -30.0]);
+    let p = Point2::new;
+    let volume = |top: Segment| {
+        let outer = vec![
+            Segment::line(p(0.0, 0.0), p(6.0, 0.0)),
+            Segment::line(p(6.0, 0.0), p(6.0, 5.0)),
+            top,
+            Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+        ];
+        let profile = Region::new(outer, vec![], Document::default().resolution()).unwrap();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        made(&profile, 0.0, &path, Stand::Flat, &settings)
+            .unwrap()
+            .1
+    };
+    let flat = volume(Segment::line(p(6.0, 5.0), p(0.0, 5.0)));
+    for bow in [1e-3, 0.4] {
+        let (a, m, b) = (p(6.0, 5.0), p(3.0, 5.0 + 2.0 * bow), p(0.0, 5.0));
+        let (c, d) = (a.lerp(m, 2.0 / 3.0), b.lerp(m, 2.0 / 3.0));
+        let raised = [a, a.lerp(c, 0.75), c.lerp(d, 0.5), b.lerp(d, 0.75), b];
+        let cubic = volume(Segment::cubic(a, c, d, b));
+        let got = volume(Segment::bezier(&raised).unwrap());
+        assert!((got - cubic).abs() <= 1e-9 * cubic, "{bow}: {got}, {cubic}");
+        assert!(got > flat, "{bow}: {got}, flat {flat}");
     }
 }
 

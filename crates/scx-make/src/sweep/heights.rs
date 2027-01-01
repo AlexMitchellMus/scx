@@ -235,8 +235,8 @@ impl Edge<'_> {
     }
 }
 
-/// A spline seen from its start, its distance along x and its height along y; `None` for any other
-/// segment.
+/// A spline or a held conic seen from its start, its distance along x and its height along y; `None` for
+/// any other segment.
 fn in_place(seg: &Segment, across: Vec2, up: Vec2) -> Option<Segment> {
     let seen = |p: &Point2, from: &Point2| {
         let on = *p - *from;
@@ -251,6 +251,16 @@ fn in_place(seg: &Segment, across: Vec2, up: Vec2) -> Option<Segment> {
             let from = b.controls().first()?;
             let at: Vec<_> = b.controls().iter().map(|p| seen(p, from)).collect();
             Segment::bezier(&at)
+        }
+        // one that bows by a hair is level at a slant too
+        Segment::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } => {
+            let at = |p| seen(p, start);
+            Segment::rational(at(start), at(apex), at(end), *weight)
         }
         _ => None,
     }
@@ -269,7 +279,8 @@ enum Way {
 }
 
 /// The change along a part, of its length, that is none. An ordinary turn is cut much shorter than where
-/// it is this flat, and so stays where it is.
+/// it is this flat, and so stays where it is. Parts that are level add up to no more than this of their
+/// own length together, so an edge that takes them in strays from one way by no more than that.
 const LEVEL: f64 = 1e-9;
 
 impl Way {
@@ -301,6 +312,12 @@ fn one_way<'a>(
     };
     // a spline by its distance and height: enclosed one after the other and then put together, a
     // straight side at a slant has a height that changes both ways, however little it is cut to
+    pay(match seg {
+        Segment::Bezier(b) => b.controls().len(),
+        Segment::Cubic { .. } => 4,
+        Segment::Conic { .. } => 3,
+        _ => 0,
+    })?;
     let turned = in_place(seg, across, up);
     let (read, across, up) = turned.as_ref().map_or((seg, across, up), |t| {
         (t, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0))
@@ -449,6 +466,63 @@ mod tests {
                 assert_eq!(upright.0, 1, "upright, {turn}");
             }
             assert_eq!(parts(&side(turn, &bowed(1e-6)), turn).0, 2, "turns, {turn}");
+        }
+    }
+
+    /// A conic whose middle point is 1e-14 off its chord is one part however it stands, as is the same
+    /// side run backwards.
+    #[test]
+    fn a_straight_conic_is_one_part() {
+        for weight in [0.5, 0.999, 2.0] {
+            for turn in [0.3, 0.7, 1.1, 2.0, 2.9] {
+                let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+                let at = |x: f64, y: f64| Point2::new(31.0 + x * cos - y * sin, x * sin + y * cos);
+                let (a, m, b) = (at(0.0, 0.0), at(3.7, 1e-14), at(12.0, 0.0));
+                for (a, b) in [(a, b), (b, a)] {
+                    let side = Segment::rational(a, m, b, weight).unwrap();
+                    for stand in [turn, 0.0, turn - core::f64::consts::FRAC_PI_2] {
+                        let (n, asked) = parts(&side, stand);
+                        assert_eq!(n, 1, "{weight}, {turn}, {stand}");
+                        assert!(asked < 100, "{weight}, {turn}, {stand}: {asked}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What is asked for is asked before it is done: every grant that is short stops there, and a side
+    /// of many points costs in proportion.
+    #[test]
+    fn reading_a_side_is_paid_for() {
+        let asked_for = |degree: u8, grant: usize| {
+            let n = f64::from(degree);
+            let at: Vec<_> = (0..=degree)
+                .map(|k| Point2::new(f64::from(k) * 12.0 / n, 5.0))
+                .collect();
+            let (mut out, mut asked) = (Vec::new(), 0);
+            let mut pay = |n: usize| {
+                asked += n;
+                if asked > grant {
+                    return Err(MakeError::Stopped(scx_num::budget::Stopped));
+                }
+                Ok(())
+            };
+            let side = Segment::bezier(&at).unwrap();
+            let (x, y) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+            let done = one_way(&side, x, y, 1e-5, &mut out, &mut pay).is_ok();
+            (done, asked)
+        };
+        for degree in [4, 8] {
+            // its points, and each part that is read
+            let (_, whole) = asked_for(degree, usize::MAX);
+            assert!(
+                (usize::from(degree) + 2..40).contains(&whole),
+                "{degree}: {whole}"
+            );
+            assert_eq!(asked_for(degree, whole), (true, whole));
+            for short in 0..whole {
+                assert!(!asked_for(degree, short).0, "{degree}, {short}");
+            }
         }
     }
 

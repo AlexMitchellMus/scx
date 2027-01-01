@@ -182371,3 +182371,16 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Left.** With all the faces at the corner stored as splines, 2,127 of those 2,880 rows are refused, one distance and two alike, as on the base.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
 - Tests: `two_distances_at_a_slot.rs`.
+
+## PF14071 as built (2027-01-01): a straight side drawn as a spline, in a sweep past a short piece (#4758)
+
+**Seen.** A bar 6 by 5, its sides straight splines of degree 4, swept along pieces of 1, 2 and 60 turning 80 degrees left and 30 right: the sweep did not end within a CI probe's time limit. With lines it takes some 6 ms. Where the path's first or last piece has nothing left beside the section (PF13011), the section's heights decide how the next pieces meet. There a level side was cut into very many parts: its height neither rises nor falls, so no part of it was ever told to run one way, and it was halved on and on. Where the heights aren't read, as on a path of 60, 2 and 60, nothing was slow for this reason.
+
+**Cure** (scx-make `sweep/heights.rs`, by bherbruck). Distance and height are read apart. Where one of them changes over a part by no more than 1e-9 of the part's length, and by no more than a thousandth of the resolution, the part is level in it and goes with either neighbour. The change is read from an enclosure of the whole part, not from samples. A spline is enclosed in distance and height, no longer put together from x and y. Ours: a held conic is read so too (one that bows by a hair stays a conic, and was cut into very many parts where it is level but drawn at a slant), and the reading is paid for.
+
+**Compared.** 37 paths with a short first, last or middle piece, each with three sections, drawn with lines, with degree 4 and with straight conics: the 222 drawn with curves have the volume of the one of lines, or are refused alike. The heights are read in 99 of the 333 sweeps.
+
+**What it does not do.** No side is replaced by a line: the rule says only where the section's outline is cut to tell its heights. A side that bows keeps its form. A sweep with straight sides of degree 4 still has more faces than one of lines (17 for 11), as before.
+
+- sampled: none. retries: none. splits: none.
+- Tests: `scx-make/tests/sweep_past_short_pieces.rs`, and the unit tests of `heights.rs`.
