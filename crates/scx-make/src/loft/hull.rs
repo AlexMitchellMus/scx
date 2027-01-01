@@ -368,16 +368,23 @@ impl Support {
                 Piece::Arc { .. } | Piece::Free { .. } => Err(bent()),
             }
         };
-        // Start at a corner when there is one, so collinear sides never straddle the start.
-        let mut start = 0;
+        // Start at a corner when there is one, else not between two lines: collinear sides never
+        // straddle the start.
+        let mut corner = None;
         for i in 0..m {
             let prev = pieces.get((i + m - 1) % m).ok_or_else(bent)?;
             let here = pieces.get(i).ok_or_else(bent)?;
             if wrap(ends(here)?.0 - ends(prev)?.1) > eps {
-                start = i;
+                corner = Some(i);
                 break;
             }
         }
+        let line = |i: usize| matches!(pieces.get(i % m), Some(Piece::Line { .. }));
+        let start = match corner {
+            Some(i) => i,
+            None if line(0) && line(m - 1) => (1..m).find(|&i| !line(i - 1)).unwrap_or(0),
+            None => 0,
+        };
         let mut feats: Vec<Feat> = Vec::with_capacity(2 * m);
         let first = pieces.get(start).ok_or_else(bent)?;
         let base = ends(first)?.0;
@@ -429,12 +436,14 @@ impl Support {
                 Piece::Free { .. } => return Err(bent()),
             }
         }
-        // The closing turn back to the start, which must bring the normal round exactly once.
+        // The closing turn back to the start, which must bring the normal round once. `cur` stands
+        // off the last piece's normal by the turns under `eps` that were left out, so `round` is
+        // whole turns only to within that.
         let last = pieces.get((start + m - 1) % m).ok_or_else(bent)?;
         let turn = wrap(base - ends(last)?.1);
         let round = cur + turn - base;
         let off = (round - TAU).abs();
-        if turn < -eps || off > 1e-6 || off.is_nan() {
+        if turn < -eps || off > PI || off.is_nan() {
             return Err(bent());
         }
         if turn > eps {
