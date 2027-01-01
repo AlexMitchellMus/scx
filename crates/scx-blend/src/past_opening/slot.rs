@@ -25,7 +25,9 @@
 //! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
 //! blend, by the points read of it, the filling stops, whatever that is. What stands beside or over
 //! the blend's section is filled round where the blend takes nothing of it. Else it is in the blend's
-//! way, and each piece ends on its wall.
+//! way, and each piece ends on its wall. Where the blend ends does not depend on its section: of one
+//! that is neither a chamfer nor a circular round the triangle from the edge to the rails is asked,
+//! which holds it, and what is not shown to stand clear of that as a whole is in the way ([`Takes`]).
 //!
 //! **Beside a foot** an opening in which something stands is not filled, and the ends lie on the walls.
 //! That leaves out what goes on over a ceiling lower than the blend, a window's: where the borders of
@@ -60,7 +62,8 @@ use scx_surface::blend::Section;
 
 use super::lone_piece::{BesideWhy, Feet, Forms, Side, about, allowance, resolved};
 use super::{
-    FIND, MARGIN, PastOpening, Quadric, Step, alike, constant, end_onward, faces_of, free_ends,
+    FIND, MARGIN, Meter, PastOpening, Quadric, Step, alike, constant, end_onward, faces_of,
+    free_ends,
 };
 use crate::carry_on::{stopped, stops};
 use crate::insert::InsertError;
@@ -117,8 +120,8 @@ pub(crate) struct Slot {
     pub(super) round: bool,
     /// Whether the blend passes below the floors it was read along, not only below what lies behind.
     own: bool,
-    /// What the blend takes beside the edge, where that is read.
-    wedge: Option<Wedge>,
+    /// What the blend takes beside the edge.
+    takes: Takes,
     /// The opening read along another edge of its wall, where that gives a section too.
     other: Option<Box<Self>>,
 }
@@ -703,14 +706,13 @@ struct Wedge {
 }
 
 impl Wedge {
-    /// Of the `ask` with these `rails`; `None` for a section that is neither.
-    fn of(ask: &BlendAsk, rails: [Vec3; 2]) -> Option<Self> {
-        let round = match (&ask.size, ask.section) {
-            (Size::Chamfer(_), _) | (Size::Radius(_), Section::Chord) => false,
-            (Size::Radius(_), Section::Circle) => true,
-            _ => return None,
-        };
-        Some(Self { rails, round })
+    /// Whether the section of the `ask` is a circle's, or a chord; `None` where it is neither.
+    const fn is_round(ask: &BlendAsk) -> Option<bool> {
+        match (&ask.size, ask.section) {
+            (Size::Chamfer(_), _) | (Size::Radius(_), Section::Chord) => Some(false),
+            (Size::Radius(_), Section::Circle) => Some(true),
+            _ => None,
+        }
     }
 
     /// The shares of the two rails in `v`, from the edge, added: less than 1 before the chord.
@@ -733,6 +735,45 @@ impl Wedge {
         let v = v - across * (v.dot(across) / across.dot(across));
         let centre = (r0 + r1) * (r0.dot(r0) / (r0.dot(r0) + r0.dot(r1)));
         (v - centre).length() > (r0 - centre).length() + past
+    }
+}
+
+/// What tells whether a blend takes something of what stands in its slot ([`Slot::cuts`]).
+#[derive(Debug, Clone, Copy)]
+enum Takes {
+    /// A chamfer's or a round's own section between flat faces: asked at points here, and between them of
+    /// the blend once it is built.
+    Section(Wedge),
+    /// Of any other section between flat faces the two rails: the triangle to them holds it. A blend of
+    /// such a section may give way to what it meets and leave that whole, so the built one does not tell.
+    Within([Vec3; 2]),
+    /// A chamfer or a round between other faces: the built blend tells.
+    Built,
+    /// Any other section there: not told.
+    Untold,
+}
+
+impl Takes {
+    /// Of the `ask`, whose `rails` are given between flat faces.
+    fn of(ask: &BlendAsk, rails: Option<[Vec3; 2]>) -> Self {
+        match (Wedge::is_round(ask), rails) {
+            (Some(round), Some(rails)) => Self::Section(Wedge { rails, round }),
+            (None, Some(rails)) => Self::Within(rails),
+            (Some(_), None) => Self::Built,
+            (None, None) => Self::Untold,
+        }
+    }
+
+    /// The section, or the triangle that holds it, where the rails are known.
+    fn wedge(&self) -> Option<Wedge> {
+        match *self {
+            Self::Section(wedge) => Some(wedge),
+            Self::Within(rails) => Some(Wedge {
+                rails,
+                round: false,
+            }),
+            Self::Built | Self::Untold => None,
+        }
     }
 }
 
@@ -1374,12 +1415,8 @@ impl Reader<'_> {
                 && matches!(way, Way::Line(_))
                 && matches!(sides, [Side::Flat(_), Side::Flat(_)])
         });
-        let wedge = flat_rails.and_then(|r| Wedge::of(a.ask, r));
-        // (of another section the triangle to the rails, that holds it)
-        self.takes = flat_rails.map(|rails| {
-            let round = false;
-            (a.at, wedge.unwrap_or(Wedge { rails, round }))
-        });
+        let takes = Takes::of(a.ask, flat_rails);
+        self.takes = takes.wedge().map(|wedge| (a.at, wedge));
         for &(e, _) in &starts {
             let Some(run) = self.straight(e, near) else {
                 continue;
@@ -1398,8 +1435,8 @@ impl Reader<'_> {
                 continue;
             };
             // where it takes nothing under the floors each piece ends on its wall
-            if let Some(rails) = flat_rails
-                && !self.reaches_under(&chain, (a, rails, wedge), fine, cx)?
+            if let Some(wedge) = takes.wedge()
+                && !self.reaches_under(&chain, (a, wedge), fine, cx)?
             {
                 continue;
             }
@@ -1418,7 +1455,7 @@ impl Reader<'_> {
             // what the first reading tells of the opening holds: the others are for one in which
             // something stands
             told.get_or_insert((self.under, self.guessed));
-            readings.push(Slot { wedge, ..read });
+            readings.push(Slot { takes, ..read });
         }
         if let Some((under, guessed)) = told {
             (self.under, self.guessed) = (under, guessed);
@@ -2173,20 +2210,16 @@ impl Reader<'_> {
     }
 
     /// Whether the blend of a straight convex edge between flat faces takes anything from under the floors
-    /// of `chain`, seen from the edge at `end`: by the `wedge` it takes, or where that is not known by the
-    /// triangle to its `rails`, that holds it. A flat floor lies under both faces, and is reached first at
+    /// of `chain`, seen from the edge at `end`: by the `wedge` it takes, or that
+    /// holds what it takes. A flat floor lies under both faces, and is reached first at
     /// its border: it is asked at the points read there. A round one counts as reached.
     fn reaches_under(
         &mut self,
         chain: &[Floor],
-        (end, rails, wedge): (&End<'_>, [Vec3; 2], Option<Wedge>),
+        (end, wedge): (&End<'_>, Wedge),
         fine: f64,
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let wedge = wedge.unwrap_or(Wedge {
-            rails,
-            round: false,
-        });
         for (f, _, q) in chain.iter().take(chain.len().saturating_sub(1)) {
             if !matches!(q, Quadric::Plane { .. }) {
                 return Ok(true);
@@ -2940,7 +2973,7 @@ impl Reader<'_> {
             over: false,
             round: false,
             own: below_own,
-            wedge: None,
+            takes: Takes::Untold,
             other: None,
         }))
     }
@@ -2955,28 +2988,65 @@ fn meet((p, a, b): (Point2, f64, f64), (q, c, d): (Point2, f64, f64)) -> Option<
 }
 
 impl Slot {
-    /// Whether the blend is seen to take something of `stood`, that stands in the filling: at a corner of
-    /// it or at one of the points read of its edges. Each edge is paid for first.
+    /// Whether `stood`, that stands in the filling, is in the blend's way: a chamfer or a round is seen to
+    /// take something of it at a corner of it or at one of the points read of its edges, each edge paid
+    /// for first; and of another section it is not shown to be clear ([`Self::is_clear`]).
     ///
     /// # Errors
     ///
-    /// `pay`'s.
+    /// A spent budget and a stop.
     pub(super) fn cuts(
         &self,
         stood: &Brep,
-        mut pay: impl FnMut(u64) -> Result<(), InsertError>,
+        meter: &mut Meter,
+        cx: &mut Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let Some(wedge) = self.wedge else {
-            return Ok(false);
+        let wedge = match self.takes {
+            Takes::Section(wedge) => wedge,
+            Takes::Within(rails) => return Ok(!self.is_clear(stood, rails, meter, cx)?),
+            Takes::Built => return Ok(false),
+            Takes::Untold => return Ok(true),
         };
         for e in stood.edges() {
-            pay(POINTS)?;
+            meter.pay(POINTS, cx)?;
             let mut points = points_of(stood, e.id()).into_iter();
             if points.any(|p| wedge.takes(p - self.at, self.fine, self.fine)) {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// Whether the whole of `stood` is shown to lie past the chord between the `rails`, or before it by no
+    /// more than is seen of a distance: by a bound of all its faces, not by points of them. `false` where
+    /// there is none.
+    fn is_clear(
+        &self,
+        stood: &Brep,
+        [r0, r1]: [Vec3; 2],
+        meter: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        // the chord's plane, its normal away from the edge
+        let along = r0.cross(r1);
+        let chord = r1 - r0;
+        let out = chord.cross(along);
+        let out = if out.dot(r0) < 0.0 { -out } else { out };
+        let Some(on) = Frame::new(self.at + r0, out, along) else {
+            return Ok(false);
+        };
+        let Some((moved, _)) = super::in_frame(stood, &on, meter, cx)? else {
+            return Ok(false);
+        };
+        for f in moved.faces() {
+            meter.pay(1, cx)?;
+            // (a face's box is wider than the face by the resolution itself)
+            let held = meter.tight_box(&moved, f.id(), cx)?;
+            if held.is_none_or(|b| b.min().z < -2.0 * self.fine) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The next reading of the opening.

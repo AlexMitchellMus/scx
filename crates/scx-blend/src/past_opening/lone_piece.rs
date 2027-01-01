@@ -134,7 +134,10 @@ impl std::fmt::Display for BesideWhy {
             Self::FreeForm => {
                 "the faces about it are free-form, and reading them as simpler ones is turned off"
             }
-            Self::HoleInFloor => "the blend reaches a hole or a step down in the opening's floor",
+            Self::HoleInFloor => {
+                "the blend reaches a hole or a step down in the opening's floor, or comes too close to \
+                 one to tell"
+            }
             Self::NotBuilt => "a step of it was not built",
         })
     }
@@ -3130,11 +3133,12 @@ fn filled_round(
     )
 }
 
-/// The `slots` but those at the places `cut`, whose pieces each end on their wall: what stands in them
-/// is in the blend's way.
-fn without(slots: &[Slot], cut: &BTreeSet<usize>) -> Vec<Slot> {
-    let left = slots.iter().enumerate().filter(|(i, _)| !cut.contains(i));
-    left.map(|(_, s)| s.clone()).collect()
+/// What one start of [`on_quadrics`] comes to.
+enum Start {
+    /// Its answer.
+    Done(Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>),
+    /// The blend takes something of what stands in the slots at these places.
+    Cut(BTreeSet<usize>),
 }
 
 /// [`beside_openings`] on a body whose faces about the openings are planes, cylinders and cones;
@@ -3149,13 +3153,40 @@ fn on_quadrics(
     cx: &mut Cx<'_>,
 ) -> Result<Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>, InsertError> {
     let mark = cx.scratch.owed_mark();
+    meter.pay(slots.len() as u64, cx)?;
+    let mut crossed: Vec<usize> = (0..slots.len()).collect();
+    // perf: #3597: a slot is found cut only once the blend is built; then all found so are left to their
+    // walls, and the rest is built again. So there is one start more than slots at most
+    loop {
+        match with_slots(body, asks, opts, (ends, slots, &crossed), meter, cx)? {
+            Start::Done(answer) => return Ok(answer),
+            Start::Cut(cut) => {
+                drop(cx.scratch.take_owed(mark));
+                meter.pay(crossed.len() as u64, cx)?;
+                crossed.retain(|i| !cut.contains(i));
+            }
+        }
+    }
+}
+
+/// [`on_quadrics`] with the blend going on across the slots at the places `crossed`; the pieces at any
+/// other each end on their wall.
+fn with_slots(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (ends, slots, crossed): (&[LoneEnd], &[Slot], &[usize]),
+    meter: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Start, InsertError> {
+    let mark = cx.scratch.owed_mark();
     // the slots both of whose pieces are picked, but one in which something stands at a foot, or in the
     // way of the blend of a convex edge: there each piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
     let mut standing: Vec<(usize, Brep)> = Vec::new();
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     let mut left = None;
-    for (i, s) in slots.iter().enumerate() {
+    for (i, s) in crossed.iter().filter_map(|i| Some((*i, slots.get(*i)?))) {
         let (mut read, mut made, mut failed) = (Some(s), false, false);
         while let Some(r) = read {
             let tried = cx.scratch.owed_mark();
@@ -3165,7 +3196,7 @@ fn on_quadrics(
                         // what stands in the blend's way leaves each piece to its wall
                         let mut cut = false;
                         for b in columns.iter().filter_map(|c| c.stands.as_ref()) {
-                            cut |= r.cuts(b, |work| meter.pay(work, cx))?;
+                            cut |= r.cuts(b, meter, cx)?;
                         }
                         if cut {
                             drop(cx.scratch.take_owed(tried));
@@ -3188,24 +3219,25 @@ fn on_quadrics(
             read = r.other();
         }
         if !made && failed {
-            return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt)));
+            return Ok(Start::Done(Err((s.edge, s.wall, BesideWhy::NotBuilt))));
         }
         if !made && s.over {
             // over a window's ceiling the ordinary blend would leave out what it cuts off there
             if !s.round {
-                return Ok(Err((s.edge, s.wall, BesideWhy::NotClear)));
+                return Ok(Start::Done(Err((s.edge, s.wall, BesideWhy::NotClear))));
             }
             left = left.or(Some((s.edge, s.wall)));
         }
     }
     let lone = ends.first().map(|l| (l.edge, l.wall));
-    let slot = slots.first().filter(|_| !run_on.is_empty());
+    let first = crossed.first().and_then(|i| slots.get(*i));
+    let slot = first.filter(|_| !run_on.is_empty());
     let Some((edge, wall)) = lone.or_else(|| slot.map(|s| (s.edge, s.wall))) else {
-        return Ok(Ok(None));
+        return Ok(Start::Done(Ok(None)));
     };
     // round a circle the ordinary blend is asked first, but it is not asked here
     if let Some((edge, wall)) = left {
-        return Ok(Err((edge, wall, BesideWhy::NotClear)));
+        return Ok(Start::Done(Err((edge, wall, BesideWhy::NotClear))));
     }
     let mut asked: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
     for a in asks {
@@ -3232,7 +3264,7 @@ fn on_quadrics(
             .and_then(|[a, b]| Some(body.vertex(a)?.point().distance(body.vertex(b)?.point())))
             .unwrap_or(0.0);
         let Some(notch) = l.notch(length) else {
-            return Ok(Err((l.edge, l.wall, BesideWhy::PastThePart)));
+            return Ok(Start::Done(Err((l.edge, l.wall, BesideWhy::PastThePart))));
         };
         if l.level {
             blocks.push(notch);
@@ -3240,7 +3272,7 @@ fn on_quadrics(
         }
         notches.push(notch);
         if l.fill && !bends_one_way(&mut bends, l.wall, l.bend) {
-            return Ok(Err((l.edge, l.wall, BesideWhy::MixedBends)));
+            return Ok(Start::Done(Err((l.edge, l.wall, BesideWhy::MixedBends))));
         }
         if !l.fill || filled.contains(&l.wall) {
             continue;
@@ -3257,7 +3289,7 @@ fn on_quadrics(
                     }
                 }
             }
-            Err(why) => return Ok(Err((l.edge, l.wall, why))),
+            Err(why) => return Ok(Start::Done(Err((l.edge, l.wall, why)))),
         }
     }
     // an opening with both its pieces picked alike beside these ends is filled too: one blend
@@ -3298,7 +3330,7 @@ fn on_quadrics(
             Err(e) => meter.failed(e.kind(), || crate::insert::OverOpeningWhy::Plan(e), cx)?,
         };
         let Some(bend) = bend.filter(|b| bends_one_way(&mut bends, at.wall, *b)) else {
-            return Ok(Err((edge, at.wall, BesideWhy::MixedBends)));
+            return Ok(Start::Done(Err((edge, at.wall, BesideWhy::MixedBends))));
         };
         if filled.contains(&at.wall) {
             continue;
@@ -3315,13 +3347,17 @@ fn on_quadrics(
     let mut columns = match columns(body, &plans, true, meter, cx)? {
         Columns::Made(c) => c,
         Columns::Inapplicable => {
-            return Ok(Err((edge, wall, BesideWhy::NotClear)));
+            return Ok(Start::Done(Err((edge, wall, BesideWhy::NotClear))));
         }
-        Columns::Failed => return Ok(Err((edge, wall, BesideWhy::NotBuilt))),
+        Columns::Failed => return Ok(Start::Done(Err((edge, wall, BesideWhy::NotBuilt)))),
     };
     // perf: PF12383: per end on a step, a prism, a cut and the two Booleans of a filling
     for block in &blocks {
-        let not_built = Ok(Err((block.edge, block.wall, BesideWhy::NotBuilt)));
+        let not_built = Ok(Start::Done(Err((
+            block.edge,
+            block.wall,
+            BesideWhy::NotBuilt,
+        ))));
         let Some(col) = block.solid(meter, cx)? else {
             return not_built;
         };
@@ -3361,15 +3397,14 @@ fn on_quadrics(
             for (i, stood) in &standing {
                 let lost = meter.op(stood, &d.done.body, scx_boolean::BooleanOp::Subtract, cx)?;
                 let Some(lost) = lost else {
-                    return Ok(Err((edge, wall, BesideWhy::NotBuilt)));
+                    return Ok(Start::Done(Err((edge, wall, BesideWhy::NotBuilt))));
                 };
                 if lost.body.faces().len() > 0 {
                     cut.insert(*i);
                 }
             }
             if !cut.is_empty() {
-                drop(cx.scratch.take_owed(mark));
-                return on_quadrics(body, asks, opts, (ends, &without(slots, &cut)), meter, cx);
+                return Ok(Start::Cut(cut));
             }
             d.done.report.work = d.done.report.work.saturating_add(meter.used() - before);
             let before = meter.used();
@@ -3377,14 +3412,16 @@ fn on_quadrics(
             let spent = meter.used().saturating_sub(before);
             cx.scratch.note_charged(spent);
             d.done.report.work = d.done.report.work.saturating_add(spent);
-            Ok(if named? {
+            Ok(Start::Done(if named? {
                 Ok(Some(d))
             } else {
                 Err((edge, wall, BesideWhy::NotBuilt))
-            })
+            }))
         }
-        Ok(None) => Ok(Err((edge, wall, BesideWhy::NotBuilt))),
-        Err(InsertError::BesideOpening { edge, wall, why }) => Ok(Err((edge, wall, why))),
+        Ok(None) => Ok(Start::Done(Err((edge, wall, BesideWhy::NotBuilt)))),
+        Err(InsertError::BesideOpening { edge, wall, why }) => {
+            Ok(Start::Done(Err((edge, wall, why))))
+        }
         Err(e) => Err(e),
     }
 }
