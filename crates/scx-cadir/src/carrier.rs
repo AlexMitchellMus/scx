@@ -36,7 +36,7 @@ const SIMILARITY: f64 = 64.0 * f64::EPSILON;
 /// through.
 const POINT_UNITS: u64 = 4;
 
-/// How many units of work go between two questions for the stop.
+/// The most placements applied between two questions for the stop.
 const BLOCK: usize = 1 << 16;
 
 /// What pays for resolving a carrier, and what ends it.
@@ -54,6 +54,8 @@ impl Room<'_> {
     }
 
     fn go_on(&self) -> Result<(), Cause> {
+        #[cfg(test)]
+        tests::asked(self.stop);
         (self.stop.check()).map_err(|_| Cause::Build(BuildError::Cancelled))
     }
 }
@@ -110,56 +112,76 @@ impl Rigid {
 struct Placements(Vec<Rigid>);
 
 impl Placements {
-    fn point(&self, p: [f64; 3]) -> [f64; 3] {
-        self.0.iter().fold(p, |p, r| r.point(p))
-    }
-
-    fn dir(&self, v: [f64; 3]) -> [f64; 3] {
-        self.0.iter().fold(v, |v, r| r.dir(v))
-    }
-
-    fn placement(&self, p: &geom::Placement) -> geom::Placement {
-        geom::Placement {
-            origin: self.point(p.origin),
-            axis: p.axis.map(|a| self.dir(a)),
-            ref_direction: p.ref_direction.map(|x| self.dir(x)),
+    /// Puts each of `vs` through all placements, `by` one at a time, and asks for the stop on the way,
+    /// however many points or placements there are.
+    fn through(
+        &self,
+        vs: &mut [[f64; 3]],
+        by: impl Fn(&Rigid, [f64; 3]) -> [f64; 3],
+        room: &Room<'_>,
+    ) -> Result<(), Cause> {
+        for part in self.0.chunks(BLOCK) {
+            for some in vs.chunks_mut((BLOCK / part.len().max(1)).max(1)) {
+                room.go_on()?;
+                for v in some {
+                    *v = part.iter().fold(*v, |v, r| by(r, v));
+                }
+            }
         }
+        Ok(())
     }
 
-    /// Pays for `n` points moved and kept.
-    fn pay(&self, n: usize, room: &mut Room<'_>) -> Result<(), Cause> {
+    fn point(&self, p: [f64; 3], room: &Room<'_>) -> Result<[f64; 3], Cause> {
+        let mut one = [p];
+        self.through(&mut one, Rigid::point, room)?;
+        Ok(one[0])
+    }
+
+    fn dir(&self, v: [f64; 3], room: &Room<'_>) -> Result<[f64; 3], Cause> {
+        let mut one = [v];
+        self.through(&mut one, Rigid::dir, room)?;
+        Ok(one[0])
+    }
+
+    fn placement(&self, p: &geom::Placement, room: &Room<'_>) -> Result<geom::Placement, Cause> {
+        let dir = |v: Option<[f64; 3]>| v.map(|v| self.dir(v, room)).transpose();
+        Ok(geom::Placement {
+            origin: self.point(p.origin, room)?,
+            axis: dir(p.axis)?,
+            ref_direction: dir(p.ref_direction)?,
+        })
+    }
+
+    /// Pays for `points` moved and kept, and for `numbers` copied beside them: knots, their
+    /// multiplicities and weights, which nothing has held against the points yet.
+    fn pay(&self, points: usize, numbers: usize, room: &mut Room<'_>) -> Result<(), Cause> {
         let each = POINT_UNITS.saturating_add(self.0.len() as u64);
-        room.charge(each.saturating_mul(n as u64))
-    }
-
-    /// The points moved, which are paid for ([`Self::pay`]).
-    fn points(&self, ps: &[[f64; 3]], room: &Room<'_>) -> Result<Vec<[f64; 3]>, Cause> {
-        let mut out = Vec::with_capacity(ps.len());
-        for block in ps.chunks((BLOCK / self.0.len().max(1)).max(1)) {
-            room.go_on()?;
-            out.extend(block.iter().map(|&p| self.point(p)));
-        }
-        Ok(out)
+        let points = each.saturating_mul(points as u64);
+        room.charge(points.saturating_add(numbers as u64))
     }
 
     fn curve(&self, c: &geom::Curve, room: &mut Room<'_>) -> Result<geom::Curve, Cause> {
         use geom::Curve as C;
-        let points = match c {
-            C::BSpline(b) => b.points.len(),
-            C::Polyline(p) => p.len(),
-            _ => 1,
+        let (points, numbers) = match c {
+            C::BSpline(b) => {
+                let weights = b.weights.as_ref().map_or(0, Vec::len);
+                let knots = b.knots.len() + b.multiplicities.len();
+                (b.points.len(), weights + knots)
+            }
+            C::Polyline(p) => (p.len(), 0),
+            _ => (1, 0),
         };
-        self.pay(points, room)?;
+        self.pay(points, numbers, room)?;
         Ok(match c {
             C::Line { origin, vector } => C::Line {
-                origin: self.point(*origin),
+                origin: self.point(*origin, room)?,
                 vector: geom::Vector {
-                    orientation: self.dir(vector.orientation),
+                    orientation: self.dir(vector.orientation, room)?,
                     ..*vector
                 },
             },
             C::Circle { position, radius } => C::Circle {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 radius: *radius,
             },
             C::Ellipse {
@@ -167,7 +189,7 @@ impl Placements {
                 semi_axis_1,
                 semi_axis_2,
             } => C::Ellipse {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 semi_axis_1: *semi_axis_1,
                 semi_axis_2: *semi_axis_2,
             },
@@ -176,7 +198,7 @@ impl Placements {
                 semi_axis,
                 semi_imag_axis,
             } => C::Hyperbola {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 semi_axis: *semi_axis,
                 semi_imag_axis: *semi_imag_axis,
             },
@@ -184,14 +206,19 @@ impl Placements {
                 position,
                 focal_dist,
             } => C::Parabola {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 focal_dist: *focal_dist,
             },
-            C::BSpline(b) => C::BSpline(Box::new(geom::BSplineCurve {
-                points: self.points(&b.points, room)?,
-                ..(**b).clone()
-            })),
-            C::Polyline(p) => C::Polyline(self.points(p, room)?),
+            C::BSpline(b) => {
+                let mut b = b.clone();
+                self.through(&mut b.points, Rigid::point, room)?;
+                C::BSpline(b)
+            }
+            C::Polyline(p) => {
+                let mut p = p.clone();
+                self.through(&mut p, Rigid::point, room)?;
+                C::Polyline(p)
+            }
             // Only the kinds above are made from a model's carriers.
             other => other.clone(),
         })
@@ -199,17 +226,26 @@ impl Placements {
 
     fn surface(&self, s: &geom::Surface, room: &mut Room<'_>) -> Result<geom::Surface, Cause> {
         use geom::Surface as S;
-        let points = match s {
-            S::BSpline(b) => b.points.iter().map(Vec::len).sum(),
-            _ => 1,
+        let (points, numbers) = match s {
+            S::BSpline(b) => {
+                let weights = b.weights.as_deref().unwrap_or_default();
+                // The rows before they are counted: nothing says that there is a point in each.
+                room.charge((b.points.len() + weights.len()) as u64)?;
+                let knots = b.u_knots.len() + b.v_knots.len();
+                let repeats = b.u_multiplicities.len() + b.v_multiplicities.len();
+                let weights: usize = weights.iter().map(Vec::len).sum();
+                let points = b.points.iter().map(Vec::len).sum();
+                (points, weights + knots + repeats)
+            }
+            _ => (1, 0),
         };
-        self.pay(points, room)?;
+        self.pay(points, numbers, room)?;
         Ok(match s {
             S::Plane { position } => S::Plane {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
             },
             S::Cylinder { position, radius } => S::Cylinder {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 radius: *radius,
             },
             S::Cone {
@@ -217,12 +253,12 @@ impl Placements {
                 radius,
                 semi_angle,
             } => S::Cone {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 radius: *radius,
                 semi_angle: *semi_angle,
             },
             S::Sphere { position, radius } => S::Sphere {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 radius: *radius,
             },
             S::Torus {
@@ -230,27 +266,28 @@ impl Placements {
                 major_radius,
                 minor_radius,
             } => S::Torus {
-                position: self.placement(position),
+                position: self.placement(position, room)?,
                 major_radius: *major_radius,
                 minor_radius: *minor_radius,
             },
-            S::BSpline(b) => S::BSpline(Box::new(geom::BSplineSurface {
-                points: (b.points.iter())
-                    .map(|row| self.points(row, room))
-                    .collect::<Result<_, _>>()?,
-                ..(**b).clone()
-            })),
+            S::BSpline(b) => {
+                let mut b = b.clone();
+                for row in &mut b.points {
+                    self.through(row, Rigid::point, room)?;
+                }
+                S::BSpline(b)
+            }
             S::Revolution { profile, axis } => S::Revolution {
                 profile: Arc::new(self.curve(profile, room)?),
                 axis: geom::Axis1 {
-                    origin: self.point(axis.origin),
-                    direction: axis.direction.map(|d| self.dir(d)),
+                    origin: self.point(axis.origin, room)?,
+                    direction: (axis.direction.map(|d| self.dir(d, room))).transpose()?,
                 },
             },
             S::Extrusion { profile, vector } => S::Extrusion {
                 profile: Arc::new(self.curve(profile, room)?),
                 vector: geom::Vector {
-                    orientation: self.dir(vector.orientation),
+                    orientation: self.dir(vector.orientation, room)?,
                     ..*vector
                 },
             },
@@ -488,8 +525,8 @@ impl<'m> Carriers<'m> {
         own(&mut self.curves, i, at, room, |place, from, room| {
             Ok(match from {
                 Made::Point(p) => {
-                    place.pay(1, room)?;
-                    Made::Point(place.point(*p))
+                    place.pay(1, 0, room)?;
+                    Made::Point(place.point(*p, room)?)
                 }
                 Made::Curve(c) => Made::Curve(Arc::new(place.curve(c, room)?)),
             })
@@ -936,11 +973,38 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
 
     use super::*;
     use crate::{Curve, LengthUnit, NurbsCurve, NurbsSurface, Surface};
 
     const LINKS: usize = 2_000;
+
+    /// For each thread that asks ([`ask`]): how many questions for the stop it has had since, and the
+    /// one that finds the stop set.
+    static ASKED: Mutex<Vec<(ThreadId, usize, usize)>> = Mutex::new(Vec::new());
+
+    /// Counts a question for `stop`, and sets it at the one chosen.
+    pub(super) fn asked(stop: &Stop) {
+        let me = std::thread::current().id();
+        if let Some((_, n, at)) = ASKED.lock().unwrap().iter_mut().find(|a| a.0 == me) {
+            *n += 1;
+            if n == at {
+                stop.set();
+            }
+        }
+    }
+
+    /// Counts this thread's questions anew, the stop set at question `at`; gives how many there were.
+    fn ask(at: usize) -> usize {
+        let me = std::thread::current().id();
+        let mut all = ASKED.lock().unwrap();
+        let was = all.iter().position(|a| a.0 == me);
+        let was = was.map_or(0, |i| all.swap_remove(i).1);
+        all.push((me, 0, at));
+        was
+    }
 
     /// The placement of link `i`: a turn about z by the angle whose sine is 0.6, or about x by the one
     /// whose sine is 0.28, and a shift.
@@ -1159,9 +1223,9 @@ mod tests {
     }
 
     /// What resolving the last carrier of [`chained`] costs: each link once to follow the chain and
-    /// once to go back along it, and each of its 3 points, moved over each half of the chain, four
-    /// units and one for each placement.
-    const ALL: u64 = 2 * LINKS as u64 + 3 * (2 * POINT_UNITS + LINKS as u64);
+    /// once to go back along it, each of its 3 points, moved over each half of the chain, four
+    /// units and one for each placement, and each half's copy of 5 knots and their multiplicities.
+    const ALL: u64 = 2 * LINKS as u64 + 3 * (2 * POINT_UNITS + LINKS as u64) + 2 * 10;
 
     /// The curve at the end of [`chained`] on `limit` units, and what was used of them.
     fn last(
@@ -1264,5 +1328,153 @@ mod tests {
             assert_eq!(on(limit), Err(ErrorKind::Exhausted), "{limit}");
         }
         assert_eq!(on(ALL), Ok(()));
+    }
+
+    /// The stop set at any one of the questions for it ends the work there: nothing is asked or done
+    /// after it, and the carrier is whole when it is asked for again.
+    #[test]
+    fn a_stop_on_the_way_ends_a_carrier_where_it_is_set() {
+        let model = chained();
+        let ids = Index::new(&model);
+        let on = |carriers: &mut Carriers<'_>, at: usize| {
+            ask(at);
+            let made = last(carriers, &ids, ALL, &Stop::new()).0;
+            let asked = ask(usize::MAX);
+            (made, asked)
+        };
+        let (whole, all) = on(&mut Carriers::new(&model, 1.0), usize::MAX);
+        let whole = curve_points(&whole.unwrap());
+        // Each link twice, and for each half what is paid and the points.
+        assert!(all > 2 * LINKS + 2, "{all}");
+        for at in [1, LINKS / 2, LINKS, LINKS + 1, 2 * LINKS + 1, all - 1, all] {
+            let mut carriers = Carriers::new(&model, 1.0);
+            let (made, asked) = on(&mut carriers, at);
+            assert_eq!(made.expect_err("stopped").kind(), ErrorKind::Cancelled);
+            assert_eq!(asked, at);
+            let (again, _) = on(&mut carriers, usize::MAX);
+            assert_eq!(curve_points(&again.unwrap()), whole, "{at}");
+        }
+    }
+
+    /// However long the chain, the stop is asked for again after [`BLOCK`] placements, for a point, a
+    /// direction and a list alike, and they end where one placement after another puts them.
+    #[test]
+    fn a_stop_is_heard_within_a_long_chain() {
+        let links: Vec<Rigid> = (0..5 * BLOCK / 2)
+            .map(|i| rigid(&step(i % LINKS), 1.0).unwrap())
+            .collect();
+        let (mut paid, stop) = (Budget::unlimited(), Stop::new());
+        let room = Room {
+            budget: &mut paid,
+            stop: &stop,
+        };
+        let from = [0.5, -0.25, 2.0];
+        let point = links.iter().fold(from, |p, r| r.point(p));
+        let dir = links.iter().fold(from, |v, r| r.dir(v));
+        let place = Placements(links);
+        let asked = || ask(usize::MAX);
+        asked();
+        assert_eq!(place.point(from, &room).unwrap(), point);
+        assert_eq!(asked(), 3);
+        assert_eq!(place.dir(from, &room).unwrap(), dir);
+        assert_eq!(asked(), 3);
+        let mut two = [from; 2];
+        place.through(&mut two, Rigid::point, &room).unwrap();
+        assert_eq!(two, [point; 2]);
+        // Each point by itself in the two whole blocks, both at once in the half one.
+        assert_eq!(asked(), 5);
+        ask(2);
+        let why = place.point(from, &room).unwrap_err();
+        assert_eq!(why.kind(), ErrorKind::Cancelled);
+        assert_eq!(asked(), 2);
+    }
+
+    /// A spline is charged for all that is copied of it, also where it has far more knots, weights or
+    /// empty rows than points: nothing has refused it yet.
+    #[test]
+    fn a_placed_spline_is_charged_for_what_is_beside_its_points() {
+        const MANY: usize = 1_000;
+        let point = vec![[1.0, 2.0, 3.0]];
+        let curve = |knots: usize, weights: Option<usize>| {
+            CurveCarrier::Nurbs(NurbsCurve {
+                degree: 1,
+                knots: vec![0.0; knots],
+                points: point.clone(),
+                weights: weights.map(|n| vec![1.0; n]),
+                periodic: false,
+            })
+        };
+        let surface = |rows: usize, knots: [usize; 2], weights: Option<Vec<Vec<f64>>>| {
+            let mut points = vec![Vec::new(); rows];
+            points[0] = point.clone();
+            SurfaceCarrier::Nurbs(NurbsSurface {
+                u_degree: 1,
+                v_degree: 1,
+                u_knots: vec![0.0; knots[0]],
+                v_knots: vec![0.0; knots[1]],
+                points,
+                weights,
+                u_periodic: false,
+                v_periodic: false,
+            })
+        };
+        let many = MANY as u64;
+        // A link followed and gone back along, and one point through one placement.
+        let least = 2 + POINT_UNITS + 1;
+        let placement = step(0);
+        let basis = || "0".to_owned();
+        for (carrier, beside) in [
+            (curve(0, None), 0),
+            (curve(MANY, None), 2 * many),
+            (curve(0, Some(MANY)), many),
+        ] {
+            let mut model = chained();
+            model.curves[0].carrier = carrier;
+            model.curves[1].carrier = CurveCarrier::Placed {
+                basis: basis(),
+                placement,
+            };
+            let ids = Index::new(&model);
+            let on = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let stop = Stop::new();
+                let mut room = Room {
+                    budget: &mut budget,
+                    stop: &stop,
+                };
+                let made = Carriers::new(&model, 1.0).curve(&ids, 1, &mut room);
+                made.map(|_| ()).map_err(|e| e.kind())
+            };
+            assert_eq!(on(least + beside), Ok(()));
+            assert_eq!(on(least + beside - 1), Err(ErrorKind::Exhausted));
+        }
+        for (carrier, beside) in [
+            (surface(1, [0, 0], None), 1),
+            (surface(MANY, [0, 0], None), many),
+            (surface(1, [MANY, 0], None), 1 + 2 * many),
+            (surface(1, [0, MANY], None), 1 + 2 * many),
+            (surface(1, [0, 0], Some(vec![vec![1.0; MANY]])), 2 + many),
+            (surface(1, [0, 0], Some(vec![Vec::new(); MANY])), 1 + many),
+        ] {
+            let mut model = chained();
+            model.surfaces[0].carrier = carrier;
+            model.surfaces[1].carrier = SurfaceCarrier::Placed {
+                basis: basis(),
+                placement,
+            };
+            let ids = Index::new(&model);
+            let on = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let stop = Stop::new();
+                let mut room = Room {
+                    budget: &mut budget,
+                    stop: &stop,
+                };
+                let made = Carriers::new(&model, 1.0).surface(&ids, 1, &mut room);
+                made.map(|_| ()).map_err(|e| e.kind())
+            };
+            assert_eq!(on(least + beside), Ok(()));
+            assert_eq!(on(least + beside - 1), Err(ErrorKind::Exhausted));
+        }
     }
 }
