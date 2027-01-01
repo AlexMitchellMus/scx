@@ -3272,7 +3272,7 @@ fn whole_rims(
         if own.loops.len() != top.loops.len() {
             continue;
         }
-        // the uses of both, which the look for what is left ([`left_of`]) goes over too
+        // the uses of both, which the look for what is left ([`rings_left`]) goes over too
         for l in own.loops.iter().chain(&top.loops) {
             pay(look, l.uses.len(), stop)?;
         }
@@ -3286,7 +3286,7 @@ fn whole_rims(
             }
             continue;
         }
-        match left_of((body, own), (cavity, top), look, stop)? {
+        match rings_left((body, own), (cavity, top), look, stop)? {
             Some(rings) if rings.len() < own.loops.len() => {
                 whole.insert(o, rings);
             }
@@ -3300,7 +3300,7 @@ fn whole_rims(
         let (Some(own), Some(top)) = (body.face(o), cavity.face(o)) else {
             continue;
         };
-        if let Some(rings) = left_of((body, own.record()), (cavity, top.record()), look, stop)? {
+        if let Some(rings) = rings_left((body, own.record()), (cavity, top.record()), look, stop)? {
             whole.insert(o, rings);
         }
     }
@@ -3311,7 +3311,7 @@ fn whole_rims(
 /// it, a loop the cavity left as it was leaving none ([`same_places`]). `None` where a loop of one is not
 /// found again in the other, or a ring is not proved one ([`rings_stand`]). The uses of both are paid for
 /// by the caller.
-fn left_of(
+fn rings_left(
     (body, own): (&Brep, &FaceRecord),
     (cavity, top): (&Brep, &FaceRecord),
     look: &mut Budget,
