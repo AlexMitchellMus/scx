@@ -8,8 +8,10 @@
 //! - it is longer than twice the way it moves, and so is every edge that ends where it does;
 //! - every other edge of the body is farther than that from the line as drawn and from the new one, over
 //!   the whole of each (their boxes are, split where they are not: [`Room::apart`]), but for one that
-//!   shares its corner. So it is farther than one and a half times the move from every line between the
-//!   two. The same holds for a point that a face names as a bound;
+//!   shares its corner. Each point of either line is within the move of one of the other (proved both
+//!   ways before this is asked), so each point of a segment that joins two such is within half a move of
+//!   one of its ends, and more than one and a half moves are left to what stays. The same holds for a
+//!   point that a face names as a bound;
 //! - an edge that shares its corner leaves that at 45 degrees or more from both lines ([`from_corner`]),
 //!   seen on the wall, or in space where it is steep to the wall. As long as
 //!   both turn by no more than 20 degrees from there, proved by their tangents' cones ([`Run`]), they
@@ -28,8 +30,9 @@
 //! off the wall. So an edge that crosses the wall near the seam holds it as well.
 //!
 //! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. Two
-//! that share no corner, both to be laid, were each farther from the other's old line than twice its own
-//! move, and stay apart, whichever of them is laid. Two that share one may start at different places: the
+//! that share no corner, both to be laid, stay apart, whichever of them is laid: the new line of the one
+//! that moves the more, by `D`, is farther than `2 D` from the other's old line, and no point of the
+//! other's new line is farther than `D` from that, so more than `D` is left between the two. Two that share one may start at different places: the
 //! corner can lie off both, and each starts at the foot of its own end. Their new lines are compared with
 //! each other before any is laid ([`both_compatible`]), and both stay as drawn where they are not proved
 //! to go apart.

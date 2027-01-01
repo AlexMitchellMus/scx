@@ -343,7 +343,8 @@ A raise is an increase of an entity's accuracy after it was set. It is legitimat
    vertices, which record how far off them it ends; the report names the gap as the file has it. A
    vertex that only such edges end at, and no face names as a point, is laid on the wall with them.
    A seam without the room for the move stays as drawn, with its gap recorded: one no longer than twice
-   its gap; one with another edge of the body, or a point that bounds a face, nearer than twice the move
+   its gap; one whose line on the wall is not proved, each way, to be no farther from the line as drawn
+   than the gap and the zone; one with another edge of the body, or a point that bounds a face, nearer than twice the move
    to the line as drawn or to the new one; one with a neighbour that leaves their corner at under 45
    degrees, whose turning there is not proved small, that is not proved to meet the moved line at most
    once there, for the line may start beside the corner, or that comes near the two lines again past

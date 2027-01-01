@@ -90,7 +90,7 @@ impl Assembler<'_> {
     /// Lays each seam that is off its one surface on it (module docs).
     ///
     /// perf: a count of the faces' uses, and five feet for each edge between uses on one surface; past
-    /// the zone, its gap from the surface and one search between two curves.
+    /// the zone, its gap from the surface and two searches between two curves.
     pub(super) fn lay_seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         self.lay_all(&mut Work::new(budget, stop))
     }
@@ -339,25 +339,21 @@ impl Assembler<'_> {
             return Ok(None);
         }
         // The same place round the wall: no point of the line as drawn is farther from the new one
-        // than from the wall, but for the zone.
+        // than from the wall, but for the zone, and none of the new one from the line as drawn. The first
+        // alone leaves the new one free to run off between two feet and back.
         let within = gap + zone;
         let aim = Aim::Decide {
             allowance: within,
             // the zone parts the two, so to a share of it and not of the gap ([`Aim::near`])
             width: zone * WITHIN_SHARE,
         };
-        let moved = curve_curve_gap(
-            &curve,
-            &interval,
-            &laid.curve,
-            &laid.over,
-            aim,
-            work.budget,
-            work.stop,
-        );
-        work.charge(1)?;
-        if !moved.is_ok_and(|m| m.upper() <= within) {
-            return Ok(None);
+        let lines = [(&curve, &interval), (&laid.curve, &laid.over)];
+        for [(a, a_over), (b, b_over)] in [lines, [lines[1], lines[0]]] {
+            let moved = curve_curve_gap(a, a_over, b, b_over, aim, work.budget, work.stop);
+            work.charge(1)?;
+            if !moved.is_ok_and(|m| m.upper() <= within) {
+                return Ok(None);
+            }
         }
         let room = match &mut before.room {
             Some(room) => room,
@@ -1143,6 +1139,62 @@ mod tests {
                     let told = end_to_end(&a, &b, 1.0, [&flat(), other]);
                     assert_eq!(told, [laid, false], "{x} {turned} {other:?}");
                 }
+            }
+        }
+    }
+
+    /// Each line is drawn straight, but its surface's own line at the same place runs off by `h` and back
+    /// within 0.0002, toward the other's: each old point has a new one near it, and the new ones at the
+    /// peak have no old one. At 0.3 the two would cross twice, each farther than twice its move from the
+    /// other as drawn. Both stay, and both are laid where the lines are straight.
+    #[test]
+    fn a_line_that_runs_off_between_its_feet_is_not_laid() {
+        let chart = |h: f64| {
+            let (c, d) = (-0.75, 1e-4);
+            let u = [-2.0, c - d, c, c + d, 2.0];
+            let knots = KnotVector::new(1, vec![-2.0, -2.0, c - d, c, c + d, 2.0, 2.0]).unwrap();
+            let across = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+            let net = (u.iter())
+                .flat_map(|&u| [-2.0, 2.0].map(|v| [u, if u == c { v + h } else { v }, 0.0]))
+                .collect();
+            let net = Net::new(5, 2, net).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(knots, across, net, None).unwrap(),
+            ))
+        };
+        for gap in [0.001, GAP] {
+            let [a, b] = [0.0, 0.5].map(|y| line(Point3::new(-1.0, y, gap), Vec3::X));
+            for (h, laid) in [(0.0, true), (0.2, false), (0.3, false)] {
+                let told = end_to_end(&a, &b, 2.0, [&chart(h), &chart(-h)]);
+                assert_eq!(told, [laid; 2], "{gap} {h}");
+            }
+        }
+        // each way is paid for and hears the stop
+        let doc = Document::default();
+        let a = line(Point3::new(-1.0, 0.0, GAP), Vec3::X);
+        for (h, laid) in [(0.0, 1), (0.3, 0)] {
+            let lay = |units: u64, look: Option<usize>| {
+                let mut asm = seamed(&doc, &chart(h), &[(&a, [0.0, 2.0])], true);
+                let (mut budget, stop) = (Budget::new(units), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                work.looks.1 = look;
+                let done = asm.lay_all(&mut work).map_err(|e| e.kind());
+                let looks = work.looks.0;
+                (done, budget.used(), looks, asm.raised.len())
+            };
+            let (done, needs, looks, raised) = lay(1 << 24, None);
+            assert_eq!((done, raised), (Ok(()), laid));
+            assert_eq!(lay(needs, None).0, Ok(()));
+            for less in 1..=needs.min(60) {
+                let short = lay(needs - less, None);
+                assert_eq!(short.0, Err(ErrorKind::Exhausted), "{h} {less}");
+            }
+            for k in 1..=looks {
+                assert_eq!(
+                    lay(1 << 24, Some(k)).0,
+                    Err(ErrorKind::Cancelled),
+                    "{h} {k}"
+                );
             }
         }
     }
