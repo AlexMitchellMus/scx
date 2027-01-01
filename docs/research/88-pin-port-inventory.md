@@ -134388,6 +134388,15 @@ The pin's figures are lower than research 88's PF4865 table (1.46G there for the
   failure.
 - retries: none new (RD100 as PF4899). slow-downs: each draft finish reads `uv_extent` of each
   written analytic face's old record the first time it is written (a cell, often filled).
+
+## Delete Face under a later round that rolled round the picks' ends, as built (12-31)
+
+A later round that rolls round an upright round's end is a piece of a ring there, no free-form patch, so `delete_faces_past_later_round` (PF4855) didn't see it and refused (#1264, a part of its fourth task).
+
+- **Seen as a later round's:** a piece of a ring whose tube is that round, beside a pick that is a round itself (smooth into two other faces). A free-form patch among them decides first, as before. Where the way over a ring fails, the delete's first refusal stands.
+- **Several later rounds of one radius** (both sides of a wall) come off together and go back together. Rings of two radii are refused by name (`LaterRoundCorner`); that was a refusal before too, since no ring was looked at.
+- Tests: scx-blend `delete_later_round`, by volumes by hand. sampled: none. retries: none new. slow-downs: none.
+
 ## PF4995 plan and slice S2 as built (12-16)
 
 - Plan: research 107 (app geometry onto scx maths): every `cad-geom` module's scx home, the

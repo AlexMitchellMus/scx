@@ -19,7 +19,12 @@
 //! arcs (its rails may be arcs of larger radii along a support). A free-form face beside a
 //! selected face is a later round's patch (the pin's `corner_patch`) where that round has more
 //! than one face and its radius is not the selected face's own (a round of the same radius
-//! running on from it is the next round of its own chain).
+//! running on from it is the next round of its own chain). So is a piece of a ring whose tube is the
+//! round: the later round rolled round the selected round's end, as round a pocket's floor or a boss's
+//! top; only beside a selected face that is a round itself, smooth into two faces. Where the selection
+//! ends in several later rounds of one radius (on both sides of a wall), they come off and go back
+//! together; rounds of two radii are refused by name. Where a free-form patch is among them it decides
+//! the radius.
 //!
 //! **Putting it back**: each of the later round's faces not beside the selection is marked by a
 //! point inside it (its middle; else the middle of one of its rails). Each mark's edge on the
@@ -84,8 +89,9 @@ use crate::{
 /// # Errors
 ///
 /// [`scx_local::delete_faces`]'s refusal where no later round's corner patch lies beside the
-/// faces; [`DeleteRefusal::LaterRoundCorner`] where one does and the later round cannot be
-/// taken off and put back; [`LocalError::Stopped`] when the stop flag was set; a spent budget or a
+/// faces, or a piece of a ring does and that later round cannot be taken off and put back;
+/// [`DeleteRefusal::LaterRoundCorner`] where a free-form patch does and it cannot, or where pieces of
+/// rings of two radii do; [`LocalError::Stopped`] when the stop flag was set; a spent budget or a
 /// fault met while the later round's ends were read.
 pub fn delete_faces_past_later_round(
     body: &Brep,
@@ -108,9 +114,24 @@ pub fn delete_faces_past_later_round(
     };
     let del: BTreeSet<FaceId> = faces.iter().copied().collect();
     let tol = cx.doc.resolution().zone().mm();
-    let Some((patch, by)) = corner_patch(body, &del, tol) else {
+    let patches = corner_patches(body, &del, tol, cx)?;
+    // A free-form patch decides first.
+    let Some(&Patch {
+        face: patch,
+        by,
+        radius,
+        ring,
+        ..
+    }) = patches.iter().find(|p| !p.ring).or_else(|| patches.first())
+    else {
         return Err(name_ends_left(body, picked, faces, refused, cx));
     };
+    // The rounds of the one radius go off and back on as one.
+    let later = patches
+        .iter()
+        .filter(|p| (p.radius - radius).abs() <= tol)
+        .flat_map(|p| p.faces.iter().copied())
+        .collect();
     // an end that is not shown to close stays, and no other route may take it
     if !left.is_empty()
         || matches!(
@@ -120,14 +141,21 @@ pub fn delete_faces_past_later_round(
     {
         return Err(name_ends_left(body, picked, faces, refused, cx));
     }
+    // Of two radii neither comes off without the other.
+    let other = patches.iter().find(|p| (p.radius - radius).abs() > tol);
+    if let Some(&Patch { face, by, .. }) = other.filter(|_| ring) {
+        return Err(DeleteRefusal::LaterRoundCorner { face, by }.into());
+    }
     let mark = cx.scratch.owed_mark();
-    match through_later_round(body, &del, patch, tol, cx)? {
+    match through_later_round(body, &del, (later, radius), tol, cx)? {
         Some(mut done) => {
             // retry: the pin's fallback after its round removal refused (RD98)
             cx.scratch.owe(Owed::PinRetry, None);
             done.settle(cx.scratch, mark);
             Ok(say_ends_gone(done, body, picked, faces))
         }
+        // a ring stands beside a wall as well, whose own refusal says more
+        None if ring => Err(name_ends_left(body, picked, faces, refused, cx)),
         None => Err(DeleteRefusal::LaterRoundCorner { face: patch, by }.into()),
     }
 }
@@ -220,26 +248,75 @@ fn later_round(
     (faces.len() > 1).then_some((faces, radius))
 }
 
-/// A free-form face beside a deleted face `by`, not deleted, that is the corner patch of a
-/// later round of another radius than `by`'s, as `(patch, by)` (the pin's `corner_patch`).
-fn corner_patch(body: &Brep, del: &BTreeSet<FaceId>, tol: f64) -> Option<(FaceId, FaceId)> {
+/// The free-form faces and ring pieces beside a deleted face `by`, not deleted, that are the corner patches
+/// of later rounds of another radius than `by`'s (the pin's `corner_patch`), with the round of each. A ring
+/// piece is one where the round rolled round an upright round's foot or top, the ring's tube the round.
+fn corner_patches(
+    body: &Brep,
+    del: &BTreeSet<FaceId>,
+    tol: f64,
+    cx: &Cx<'_>,
+) -> Result<Vec<Patch>, LocalError> {
     let mut found = BTreeSet::new();
     for &by in del {
         found.extend(
             across(body, by)
                 .into_iter()
-                .filter(|&(_, f)| !del.contains(&f) && surface(body, f).is_some_and(free_form))
+                .filter(|(_, f)| !del.contains(f))
                 .map(|(_, f)| (f, by)),
         );
     }
-    found.into_iter().find(|&(f, by)| {
-        let Some((_, radius)) = later_round(body, del, f, tol) else {
-            return false;
+    let mut patches = Vec::new();
+    for (face, by) in found {
+        let tube = match surface(body, face) {
+            Some(Surface::Torus(t)) => Some(t.minor().mm()),
+            Some(s) if free_form(s) => None,
+            _ => continue,
         };
-        surface(body, by)
-            .and_then(round_radius)
-            .is_none_or(|r| (r - radius).abs() > tol)
-    })
+        let Some((faces, radius)) = later_round(body, del, face, tol) else {
+            continue;
+        };
+        let other = |r: f64| (r - radius).abs() > tol;
+        let own = surface(body, by).and_then(round_radius);
+        if !own.is_none_or(other) || tube.is_some_and(other) {
+            continue;
+        }
+        let ring = tube.is_some();
+        if ring && (own.is_none() || !rolls_between(body, by, face, cx)?) {
+            continue;
+        }
+        patches.push(Patch {
+            face,
+            by,
+            faces,
+            radius,
+            ring,
+        });
+    }
+    Ok(patches)
+}
+
+/// Whether face `f` runs on smoothly into two faces or more besides `but`, as a round does into its supports.
+fn rolls_between(body: &Brep, f: FaceId, but: FaceId, cx: &Cx<'_>) -> Result<bool, LocalError> {
+    let mut into = BTreeSet::new();
+    for (e, g) in across(body, f) {
+        if g != but && !into.contains(&g) && join(body, e, cx)? == Some(true) {
+            into.insert(g);
+        }
+    }
+    Ok(into.len() > 1)
+}
+
+/// A later round's corner patch.
+struct Patch {
+    face: FaceId,
+    /// The deleted face it lies beside.
+    by: FaceId,
+    /// The later round's faces, and its radius.
+    faces: BTreeSet<FaceId>,
+    radius: f64,
+    /// Whether it is a piece of a ring and no free-form patch.
+    ring: bool,
 }
 
 /// A point of the later round's face `f` to find it again by: its middle, else the middle of
@@ -402,19 +479,16 @@ fn ends_kept(
     Ok((EndStyle::Square, run_on.chain(rises).collect()))
 }
 
-/// The later round off, the faces `del` off, the later round back on (module docs; the pin's
+/// The later rounds `later` of one radius off, the faces `del` off, the later rounds back on (module docs; the pin's
 /// `heal_through_later_round` without its timeline undo). `None` where a step does not go or
 /// the round put back is not the later round.
 fn through_later_round(
     body: &Brep,
     del: &BTreeSet<FaceId>,
-    patch: FaceId,
+    (later, radius): (BTreeSet<FaceId>, f64),
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Deleted>>, LocalError> {
-    let Some((later, radius)) = later_round(body, del, patch, tol) else {
-        return Ok(None);
-    };
     let borders_selection = |f: FaceId| across(body, f).iter().any(|(_, g)| del.contains(g));
     let Some(marks) = later
         .iter()
