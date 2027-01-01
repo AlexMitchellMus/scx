@@ -182197,6 +182197,7 @@ Wall and flat moved in one call are taken as the flat first and then the wall (`
   the wall's net run on past its sides, and not one over the same knots, so the round was found on no face beside it and
   `join`'s `kinds` refused it (`Kind { why: Round }`).
 - **Now:** a support that is a net over the wall's own box is that wall where the wall was `read` from a chamfer or round and the two
-  nets are one within what `on_support` allows. Two nets of one box that no read made are still one record or none.
+  nets are one within what `on_support` allows. Two nets of one box where none was read are compared
+  as records, as before (`beside`).
 - **Not covered:** a wall thicker than the round. It goes another way, and some of those are still refused.
 - Tests: `drafted_foot_chamfer.rs`, against an integral of a program apart. sampled, retries, slow-downs: none new.

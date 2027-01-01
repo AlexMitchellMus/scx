@@ -174,20 +174,30 @@ fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], at: Point3) -> bool {
 }
 
 /// All that `report` leaves open is whether a moved piece of the chamfer and the moved round on it
-/// meet anywhere but at the edge they share, asked at that edge: they are tangent along it.
+/// meet anywhere but at the edge they share, asked within the resolution of that edge: they are
+/// tangent along it. The two are told by how high they reach, in a box of [`SMALL`] with a wall of 0.3
+/// and a round of 0.5: the moved round from 0.3 to 0.36, the chamfer's pieces to more than 1.
 fn round_on_piece(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
+    let reach = |f: FaceId| {
+        let face = made.face(f).unwrap();
+        let tops = face.uses().map(|u| u.start().point().z);
+        (body.face(f).is_none() && matches!(face.surface(), Surface::Nurbs(_)))
+            .then(|| tops.fold(0.0, f64::max))
+    };
+    let round = |f: FaceId| reach(f).is_some_and(|z| z > 0.31 && z < 0.5);
+    let piece = |f: FaceId| reach(f).is_some_and(|z| z > 1.0);
     for open in &report.undecided {
-        let Undecided::SsiRefused {
-            a,
-            b,
-            cause: SsiError::Unresolved { at, .. } | SsiError::Untraced { at, .. },
-        } = open
-        else {
+        let Undecided::SsiRefused { a, b, cause } = open else {
             panic!("{case}: {open:?}");
         };
-        let moved = body.face(*a).is_none() && body.face(*b).is_none();
+        let at = match cause {
+            SsiError::Unresolved { at, size } if size.mm() < 1e-5 => at,
+            SsiError::Untraced { at, .. } => at,
+            _ => panic!("{case}: {open:?}"),
+        };
+        let pair = (round(*a) && piece(*b)) || (piece(*a) && round(*b));
         let beside = share_edge_at(made, [*a, *b], *at);
-        assert!(moved && beside, "{case}: {open:?}");
+        assert!(pair && beside, "{case}: {open:?}");
     }
 }
 

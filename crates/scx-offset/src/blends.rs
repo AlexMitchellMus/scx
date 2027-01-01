@@ -2164,9 +2164,10 @@ fn beside(
 /// - the round ran past the end of its wall (row `PF1955`): its support is the wall's net run on
 ///   ruled past its sides ([`NurbsSurface::ruled_around`]), the wall's own net inside them;
 /// - the wall was put on its net for the offset ([`crate::read_nets`]): the support is still
-///   the procedural surface that net is of, over the same `uv`. Or the support is that net itself, and
-///   the wall is `read` from the chamfer it is the net of: a round rolled on a chamfer stores the
-///   chamfer's net (two nets of one domain that no read made are one record, and not told here);
+///   the procedural surface that net is of, over the same `uv`. Or the support is a net over the
+///   wall's own box: a round rolled on a chamfer stores the chamfer's net, and the chamfer was `read`
+///   on its net here, made once more. Two nets of one box where none was read are compared as
+///   records, within the same zone, by [`beside`] and not here;
 /// - the wall was flat on a net when the round was rolled and is on its plane now, or the
 ///   other way round ([`flat_on`]). This compares the two records; no face changes its kind.
 ///
