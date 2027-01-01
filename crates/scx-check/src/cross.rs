@@ -914,6 +914,8 @@ use scx_ssi::general::{
 };
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::corner_touch::touches_at;
+use scx_surface::one_to_one::Halted;
+use scx_surface::rim_plane::strayed;
 use scx_surface::{
     Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
     point_curve_gap, recognize_kinds,
@@ -3669,18 +3671,41 @@ fn pair<'n, 'b: 'n>(
     // (`scx_surface::corner_touch`, issue 3558): one place with a vertex the two share, as the boolean
     // read it.
     // perf: a point of each corner of the net, for a plane and a net that share a vertex and no edge.
-    if !check_contact && shared.is_empty() {
-        let sides = [(&side_a, &ea, side_pad_a), (&side_b, &eb, side_pad_b)];
-        let mut touch = |(net, uv, pad): (&Surface, &Extent2d, f64),
-                         (plane, at): (&Surface, &Extent2d)| {
-            let (Surface::Nurbs(net), Surface::Plane(plane)) = (net, plane) else {
-                return None;
+    if !check_contact && shared.is_empty() && !corners_of().is_empty() {
+        let sides: [(&Surface, &Extent2d, f64, Face<'_>); 2] =
+            [(&side_a, &ea, side_pad_a, a), (&side_b, &eb, side_pad_b, b)];
+        let mut touch =
+            |(net, uv, pad, own): (&Surface, &Extent2d, f64, Face<'_>),
+             (plane, at, _, other): (&Surface, &Extent2d, f64, Face<'_>)| {
+                let (Surface::Nurbs(net), Surface::Plane(plane)) = (net, plane) else {
+                    return Ok(None);
+                };
+                // what the face runs past an end of the net counts as its distance from it
+                let Some(gap) = strayed(net, pad, uv) else {
+                    return Ok(None);
+                };
+                // a lone vertex in a face, or a pole: not read
+                let [Some(own), Some(others)] = [own, other].map(scx_bodyq::rims_as_drawn) else {
+                    return Ok(None);
+                };
+                budget
+                    .charge((own.len() + others.len()) as u64)
+                    .map_err(Halted::Exhausted)?;
+                let rims = [&own[..], &others[..]];
+                touches_at((net, uv, gap), (plane, at), rims, allowed, budget, stop)
             };
-            touches_at((net, uv, pad), (plane, at), allowed, budget, stop)
+        let [one, two] = sides;
+        let at = match touch(one, two) {
+            Ok(None) => touch(two, one),
+            other => other,
         };
-        let [(sa, ua, pa), (sb, ub, pb)] = sides;
-        let at = touch((sa, ua, pa), (sb, ub)).or_else(|| touch((sb, ub, pb), (sa, ua)));
-        if at.is_some_and(|p| corners_of().iter().any(|k| k.at.distance(p) <= allowed)) {
+        let at = match at {
+            Ok(at) => at,
+            Err(Halted::Stopped) => return halt(Halt::Cancelled, open, out),
+            Err(Halted::Exhausted(_)) => return halt(Halt::Exhausted, open, out),
+        };
+        // a shared vertex elsewhere is another place they meet
+        if at.is_some_and(|p| corners_of().iter().all(|k| k.at.distance(p) <= allowed)) {
             return Ok(());
         }
     }

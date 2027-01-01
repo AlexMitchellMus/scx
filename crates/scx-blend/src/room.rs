@@ -55,7 +55,8 @@
 //! closed side of it (an end face square to a straight round, the usual case), no crossing
 //! past the coincidence is possible and the pair is not asked. A neighbour pair that is
 //! asked gets at most `NEIGHBOUR_WORK` (2048 units): a round that ends on a curved end face
-//! (a blend net, a NURBS face) can take the crossing test far longer than the round itself.
+//! (a blend net, a NURBS face) can take the crossing test far longer than the round itself. It is not
+//! charged to the caller's budget: the result doesn't hang on it.
 //!
 //! **The fit.** For a circular round of constant radius between two planes along a line (the
 //! cylinder face), the section is the same at every station, and each part of the boundary
@@ -1012,15 +1013,11 @@ pub(crate) fn breaks(
         }
     }
     if !near.is_empty() {
-        // row BL28's pairs share at most `NEIGHBOUR_WORK` each (module docs)
-        let cap = NEIGHBOUR_WORK
-            .saturating_mul(near.len() as u64)
-            .min(budget.remaining());
-        let mut share = Budget::new(cap);
+        // row BL28's pairs share at most `NEIGHBOUR_WORK` each (module docs), not the caller's work:
+        // only the assertion reads them, and a release build, which does not ask, spends the same
+        let mut share = Budget::new(NEIGHBOUR_WORK.saturating_mul(near.len() as u64));
         let (more, _undecided) =
             scx_check::faces_cross_pairs(out, &near, &mut share, stop).map_err(lift)?;
-        // the share is at most what was left, so this charge fits
-        budget.record(share.used());
         debug_assert!(
             !more.iter().any(|f| matches!(f, Finding::FacesCross { .. })),
             "row BL28: a blend face cuts a neighbour that is not its support: {more:?}"

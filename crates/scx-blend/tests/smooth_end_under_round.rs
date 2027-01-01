@@ -7,7 +7,11 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use crate::sc::b3::{block, chain, edges_at, faces, frame, g2_ask, p3, round_ask, vol, with_cx};
+use std::sync::Arc;
+
+use crate::sc::b3::{
+    block, chain, edges_at, extrude_on, faces, frame, g2_ask, p3, polygon, round_ask, vol, with_cx,
+};
 use scx_blend::{BlendAsk, BlendOptions, blend_with};
 use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -114,11 +118,8 @@ fn over_the_corner(proofs: Proofs, big: f64, small: f64) {
     };
     let [pad, cover] = pad_and_cover();
     let [on_pad, on_cover] = left_open(big);
-    // with proved geometry the joins are refused for another reason, as they were: not held here
-    if proofs == Proofs::Sample {
-        run(&pad, BooleanOp::Union, own + 2_000.0, "pad", on_pad);
-        run(&cover, BooleanOp::Union, own + 40_000.0, "cover", on_cover);
-    }
+    run(&pad, BooleanOp::Union, own + 2_000.0, "pad", on_pad);
+    run(&cover, BooleanOp::Union, own + 40_000.0, "cover", on_cover);
     run(&cover, BooleanOp::Subtract, own, "cover taken", &[]);
     let what = format!("split, {proofs:?} {big} {small}");
     let at = |z: f64| {
@@ -235,5 +236,88 @@ fn a_pad_whose_side_runs_beside_the_corner() {
     // with nor without the second round is that built, and never as something else
     for b in [&b, &first(Proofs::Sample, 5.0)] {
         assert!(join(b, [0.0, 60.0, 20.0, 75.05]).is_err());
+    }
+}
+
+/// The faces of `b` in the plane at height 20, each as its net.
+fn top_as_net(b: &Brep) -> Brep {
+    let mut draft = b.clone().into_draft();
+    for f in b.faces() {
+        if let Surface::Plane(p) = f.surface()
+            && p.frame().z().z.abs() > 0.99
+            && (p.frame().origin().z - 20.0).abs() < 0.1
+        {
+            let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(image));
+        }
+    }
+    let done = draft.finish(&Document::default());
+    done.map_err(|u| u.cause).unwrap().0
+}
+
+/// The pad joined on at each corner of the block, with the operands in either order, and with the flat
+/// of the block held as a net.
+#[test]
+fn every_corner_either_order_and_the_flat_as_a_net() {
+    for (far, net) in [
+        ([true, true], false),
+        ([false, false], false),
+        ([true, false], false),
+        ([false, true], true),
+    ] {
+        let [x, y] = far.map(|far| if far { 1.0 } else { 0.0 });
+        let b = block([0.0, 0.0, 0.0], [100.0, 80.0, 20.0]);
+        let ask = g2_ask(edges_at(&b, &[p3(50.0, 80.0 * y, 20.0)]), 5.0);
+        let b = round(Proofs::Sample, &b, ask);
+        let ask = round_ask(chain(&b, &[p3(100.0 * x, 40.0, 20.0)]), 2.0);
+        let b = round(Proofs::Sample, &b, ask);
+        let own = vol(&b);
+        let pad = block(
+            [80.0 * x, 60.0 * y, 20.0],
+            [80.0 * x + 20.0, 60.0 * y + 20.0, 25.0],
+        );
+        let b = if net { top_as_net(&b) } else { b };
+        for (p, q) in [(&b, &pad), (&pad, &b)] {
+            let what = format!("far {far:?}, net {net}");
+            let made = with(Proofs::Sample, |cx| boolean(p, q, BooleanOp::Union, cx))
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .body;
+            no_finding(&made, &what, &[UNDER]);
+            near(vol(&made), own + 2_000.0, &what);
+        }
+    }
+}
+
+/// A pad whose side leaves the corner at (2, 75) along the second round, which is at the plane of the top
+/// there, a little aslant: the side cuts the place where the two meet lengthwise. On either side of it, and
+/// either way aslant, the pad is joined with its own volume and no finding, or the pair is refused.
+#[test]
+fn a_pad_whose_side_runs_along_the_contact() {
+    let b = rounded(Proofs::Sample, 5.0, 2.0);
+    let own = vol(&b);
+    let top = frame(
+        p3(0.0, 0.0, 20.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    for slant in [1e-5, 1e-4, 1e-3, 1e-2, -1e-5, -1e-4, -1e-3, -1e-2] {
+        // the side from the corner to y = 80
+        let end = [2.0 + 5.0 * slant, 80.0];
+        let pads = [
+            [[2.0, 75.0], [20.0, 75.0], [20.0, 80.0], end],
+            [[0.0, 75.0], [2.0, 75.0], end, [0.0, 80.0]],
+        ];
+        for (k, corners) in pads.iter().enumerate() {
+            let what = format!("slant {slant}, side {k}");
+            let pad = extrude_on(&top, polygon(corners), vec![], 0.0, 5.0);
+            let Ok(made) = with(Proofs::Sample, |cx| boolean(&b, &pad, BooleanOp::Union, cx))
+            else {
+                continue;
+            };
+            let found =
+                with_cx(|cx| scx_check::check(&made.body, cx, scx_check::Scope::Full)).unwrap();
+            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            near(vol(&made.body), own + vol(&pad), &what);
+        }
     }
 }
