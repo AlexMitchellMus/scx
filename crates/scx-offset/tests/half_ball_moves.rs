@@ -52,7 +52,7 @@ fn cut(b: &Brep, at: Point3, normals: &[[f64; 3]]) -> Brep {
         let faces: Vec<FaceId> = b
             .faces()
             .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         b = run(Proofs::Prove, |cx| {
             split_faces(&b, &faces, &[Tool::Surface(&plane)], cx)
@@ -246,6 +246,9 @@ fn half_a_hollow_ball_moves() {
     }
 }
 
+/// A ball's cuts by name: the planes' normals and the share of the ball each piece has.
+type Pieces = (&'static str, Vec<[f64; 3]>, Vec<f64>);
+
 /// A ball cut along two or three planes, each piece moved alone. A wall stands on every plane, and
 /// all planes run through the centre, so a piece that is the share `t` of the ball adds
 /// `t (ball(10 + d) - ball(10))`. The shares by hand: the angles between the cuts and the seam, and
@@ -254,9 +257,9 @@ fn half_a_hollow_ball_moves() {
 fn a_piece_of_a_ball_cut_more_than_once_moves() {
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
     // the cuts at 45 and 153.43 degrees and the seam at 0
-    let low = (0.5_f64).atan() / (2.0 * PI);
+    let low = scx_num::fmath::atan(0.5) / (2.0 * PI);
     let (eighth, wide) = (0.125, 0.375 - low);
-    let cases: [(&str, Vec<[f64; 3]>, Vec<f64>); 5] = [
+    let cases: [Pieces; 5] = [
         ("through the poles", vec![x, y], vec![0.25; 4]),
         (
             "leaning, through the poles",
