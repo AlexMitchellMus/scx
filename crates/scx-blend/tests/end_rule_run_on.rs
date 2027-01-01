@@ -1264,7 +1264,14 @@ fn each_end_goes_by_its_own_shape_beside_a_rib() {
                 continue;
             }
             let whole = wall(&near.2, &far.2);
-            let split = foot_split(&foot_split(&whole, -1.0, &[14.9]), 1.0, &[14.9]);
+            // the foot at 1.6, in front of the front's line and, where it goes on behind that, on the line
+            let parts = |side: &str| match side {
+                "rib" => &[14.5][..],
+                "piece, set back a little" | "piece, set back" => &[14.5, 15.0],
+                _ => &[],
+            };
+            let split = foot_split(&whole, -1.0, parts(near.0));
+            let split = foot_split(&split, 1.0, parts(far.0));
             let faces: Vec<_> = whole.faces().map(|f| f.id()).collect();
             let nets = scx_bodyq::nurbs_twin_of(&whole, &faces).unwrap().body;
             for (kind, b) in [("whole", &whole), ("split", &split), ("nets", &nets)] {
