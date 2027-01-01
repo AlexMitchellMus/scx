@@ -22,11 +22,13 @@
 
 use std::sync::Arc;
 
+use scx_num::budget::Stopped;
 use scx_num::units::Resolution;
 
 use crate::body::{BodyCells, Seed};
 use crate::check::Sets;
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
+use crate::paying::Purse;
 use crate::record::{FaceRecord, FaceSide, ShellRecord};
 use crate::table::Id;
 use crate::tables::Tables;
@@ -287,12 +289,15 @@ impl Touched {
             return t.faces.slots() + t.edges.slots();
         };
         let new = |slots: usize, start: usize| slots.saturating_sub(start);
+        // What a written shell listed: its wires are in `edges` too, its lone vertices nowhere else.
+        let was = b.shells_was.iter().map(|(_, s)| s.lone_vertices.len());
         let listed = b.faces.len()
             + b.faces_was.len()
             + b.edges.len()
             + b.ends_was.len()
             + b.adj_was.len()
             + b.shells_was.len()
+            + was.sum::<usize>()
             + b.vertices.len()
             + b.removed_vertices.len()
             + new(t.faces.slots(), b.start.faces)
@@ -433,12 +438,20 @@ impl Touched {
     /// the changed pieces as they are now are joined among themselves, every part meets
     /// them and the shell is one piece. Where that does not show, the answer is `false`,
     /// never a refusal.
-    pub(crate) fn shells_unchanged(&self, t: &Tables) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// Of the stop of `purse`, which has paid for the pass.
+    pub(crate) fn shells_unchanged(
+        &self,
+        t: &Tables,
+        purse: &mut Purse<'_>,
+    ) -> Result<bool, Stopped> {
         let Some(b) = self.0.as_deref() else {
-            return false;
+            return Ok(false);
         };
         if b.wire_touched {
-            return false;
+            return Ok(false);
         }
         let new_faces = range::<FaceId>(b.start.faces, t.faces.slots());
         let new_shells = range::<ShellId>(b.start.shells, t.shells.slots());
@@ -451,6 +464,7 @@ impl Touched {
         // The faces whose pieces may have changed.
         let mut faces: Vec<FaceId> = Vec::new();
         for (id, was) in &b.faces_was {
+            purse.look()?;
             match t.faces.get(*id) {
                 Some(now) if Arc::ptr_eq(now, was) || same_pieces(now, was) => {}
                 _ => faces.push(*id),
@@ -476,7 +490,7 @@ impl Touched {
         }
         shells.extend(new_shells.filter(|&s| t.shells.get(s).is_some()));
         if faces.is_empty() && shells.is_empty() {
-            return true;
+            return Ok(true);
         }
         let faces = sorted(faces);
         let shells = sorted(shells);
@@ -514,6 +528,7 @@ impl Touched {
         };
         let ends_now = |e: EdgeId| t.edges.get(e).map(|g| g.ends);
         for &f in &faces {
+            purse.look()?;
             if let Some(rec) = t.faces.get(f) {
                 let vs = starts(rec, &ends_now);
                 for side in FaceSide::BOTH {
@@ -586,11 +601,11 @@ impl Touched {
             for &(_, p) in mine.iter().take_while(|&&(x, _)| x == s) {
                 let r = sets.root(p);
                 if *root.get_or_insert(r) != r {
-                    return false;
+                    return Ok(false);
                 }
             }
             let Some(root) = root else {
-                return false;
+                return Ok(false);
             };
             let lo = was.partition_point(|&(x, _)| x < s);
             let hubs = was.get(lo..).unwrap_or(&[]);
@@ -601,16 +616,16 @@ impl Touched {
                 let i = now.partition_point(|&(x, y, _)| (x, y) < (s, v));
                 match now.get(i) {
                     Some(&(x, y, p)) if (x, y) == (s, v) && sets.root(p) == root => {}
-                    _ => return false,
+                    _ => return Ok(false),
                 }
             }
             // A base shell that only gained pieces: whether they meet the rest does not
             // show here.
             if !any && s.slot() < b.start.shells {
-                return false;
+                return Ok(false);
             }
         }
-        true
+        Ok(true)
     }
 
     /// The geometry instances to run: the edges whose geometry or end vertices the draft

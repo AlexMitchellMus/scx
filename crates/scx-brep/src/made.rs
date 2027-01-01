@@ -86,6 +86,7 @@ pub(crate) fn kept(
     purse.pass::<FinishCause>(|| written.len() + changes.faces.created.len())?;
     let old: BTreeMap<FaceId, &Arc<FaceRecord>> = written.iter().map(|(id, r)| (*id, r)).collect();
     for (f, origins) in &changes.faces.created {
+        purse.look()?;
         let [Origin::Face(from)] = origins.as_slice() else {
             continue;
         };

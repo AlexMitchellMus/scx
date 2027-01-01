@@ -2413,9 +2413,21 @@ fn a_body_ends_on_a_spent_budget_and_on_a_stop() {
 
     // Written today the body has its net, which is not built again: the finish alone is paid for.
     let bytes = scx_record::encode(&whole).unwrap();
-    let mut budget = Budget::new(used - 1);
-    let body = scx_record::decode_within(&bytes, &doc, limits, &mut budget, &Stop::new());
+    let decode = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let body = scx_record::decode_within(&bytes, &doc, limits, &mut budget, stop);
+        (body, budget.used())
+    };
+    let (body, finish) = decode(u64::MAX, &Stop::new());
     assert_eq!(scx_record::write_text(&body.unwrap()).unwrap(), written);
+    assert!(0 < finish && finish < used, "{finish} of {used}");
+    assert!(decode(finish, &Stop::new()).0.is_ok());
+    for limit in [0, finish / 2, finish - 1] {
+        let e = decode(limit, &Stop::new()).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+    }
+    let e = decode(u64::MAX, &stop).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 }
 
 /// Faces of revolution nets the builder before row `PF9133` wrote, over a run from 0 to a

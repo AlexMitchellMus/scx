@@ -43,7 +43,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::geometry::reach;
-use super::{Sel, each};
+use super::{Sel, each_by};
 use crate::finish::{FinishCause, GeometryCause};
 use crate::id::EdgeId;
 use crate::paying::Purse;
@@ -103,13 +103,13 @@ pub(super) fn check(
     purse: &mut Purse<'_>,
 ) -> Result<Option<Owed>, FinishCause> {
     let mut owed = None;
-    each(&t.adjacency, edges, |id, adj| {
+    each_by(&t.adjacency, edges, purse, |id, adj, purse| {
         purse.pass::<FinishCause>(|| 1)?;
         if adj.fins.len() > 2 {
             let found = edge_order(t, res, id, &adj.fins, purse)?;
             owed = owed.or(found);
         }
-        Ok::<(), FinishCause>(())
+        Ok(())
     })?;
     Ok(owed)
 }

@@ -5,15 +5,19 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::sync::Arc;
+
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
-    Brep, Changes, Document, Draft, EdgeId, EdgeShape, FaceId, FaceRecord, Fin, FinishCause,
-    LinePiece, StructureCause, Unfinished, VertexId,
+    Brep, Changes, Document, Draft, EdgeId, EdgeShape, EntityKind, FaceId, FaceRecord, Fin,
+    FinishCause, LinePiece, LoopRecord, StructureCause, Unfinished, UseGeom, VertexId,
 };
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::math::Affine;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_testkit::bodies::{Kind, generate};
 
 type Finished = Result<(Brep, Changes), Box<Unfinished>>;
@@ -226,6 +230,97 @@ fn a_cause_is_found_within_a_budget_too() {
     let loose = StructureCause::LooseVertex { vertex };
     assert_eq!(cause, FinishCause::Structure(loose));
     holds(&d, every, "a loose vertex");
+}
+
+/// The units of a whole `finish_within` of `d`, which one unit less does not finish.
+fn units(d: &Draft) -> u64 {
+    let (done, used) = within(&WAYS[0], d, u64::MAX);
+    let free = d.clone().finish(&doc());
+    same(&done, &free, "whole");
+    let e = within(&WAYS[0], d, used - 1).0.unwrap_err();
+    assert!(
+        matches!(e.cause, FinishCause::Exhausted(_)),
+        "{:?}",
+        e.cause
+    );
+    used
+}
+
+/// Ids left unused are gone through, and paid for, like records.
+#[test]
+fn deleted_slots_are_paid_for() {
+    const SKIPPED: u32 = 64 * 1024;
+    let new = generate(Kind::Block, 1, 1).unwrap().draft;
+    let edit = written(&body(Kind::Block, 1));
+    for (d, label) in [(new, "new"), (edit, "written")] {
+        for kind in [
+            EntityKind::Region,
+            EntityKind::Shell,
+            EntityKind::Face,
+            EntityKind::Edge,
+            EntityKind::Vertex,
+        ] {
+            let mut more = d.clone();
+            more.skip(kind, SKIPPED).unwrap();
+            let (few, many) = (units(&d), units(&more));
+            let least = u64::from(SKIPPED) / 16;
+            assert!(many >= few + least, "{label} {kind:?}: {few}, {many}");
+        }
+    }
+}
+
+/// The loops of a face are gone through to count its uses, and paid for before.
+#[test]
+fn empty_loops_are_paid_for() {
+    const LOOPS: usize = 64 * 1024;
+    let mut d = generate(Kind::Block, 1, 1).unwrap().draft;
+    let f = d.faces().next().unwrap().id();
+    let face = d.face_mut(f).unwrap();
+    face.loops.resize(LOOPS, LoopRecord::new(Vec::new()));
+    let cause = d.clone().finish(&doc()).unwrap_err().cause;
+    let empty = StructureCause::EmptyLoop { face: f, lp: 1 };
+    assert_eq!(cause, FinishCause::Structure(empty));
+    let used = units(&d);
+    assert!(used >= LOOPS as u64 / 16, "{used}");
+}
+
+/// A face written back with a copy of its boundary is compared with what it was, every point of the
+/// images too.
+#[test]
+fn the_points_of_a_written_boundary_are_paid_for() {
+    let of = |spans: usize| {
+        let mut d = generate(Kind::Block, 1, 1).unwrap().draft;
+        let f = d.faces().next().unwrap().id();
+        let u = &mut d.face_mut(f).unwrap().loops[0].uses[0];
+        let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+            panic!("no pcurve");
+        };
+        let at = |i: usize| {
+            let s = i as f64 / spans as f64;
+            interval.max() * s + interval.min() * (1.0 - s)
+        };
+        let mut knots = vec![interval.min()];
+        knots.extend((0..=spans).map(at));
+        knots.push(interval.max());
+        let points = (0..=spans).map(|i| curve.point(at(i)));
+        let points = points.map(|p| [p.x, p.y]).collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        *curve = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let b = d.finish(&doc()).unwrap().0;
+        let mut d = b.edit();
+        for u in &mut d.face_mut(f).unwrap().loops[0].uses {
+            if let UseGeom::Pcurve {
+                curve: Curve2::Nurbs(n),
+                ..
+            } = &mut u.geom
+            {
+                *n = Arc::new((**n).clone());
+            }
+        }
+        units(&d)
+    };
+    let (few, many) = (of(16), of(4096));
+    assert!(many >= few + (4096 - 16) / 16, "{few}, {many}");
 }
 
 /// What a finish costs grows as the body does: four times the faces, no more than some five times the

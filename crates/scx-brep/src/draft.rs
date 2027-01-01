@@ -32,7 +32,7 @@ pub(crate) use heal::{joined_bound, joined_geom, larger};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
@@ -54,7 +54,7 @@ use crate::op::Removed;
 use crate::paying::{Purse, READ_PER_UNIT};
 use crate::record::{
     CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, MadeOver, RegionRecord,
-    ShellRecord, VertexRecord,
+    ShellRecord, UseGeom, VertexRecord,
 };
 use crate::tables::{Along, Tables, surfaces_at};
 use crate::touched::Touched;
@@ -130,11 +130,12 @@ struct After {
 /// kind's origins, new entities, merges and pieces, and the touches of the kept ones.
 const HISTORY_PASSES: usize = 8;
 
-/// The points a compare of `surface` with another reads, at least one.
+/// The points and numbers a compare of `surface` with another reads, at least one: of a procedural
+/// surface those of its definition too.
 fn net(surface: &Surface) -> usize {
     match surface {
         Surface::Nurbs(n) => 1 + n.points().points().len(),
-        Surface::Procedural(p) => 1 + p.net().points().points().len(),
+        Surface::Procedural(p) => 1 + p.reads() + p.net().points().points().len(),
         _ => 1,
     }
 }
@@ -150,9 +151,51 @@ fn poles(edge: &EdgeGeom) -> usize {
     }
 }
 
+/// The points a compare of a use's image with another reads, at least one.
+fn drawn(u: &UseGeom) -> usize {
+    match u {
+        UseGeom::Pcurve {
+            curve: Curve2::Nurbs(n),
+            ..
+        } => 1 + n.points().len(),
+        _ => 1,
+    }
+}
+
+/// What the faces an edit wrote held before it, all together: what a compare with them reads.
+#[derive(Default)]
+struct Were {
+    nets: usize,
+    uses: usize,
+    /// The points of the uses' images.
+    points: usize,
+}
+
+impl Were {
+    /// Counted only where `purse` is somebody's, which pays for each step of the count.
+    fn read(log: &Log, purse: &mut Purse<'_>) -> Result<Self, FinishCause> {
+        let mut all = Self::default();
+        if purse.both().is_none() {
+            return Ok(all);
+        }
+        for (_, was) in log.faces_were() {
+            purse.count::<FinishCause>(|| was.loops.len())?;
+            let uses = check::uses_in(was);
+            purse.count::<FinishCause>(|| uses)?;
+            let images = was.loops.iter().flat_map(|l| &l.uses);
+            all.nets += net(&was.surface);
+            all.uses += uses;
+            all.points += images.map(|u| drawn(&u.geom)).sum::<usize>();
+        }
+        Ok(all)
+    }
+}
+
 impl After {
     /// `reach` is the resolution's zone. `purse` pays for each step before it is taken.
     fn read(t: &Tables, log: &Log, reach: f64, purse: &mut Purse<'_>) -> Result<Self, FinishCause> {
+        purse.count::<FinishCause>(|| log.records())?;
+        let were = Were::read(log, purse)?;
         let mut left = false;
         for x in t.along() {
             purse.record::<FinishCause>(|| {
@@ -161,21 +204,19 @@ impl After {
                     return x.edges.len() * (stood.lengths.len() + log.merges())
                         + faces.sum::<usize>();
                 }
-                let faces = log.faces_were().iter();
-                let faces =
-                    faces.map(|(_, was)| net(&was.surface) + x.edges.len() * check::uses_in(was));
-                x.edges.len() * (log.edges_were().len() + log.merges()) + faces.sum::<usize>()
+                let each = log.edges_were().len() + log.merges() + were.uses;
+                x.edges.len() * each + were.nets
             })?;
             if outgrown(x, t, log, reach) {
                 left = true;
                 break;
             }
         }
+        check::pay_to_count(t, purse)?;
         purse.pass::<FinishCause>(|| {
-            let faces = log.faces_were().iter().map(|(_, was)| net(&was.surface));
             let edges = log.edges_were().iter().map(|(_, was)| poles(was));
             let passes = HISTORY_PASSES * (check::stored(t) + log.entries());
-            passes + faces.chain(edges).sum::<usize>()
+            passes + were.nets + were.points + edges.sum::<usize>()
         })?;
         // The entries read one by one, a unit for each [`READ_PER_UNIT`].
         let mut entries = 0;
@@ -602,6 +643,16 @@ impl Draft {
             Ok(owed) => self.concluded(res, sides, owed, None, purse),
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
+    }
+
+    /// [`finish`](Self::finish) paid for by `purse`, for the tests of where a stop is heard.
+    #[cfg(test)]
+    pub(crate) fn finish_paid(
+        self,
+        doc: &Document,
+        purse: &mut Purse<'_>,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        self.finish_active(doc.resolution(), Sides::Checked, None, purse)
     }
 
     /// [`finish`](Self::finish) checking only the references (BR1's check), for the tests of
