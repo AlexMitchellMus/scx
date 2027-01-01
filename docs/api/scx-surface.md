@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1836 (1836 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1839 (1839 with a doc comment)
 
 ### Entry-point functions
 
@@ -1015,6 +1015,8 @@
 | `Sweep::generator_nurbs` | `fn generator_nurbs(&self) -> Option<NurbsCurve<3>>` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The generator over its range as a NURBS curve, exactly, as `Revolution::generator_nurbs` gives it. |
 | `Sweep::unplaced` | `fn unplaced(&self) -> Option<(Self, Affine)>` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | A path sweep placed by a map (`Procedural::transformed`): the same sweep with no placement, and the placement (the identity for one never moved). |
 | `Sweep::run_on` | `fn run_on(self, u: Extent1d) -> Result<Self, ProceduralError>` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | A path sweep over a range of `u` that covers `u`: its path run on past its ends by its own definition, as `extend` carries a wall on (row PF7718). |
+| `Sweep::turn_over_piece` | `fn turn_over_piece(&self, along: (f64, f64), u: Ivl, n: usize) -> Option<TurnSeries>` | [generator_pieces.rs](../../crates/scx-surface/src/procedural/generator_pieces.rs) | The Taylor coefficients to order `n` over `u` of the angle a screw with no radial law turns the generator by, on the piece `along` of `Procedural::pieces` (or a stretch of one), its formula continued past the piece where `u` reaches out of it. |
+| `Sweep::generator_over_piece` | `fn generator_over_piece<const V: usize, const K: usize>(&self, across: (f64, f64), v: Ivl) -> Option<Vec<Vec3<Ivl>>>` | [generator_pieces.rs](../../crates/scx-surface/src/procedural/generator_pieces.rs) | The Taylor coefficients over `v` of the generator, to order `K` (`V = K + 1`), on the piece `across` of `Procedural::pieces` (or a stretch of one), its formula continued past the piece where `v` reaches out of it. |
 | `scx_surface::Swept` | `type Swept = (Surface, Option<Length>)` | [swept_quadric.rs](../../crates/scx-surface/src/swept_quadric.rs) | A swept surface and, where it is a recognised kind, the proved bound of its distance from the swept surface (zero when exact); `None` for the exact swept surface itself. |
 | `scx_surface::SweptCurve` | `struct SweptCurve` | [swept_quadric.rs](../../crates/scx-surface/src/swept_quadric.rs) | The swept curve as an analytic curve that runs the way the surface's `v` (a revolution's) or `u` (an extrusion's) runs, the parameter of the middle of the piece the face uses where the caller knows it, and that piece's parameters (low first). |
 | `scx_surface::TangentField` | `struct TangentField` | [tangent_field.rs](../../crates/scx-surface/src/tangent_field.rs) | A tangent field along `uv` over `over` on `surface` (module docs). |
@@ -1073,6 +1075,7 @@
 | `Trough::wing_top` | `const fn wing_top(&self) -> Point2` | [trough.rs](../../crates/scx-surface/src/trough.rs) | The far end of the upper wing, in the frame. |
 | `Trough::wing_bottom` | `const fn wing_bottom(&self) -> Point2` | [trough.rs](../../crates/scx-surface/src/trough.rs) | The far end of the lower wing, in the frame. |
 | `scx_surface::Turn` | `struct Turn` | [about_axis.rs](../../crates/scx-surface/src/about_axis.rs) | A cylinder's, cone's, sphere's or torus's turn (`turn_of`): `S(u, v)` is `S(0, v)` turned by `arcs.angle(u)` radians about the line through `origin` along `axis` (right-handed). |
+| `scx_surface::TurnSeries` | `struct TurnSeries` | [generator_pieces.rs](../../crates/scx-surface/src/procedural/generator_pieces.rs) | The Taylor coefficients of a screw's turn over a range of its `u` (`Sweep::turn_over_piece`). |
 | `scx_surface::Turned` | `struct Turned` | [revolution.rs](../../crates/scx-surface/src/revolution.rs) | A cylinder, cone, sphere or torus as a surface of revolution in angle coordinates (the module docs): its frame, how `u` maps to `theta`, and its profile. |
 | `Turned::profile` | `const fn profile(&self) -> Profile` | [revolution.rs](../../crates/scx-surface/src/revolution.rs) | The profile. |
 | `Turned::theta` | `fn theta(&self, u: f64) -> f64` | [revolution.rs](../../crates/scx-surface/src/revolution.rs) | The angle about the axis at `u`, continuous across arc breaks and turns. |
@@ -2150,6 +2153,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::Trough` | `Trough` | [trough.rs](../../crates/scx-surface/src/trough.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::TroughError` | `TroughError` | [trough.rs](../../crates/scx-surface/src/trough.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::Turn` | `Turn` | [about_axis.rs](../../crates/scx-surface/src/about_axis.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
+| `scx_surface::TurnSeries` | `TurnSeries` | [generator_pieces.rs](../../crates/scx-surface/src/procedural/generator_pieces.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::Turned` | `Turned` | [revolution.rs](../../crates/scx-surface/src/revolution.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::TurnedHit` | `TurnedHit` | [turns.rs](../../crates/scx-surface/src/turns.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::Turning` | `Turning` | [turning.rs](../../crates/scx-surface/src/procedural/revolved/turning.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
