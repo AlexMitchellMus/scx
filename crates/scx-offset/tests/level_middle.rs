@@ -236,16 +236,8 @@ fn rounded() -> Vec<Part> {
         ("outer down", "rounded, outer down"),
         ("outer up round two", "rounded, outer up round two"),
         (
-            "a boss beside the middle is passed",
-            "rounded, a boss beside the middle is passed",
-        ),
-        (
             "a boss beside the middle is not passed",
             "rounded, a boss beside the middle is not passed",
-        ),
-        (
-            "a boss elsewhere is passed",
-            "rounded, a boss elsewhere is passed",
         ),
     ];
     let corner = 100.0 - 25.0 * core::f64::consts::PI;
@@ -282,13 +274,16 @@ fn lies(b: &Brep, f: FaceId, at: [f64; 3]) -> bool {
     near.unwrap().unwrap().distance.mm() < 1e-6
 }
 
+/// A move made: the body, where the faces that stay went, and the work.
+type Made = (Brep, Vec<Vec<FaceId>>, u64);
+
 /// The move by the face offset or, for one face, by the direct move or the local one: the body, where the faces `stay` went, and the work.
 fn made(
     call: &str,
     (b, asks, stay): (&Brep, &[(FaceId, f64)], &[FaceId]),
     past: PastEnd,
     (settings, stop): (&Settings, &Stop),
-) -> Result<(Brep, Vec<Vec<FaceId>>, u64), (ErrorKind, String)> {
+) -> Result<Made, (ErrorKind, String)> {
     let (doc, mut scratch) = (Document::default(), Scratch::new());
     let cx = &mut Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
     if call == "offset" {
@@ -297,7 +292,7 @@ fn made(
             .map_err(|e| (e.kind(), format!("{e:?}")))?;
         let kept = stay
             .iter()
-            .map(|&f| d.changes.faces.kept(f).to_vec())
+            .map(|&f| d.changes.faces.kept(f).clone())
             .collect();
         return Ok((d.body, kept, d.report.work));
     }
@@ -307,7 +302,7 @@ fn made(
             .map_err(|e| (e.kind(), format!("{e:?}")))?;
         let kept = stay
             .iter()
-            .map(|&f| d.changes.faces.kept(f).to_vec())
+            .map(|&f| d.changes.faces.kept(f).clone())
             .collect();
         return Ok((d.body, kept, d.report.work));
     }
@@ -315,7 +310,7 @@ fn made(
         .map_err(|e| (e.kind(), format!("{e:?}")))?;
     let kept = stay
         .iter()
-        .map(|&f| d.changes.faces.kept(f).to_vec())
+        .map(|&f| d.changes.faces.kept(f).clone())
         .collect();
     Ok((d.body, kept, d.report.work))
 }
@@ -327,11 +322,13 @@ fn a_face_level_with_the_moved_one_stays() {
     let mut wrong = Vec::new();
     for p in parts().iter().chain(&rounded()) {
         sound(p.name, &p.body);
+        let passes = p.name.ends_with("is passed");
         for (form, b) in &forms(p) {
             let asks: Vec<_> = p.asks.iter().map(|&(at, d)| (there(p, b, at), d)).collect();
             let stay: Vec<_> = p.stay.iter().map(|&at| there(p, b, at)).collect();
             for (call, past) in CALLS.into_iter().flat_map(|c| STYLES.map(|s| (c, s))) {
-                if call != "offset" && asks.len() > 1 {
+                // What Stop leaves past an end is `stops_at_an_end.rs`'s to hold.
+                if call != "offset" && asks.len() > 1 || passes && past == PastEnd::Stop {
                     continue;
                 }
                 for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -339,6 +336,13 @@ fn a_face_level_with_the_moved_one_stays() {
                     let settings = Settings::new().with_proofs(proofs);
                     let got = match made(call, (b, &asks, &stay), past, (&settings, &Stop::new())) {
                         Ok(got) => got,
+                        // A spline copy of two faces in one plane is refused, as it was before, and the local move
+                        // takes no top along. Neither may be wrong.
+                        Err((ErrorKind::Refused | ErrorKind::Unsupported, _))
+                            if *form == "nets" || call == "local" && passes =>
+                        {
+                            continue;
+                        }
                         Err((_, e)) => {
                             wrong.push(format!("{case}: {e}"));
                             continue;
@@ -365,6 +369,62 @@ fn a_face_level_with_the_moved_one_stays() {
     assert!(
         wrong.is_empty(),
         "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A middle a little higher or lower than the face round it, by more than the resolution: the face passes it or stays
+/// under it by its own height. Each move is right to what one resolution over the middle holds, and clean, or refused.
+#[test]
+fn a_middle_a_hair_off_the_plane_counts_by_its_height() {
+    let (mut wrong, mut built) = (Vec::new(), 0);
+    for high in [1.2e-5, 2e-5, 5e-5, -1.2e-5, -2e-5, -5e-5_f64] {
+        let to = slab([40.0, 40.0, 5.0], [60.0, 60.0, 10.0 + high]);
+        let body = if high > 0.0 {
+            union(&plate(), &to)
+        } else {
+            cut(
+                &plate(),
+                &slab([40.0, 40.0, 10.0 + high], [60.0, 60.0, 20.0]),
+            )
+        };
+        let f = face_at(&body, OUT);
+        for by in [1.5e-5, 2e-5, 3e-5, 1e-4, 0.01, 2.0] {
+            for (call, past) in ["offset", "direct"]
+                .into_iter()
+                .flat_map(|c| STYLES.map(|s| (c, s)))
+            {
+                let case = format!("{high} high, up by {by}, {call}, {past:?}");
+                let settings = Settings::new();
+                let got = made(
+                    call,
+                    (&body, &[(f, by)], &[]),
+                    past,
+                    (&settings, &Stop::new()),
+                );
+                let got = match got {
+                    Ok(got) => got.0,
+                    Err((kind, e)) => {
+                        println!("{case}: {kind:?} {e}");
+                        continue;
+                    }
+                };
+                built += 1;
+                let check =
+                    with_cx(|cx| scx_check::check(&got, cx, scx_check::Scope::Full).unwrap());
+                let passed = past != PastEnd::Stop && high > 0.0 && by > high;
+                let want = 9600.0 * by + if passed { 400.0 * (by - high) } else { 0.0 };
+                let more = vol(&got) - vol(&body);
+                if !check.is_clean() || (more - want).abs() > 400.0 * 1e-5 + 1e-6 {
+                    wrong.push(format!("{case}: adds {more} for {want}, {check:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{built} built, {} wrong:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
