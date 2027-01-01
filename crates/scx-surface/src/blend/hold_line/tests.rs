@@ -12,8 +12,8 @@ use scx_nurbs_surface::Net;
 
 use super::*;
 use crate::blend::{
-    BlendNet, NetFit, NetParts, NoIdentityCause, OffsetBlendError, Side, SpanClaim, SpanProof,
-    StationCache, StationError, Undecided,
+    BlendNet, Folding, NetFit, NetParts, NoIdentityCause, OffsetBlendError, Side, SpanClaim,
+    SpanProof, StationCache, StationError, Undecided,
 };
 use crate::{Plane, Surface};
 
@@ -339,7 +339,7 @@ fn what_does_not_fit_is_refused_by_name() {
         ..curved(8.5, false)
     };
     assert!(matches!(twice.why(), HoldLineError::Span { .. }));
-    for stated in [2.5, 1.56, -3.0, 0.0, f64::NAN] {
+    for stated in [2.5, 1.56, 1.562_505, -3.0, 0.0, f64::NAN, f64::INFINITY] {
         let line = HoldLine {
             min_effective_r: mm(stated),
             ..line.clone()
@@ -413,6 +413,51 @@ fn what_does_not_fit_is_refused_by_name() {
         good.blend(0).hold_line_station(1.0),
         Err(HoldLineError::NoHoldLine)
     );
+}
+
+/// The least radius is the one read to rounding, however small the ball is: of one of 7.8e-6, zero,
+/// a negative radius and one a hair over it are all refused, though each is within 1e-5 of it.
+#[test]
+fn a_small_least_radius_is_no_less_exact() {
+    let mut case = straight(0.4, 0.0, 7.5e-6, 0.0);
+    let top = Point3::new(0.0, 0.0, 1e-5);
+    let wall = plane(
+        top,
+        Vec3::X,
+        Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)),
+    );
+    case.sides[1] = Support::new(wall, Side::Front, line2([0.0, 0.0], [1.0, 0.0]));
+    case.edge = Curve::Line(Line::new(top, Vec3::X).unwrap());
+    let line = case.line(0).unwrap();
+    // (7.5^2 + 10^2) / 20, in 1e-6
+    let least = line.min_effective_r.mm();
+    assert!((least - 7.8125e-6).abs() < 1e-18, "{least:e}");
+    assert!(attach(case.blend(0), line.clone()).is_ok());
+    for stated in [0.0, -1e-6, -3e-6, 7.9e-6, 1.5e-5, least * (1.0 + 1e-9)] {
+        let line = HoldLine {
+            min_effective_r: mm(stated),
+            ..line.clone()
+        };
+        let e = attach(case.blend(0), line).unwrap_err();
+        assert!(
+            matches!(e, HoldLineError::LeastRadius { .. }),
+            "{stated:e}: {e:?}"
+        );
+    }
+}
+
+/// Whether its balls fold over one another is not decided, with the same radius all along or not:
+/// its sections are no envelope's.
+#[test]
+fn whether_held_balls_fold_is_undecided() {
+    for case in cases() {
+        let b = case.held(0);
+        let along = Extent1d::new(case.span[0], case.span[1]).unwrap();
+        let fold = |b: &Blend| b.balls_fold(along, TOL, [false; 2], &Stop::new()).unwrap();
+        assert!(fold(&case.blend(0)).is_clear());
+        let radius = b.hold_line().unwrap().min_effective_r.mm();
+        assert_eq!(fold(&b), Folding::Undecided { radius });
+    }
 }
 
 /// A bent edge: at the bend no one plane is square to it, so a station there is refused, read

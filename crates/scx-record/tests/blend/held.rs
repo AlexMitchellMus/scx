@@ -102,10 +102,14 @@ fn ruled(blend: &Blend, n: usize) -> NurbsSurface<3> {
 }
 
 fn net(blend: &Blend, n: usize) -> BlendNet {
+    net_within(blend, n, 1e-4)
+}
+
+fn net_within(blend: &Blend, n: usize, tol: f64) -> BlendNet {
     let [a, b] = blend.hold_line().unwrap().cliff_span;
     let (along, net) = (Extent1d::new(a, b).unwrap(), ruled(blend, n));
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-    BlendNet::from_hold_line(blend.clone(), along, 1e-4, net, budget, stop).unwrap()
+    BlendNet::from_hold_line(blend.clone(), along, tol, net, budget, stop).unwrap()
 }
 
 fn face(b: BlendSurface) -> Surface {
@@ -327,6 +331,63 @@ fn a_damaged_held_face_is_refused_by_name() {
     assert_eq!(held(with(edge + 1, 1, "11")), HoldLineError::NetRun);
     assert!(with(edge + 1, 0, "0").is_err());
     assert!(with(edge + 1, 0, "-1").is_err());
+}
+
+/// The least radius in a record is the one its stations give, to rounding, however small: of a
+/// round of 7.8e-6, zero, a negative one and an overstated one are refused in both encodings.
+#[test]
+fn a_small_least_radius_reads_back_exactly_or_not_at_all() {
+    let top = Point3::new(0.0, 0.0, 1e-5);
+    let wall = plane(top, Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)));
+    let along = Vec2::new(1.0, 0.0);
+    let blend = held(
+        support(
+            plane(Point3::ORIGIN, Vec3::Z),
+            Side::Front,
+            line_rail(Point2::new(0.0, 7.5e-6), along),
+        ),
+        support(wall, Side::Front, line_rail(Point2::ORIGIN, along)),
+        x_line(top),
+        [0.0, 10.0],
+        0,
+    );
+    let least = blend.hold_line().unwrap().min_effective_r.mm();
+    assert!((least - 7.8125e-6).abs() < 1e-18, "{least:e}");
+    let made = face(BlendSurface::from(net_within(&blend, 1, 1e-10)));
+    let (bytes, text) = (bin(&made), txt(&made));
+    let at: Vec<usize> = (0..bytes.len() - 7)
+        .filter(|&i| bytes[i..i + 8] == least.to_le_bytes())
+        .collect();
+    let &[at] = &at[..] else { panic!("{at:?}") };
+    let lines: Vec<&str> = text.lines().collect();
+    let edge = lines.iter().position(|l| l.starts_with("false line"));
+    let edge = edge.unwrap();
+    let read = |stated: f64| {
+        let mut b = bytes.clone();
+        b[at..at + 8].copy_from_slice(&stated.to_le_bytes());
+        let mut l: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        let (rest, _) = lines[edge].rsplit_once(' ').unwrap();
+        l[edge] = format!("{rest} {stated}");
+        [
+            from_bin::<Surface>(&b),
+            from_txt::<Surface>(&(l.join("\n") + "\n")),
+        ]
+    };
+    for back in read(least) {
+        assert!(back.unwrap() == made);
+    }
+    for stated in [0.0, -1e-6, -3e-6, 7.9e-6, 1.5e-5] {
+        for back in read(stated) {
+            let cause = back.map(|_| ()).unwrap_err().cause;
+            let ReadCause::Blend(e) = &cause else {
+                panic!("{stated}: {cause:?}")
+            };
+            assert!(
+                matches!(**e, BlendError::HoldLine(HoldLineError::LeastRadius { .. })),
+                "{stated}: {e:?}"
+            );
+        }
+    }
 }
 
 /// What is asked of a face on reading is paid from the reader's budget, and stops when told to.

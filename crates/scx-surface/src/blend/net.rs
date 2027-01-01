@@ -1051,6 +1051,7 @@ impl Blend {
     /// may leave the box, and so may the feet it ends at where the box is cut at a knot line
     /// (which is then not crossed). That is owed: [`Folding::ClearToClose`].
     ///
+    /// A round held on an edge ([`Blend::hold_line`]) is undecided, at its least radius.
     /// [`Folding::Clear`] where every span is proved. [`Folding::Folds`] at the fold's onset, read
     /// ([`BALLS_FOLD_BASIS`], owed [`Owed::BallsFold`]). [`Folding::Undecided`] for a span still
     /// unproved at the floor whose middle does not read as a fold, and where the ball stops
@@ -1067,6 +1068,11 @@ impl Blend {
         tangent: [bool; 2],
         stop: &Stop,
     ) -> Result<Folding, Stopped> {
+        if let Some(held) = self.hold_line() {
+            return Ok(Folding::Undecided {
+                radius: held.min_effective_r.mm(),
+            });
+        }
         if !self.touches() {
             return Ok(Folding::Clear);
         }
