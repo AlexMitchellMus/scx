@@ -529,7 +529,11 @@ impl Pair {
             .iter()
             .zip(&yy)
             .map(|(x, y)| x - a * a - y * (a / b) * (a / b));
-        either.min(most(&mut { off }) / a.abs())
+        // what the squares and their sum round by, which the difference may hide
+        let size = most(&mut xx.iter().copied())
+            + a * a
+            + most(&mut yy.iter().copied()) * (a / b) * (a / b);
+        either.min((most(&mut { off }) + ROUND * size) / a.abs())
     }
 
     /// The cubics from `s[0]` to `s[1]`, each within `goal` of the tubes and `stray` of their section; the last ends where the first starts

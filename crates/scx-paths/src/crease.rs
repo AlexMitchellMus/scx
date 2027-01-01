@@ -278,9 +278,11 @@ pub(crate) fn wall_turn(
         let (e0, e1) = (off(before), off(after));
         let unsure = e0 * s1 + e1 * s0 + e0 * e1;
         // operations deep: a product of Bernstein forms of degree `m`, `n` or less adds `n + 8`,
-        // three in a row (`d`, a cross, a dot) with their sums under `3 n + 60`, each halving `2
-        // n'` at the product's degree `n' <= 6 n`, [`DEPTH`] of them `144 n`; no triple product
-        // of the factors has more than six terms, each at most the three sizes' product
+        // three in a row (`d`, a cross, a dot) with their sums under `3 n + 60`, each halving `n'`
+        // at the product's degree `n' <= 6 n`, [`DEPTH`] of them `72 n`. They are counted twice,
+        // which leaves room for the last product's longer sums and for the binomials past row 56
+        // (each off by under 6 roundings up to row 186); no triple product of the factors has more
+        // than six terms, each at most the three sizes' product
         let rounding = gamma(60 + 147 * n);
         let (slack_across, slack_on) = (
             tangent * (6.0 * rounding * velocity + unsure),
