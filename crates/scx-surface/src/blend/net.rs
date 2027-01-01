@@ -102,6 +102,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down};
+use scx_num::interval_box;
 use scx_num::math::EFF_ZERO;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
@@ -3510,7 +3511,7 @@ fn span_solved(
     let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
         let one = [Ivl::from(1.0); 4];
         breaks::carried(homes, breaks::homes(blend, at), e.root, one)
-            .is_some_and(|(root, _)| breaks::within(root, ov.region))
+            .is_some_and(|(root, _)| interval_box::within(&root, &ov.region))
     });
     if !on_branch {
         return Err(Cert::Over(f64::INFINITY));
@@ -5265,7 +5266,7 @@ fn crossing_rate(blend: &Blend, j: &NetJoint, along: Extent1d) -> Option<Vec3<Iv
         let near = j.x.map(Ivl::mid);
         let x = station::point_root_on(blend, ts.mid(), spine, near, lines)?;
         let ov = station::over_met_on(blend, ts, spine, x, lines).ok()?;
-        if !breaks::within(j.x, ov.region) {
+        if !interval_box::within(&j.x, &ov.region) {
             return None;
         }
         let sol = station_solved_on(blend, ts, spine, x, lines, &ov, 2)?;

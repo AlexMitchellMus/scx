@@ -893,6 +893,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
+use scx_num::interval_box;
 use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
@@ -5757,18 +5758,13 @@ impl Scope {
 
     /// Whether `bx` meets both images.
     fn meets(&self, bx: &[Ivl; 3]) -> bool {
-        self.0
-            .iter()
-            .all(|x| x.iter().zip(bx).all(|(x, b)| b.lo <= x.hi && b.hi >= x.lo))
+        self.0.iter().all(|x| interval_box::meets(bx, x))
     }
 
     /// Whether `bx` lies in both images, or is no larger than they were widened by.
     fn settles(&self, bx: &[Ivl; 3]) -> bool {
         bx.iter().all(|b| b.hi - b.lo <= self.1)
-            || self
-                .0
-                .iter()
-                .all(|x| x.iter().zip(bx).all(|(x, b)| b.lo >= x.lo && b.hi <= x.hi))
+            || self.0.iter().all(|x| interval_box::within(bx, x))
     }
 }
 

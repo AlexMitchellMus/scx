@@ -48,7 +48,8 @@ use std::sync::Arc;
 
 use scx_brep::op::Scratch;
 use scx_brep::{
-    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Loop, RegionId, ShellId, UseGeom,
+    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Loop, RegionId, Shell, ShellId,
+    UseGeom,
 };
 use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -6320,6 +6321,41 @@ pub fn outward(
         }
     }
     Ok(())
+}
+
+/// The outer one of `shells`, the shells of one region with a finite volume, and the others,
+/// the linings of its voids, in the order given. The outer shell is the one whose
+/// [`volume_sign`] is [`Sign::Positive`], and every other one has to be [`Sign::Negative`].
+///
+/// `None` where that does not tell them apart: no shell at all, none that is positive, a
+/// second positive one, or one that is [`Sign::Zero`]. The signs are read in order, and none
+/// after the one that shows it.
+///
+/// A single shell bounds the region alone. It is the outer one without its sign being read, so
+/// nothing is charged and a shell that is inside out is not noticed ([`outward`] checks that).
+///
+/// # Errors
+///
+/// As [`volume_sign`].
+pub fn outer_shell<'b>(
+    body: &Brep,
+    shells: &[Shell<'b>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Shell<'b>, Vec<Shell<'b>>)>, MassError> {
+    if let [only] = shells {
+        return Ok(Some((*only, Vec::new())));
+    }
+    let mut outer = None;
+    let mut voids = Vec::new();
+    for &shell in shells {
+        match volume_sign(body, shell.id(), &mut Scratch::new(), budget, stop)? {
+            Sign::Positive if outer.is_none() => outer = Some(shell),
+            Sign::Negative => voids.push(shell),
+            Sign::Positive | Sign::Zero => return Ok(None),
+        }
+    }
+    Ok(outer.map(|outer| (outer, voids)))
 }
 
 #[cfg(test)]
