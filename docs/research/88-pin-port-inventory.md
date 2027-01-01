@@ -162155,11 +162155,14 @@ NotPlanar`) and 0.2 built. The ball is the same there: it never touches the stri
   strips that name each other.
 - **Now** the crease must meet the section square to the edge at its middle, on the face's side and nearer than the flat contact: where the ball's contact would be. The
   pin asks its solved ball which face holds the contact (`nearest_contact`); this is the same question at one section, and the 65 balls of `passes` decide after it as before.
+- **The crossing** (`Square::crossed`). A straight crease's is solved from its two ends; on any other the span is halved until it is no longer than the resolution and then solved as a straight one.
+  Within a resolution of the flat contact's distance (or of the edge itself) no side is told and there is no strip, so equality is a no for a crease drawn either way and for the mirrored part. Two
+  crossings within one 64th of a curved crease are still not seen.
 - **The ends.** Two more refusals over the same body, met from 1.2 on and, where the block ends at the circle's lowest point, from 0.1 on. A section near an end whose contact is off the climbing
-  part may now also lie past an edge that part had before the strip went: there both bodies are the same. And what lies past the last section is measured from the last ball that
+  part may now also lie past an edge that part had before the strip went. That test is local: it asks for an old edge at one point, not for the same edge along a stretch. And what lies past the last section is measured from the last ball that
   touches the part, which rolls on straight, not from one whose contact was read on the surface run on past its edge.
-- Tests: `climbing_bore.rs` (`a_wide_round_...`), three in `passed_strip.rs`. Volumes by the integral of that file. sampled: none new (`RollSections` as before). retries: none. slow-downs: the far edges of a
-  face beside an asked edge that is no line or circle are read as before, a crossing halved 20 times; now charged.
+- Tests: `climbing_bore.rs` (`a_wide_round_...`), six in `passed_strip.rs`. Volumes by the integral of that file. sampled: none new (`RollSections` as before). retries: none. slow-downs: the far edges of a
+  face beside an asked edge that is no line or circle are read as before, a straight one at its ends alone, a crossing halved as often as its span needs; each point is charged and polls the stop.
 - **Left:** from 1.62998 (by hand; 1.629 builds, 1.63 doesn't) the round runs off the block's side at `y = 3.5` and is refused (`Unrolled`), as on a tunnel of one slope.
 
 ## PF8471 as built: a seam beside a knife tip (12-24, `area-lab-seam-ball-1`)
