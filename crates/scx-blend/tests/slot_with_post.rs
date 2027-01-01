@@ -257,6 +257,33 @@ fn a_ball_is_read_between_its_points_too() {
     }
 }
 
+/// The chamfer beside a ball at its reach builds on a grant of just what its report states (#3597, #4077).
+#[test]
+fn a_grant_of_what_is_reported_builds_past_a_ball_at_the_reach() {
+    let at = frame(
+        [30.0, 1.8 + 0.6 * core::f64::consts::SQRT_2, 19.3],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+    );
+    let ball = with_cx(|cx| scx_make::sphere(&at, mm(0.6), cx).unwrap().body);
+    let b = union(&slotted(), &ball);
+    let ask = [asked(&b, &[LEFT, RIGHT], false)];
+    for proofs in MODES {
+        let on = |grant: Option<u64>| {
+            let settings = Settings::new().with_proofs(proofs);
+            let settings = grant.map_or(settings.clone(), |g| settings.with_budget(g));
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_blend::blend_with(&b, &ask, &BlendOptions::default(), &mut cx)
+                .map(|m| m.done.report.work)
+                .map_err(|e| e.kind())
+        };
+        let work = on(None).unwrap();
+        assert_eq!(on(Some(work)), Ok(work), "{proofs:?}");
+        assert_eq!(on(Some(work / 2)), Err(ErrorKind::Exhausted), "{proofs:?}");
+    }
+}
+
 /// A round of continuous curvature goes on past a post as it does across the slot alone.
 #[test]
 fn a_g2_round_crosses_the_slot_too() {
