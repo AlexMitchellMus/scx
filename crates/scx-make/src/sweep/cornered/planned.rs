@@ -7,6 +7,7 @@ use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
 use scx_num::budget::Stop as Halt;
+use scx_num::eft::two_sum;
 use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -17,7 +18,7 @@ use super::{
 };
 use crate::error::{Defect, MakeError};
 use crate::frames::{Path, Piece, Rotation};
-use crate::sweep::started::joined;
+use crate::sweep::started::{ROUNDING, joined};
 use crate::sweep::walls::Profile;
 use crate::sweep::walls::crossing::{self, Asks};
 use crate::sweep::within::{led, part as part_of};
@@ -139,7 +140,8 @@ struct Circles {
     axes: [Vec3; 2],
     /// The largest radius.
     radius: f64,
-    /// The gaps at the joints, and the differences of the unit tangents there, each added up.
+    /// The gaps at the joints, and the differences of the unit tangents there, each added up. A gap of
+    /// no more than the coordinates' rounding is none: [`Joined::on`] measures what those come to.
     gaps: f64,
     kinks: f64,
 }
@@ -159,7 +161,9 @@ impl Circles {
         let (gaps, kinks) = match before {
             None => (0.0, 0.0),
             Some(b @ Piece::Arc { .. }) => (
-                (start - b.end()).length(),
+                Some((start - b.end()).length())
+                    .filter(|gap| *gap > rounding(centre, start))
+                    .unwrap_or(0.0),
                 (piece.tangents()?.0.as_vec() - b.tangents()?.1.as_vec()).length(),
             ),
             Some(_) => return None,
@@ -198,20 +202,95 @@ impl Circles {
     /// to less than a whole turn. A gap at a joint moves every point as far, a kink one at most
     /// `section` from the joint by that much times the difference of the tangents.
     ///
-    /// The circles' differences are those of their bounds, so it is the same from either end.
+    /// The circles' differences are those of their bounds, so it is the same from either end. It is
+    /// of the parts as stated: the rounding of their places and of their angles' sum is not in it, and
+    /// [`Joined::on`] measures that.
     fn moved(&self, section: f64) -> f64 {
         let [centres, axes] = [self.centres, self.axes].map(|[a, b]| (b - a).length());
         TAU * (centres + axes * (self.radius + section)) + self.gaps + self.kinks * section
     }
 }
 
+/// The most the rounding of its coordinates moves a point turned from `start` about `centre`.
+fn rounding(centre: Point3, start: Point3) -> f64 {
+    ROUNDING * ((centre - Point3::ORIGIN).length() + (start - centre).length())
+}
+
+/// The first parts of an arc taken for one arc.
+#[derive(Debug, Clone, Copy)]
+struct Joined {
+    arc: Piece,
+    circles: Circles,
+    /// What the sum of the parts' angles is more than the arc's, which is that sum rounded.
+    rest: f64,
+}
+
+impl Joined {
+    /// This arc going on over `part`, whose circle is `circles`; `None` where the two are not one piece,
+    /// where they turn a whole turn, or where the arc leaves the part by the zone.
+    ///
+    /// The angles are added with what each sum loses: added plainly, 4096 angles of 0.0002 came out
+    /// 1.7e-12 too large, 1.6e-5 at a radius of 9e6. A whole turn is one to the rounding of the parts'
+    /// angles, so that `n` parts of an `n`th of a turn make one for every `n`.
+    ///
+    /// The parts' own places are rounded too, each from the one before, and the errors add up. So the
+    /// arc is held against each part where that is stated: a point of the section is off by the miss at
+    /// the part's start, with the section's reach times the tangents' difference and its turn about the
+    /// path, and along the part by its angle times the circles' difference more ([`Circles::moved`]);
+    /// and the arc's end is held against the part's.
+    fn on(&self, part: &Piece, circles: &Circles, near: Near) -> Option<Self> {
+        let Piece::Arc { angle: had, .. } = self.arc else {
+            return None;
+        };
+        let Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } = *part
+        else {
+            return None;
+        };
+        let (turn, lost) = two_sum(had, angle);
+        let (turn, rest) = two_sum(turn, lost + self.rest);
+        if turn * (1.0 + 4.0 * f64::EPSILON) >= TAU {
+            return None;
+        }
+        let mut arc = joined(&self.arc, part, near.zone)?;
+        let Piece::Arc {
+            centre: c,
+            axis: x,
+            angle: whole,
+            ..
+        } = &mut arc
+        else {
+            return None;
+        };
+        *whole = turn;
+        let apart = (centre - *c).length()
+            + (axis.as_vec() - x.as_vec()).length() * (circles.radius + near.section);
+        let circles = self.circles.with(circles);
+        // (the section's turn about the path itself, which the tangents do not show)
+        let roll = TAU * (circles.axes[1] - circles.axes[0]).length() * near.section;
+        let slack = rounding(centre, start) + roll;
+        let off = |by: Vec3, a: UnitVec3, b: UnitVec3| {
+            by.length() + (a.as_vec() - b.as_vec()).length() * near.section + slack
+        };
+        let ((_, leaves), (_, ends)) = (self.arc.tangents()?, arc.tangents()?);
+        let (from, to) = part.tangents()?;
+        let along = off(self.arc.end() - start, leaves, from) + angle * apart;
+        let at_end = off(arc.end() - part.end(), ends, to);
+        (along.max(at_end) < near.zone).then_some(Self { arc, circles, rest })
+    }
+}
+
 impl WholeArc {
     /// The arc that the piece `own` of the run `given` is a part of. Its neighbours are parts of it
     /// as long as each two are one piece ([`one_piece`]) and taking one's circle for the other's moves no
-    /// point of the sweep by the zone; they make one arc where that is so of all of them together, and
-    /// they turn by less than a whole turn. Every one of them has the same answer. `near` is asked
-    /// before each two are compared and before each part is joined, and pays for it
-    /// ([`Cornered::near`]): never for an arc with no arc beside it.
+    /// point of the sweep by the zone; they make one arc where that is so of all of them together, they
+    /// turn by less than a whole turn, and the arc holds the place of each ([`Joined::on`]). Every one of
+    /// them has the same answer. `near` is asked before each two are compared and before each part is
+    /// joined, and pays for it ([`Cornered::near`]): never for an arc with no arc beside it.
     ///
     /// # Errors
     ///
@@ -251,16 +330,23 @@ impl WholeArc {
             return Ok(alone);
         }
         let parts = given.get(first..=last).unwrap_or_default();
-        let mut whole: Option<(Piece, Circles)> = None;
+        let mut whole: Option<Joined> = None;
         let mut is_one = false;
         for (k, part) in parts.iter().enumerate() {
             let near = near()?;
             let before = k.checked_sub(1).and_then(|k| parts.get(k));
-            whole = Circles::of(part, before).and_then(|c| match &whole {
-                None => Some((*part, c)),
-                Some((arc, had)) => Some((joined(arc, part, near.zone)?, had.with(&c))),
+            whole = Circles::of(part, before).and_then(|circles| match &whole {
+                None => Some(Joined {
+                    arc: *part,
+                    circles,
+                    rest: 0.0,
+                }),
+                Some(had) => had.on(part, &circles, near),
             });
-            let Some((_, circles)) = &whole else { break };
+            is_one = false;
+            let Some(Joined { circles, .. }) = &whole else {
+                break;
+            };
             is_one = circles.moved(near.section) < near.zone;
             if !is_one {
                 break;
@@ -268,7 +354,7 @@ impl WholeArc {
         }
         Ok(Self {
             span: (first, last),
-            arc: whole.filter(|_| is_one).map(|(arc, _)| arc),
+            arc: whole.filter(|_| is_one).map(|w| w.arc),
         })
     }
 
@@ -805,6 +891,62 @@ mod tests {
                 section,
             };
             assert_eq!(whole_arc(&[first, next], 0, near).1, places, "{section}");
+        }
+    }
+
+    /// An arc of `first` and then `n` of `each`, every one from where the last one ends, on the circle of
+    /// radius 9e6 about the `z` axis.
+    fn far_round(first: f64, n: usize, each: f64) -> Vec<Piece> {
+        let mut start = Point3::new(9e6, 0.0, 0.0);
+        let angles = core::iter::once(first).chain(core::iter::repeat_n(each, n));
+        let parts = angles.map(|angle| {
+            let part = Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: UnitVec3::Z,
+                start,
+                angle,
+            };
+            start = part.end();
+            part
+        });
+        parts.collect()
+    }
+
+    /// Thousands of short parts on a large circle are one arc that ends where they end, whichever is
+    /// first. With their angles added plainly the second row's arc ended 1.57e-5 off. Parts so many that
+    /// their own ends leave the circle's arc by 2.4e-5 are not one.
+    #[test]
+    fn an_arc_of_many_parts_ends_where_they_end() {
+        let rows = [
+            (4.0, 512, 0.0002, true),
+            (4.0, 4096, 0.0002, true),
+            (4.0, 4096, 1.0 / 4096.0, true),
+            (1.0, 60000, 0.00008, false),
+        ];
+        for (first, n, each, one) in rows {
+            let given = far_round(first, n, each);
+            for (given, sense) in [(back(&given), "back"), (given, "on")] {
+                let whole = WholeArc::of(&given, 0, &mut || Ok(NEAR)).unwrap();
+                assert_eq!(whole.span, (0, n), "{n} {each} {sense}");
+                assert_eq!(whole.arc.is_some(), one, "{n} {each} {sense}");
+                let Some(arc) = whole.arc else { continue };
+                let off = (arc.end() - given[n].end()).length();
+                assert!(off < 3e-6, "{n} {each} {sense}: {off}");
+            }
+        }
+    }
+
+    /// A whole turn in equal parts is no arc of less than a turn, however the sum of its angles rounds:
+    /// added plainly, six sixths come out less than a turn.
+    #[test]
+    fn equal_parts_of_a_whole_turn_are_no_arc() {
+        for n in (2..=64).chain([365, 1000]) {
+            let given = far_round(TAU / f64::from(n), n as usize - 1, TAU / f64::from(n));
+            for given in [back(&given), given] {
+                let arc = |given: &[Piece]| WholeArc::of(given, 0, &mut || Ok(NEAR)).unwrap().arc;
+                assert_eq!(arc(&given), None, "{n}");
+                assert_eq!(arc(&given[1..]).is_some(), n > 2, "{n}, all but one");
+            }
         }
     }
 

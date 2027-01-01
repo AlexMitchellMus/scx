@@ -45,7 +45,7 @@ pub(super) struct Restart {
 /// coordinates' rounding (a half ulp per rounded add or turn, a few for a point turned and
 /// moved), and the offset measured from them the rounding of one cross product. The slack
 /// the volume map gives a turned line's points (`16 eps (1 + |a|)`).
-const ROUNDING: f64 = 16.0 * f64::EPSILON;
+pub(super) const ROUNDING: f64 = 16.0 * f64::EPSILON;
 
 /// Whether pieces `a` and `b`, `b` going on from `a`, are the two halves of one piece: two
 /// lines whose joint lies on the line through their outer ends to the coordinates' rounding
