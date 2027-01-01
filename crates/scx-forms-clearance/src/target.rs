@@ -599,6 +599,8 @@ impl Target {
             };
             let widening = part.widening(uv);
             let Some(held) = Extent2d::hull(part.points().map(Point2::from)) else {
+                // A point is not finite: nothing tells how far the part reaches, so it counts.
+                out.push(id);
                 continue;
             };
             let (low, high) = (held.min().to_array(), held.max().to_array());

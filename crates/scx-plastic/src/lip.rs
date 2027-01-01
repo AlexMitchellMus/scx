@@ -403,7 +403,9 @@ fn vec3(p: Point3) -> Vec3 {
 }
 
 fn extent(body: &Brep) -> f64 {
-    Extent3d::hull(body.vertices().map(scx_brep::Vertex::point)).map_or(0.0, |b| b.size().length())
+    let size = Extent3d::hull(body.vertices().map(scx_brep::Vertex::point)).map(|b| b.size());
+    // a side past every number gives no size, so nothing is near
+    size.filter(|d| d.is_finite()).map_or(0.0, Vec3::length)
 }
 
 /// The planar face of `body` at `at`, read as a rim.

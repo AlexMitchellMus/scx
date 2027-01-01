@@ -97,7 +97,7 @@ impl Lie {
                     ask.poll(k)?;
                     hull.add(Point3::from(*p));
                 }
-                Self::Within(hull.finish()?)
+                hull.finish().map_or(Self::Nowhere, Self::Within)
             }
             _ => Self::Anywhere,
         })
@@ -112,7 +112,8 @@ impl Lie {
                 let high = v.dot(*up);
                 high.abs() <= near && ((v - *up * high).length() - radius).abs() <= near
             }
-            Self::Within(held) => held.contains_point(p, near),
+            // (a point or a distance that is no number is told to lie nowhere)
+            Self::Within(held) => p.is_finite() && !near.is_nan() && held.contains_point(p, near),
             Self::Anywhere => true,
         }
     }
