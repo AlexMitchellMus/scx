@@ -182354,3 +182354,20 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 
 - sampled: none new. retries: the route follows the offset's refusal, as the boss split does, under the mark that site has (`ScxRetry`). splits: none.
 - `perf:` before every outward offset with `Join::Extend`, refused or not, each open face's edges are read for smooth ones, and the bends across those (`slanted`). An edge's closed side is read once for all the open faces there: its fins, then each closed face's use, among the first 64 of its face or in a table of all the face's uses, made once a search and paid by the use, never in the index the body keeps. Each use is read once at its middle, and each open use with each closed one is a unit; on a refused one they are read again. The direct writer's search for a rim edge along the other rim, inward and outward, was unpaid: it is every edge of one against every edge of the other, 65,536 pairs for two rims of 256, now charged and the stop heard every 64. A rim with a line along the grown one goes through the Boolean.
+
+## PF13990 as built (01-01): a slot's corner blended by unlike distances closes in a shallow slot too (#4706)
+
+- **Was.** At the corner of a slot's open end two blends meet whose rails reach the slot's own corner edge apart: the upright's 5 along
+  the wall, the floor edge's 3 along the floor. The deeper one runs on to the other's side face. Its rail was first cut where it meets
+  the other blend carried on, `q^2/p - q` above the floor, and only then run on to the floor. In a shallow slot the top edge's blend had
+  cut the same rail off below that place already, so nothing was left of it: "a rail of the edge does not cross the corner", below
+  `q^2/p`. Where the floor's edge is the deeper one, the slot's width told in the same way.
+- **Now** (`corner.rs`, `stations`, `end_rail`): where the rails meet the mitre is read without touching them, and each rail is cut once,
+  where it ends. The same for two chamfers (`chord_mitre`), two rounds (`side_turn`) and a crossed turn (`crossed_apart`).
+- **One distance too:** three edges by 5, 5 and 2, or all by 3 under a leaning front, were refused in the same way. No round
+  was found that was.
+- **Measured** against 51e1cc2332, the base: 8,640 chamfers (15 sets of sizes, four sets of edges, eight depths, widths 1, 6 and 20, a turned
+  body, spline copies, both kinds of proof): 1,490 more are right by hand volume with a clean full check, and none that was right is lost.
+- **Left.** With all the faces at the corner stored as splines, 2,127 of those 2,880 rows are refused, one distance and two alike, as on the base.
+- pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
+- Tests: `two_distances_at_a_slot.rs`.
