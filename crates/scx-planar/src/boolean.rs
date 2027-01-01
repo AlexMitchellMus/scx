@@ -44,6 +44,8 @@ use crate::profiles::{Made, Origin, Restored, at, chords, exact_loop_on};
 use scx_num::vector2d::Vec2;
 
 mod conic;
+#[cfg(test)]
+mod wall_work;
 use crate::{
     CrossError, Curve2 as Conic, LoopId, Place, PlanarError, Region, Segment, Which, circle_point,
     crossings,
@@ -3561,7 +3563,9 @@ pub(crate) fn directed_regions(
     let (loops, pinched) = split_at_repeats(loops);
     let built = regions(
         &loops,
-        &single_exits(&kept),
+        &one_wall(&loops, single_exits(&kept), zone, budget, &mut || {
+            stop.check().map_err(|_| RegionBooleanError::Stopped)
+        })?,
         Unplaced::Refuse,
         Touches::Decided,
         res,
@@ -3599,6 +3603,156 @@ pub(crate) fn directed_regions(
             (b.region, tags)
         })
         .collect())
+}
+
+/// How far from a centre arcs reach: the least and the greatest distance of their points from it,
+/// or beyond.
+#[derive(Clone, Copy)]
+struct Reach {
+    about: Point2,
+    least: f64,
+    most: f64,
+    /// The radius of the first arc's circle, how far its ends are off it, and how far any arc
+    /// after it can be.
+    head: (f64, f64),
+    out: f64,
+    /// Whether they are all of one circle, as written.
+    same: bool,
+}
+
+impl Reach {
+    /// The arc `k` alone, about its own centre; `None` for any other piece.
+    fn of(k: &Kept) -> Option<Self> {
+        let Geo::Arc { c, r, .. } = k.geo else {
+            return None;
+        };
+        let off = Self::off(k, c, r);
+        Some(Self {
+            about: c,
+            least: r - off,
+            most: r + off,
+            head: (r, off),
+            out: 0.0,
+            same: true,
+        })
+    }
+
+    /// How far the ends of `k` are off its own circle.
+    fn off(k: &Kept, c: Point2, r: f64) -> f64 {
+        let ends = [k.from.at, k.to.at].map(|p| (dist(c, p) - r).abs());
+        ends[0].max(ends[1])
+    }
+
+    /// With the arc `k` too: no point of it is further from its own circle than its ends, nor of
+    /// that circle from one of its radius about `about` than their centres are apart.
+    fn with(self, k: &Kept, head: Geo) -> Option<Self> {
+        let Geo::Arc { c, r, .. } = k.geo else {
+            return None;
+        };
+        let out = dist(self.about, c) + Self::off(k, c, r);
+        Some(Self {
+            least: self.least.min(r - out),
+            most: self.most.max(r + out),
+            out: self.out.max(out + (r - self.head.0).abs()),
+            same: self.same && k.geo == head,
+            ..self
+        })
+    }
+
+    /// Whether they all are within `fit` of the circle of radius `r` about the centre, the one
+    /// that is kept, and of the first arc's with what its own ends are off it counted too: the
+    /// walls below end where the arcs do, and are as far off their circles as the ends are.
+    ///
+    /// Arcs of one circle are held to `r` as well: it comes from the run's two ends, which can
+    /// both be off the circle one way and a vertex between them the other. The second part is
+    /// then nothing more: it adds up what the ends are off two circles, and here there is one,
+    /// which every end is within `fit` of, as `least` and `most` are as far to either side of it.
+    fn on(self, r: f64, fit: f64) -> bool {
+        let held = self.most - r <= fit && r - self.least <= fit;
+        held && (self.same || self.head.1 + self.out <= fit)
+    }
+}
+
+/// Those of the vertices `exits` where the arcs of a traced loop that meet can have one wall,
+/// as [`ring`] then joins them. The wall has the edges of every arc of its run, which must be
+/// within half the resolution of it, as an edge's exact form on its face is held to: so the
+/// whole run is held to the circle that is kept, and not each arc to the one before, whose
+/// small steps add up. That circle is about the first arc's centre, through the run's two ends (a
+/// segment's radius is the mean of theirs), or the loop's first arc's own where the loop is one
+/// circle, all of it or but for one vertex. Arcs that don't fit start a wall of their own.
+///
+/// A unit a piece, taken before any is read; `ask`, the stop, is asked before that and at each
+/// piece of each of the two passes.
+fn one_wall(
+    loops: &[Vec<&Kept>],
+    mut exits: BTreeSet<usize>,
+    zone: f64,
+    budget: &mut Budget,
+    ask: &mut impl FnMut() -> Result<(), RegionBooleanError>,
+) -> Result<BTreeSet<usize>, RegionBooleanError> {
+    let fit = 0.5 * zone;
+    ask()?;
+    let pieces: usize = loops.iter().map(Vec::len).sum();
+    budget
+        .charge(pieces as u64)
+        .map_err(RegionBooleanError::Exhausted)?;
+    for lp in loops {
+        // whether each piece goes on from the one before as one arc, the breaks, and the reach
+        // of the whole loop about its first arc's centre
+        let mut joined = Vec::with_capacity(lp.len());
+        let (mut breaks, mut first) = (0_usize, 0);
+        let mut whole = lp.first().and_then(|k| Reach::of(k));
+        let before = lp.iter().cycle().skip(lp.len().saturating_sub(1));
+        for (i, (k, prev)) in lp.iter().zip(before).enumerate() {
+            ask()?;
+            let on = matches!(k.geo, Geo::Arc { .. })
+                && exits.contains(&k.from.id)
+                && same_curve(
+                    prev.geo,
+                    k.geo,
+                    (prev.from.at, prev.to.at),
+                    (k.from.at, k.to.at),
+                    zone,
+                );
+            if !on {
+                if breaks == 0 {
+                    first = i;
+                }
+                breaks += 1;
+            }
+            joined.push(on);
+            whole = whole.and_then(|w| w.with(k, lp.first()?.geo));
+        }
+        let circle = breaks < 2;
+        if circle
+            && let (Some(w), Some(Geo::Arc { r, .. })) = (whole, lp.first().map(|k| k.geo))
+            && w.on(r, fit)
+        {
+            continue;
+        }
+        let mut run: Option<(Reach, &Kept)> = None;
+        let turns = lp.iter().zip(&joined).cycle().skip(first).take(lp.len());
+        for (i, (k, &on)) in turns.enumerate() {
+            ask()?;
+            let longer = run.and_then(|(reach, head)| {
+                let r = 0.5 * (dist(reach.about, head.from.at) + dist(reach.about, k.to.at));
+                let longer = reach.with(k, head.geo).filter(|w| w.on(r, fit))?;
+                Some((longer, head))
+            });
+            // a loop that is no one circle has two walls or more
+            let closes = circle && breaks < 2 && i + 1 == lp.len();
+            if on && longer.is_some() && !closes {
+                run = longer;
+                continue;
+            }
+            if on || (circle && i == 0) {
+                exits.remove(&k.from.id);
+                breaks += usize::from(on);
+            }
+            run = Reach::of(k).map(|reach| (reach, *k));
+        }
+    }
+    Ok(exits)
 }
 
 /// Whether `p` lies on `seg` within `zone`, between its ends.
