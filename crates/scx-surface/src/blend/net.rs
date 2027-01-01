@@ -5630,10 +5630,18 @@ fn decide(
             };
             // Within its allowance, a contact line may still go to the other side of the plane it
             // leaves (row PF13965): the span is halved there too.
-            let turned = !over
-                && room
-                && p.depth < MAX_DEPTH
-                && side::dips(blend, layout, &p.lo, &p.hi, memo, how);
+            let turned = if over || !room || p.depth >= MAX_DEPTH {
+                false
+            } else {
+                match side::dips(blend, layout, &p.lo, &p.hi, memo, how, budget) {
+                    Ok(turned) => turned,
+                    Err(e) if paid => return Err(NetError::Exhausted(e)),
+                    Err(_) => {
+                        out_of_budget = true;
+                        false
+                    }
+                }
+            };
             if (turned || (over && (crease.is_some() || p.depth < MAX_DEPTH || nearer)))
                 && bisect(
                     blend,

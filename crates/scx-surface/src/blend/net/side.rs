@@ -12,6 +12,7 @@
 //! until no dip over the rounding of its points is left ([`dips`]). The other spans are
 //! as they were.
 
+use scx_num::budget::{Budget, Exhausted};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
@@ -54,8 +55,12 @@ fn line_of(rows: &[Vec<Hom<f64>>; 4], j: usize) -> Option<[Vec3; 4]> {
 /// Sampled, as the fit is: the blend's side is read at that one station. A line the plane is not
 /// read for (a support with no normal at the foot, a station not solved, weights that change along
 /// the line) has no dip known.
-// perf: per sampled span four normals and a few products; a station only where the stored line
-// does dip.
+///
+/// # Errors
+///
+/// `budget`'s own where it can't pay for a station, which costs a unit.
+// perf: per sampled span four normals and a few products; a station, paid for before it is solved,
+// only where the stored line does dip.
 pub(super) fn dips(
     blend: &Blend,
     layout: Layout,
@@ -63,7 +68,8 @@ pub(super) fn dips(
     b: &Knot,
     memo: &mut SectionMemo,
     how: How,
-) -> bool {
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
     let rows = coefs(a, b);
     let last = a.q.len().saturating_sub(1);
     for (i, (support, j)) in blend.supports().iter().zip([0, last]).enumerate() {
@@ -108,16 +114,17 @@ pub(super) fn dips(
             } else {
                 a.t + s * (b.t - a.t)
             };
+            budget.charge(1)?;
             let own = station_as(blend, t, how).ok().and_then(|st| {
                 let q = section_controls(blend, layout, &st, side, memo).ok()?;
                 q.get(j).map(place)
             });
             if own.is_some_and(|p| height(p) * height(far) >= 0.0) {
-                return true;
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]
