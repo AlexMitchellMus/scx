@@ -239,9 +239,9 @@ fn upright_sides_are_shelled_open_at_a_rounded_foot() {
 }
 
 /// The uprights' rounds lean with the sides, so the foot's round turns each corner on no torus: it is a
-/// stored blend, moved in place, and the step under it stands on a spline. With exact proofs the same
-/// shells build too, but tracing the cavity against the body then takes minutes. One upright alone, for
-/// the time.
+/// stored blend, moved in place, and the step under it stands on a spline. With exact proofs, on the
+/// tighter normal of a cylinder's foot (row PF9430), leaning by 2 degrees at a wall of 0.5. One upright
+/// alone, for the time.
 #[test]
 fn leaning_sides_are_shelled_open_at_a_rounded_foot() {
     for (lean, wall) in [(-2.0, 0.5), (2.0, 1.5)] {
@@ -252,6 +252,12 @@ fn leaning_sides_are_shelled_open_at_a_rounded_foot() {
         };
         opens(part, wall, 27, &[Proofs::Sample]);
     }
+    let part = Part {
+        lean: 2.0,
+        count: 1,
+        ..PART
+    };
+    opens(part, 0.5, 27, &[Proofs::Prove]);
 }
 
 /// One upright rounded, or two: the foot's round meets itself in a mitre at the sharp ones.
@@ -373,7 +379,8 @@ fn a_bore_through_the_opening_keeps_its_ring() {
     }
 }
 
-/// A stop set while leaning walls are cut with exact proofs, which takes minutes, ends the cut itself.
+/// A stop set while leaning walls are cut with exact proofs, all four uprights rounded, which takes
+/// seconds, ends the cut itself.
 /// A bore through the opening keeps the shell on that cut.
 #[test]
 fn a_stop_inside_the_slow_cut_ends_it() {
@@ -392,7 +399,7 @@ fn a_stop_inside_the_slow_cut_ends_it() {
     }
     let part = Part {
         lean: 2.0,
-        count: 1,
+        count: 4,
         ..PART
     };
     let body = bored(&part.build(), 4.0);

@@ -276,6 +276,16 @@
 //! a round's whole check; cutting the run's pieces evenly finer tripled a notched rim
 //! round's; halving them toward the end (pieces as long as their distance from it) left runs
 //! of three and four pieces, as long again as the ball.
+//! The pieces grow as they leave the end, and one of them can be long against its distance from the
+//! next even piece, so that its tube is not proved though the even cut's are (row `PF9430`: an
+//! oval post's outward wall and the round at a pipe's foot, #3035, at 16 pieces and sixteen times
+//! finer ends). The run first dropped, 0.96 mm, was then kept with a ball proved to 0.68, and a
+//! column of the wall along the joint lay in neither the hole nor the kept tube. So where the
+//! graded cut is not proved at a smooth joint, the edge is cut into twice as many even pieces and
+//! those graded, up to [`MAX_PIECES`] (in a long edge's own search up to its count), at the
+//! tubes' full width, on the edge's share. The first count whose graded cut is proved is taken;
+//! one that is not, and leaves neither run shorter than the count before, is the last asked. The
+//! band first proved is kept where none is.
 //! Where the ball is cut short by another edge passing near the vertex
 //! (`corner::Widest::capped`, row `PF2931`: a rail ending at a blend's cut 7e-4 mm or less
 //! from the seam vertex of the face it runs on), the run is brought within half the ball,
@@ -592,16 +602,20 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Bound;
-use super::corner::{Walk, reach_toward};
+use super::corner::{Walk as VertexWalk, reach_toward};
 use crate::gaps::{KeptLifts, Lifts, trim_bound_by};
 use unrolled::{Unrolled, may_step, over_cuts, unrolled};
 
 pub(super) mod both;
 pub(super) mod crease;
 pub(super) mod graze;
+#[cfg(test)]
+mod joint_held;
 mod tube;
 mod unrolled;
+mod walk;
 pub(super) use tube::KeptBoxes;
+use walk::Walk;
 
 /// How many allowances apart, over `sin theta`, the band's far side is put from the other
 /// face: far past the coincidence, so the intersector separates the band's sides from the
@@ -1562,6 +1576,10 @@ pub(super) fn banded(
     let mut links = KeptLinks::default();
     let count = laid.len();
     for (i, (e, l)) in laid.into_iter().enumerate() {
+        // A set stop ends the search for bands: the pair's caller reads it before it takes an answer.
+        if stop.is_set() {
+            break;
+        }
         // The units the finer counts a crease's run past its corner's ball asks for may spend
         // at this edge (module doc, "Runs the corner covers"): an even share of what is left
         // over the edges still to band and the asks after them, so no one edge's search
@@ -1604,6 +1622,7 @@ pub(super) fn banded(
         // over every count again, at a quarter of the reach.
         if closed
             && refused.is_none()
+            && !stop.is_set()
             && let Some(l) = laid_along(
                 body,
                 faces,
@@ -2262,12 +2281,12 @@ fn band_of(
     // [`super::corner::ball_size`]); an error where the budget or the stop cut the read short.
     let uses = std::sync::Arc::clone(&corner_reads.uses);
     let widest = |v: VertexId, want: f64, budget: &mut Budget| {
-        let mut walk = Walk::over(&uses, body, budget, stop);
+        let mut walk = VertexWalk::over(&uses, body, budget, stop);
         let read = super::corner::widest(&mut walk, faces, surfaces, bounds, v, allowed, want);
         walk.ended().map(|()| read)
     };
     let ball_size = |v: VertexId, budget: &mut Budget| {
-        let mut walk = Walk::over(&uses, body, budget, stop);
+        let mut walk = VertexWalk::over(&uses, body, budget, stop);
         let read = super::corner::ball_size(&mut walk, faces, surfaces, bounds, v, allowed);
         walk.ended().map(|()| read)
     };
@@ -2419,6 +2438,9 @@ fn band_of(
                 }
                 n *= 2;
             }
+            // Whether every piece the band drops is one whose own box is not proved, none for a pair
+            // that fails: a finer count can then prove it too.
+            let whole = taken.is_some() || first.is_some();
             let Some((n, tubes, stretches)) = taken.or(first).or(failing) else {
                 let at = (curve, via, (t0, t1), sides, plane);
                 let ([ta, tb], [sa, sb]) = finer.prove(budget, |b| {
@@ -2440,9 +2462,7 @@ fn band_of(
                 let [a, b] = [&t[0].1, &t[1].1];
                 [a[0].max(b[0]), a[1].max(b[1])]
             };
-            let reach = reach_of(&tubes);
-            let [ka, kb] = [&tubes[0].2, &tubes[1].2];
-            let grade = |d: f64, k: usize, v: VertexId, budget: &mut Budget| {
+            let grade = |n: usize, d: f64, k: usize, v: VertexId, budget: &mut Budget| {
                 if d <= 0.0 || k == 0 {
                     return Ok::<_, super::Halt>(None);
                 }
@@ -2487,10 +2507,16 @@ fn band_of(
                 }
                 Ok(levels(d, w, n, k, more).map(|m| (k, m, w)))
             };
-            let graded = [
-                grade(reach[0], ka[0].max(kb[0]), ends[0], budget).ok()?,
-                grade(reach[1], ka[1].max(kb[1]), ends[1], budget).ok()?,
-            ];
+            let grades = |n: usize, t: &[Tubed; 2], budget: &mut Budget| -> Option<Graded> {
+                let [first, last] = reach_of(t);
+                let [ka, kb] = [&t[0].2, &t[1].2];
+                Some([
+                    grade(n, first, ka[0].max(kb[0]), ends[0], budget).ok()?,
+                    grade(n, last, ka[1].max(kb[1]), ends[1], budget).ok()?,
+                ])
+            };
+            let finer_ends = |g: &Graded| g.iter().flatten().any(|&(_, m, _)| m > 0);
+            let graded = grades(n, &tubes, budget)?;
             let found = |(tubes, stretches): Bands| {
                 let [ta, tb] = tubes;
                 let [sa, sb] = stretches;
@@ -2521,7 +2547,7 @@ fn band_of(
                 }
                 any.then_some(n)
             };
-            let mut graded_proof = |graded: &Graded, budget: &mut Budget| -> Option<Verdict> {
+            let mut graded_proof = |n: usize, graded: &Graded, narrow: bool, b: &mut Budget| {
                 let cut = Cut::of(n, graded);
                 let mut prove = |sides: &[Side<'_>; 2], budget: &mut Budget| {
                     proved(
@@ -2539,9 +2565,9 @@ fn band_of(
                         stop,
                     )
                 };
-                match prove(sides, budget)? {
-                    Verdict::Not => match narrowed_sides() {
-                        Some(n) => prove(&n, budget),
+                match prove(sides, b)? {
+                    Verdict::Not if narrow => match narrowed_sides() {
+                        Some(n) => prove(&n, b),
                         None => Some(Verdict::Not),
                     },
                     v => Some(v),
@@ -2561,23 +2587,55 @@ fn band_of(
                     .all(|(g, d)| g.is_none_or(|(_, m, w)| m == 0 || d <= w))
                     .then_some(finer)
             };
+            let (mut n, mut graded, mut reach) = (n, graded, reach_of(&tubes));
             let mut band = (tubes, stretches);
-            if graded.iter().flatten().any(|&(_, m, _)| m > 0) {
+            if finer_ends(&graded) {
                 // A crease's graded proof is optional (module doc, "Runs the corner covers"): both
                 // widths are charged together to what is left of the edge's share, capped by the
                 // pair's remaining budget ([`Finer::prove`]), and the band the counts proved is kept
                 // where they run out (t2 1218zzGH: a frustum crease at a limit of 2,301 lost its
                 // proved band to the graded proof's exhaustion).
                 let v = if smooth {
-                    graded_proof(&graded, budget)?
+                    graded_proof(n, &graded, true, budget)?
                 } else {
-                    match finer.prove(budget, |b| graded_proof(&graded, b)) {
+                    match finer.prove(budget, |b| graded_proof(n, &graded, true, b)) {
                         Some(v) => v,
                         None => return Some(found(band)),
                     }
                 };
+                // The even and the graded cut at another count, at the full width, `None` within where
+                // either is not proved (module doc, "Runs within the ball", row `PF9430`). A stop ends
+                // the search and leaves the band proved before: `cross::pair` reads it next.
+                let mut last = reach;
+                let graded_at_count = |m: usize, b: &mut Budget| {
+                    let even = graded_proof(m, &[None; 2], false, b)?;
+                    let Verdict::Proved(tubes, stretches) = even else {
+                        return Some(None);
+                    };
+                    let (g, r) = (grades(m, &tubes, b)?, reach_of(&tubes));
+                    let band = if finer_ends(&g) {
+                        taken(&g, graded_proof(m, &g, false, b)?)
+                    } else {
+                        Some((tubes, stretches))
+                    };
+                    // Runs no shorter than at half as many pieces are held by what stands beside
+                    // the ends, not by the pieces' length: no count past this one is asked.
+                    let shorter = r.iter().zip(last).any(|(&r, was)| r < was);
+                    last = r;
+                    if band.is_none() && !shorter {
+                        return None;
+                    }
+                    Some(band.map(|t| (m, g, r, t)))
+                };
                 match taken(&graded, v) {
                     Some(t) => band = t,
+                    None if smooth && whole => {
+                        let Some(next) = next_count(n, most, finer, budget, stop, graded_at_count)
+                        else {
+                            return Some(found(band));
+                        };
+                        (n, graded, reach, band) = next;
+                    }
                     None => return Some(found(band)),
                 }
             }
@@ -2606,7 +2664,7 @@ fn band_of(
                     return true;
                 };
                 let near = (v, super::corner::least_ball(allowed));
-                let mut walk = Walk::over(&uses, body, budget, stop);
+                let mut walk = VertexWalk::over(&uses, body, budget, stop);
                 let want = (faces.into_iter().zip(surfaces).zip(tubes))
                     .filter_map(|((f, s), (_, _, _, runs))| {
                         let run = (*runs.get(end)?)?;
@@ -2648,7 +2706,7 @@ fn band_of(
                 most_levels(n, k, widest.map_or(0, more_levels))
             };
             let cut = |graded: &Graded, budget: &mut Budget| {
-                graded_proof(graded, budget).and_then(|v| taken(graded, v))
+                graded_proof(n, graded, true, budget).and_then(|v| taken(graded, v))
             };
             let finer = first_held(&band, graded, finer, budget, held, most, cut);
             Some(found(finer.unwrap_or(band)))
@@ -2670,6 +2728,8 @@ fn band_of(
     if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
         return Some(found);
     }
+    // A set stop leaves no answer to look for: no other search is begun.
+    stop.check().ok()?;
     if let Some(pl) = plane()
         && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
     {
@@ -2686,6 +2746,7 @@ fn band_of(
     if !refused_unbanded {
         return None;
     }
+    stop.check().ok()?;
     let full = sides.clone();
     let mut narrowed = false;
     for s in &mut sides {
@@ -2698,12 +2759,14 @@ fn band_of(
         if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
             return Some(found);
         }
+        stop.check().ok()?;
         if let Some(pl) = plane()
             && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
         {
             return Some(found);
         }
     }
+    stop.check().ok()?;
     // Still none, on a pair refused unbanded: the images are linked where they were not, and
     // the counts searched once more with the sides as the last search left them (module doc,
     // "Linked where nothing else proves", row PF3809). Every band proved before is proved as
@@ -2730,7 +2793,7 @@ fn band_of(
     // bands reach is cut finer, at the tubes' full width, on the edge's share (module doc, "Long
     // edges", row PF8294).
     // perf: row PF8294: one or two more proofs of the band for such an edge.
-    if closed {
+    if closed || stop.is_set() {
         return None;
     }
     let most = finest_long(curve, (t0, t1), reach);
@@ -2781,6 +2844,29 @@ fn levels(d: f64, w: f64, n: usize, k: usize, more: u32) -> Option<u32> {
         m += 1;
     }
     Some(m)
+}
+
+/// What `at` gives at the first count past `n`, each twice the last up to `most`, where it gives
+/// one; `None` where no count does, `at` ends the search, or the edge's share `finer` runs out (which
+/// it notes).
+// perf: row PF9430: an even and a graded proof of the band a count, on the edge's share, only at a
+// smooth joint whose graded cut is not proved at the count its even one is.
+fn next_count<B>(
+    mut n: usize,
+    most: usize,
+    finer: &mut Finer,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut at: impl FnMut(usize, &mut Budget) -> Option<Option<B>>,
+) -> Option<B> {
+    while n <= most / 2 {
+        stop.check().ok()?;
+        n *= 2;
+        if let Some(found) = finer.prove(budget, |b| at(n, b))? {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// The first graded cut, a level finer at a time from `graded` at each end whose run `held`
@@ -3777,6 +3863,8 @@ fn proved_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Verdict> {
+    let mut walk = Walk::new(budget, stop);
+    walk.poll()?;
     let points = own
         .as_ref()
         .map_or_else(|| cuts.points((t0, t1)), |h| h.points.to_vec());
@@ -3815,7 +3903,7 @@ fn proved_on(
                 speeds: band_speeds,
             } => (*surface, *pcurve, *band, *uv, *off, band_speeds),
             Kind::Tube(t) => {
-                match t.pieces((t0, t1), cuts, &mut far, kept, budget).ok()? {
+                match t.pieces((t0, t1), cuts, &mut far, kept, &mut walk).ok()? {
                     Some((p, b)) => {
                         *out = p;
                         *tube_boxes = b;
@@ -3856,10 +3944,11 @@ fn proved_on(
         // Each piece's reach along the side, then the outermost ones taken to the box's ends.
         let mut reach: Vec<(f64, f64)> = (0..n)
             .map(|k| {
+                walk.poll()?;
                 let r = along_of(cut(k), cut(k + 1));
-                (r.lo, r.hi)
+                Some((r.lo, r.hi))
             })
-            .collect();
+            .collect::<Option<_>>()?;
         let low = reach.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
         let high = reach.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
         // Where the pieces' reach falls short of an end of the box by more than the
@@ -3901,7 +3990,9 @@ fn proved_on(
         // cover it; the strip past it is asked with the rest, as above. Decided from the
         // enclosures before anything is asked.
         let (low, high) = if cut_lo || cut_hi {
-            let images: Vec<Ivl> = (0..=n).map(|k| along_of(cut(k), cut(k))).collect();
+            let images: Vec<Ivl> = (0..=n)
+                .map(|k| walk.poll().map(|()| along_of(cut(k), cut(k))))
+                .collect::<Option<_>>()?;
             for (k, r) in reach.iter_mut().enumerate() {
                 for i in [k, k + 1] {
                     if let Some(x) = images.get(i) {
@@ -3948,8 +4039,7 @@ fn proved_on(
             }
         }
         for (k, &(lo, hi)) in reach.iter().enumerate() {
-            budget.charge(1).ok()?;
-            stop.check().ok()?;
+            walk.charge(1)?;
             // The parameters known to be reached: between the pcurve's images at the ends
             // of the piece and its two neighbours.
             let (tl, th) = (cut(k.saturating_sub(1)), cut(k + 2));
@@ -4028,10 +4118,11 @@ fn proved_on(
     for (i, p) in pa.iter().enumerate() {
         // A cut of its own is walked up to some twenty times, up to 512 pieces against 512.
         if own.is_some() {
-            budget.charge(1).ok()?;
-            stop.check().ok()?;
+            walk.charge(1)?;
         }
         for (j, q) in pb.iter().enumerate() {
+            // perf: row PF9430: a unit for every 1,024 pairs looked at, most of them apart.
+            walk.read(1)?;
             if ends.gone(p.own) || ends.gone(q.own) {
                 continue;
             }
@@ -4043,7 +4134,7 @@ fn proved_on(
             {
                 continue;
             }
-            budget.charge(1).ok()?;
+            walk.charge(1)?;
             // The edge between the two pieces' parameters: on a closed edge across its start
             // where that way is shorter (a ring's pieces either side of where it starts),
             // `C(t) - C(t')` is then the spread times the hull of `C'` over the two arcs,
@@ -4187,7 +4278,7 @@ fn proved_on(
                 let late = p.own.0 + q.own.1 > t0 + t1;
                 let [first, last] = h.frames;
                 if let Some(frame) = if late { last } else { first } {
-                    budget.charge(FRAME_PARTS as u64).ok()?;
+                    walk.charge(FRAME_PARTS as u64)?;
                     let mut across = |b: bool, k: usize, side: &Side<'_>, uv: Extent2d| {
                         *across_framed
                             .entry((b, k, late))
@@ -4233,6 +4324,7 @@ fn proved_on(
     if own.is_some_and(|h| !h.failed.is_empty()) {
         return Some(Verdict::Not);
     }
+    walk.poll()?;
     // Each side's kept pieces: the tube's boxes merged for the asks, a side band cut to the
     // kept pieces' stretch along its side where an end dropped; and how far the dropped end
     // runs reach and how many of the cut's pieces each holds.
@@ -5151,7 +5243,7 @@ mod tests {
     }
 
     /// Bands on two dense rational walls: each strip is one unit and is paid before it is read,
-    /// so a short grant ends the proof within a strip of it, a set flag at the first strip, and
+    /// so a short grant ends the proof within a strip of it, a set flag before the first strip, and
     /// a strip that gives no partial is paid like any other.
     #[test]
     fn a_dense_walls_band_ends_with_its_grant_and_its_flag() {
@@ -5239,7 +5331,7 @@ mod tests {
         for limit in [0, 1, N as u64 / 2, 2 * N as u64 - 1] {
             assert_eq!(ask(&sound, 0.05, limit, &run), (false, limit + 1));
         }
-        assert_eq!(ask(&sound, 0.05, 1 << 40, &set), (false, 1));
+        assert_eq!(ask(&sound, 0.05, 1 << 40, &set), (false, 0));
         // a band out to the side whose weight is lost in the rounding of the other's
         let lost = [wall(-1.0, 1e-20), wall(0.0, 1e-20)];
         assert_eq!(ask(&lost, 1.0, 1 << 40, &run), (false, 1));
@@ -6340,6 +6432,36 @@ mod tests {
         }
     }
 
+    /// Row PF9430: the counts past the first are tried each twice the last, up to the most and on the
+    /// edge's share, and the first that gives a band is taken; a stop set at one count ends the search
+    /// before the next is charged.
+    #[test]
+    fn the_next_count_is_taken_on_the_edges_share() {
+        let go = |share: u64, from: usize, gives: usize, stops: usize| {
+            let (mut finer, mut budget) = (Finer::of(share), Budget::new(1_000));
+            let stop = Stop::new();
+            let mut tried = Vec::new();
+            let got = next_count(from, 64, &mut finer, &mut budget, &stop, |n, b| {
+                b.charge(10).ok()?;
+                tried.push(n);
+                // set by the caller while this count is proved, which no poll in it sees
+                if n == stops {
+                    stop.set();
+                }
+                Some((n >= gives).then_some(n))
+            });
+            (got, tried, finer.short, budget.used())
+        };
+        assert_eq!(go(500, 8, 0, 0), (Some(16), vec![16], false, 10));
+        assert_eq!(go(500, 8, 64, 0), (Some(64), vec![16, 32, 64], false, 30));
+        assert_eq!(go(500, 8, 65, 0), (None, vec![16, 32, 64], false, 30));
+        assert_eq!(go(500, 64, 0, 0), (None, vec![], false, 0));
+        assert_eq!(go(500, 8, 64, 32), (None, vec![16, 32], false, 20));
+        // Just enough, and one short.
+        assert_eq!(go(30, 8, 64, 0), (Some(64), vec![16, 32, 64], false, 30));
+        assert_eq!(go(29, 8, 64, 0), (None, vec![16, 32], true, 29));
+    }
+
     /// The search for a cut whose runs are held (row `PF6275`), each cut's band its levels at
     /// the two ends, the sizing 10 units and a cut 20. It stops at the first cut held at both
     /// ends, and spends the edge's share only: where that runs out in the sizing or in a cut, the
@@ -6537,7 +6659,7 @@ mod tests {
         let bar = [edge.start().id(), edge.end().id()]
             .map(|v| {
                 super::super::corner::widest(
-                    &mut Walk::new(body, &mut Budget::unlimited(), &Stop::new()),
+                    &mut VertexWalk::new(body, &mut Budget::unlimited(), &Stop::new()),
                     faces,
                     surfaces,
                     [&bounds[0], &bounds[1]],

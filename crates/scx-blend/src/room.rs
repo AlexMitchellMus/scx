@@ -779,8 +779,9 @@ pub(crate) fn room(
 
 /// The most work the crossing test spends on one pair of a chamfer and a wall it was held at (row
 /// PF11295): these are few, and a pair left open is a debt on the result. Two that touch
-/// at a point take the most.
-const WALL_WORK: u64 = 1 << 16;
+/// at a point take the most. The check counts the boxes its bands only look at too (row PF9430), on
+/// average about 2 % more units for the same work: a chamfer's pair that took 64,951 takes 66,298.
+const WALL_WORK: u64 = (1 << 16) + (1 << 12);
 
 /// What [`cross_beside`] found.
 #[derive(Debug, Default)]
