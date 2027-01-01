@@ -182371,3 +182371,13 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
 - **Left.** With all the faces at the corner stored as splines, 2,127 of those 2,880 rows are refused, one distance and two alike, as on the base.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
 - Tests: `two_distances_at_a_slot.rs`.
+
+## PF14074 as built (01-01): a face level with the moved one stays where it is
+
+- **What was wrong.** The top of a plate cut by a closed outline is two faces in one plane. The outer one offset outwards took the middle one along, on bodies of planes alone, and no message told of it: 100 x 100 x 10 with a middle of 20 x 20, outer face up by 2, gave 120000 for 119200. `planar/ends.rs` (PF8492) read the middle as the top of a boss of height 0. A middle that was asked to go a distance of its own went as far as the outer one.
+- **Cure.** A tread within the resolution of the moved face's plane before the move is not passed. Where the move adds, the front neither takes it nor climbs on over it. Where it cuts, it is left standing if stock lies under some part of it down to the target. What a cut would leave hanging with no stock under it goes as before.
+- **Checked** against volumes by hand, by `offset_faces` and `direct::move_faces`, in each `PastEnd`, under Prove and Sample: one middle and two, the ring between two outlines, a middle at the edge and in a corner of the plate, a leaning top, moves of 2 and 0.01 both ways, a real boss or a pit beside the middle or on it. `scx_local::move_faces` was right before.
+- **The line.** A middle 1.2e-5, 2e-5 or 5e-5 over or under the face counts by its own height, as before. Within the resolution a middle counts as level.
+- **Left, as on the base.** Spline copies of two faces in one plane are refused by name, whichever of them moves. A boss that shares its hole with a level face is taken along under `Stop` too. With a round face on the body, a move past a boss beside or near a level face is refused.
+- pin-shape: none. sampled: none new. retries: none. slow-downs: none expected; not measured.
+- Tests: `level_middle.rs`.

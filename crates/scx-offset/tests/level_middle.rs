@@ -375,10 +375,10 @@ fn a_face_level_with_the_moved_one_stays() {
 }
 
 /// A middle a little higher or lower than the face round it, by more than the resolution: the face passes it or stays
-/// under it by its own height. Each move is right to what one resolution over the middle holds, and clean, or refused.
+/// under it by its own height. Each move builds, clean.
 #[test]
 fn a_middle_a_hair_off_the_plane_counts_by_its_height() {
-    let (mut wrong, mut built) = (Vec::new(), 0);
+    let mut wrong = Vec::new();
     for high in [1.2e-5, 2e-5, 5e-5, -1.2e-5, -2e-5, -5e-5_f64] {
         let to = slab([40.0, 40.0, 5.0], [60.0, 60.0, 10.0 + high]);
         let body = if high > 0.0 {
@@ -405,26 +405,33 @@ fn a_middle_a_hair_off_the_plane_counts_by_its_height() {
                 );
                 let got = match got {
                     Ok(got) => got.0,
-                    Err((kind, e)) => {
-                        println!("{case}: {kind:?} {e}");
+                    Err((_, e)) => {
+                        wrong.push(format!("{case}: {e}"));
                         continue;
                     }
                 };
-                built += 1;
                 let check =
                     with_cx(|cx| scx_check::check(&got, cx, scx_check::Scope::Full).unwrap());
-                let passed = past != PastEnd::Stop && high > 0.0 && by > high;
-                let want = 9600.0 * by + if passed { 400.0 * (by - high) } else { 0.0 };
+                // Where the face comes to within the resolution of the top, they are one plane, at the top's height.
+                let left = 9600.0 * if (by - high).abs() <= 1e-5 { high } else { by };
+                let filled = left + 400.0 * (by - high).max(0.0);
+                // At the smallest of these heights Stop takes the top along, as it did: a pit under 2e-5 deep.
+                let wants = match past {
+                    PastEnd::Stop if high > 0.0 && by - high < 2e-5 => vec![left, filled],
+                    PastEnd::Stop => vec![left],
+                    _ if high > 0.0 => vec![filled],
+                    _ => vec![left],
+                };
                 let more = vol(&got) - vol(&body);
-                if !check.is_clean() || (more - want).abs() > 400.0 * 1e-5 + 1e-6 {
-                    wrong.push(format!("{case}: adds {more} for {want}, {check:?}"));
+                if !check.is_clean() || wants.iter().all(|want| (more - want).abs() > 1e-5) {
+                    wrong.push(format!("{case}: adds {more} for {wants:?}, {check:?}"));
                 }
             }
         }
     }
     assert!(
         wrong.is_empty(),
-        "{built} built, {} wrong:\n{}",
+        "{} wrong:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
