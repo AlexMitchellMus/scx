@@ -49,17 +49,15 @@ fn closed_again(lean: f64) -> Result<Brep, LocalError> {
             .unwrap()
             .body
     });
-    // in the block's front and in its top
-    let lies = |f: &Face<'_>, k: usize, to: f64| {
-        let on = |p: Point3| (p.to_array().get(k).unwrap() - to).abs() < 1e-7;
-        f.uses()
-            .all(|u| on(u.start().point()) && on(u.end().point()))
+    // in the block's front and in its top; no face of the bar's own is square to y or z
+    let square = |f: &Face<'_>| match f.surface() {
+        Surface::Plane(p) => {
+            let n = p.frame().z().as_vec();
+            n.y.abs().max(n.z.abs()) > 0.9999
+        }
+        _ => false,
     };
-    let caps: Vec<FaceId> = (cut.faces())
-        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
-        .filter(|f| lies(f, 1, 0.0) || lies(f, 2, 20.0))
-        .map(Face::id)
-        .collect();
+    let caps: Vec<FaceId> = cut.faces().filter(square).map(Face::id).collect();
     assert_eq!(caps.len(), 2);
     with(|cx| delete_picks_alone(&cut, &caps, cx).map(|d| d.body))
 }
@@ -77,7 +75,8 @@ fn a_bar_with_its_cut_faces_deleted_is_whole_again() {
     }
 }
 
-/// A fault that stands: at 30 degrees to the side the deletion's own Boolean gives a loop that closes
+/// A fault that stands: at 30 degrees to the side the bar's upper end dips 0.33 into the block's top, so the
+/// end disc is cut as well, and the deletion's own Boolean gives a loop that closes
 /// nowhere, and the caller gets an internal error (`pcurve_loop_winds`) where the bar is as whole as at 15.
 /// When this fails because it builds, put 30 degrees with the others above.
 #[test]
