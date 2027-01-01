@@ -17898,21 +17898,42 @@ fn overflow_first(
     // issue 3981: the feet all round a boss that run out over a sharp edge of the face it stands on.
     // Whether such a foot is off the face from the start or leaves it on the way is a matter of the
     // boss's seam
-    let off = |k: usize| {
-        let of = |o: &Overflow| matches!(*o, Overflow::Off { chain, .. } if chain == k);
-        plan.overflows().iter().any(of)
-    };
-    let foot_past = |k: usize, c: &crate::plan::Planned| {
-        let leaves = |o: &Overflow| matches!(o, Overflow::Leaves { chain, leave, .. } if *chain == k && !leave.smooth());
-        c.bend() == Bend::Concave
-            && c.chain().is_closed()
-            && (off(k) || plan.overflows().iter().any(leaves))
-    };
     let mixed = !concave.is_empty() && !convex.is_empty() && apart();
+    if mixed {
+        // perf: one look at each chain and overflow, and at each asked edge where a foot goes first
+        let asked = asks.iter().map(|a| a.edges.len() as u64).sum::<u64>();
+        budget.charge((plan.chains().len() + plan.overflows().len()) as u64 + asked)?;
+    }
+    let mut off = vec![false; plan.chains().len()];
+    let mut past = off.clone();
+    for o in plan.overflows() {
+        match o {
+            Overflow::Off { chain, .. } => {
+                for of in [&mut off, &mut past] {
+                    if let Some(of) = of.get_mut(*chain) {
+                        *of = true;
+                    }
+                }
+            }
+            Overflow::Leaves { chain, leave, .. } if !leave.smooth() => {
+                if let Some(past) = past.get_mut(*chain) {
+                    *past = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let is_off = |k: usize| off.get(k).copied().unwrap_or(false);
+    let foot_past = |k: usize, c: &crate::plan::Planned| {
+        mixed
+            && c.bend() == Bend::Concave
+            && c.chain().is_closed()
+            && past.get(k).copied().unwrap_or(false)
+    };
     let chains = || plan.chains().iter().enumerate();
-    let feet = mixed && chains().any(|(k, c)| foot_past(k, c));
+    let feet = chains().any(|(k, c)| foot_past(k, c));
     // (past their faces both, the convex ones go first, as where one leaves its face)
-    let both_past = feet && chains().any(|(k, c)| c.bend() == Bend::Convex && off(k));
+    let both_past = feet && chains().any(|(k, c)| c.bend() == Bend::Convex && is_off(k));
     // perf: PF8295: beside a concave chain, a read of the convex chains' run-out ends' topology,
     // and where an end face runs on past one, its section; where one is capped, two passes
     let convex_first = mixed
@@ -17936,12 +17957,17 @@ fn overflow_first(
     let waits = if convex_first {
         edges_of(&concave)
     } else if feet_first {
-        let with_foot = |a: usize| chains().any(|(k, c)| foot_past(k, c) && holds(c, a));
-        let theirs: Vec<&BlendAsk> = (asks.iter().enumerate())
-            .filter_map(|(i, a)| with_foot(i).then_some(a))
+        // the asks that hold an edge of a foot, and of their edges the convex ones
+        let theirs: BTreeSet<EdgeId> = chains()
+            .filter(|(k, c)| foot_past(*k, c))
+            .flat_map(|(_, c)| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
+            .collect();
+        let with_foot = |a: &&BlendAsk| a.edges.iter().any(|e| theirs.contains(e));
+        let held: BTreeSet<EdgeId> = (asks.iter().filter(with_foot))
+            .flat_map(|a| a.edges.iter().copied())
             .collect();
         let mut convex = edges_of(&convex);
-        convex.retain(|e| theirs.iter().any(|a| a.edges.contains(e)));
+        convex.retain(|e| held.contains(e));
         convex
     } else {
         Vec::new()
@@ -17990,7 +18016,7 @@ fn overflow_first(
                     || larger.contains(&k)
                     || tie_leads.contains(&k)
                     || (feet_first && foot_past(k, c))
-                    || off(k))
+                    || is_off(k))
         })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
