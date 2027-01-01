@@ -1823,7 +1823,7 @@ fn within(body: &Brep, p: Point3, meter: &mut Meter<'_>) -> Result<Option<bool>,
         Ok(scx_bodyq::PointClass::In(r)) => Ok(body.region(r).map(scx_brep::Region::is_solid)),
         Ok(_) | Err(BodyqError::Refused(_)) => Ok(None),
         Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
-        Err(e) => Err(crate::LocalDefect::Query(e).into()),
+        Err(e) => Err(LocalDefect::Query(e).into()),
     }
 }
 
