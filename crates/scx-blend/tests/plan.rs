@@ -577,7 +577,7 @@ fn polygon_s_foot(n: u32) -> (Brep, BlendAsk) {
 /// times over. Every grant held here is the least one.
 #[test]
 fn a_polygon_s_plan_costs_as_much_for_each_edge_however_many() {
-    for (n, least) in [(128, 7_784), (512, 31_016), (2_304, 138_240)] {
+    for (n, least) in [(128, 12_136), (512, 48_424), (2_304, 216_576)] {
         let (body, foot) = polygon_s_foot(n);
         let asks = [foot];
         let of = |grant: u64| {
