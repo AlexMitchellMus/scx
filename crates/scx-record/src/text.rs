@@ -12,7 +12,7 @@
 //! The reader takes only that spelling: a sign, a leading zero, a longer digit string for
 //! the same `f64`, a second space or a missing newline is
 //! [`BadToken`](ReadCause::BadToken). So each value has one text, `write(read(t)) == t` for
-//! every `t` that reads, and binary → text → binary gives the same bytes.
+//! every `t` of the current version that reads, and binary → text → binary gives the same bytes.
 
 use core::fmt::{self, Write as _};
 

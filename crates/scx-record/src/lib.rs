@@ -37,8 +37,9 @@
 //!   round-trip `Display`, a tag as its variant's word.
 //!
 //! Both keep every bit, and both are canonical: each value has one spelling in each, and any
-//! other input is refused. So `encode(decode(x)) == x` for every `x` that decodes, and
-//! binary → text → binary gives the same bytes.
+//! other input is refused. So `encode(decode(x)) == x` for every `x` of the current
+//! [`FORMAT_VERSION`] that decodes, and binary → text → binary gives the same bytes. A record of an
+//! older version is written again in the current one, so its bytes change.
 //!
 //! - A top-level record opens with a [`Magic`] and the version ([`Sink::header`]); a
 //!   newer version is [`ReadCause::BadVersion`], kind `Unsupported`.
