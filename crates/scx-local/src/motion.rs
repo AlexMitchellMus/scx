@@ -309,7 +309,7 @@ pub enum MoveRefusal {
         /// The way chosen.
         way: PastEnd,
         /// The defect that making it that way came to, where it was one.
-        cause: Option<Box<LocalDefect>>,
+        cause: Option<Box<LocalError>>,
     },
     /// The floor of a hollow would go up past the whole of a flat wall beside it and out over the chamfer or another face
     /// behind that wall, and the body made has the floor grown past the wall's plane, where the hollow never was.

@@ -45,7 +45,7 @@ use super::{
     Cx, Done, Edge, End, FaceId, Goes, LocalError, Meter, Point3, Vec3, Went, straight,
     with_warnings,
 };
-use crate::{LocalDefect, Motion, MoveRefusal, PastEnd};
+use crate::{Motion, MoveRefusal, PastEnd};
 use scx_bodyq::BodyqError;
 use scx_brep::op::{LeftAtEnd, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity};
@@ -1823,7 +1823,7 @@ fn within(body: &Brep, p: Point3, meter: &mut Meter<'_>) -> Result<Option<bool>,
         Ok(scx_bodyq::PointClass::In(r)) => Ok(body.region(r).map(scx_brep::Region::is_solid)),
         Ok(_) | Err(BodyqError::Refused(_)) => Ok(None),
         Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
-        Err(e) => Err(LocalDefect::Query(e).into()),
+        Err(e) => Err(crate::LocalDefect::Query(e).into()),
     }
 }
 
@@ -1880,7 +1880,7 @@ pub struct EndsPassed {
 
 impl Passed {
     /// The refusal of the way chosen here.
-    fn refused(&self, way: PastEnd, cause: Option<Box<LocalDefect>>) -> Option<LocalError> {
+    fn refused(&self, way: PastEnd, cause: Option<Box<LocalError>>) -> Option<LocalError> {
         let &edge = self.end.edges.first()?;
         let refusal = MoveRefusal::PastFold {
             face: self.end.face,
@@ -2338,9 +2338,7 @@ impl EndsPassed {
                     if !other {
                         return Err(e);
                     }
-                    if let LocalError::Defect(d) = e {
-                        cause = Some(Box::new(d));
-                    }
+                    cause = (e.kind() == ErrorKind::Defect).then(|| Box::new(e));
                 }
             }
         }
