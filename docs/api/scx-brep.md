@@ -421,8 +421,8 @@
 | `Face::shell` | `fn shell(self, side: FaceSide) -> S::Look<Shell<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The shell on `side`. |
 | `Face::loops` | `fn loops(self) -> impl ExactSizeIterator<Item = Loop<'a, S>> + DoubleEndedIterator + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | The loops, outer first. |
 | `Face::uses` | `fn uses(self) -> impl DoubleEndedIterator<Item = Use<'a, S>> + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | Every use of every loop, loop by loop. |
-| `Face::uv_on_edge` | `fn uv_on_edge(self, e: EdgeId, t: f64) -> Option<Point2>` | [view.rs](../../crates/scx-brep/src/view.rs) | Where parameter `t` of edge `e` lies on the face's surface (`Use::uv_at`), on the first of its uses where `e` is a seam; `None` where the face does not use `e`. |
-| `Face::uv_at_corner` | `fn uv_at_corner(self, v: VertexId) -> Option<Point2>` | [view.rs](../../crates/scx-brep/src/view.rs) | Where the face's corner at `v` lies on its surface: the start of the first use that leaves `v` (`Use::start_uv`). |
+| `Face::uv_on_edge` | `fn uv_on_edge(self, e: EdgeId, t: f64) -> Option<Point2>` | [view.rs](../../crates/scx-brep/src/view.rs) | Where parameter `t` of edge `e` lies on the face's surface (`Use::uv_at`), on the first of its uses where `e` is a seam, held in the surface's domain where that has both ends (a cone's has one: a place may be a rounding past the tip); `None` where the face does not use `e`. |
+| `Face::uv_at_corner` | `fn uv_at_corner(self, v: VertexId) -> Option<Point2>` | [view.rs](../../crates/scx-brep/src/view.rs) | Where the face's corner at `v` lies on its surface: the start of the first use that leaves `v` (`Use::start_uv`), held as `Face::uv_on_edge` holds it. |
 | `scx_brep::FaceId` | `` struct FaceId (made by `id!`) `` | [id.rs](../../crates/scx-brep/src/id.rs) | A face. |
 | `scx_brep::FaceMerge` | `struct FaceMerge` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | A face merge that was made. |
 | `scx_brep::FaceNode` | `struct FaceNode<'a>` | [body.rs](../../crates/scx-brep/src/body.rs) | A node of a `FaceTree`: a box holding every face box under it. |
