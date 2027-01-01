@@ -181461,3 +181461,25 @@ Offset Face of a wall or a roof was refused (`TopologyChanges`) where two walls 
 - **solidcore** (ad0b97bd24), 72 moves of the L by 0.2, 1.5 and 3: 30 have the volume by hand, 39 are refused. In 3 a pocket's wall stops at the valley.
 - **Spline copies** don't come here: the planar offset takes planes only. One wall alone is made by the face by face join, on some of them stopped at a valley; the two walls together are refused, as before.
 - Tests: scx-offset `fold_through_corner`, by volumes by hand, and `planar::fold_through` for the work. sampled: none. retries: none. slow-downs: one reading at each corner of five edges or more.
+
+**Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## PF13303 as built (2026-12-31): a blend down a rib's sloping end, over 10 degrees (#4040)
+
+**Seen.** A block 20 x 20 x 5 with a rib 2 wide and 6 high, whose end slopes out over the block's front from a foot exactly on the front edge. A chamfer of .9 down one edge of a slope of 6 over 20 gave 2291.9848 on planes and on nets lying along x, and 2291.5434 on nets turned about z.
+
+**Which is right.** 2291.5434: the blend goes on down to the block's top. Its section, .405, then runs the slope's whole length, 20.8806, and what the top end takes off it the foot gives back. A front that stands .001 farther out gives the same.
+
+**Cause.** The trace ran three sizes (twice the setback and the radius) past the edge's end. The rail on the rib's side meets the block's top at size x cot(slope), farther than that under 18.4 degrees. The rail was then said to run out, and the blend was ended on the block's front carried up. Nets whose points carry rounding took another way and gave the top.
+
+**Cure.** `room::oblique_reach`: where a straight side edge leaves an end obliquely past it and is met no sooner than that own reach ends, the trace runs twice setback x cot plus the radius, the pin's `oblique_end_reach`. Within the pin's tangency of 10 degrees, that angle included and measured to rounding wherever the part stands (`chain::within_tangency`, here and in `flush_overhang`), there is no such reach: the slope carries the block's top on, and the blend ends on the front, as before (`flush_overhang`). The end style asked changes neither.
+
+**Pin.** The top from 10.001 degrees on, the front at 9 and 10, on planes.
+
+**Changes on replay.** Yes: a saved part of this kind, over 10 and under about 18.4 degrees, loses the section times size/3 x (cot + tan) (chamfer): .44 mm3 on the part above.
+
+A conic chamfer whose two leaning ends meet in a point is still refused at exactly that size, now because the foot between them has no length (`EdgeTooShort`) and no longer as `Empty` or `RunOut`.
+
+**Tests.** `foot_beside_overhang.rs` (five ways to lie, planes and nets, chamfers and rounds, one and both edges, a hollow, the three end styles, 9.99 to 10.01 degrees, and 10 itself at x = 0 and 1000 in three frames), and two on `oblique_reach` in `room.rs`, its budget and stop among them.
+
+**Not covered.** An edge that is an arc or another curve: its trace is as long as before, since the cotangent holds for a straight edge alone. A front that stands back under the rib: from over 10 to between 13.5 and 14 degrees a chamfer of .9 with the front .5 back cuts a groove through the block (#4137), before this change and after it. A front .001 back is refused on nets.
