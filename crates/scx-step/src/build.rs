@@ -2310,12 +2310,12 @@ impl Reading<'_> {
         let allowance = self.asm.allowance();
         self.lenses(&faces, allowance, zone, budget, stop);
         self.hairpins(&faces, allowance, budget, stop);
-        if !body.source.is_as_in_0_8() {
-            self.chained_slivers(&faces, zone, budget, stop)?;
-        } else {
+        if body.source.is_as_in_0_8() {
             // A search above that ended early only kept its face.
             stop.check().map_err(|_| BuildError::Cancelled)?;
             budget.charge(0).map_err(BuildError::Exhausted)?;
+        } else {
+            self.chained_slivers(&faces, zone, budget, stop)?;
         }
         self.no_length(body);
         if !body.source.is_as_in_0_8() {
