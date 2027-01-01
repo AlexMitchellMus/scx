@@ -181841,3 +181841,19 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - sampled: none. retries: none. slow-downs: none expected (the rule is asked less often); not measured.
 - Tests: `scx-offset/tests/slanted_runs.rs`: ten pairs of moves, on a bar and a pocket, flat and on nets, both modes, either order,
   volumes and corners by hand. `shell_under_bevel.rs` and `wall_past_round_under_post.rs` hold PF13144's shells.
+
+## PF13414 as built (2027-01-01): a blend down a rib's sloping end, the block short of the rib's foot (#4137)
+
+**Seen.** A block 19.5 x 20 x 5 with a rib 2 wide and 6 high, whose foot stands .5 out over the block's front and whose end slopes 6 up over 28.2278 (12 degrees). A chamfer of .9 down one edge of the slope gave 2280.0186, Full clean: it ran on along the slope's line and cut a groove down through the block. On nets left as nets it was refused, `blend_unrolled`.
+
+**Which is right.** 2287.6791: the cut ends level with the block's top, which the rib's underside carries on. The section, .405, runs the slope's whole length.
+
+**Planes.** Cured by PF13338 (`lands_flush`): the rail on the rib's side comes down on the block's top, on an edge with a face level with the underside, and ends there. Only tests are new here.
+
+**Nets.** The region is written from the traced sheet and taken away ([`cone_wall`]). Two things kept it from being made. Its cap past the foot is square to the edge, which runs aslant over the side's net: such a section has no closed form, and only a mitre was given the line between its two points, which the pcurve proves to lie on the net or refuses. It is given to any cap now, on a net proved to lie within half the zone of one plane. Without that proof a wall that twists 11 degrees along the edge, or bows by 1e-4, was built with its feet off the size asked and nothing said, where it is refused; those keep their refusal. And the cap has to stand past where the rails meet the end face's surface carried on, or a part of it is left: at 20 degrees the far rail meets it 2.7 sizes past the foot, and the cap stood at 1.8. It is read from the end's tangent plane (`leans_out`), which chooses the place and proves nothing. Under 18.4 degrees the trace itself has to run that far, which is PF13303's.
+
+**Nets on a tilted part.** Two readings were right only where the part stood on the world's axes. The lean of the blend's own side, by which its end face is carried on, was read from boxes on those axes: a round along the slope leans by 0 and read .23 to .28, so rounds up to 12 degrees were refused. It is read on the net its points are, turned to the edge first (`net_tilt`), a unit paid and a stop asked for each knot rectangle. And two edges of one rib, .2 apart at a size of .9, were not proved apart: the line between their boxes' middles leans off the way across once the part is tilted, and a round's partials, boxed with its weights, spread over its length by more than the gap. They are now read along the normals of their own faces too, a net by its control points (`apart_across`), only where the first reading said no.
+
+**Pin.** No body here from 10.001 degrees on, on planes.
+
+**Not covered.** The same rib as a hollow (a concave edge): refused by name on planes and nets, before and after.
