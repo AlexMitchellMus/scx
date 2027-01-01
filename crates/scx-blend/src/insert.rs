@@ -22493,8 +22493,8 @@ impl FeetOn {
     ) -> Result<&FaceFeet, InsertError> {
         spend(budget, cx.stop)?;
         let place = match self.0.entry(face) {
-            std::collections::btree_map::Entry::Occupied(x) => return Ok(x.into_mut()),
-            std::collections::btree_map::Entry::Vacant(x) => x,
+            Entry::Occupied(x) => return Ok(x.into_mut()),
+            Entry::Vacant(x) => x,
         };
         let (mut edges, mut boxes) = (Vec::new(), Vec::new());
         if let Some(f) = body.face(face) {
@@ -22562,9 +22562,9 @@ impl FeetOn {
         };
         let tol = cx.doc.resolution().approx().mm();
         let ends = asked.ends();
-        for i in on.tree.overlapping(&over, tol) {
+        for g in on.near(&over, tol, budget, cx.stop)? {
             spend(budget, cx.stop)?;
-            let Some(g) = on.edges.get(i).and_then(|&g| body.edge(g)) else {
+            let Some(g) = body.edge(g) else {
                 continue;
             };
             if g.id() == edge || g.ends().iter().any(|v| ends.contains(v)) {
@@ -22592,6 +22592,41 @@ impl FeetOn {
         }
         held.band = Some(band);
         Ok(held)
+    }
+}
+
+impl FaceFeet {
+    /// The edges whose boxes come within `tol` of `over`, in the order of the face's loops: a unit
+    /// a box looked at, paid before it is.
+    fn near(
+        &self,
+        over: &Extent3d,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<EdgeId>, InsertError> {
+        use core::ops::ControlFlow;
+        let mut found = Vec::new();
+        let walked = self.tree.visit_pruned(
+            &mut found,
+            |_, _| false,
+            |_, b| match spend(budget, stop) {
+                Ok(()) => ControlFlow::Continue(!b.are_disjoint(over, tol)),
+                Err(e) => ControlFlow::Break(e),
+            },
+            |found: &mut Vec<usize>, i| {
+                found.push(i);
+                ControlFlow::Continue(())
+            },
+        );
+        if let ControlFlow::Break(e) = walked {
+            return Err(e);
+        }
+        found.sort_unstable();
+        Ok(found
+            .into_iter()
+            .filter_map(|i| self.edges.get(i).copied())
+            .collect())
     }
 }
 
@@ -55487,8 +55522,12 @@ mod rest_tests {
 
 #[cfg(test)]
 mod wall_band_tests {
-    use super::{InsertError, not_on};
+    use super::*;
     use scx_bodyq::{BodyqError, BodyqRefusal};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::fmath;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
     /// A second face whose query fails is judged, never passed over (t2's 1222cH); only a
     /// contact read on the face excuses it.
@@ -55504,6 +55543,68 @@ mod wall_band_tests {
             not_on(Err(BodyqError::Cancelled)),
             Err(InsertError::Stopped)
         ));
+    }
+
+    /// The feet asked for at each top edge of a prism of `n` sides, within `budget`.
+    fn round_the_top(n: u32, budget: &mut Budget, stop: &Stop) -> Result<usize, InsertError> {
+        let doc = Document::default();
+        let corner = |k: u32| {
+            let at = core::f64::consts::TAU * f64::from(k % n) / f64::from(n);
+            Point2::new(100.0 * fmath::cos(at), 100.0 * fmath::sin(at))
+        };
+        let sides = (0..n).map(|k| Segment::line(corner(k), corner(k + 1)));
+        let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+        let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let up = |e: &scx_brep::Edge<'_>| {
+            e.ends()
+                .iter()
+                .all(|&v| body.vertex(v).is_some_and(|v| v.point().z > 4.0))
+        };
+        let edges: Vec<EdgeId> = body.edges().filter(up).map(|e| e.id()).collect();
+        assert_eq!(edges.len(), n as usize);
+        let size = Length::from_mm(0.5);
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(size)),
+            section: scx_surface::blend::Section::Chord,
+        };
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let (mut on, mut flats) = (FeetOn::default(), crate::flat::Flats::default());
+        let mut found = 0;
+        for &e in &edges {
+            for f in body.edge(e).unwrap().fins().map(|f| f.face) {
+                let held = on.held(&body, (e, f), &ask, 0.5, &mut flats, budget, &cx)?;
+                found += held.feet.len() + held.unread.len();
+            }
+        }
+        Ok(found)
+    }
+
+    /// #4657: a pick at every edge of a face finds its feet by their boxes, not pair by pair; every
+    /// grant short of the whole work is spent, and a stop comes out as one.
+    #[test]
+    fn feet_are_found_for_work_that_grows_with_the_edges() {
+        let work = |n| {
+            let mut budget = Budget::unlimited();
+            assert_eq!(round_the_top(n, &mut budget, &Stop::new()).unwrap(), 0);
+            budget.used()
+        };
+        let (few, many) = (work(40), work(160));
+        assert!(many < 6 * few, "{few} for 40 edges, {many} for 160");
+        let whole = work(6);
+        assert!(round_the_top(6, &mut Budget::new(whole), &Stop::new()).is_ok());
+        for grant in 0..whole {
+            let short = round_the_top(6, &mut Budget::new(grant), &Stop::new());
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = round_the_top(6, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(InsertError::Stopped)));
     }
 }
 
