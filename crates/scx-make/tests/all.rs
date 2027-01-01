@@ -316,6 +316,7 @@ mod sweep_leaning_chain;
 mod sweep_meeting;
 mod sweep_named_places;
 mod sweep_on_its_edge;
+mod sweep_one_cut_corner;
 mod sweep_open;
 mod sweep_opposite_arcs;
 mod sweep_past_short_pieces;

@@ -1520,6 +1520,63 @@ fn a_holed_bar_round_a_long_arc_is_cut_at_its_corner() {
     }
 }
 
+/// The bar of [`a_bar_round_a_long_arc_is_cut_at_its_corners_or_refused`] where the line out of the
+/// arc climbs 1e-7 a unit, too little to move a point of the bar by the zone (38 x 1e-7), and where it
+/// is flat, both ways along the path: one volume, by hand as there.
+#[test]
+fn a_bar_round_a_long_arc_is_whole_where_the_line_out_of_it_climbs_a_hair() {
+    let (radius, w, l) = (30.0_f64, 8.0, 20.0);
+    let bar = polygon(&[[0.0, -1.0], [w, -1.0], [w, 1.0], [0.0, 1.0]]);
+    let mut wrong = Vec::new();
+    for (deg, climb) in [(310.0, 0.0), (310.0, 1e-7), (335.0, 0.0), (335.0, 1e-7)] {
+        let phi = f64::to_radians(deg);
+        let (sin, cos) = fmath::sin_cos(phi);
+        let start = p3(radius, 0.0, 0.0);
+        let joint = p3(radius * cos, radius * sin, 0.0);
+        let far = radius - w;
+        let want = 2.0 * ((radius * radius - far * far) * phi / 2.0 + w * l + w * w);
+        let out = unit(cos, sin, climb).as_vec();
+        let end = joint + out * l;
+        let arc = |start, z| Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, 0.0, z),
+            start,
+            angle: phi,
+        };
+        let there = (
+            [arc(start, 1.0), line(joint, end)],
+            Frame::new(start, Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)),
+        );
+        let back = (
+            [line(end, joint), arc(joint, -1.0)],
+            Frame::new(end, out * -1.0, Vec3::new(-sin, cos, 0.0)),
+        );
+        for (way, (pieces, frame)) in [("there", there), ("back", back)] {
+            let what = format!("{deg} degrees, climb {climb}, {way}");
+            let made = sweep(
+                &region(core::slice::from_ref(&bar)),
+                &frame.unwrap(),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            );
+            let body = match made {
+                Ok(made) => made.body,
+                Err(e) => {
+                    wrong.push(format!("{what}: {e:?}"));
+                    continue;
+                }
+            };
+            let volume = measure_to(&body, 1e-9).unwrap().volume;
+            if (volume - want).abs() > 1e-6 * want {
+                wrong.push(format!("{what}: {volume} for {want}"));
+            }
+            assert_full(&body, &what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// PF3571: the circular segment of 300 degrees (radius 3) with a holed bar, `[-w, w]` 1 high
 /// less the hole `[-w / 2, w / 5]` from 0.3 to 0.7 up. At `w = 2.5` each hole's wall is cut where
 /// its runs meet too, and the body is the plain bar's less the hole's own swept set, 0.4 high

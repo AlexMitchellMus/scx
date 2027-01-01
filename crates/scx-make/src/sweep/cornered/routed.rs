@@ -17,9 +17,9 @@ use scx_num::vector3d::{UnitVec3, Vec3};
 
 use super::planned::{Planned, RunEnd};
 use super::{
-    Cornered, Cuts, FarEnd, Hull, LeadCut, Located, Mitre, arc_of, clear_of, clipped, cuts,
-    joint_bound, kept_to, one_piece, piece_bounds, prism, prisms_apart, square_meets, with_lead,
-    within_piece,
+    AXIS_READS, Cornered, Cuts, FarEnd, Hull, LeadCut, Located, Mitre, arc_of, clear_of, clipped,
+    cuts, joint_bound, kept_to, one_piece, piece_bounds, prism, prisms_apart, square_meets,
+    with_lead, within_piece,
 };
 use crate::error::{Defect, MakeError, Refusal};
 use crate::frames::{Path, Piece, Rotation};
@@ -27,6 +27,7 @@ use crate::sweep::bent;
 use crate::sweep::locus;
 use crate::sweep::touch::Route;
 use crate::sweep::walls::Profile;
+use crate::sweep::walls::crossing::{self, Asks};
 use crate::sweep::within::Within;
 
 /// A run's route, frame, way and cutters, decided before any run is swept.
@@ -379,14 +380,21 @@ impl<'j, 'a> Router<'j, 'a> {
     /// # Errors
     ///
     /// The refusals of the plan and the routes ([`Refusal::TightArc`]), a [`Defect`].
-    pub(super) fn settled(&self, mut c: Cuts, mut meet: Vec<bool>) -> Result<Settled, MakeError> {
+    pub(super) fn settled(
+        &self,
+        mut c: Cuts,
+        mut meet: Vec<bool>,
+        asks: &mut Asks<'_>,
+    ) -> Result<Settled, MakeError> {
         let job = self.job;
         let mut known: Vec<usize> = Vec::new();
         let (planned, mut routed) = loop {
+            // (sections cut short by a stop must not send it round again)
+            job.stop.check()?;
             let planned = job.planned(&c)?;
             let mut routed = planned
                 .iter()
-                .map(|p| self.routed(p, &known))
+                .map(|p| self.routed(p, &known, asks))
                 .collect::<Result<Vec<Routed>, MakeError>>()?;
             boxed_unless_wedged(&mut routed);
             let mut found = unmitred(&routed);
@@ -445,7 +453,12 @@ impl<'j, 'a> Router<'j, 'a> {
 
     /// The run `p` routed; `known`: the corners some run is known to leave unmitred. A run
     /// refused for its cutters costs no sweep.
-    fn routed(&self, p: &Planned, known: &[usize]) -> Result<Routed, MakeError> {
+    fn routed(
+        &self,
+        p: &Planned,
+        known: &[usize],
+        asks: &mut Asks<'_>,
+    ) -> Result<Routed, MakeError> {
         let (job, zone) = (self.job, self.job.zone);
         let (route, frame) = self.route(p)?;
         // a smooth run reaching past a bend's axis is swept apart there (module `bent`, as
@@ -463,7 +476,7 @@ impl<'j, 'a> Router<'j, 'a> {
             }
             Profile::Region(_) | Profile::Chain(_) => false,
         };
-        let mut cut = self.cutters(p, by_sides)?;
+        let mut cut = self.cutters(p, by_sides, asks)?;
         let on_locus = cut
             .ends
             .iter()
@@ -578,7 +591,12 @@ impl<'j, 'a> Router<'j, 'a> {
     }
 
     /// What cuts the run `p` at each corner it is cut at.
-    fn cutters<'p>(&self, p: &'p Planned, by_sides: bool) -> Result<Cutters<'p>, MakeError> {
+    fn cutters<'p>(
+        &self,
+        p: &'p Planned,
+        by_sides: bool,
+        asks: &mut Asks<'_>,
+    ) -> Result<Cutters<'p>, MakeError> {
         let mut out = Cutters {
             by_sides,
             boxes: Vec::with_capacity(2),
@@ -600,7 +618,7 @@ impl<'j, 'a> Router<'j, 'a> {
             // plane alone decides the route (what it meets of the run's other
             // pieces, `lead_meets`) and cuts a run swept by sides (module `bent`)
             if let Profile::Region(_) = self.job.profile {
-                let (lead, mitre) = self.cuts_at(p, (m, end), &boxed, by_sides)?;
+                let (lead, mitre) = self.cuts_at(p, (m, end), &boxed, by_sides, asks)?;
                 out.leads_past.push(lead);
                 out.mitre_cuts.push(mitre);
                 out.ends.push((m, end));
@@ -618,10 +636,18 @@ impl<'j, 'a> Router<'j, 'a> {
         (m, end): (Mitre, &RunEnd),
         boxed: &(Frame, [Length; 3]),
         by_sides: bool,
+        asks: &mut Asks<'_>,
     ) -> Result<(LeadCut, MitreCut), MakeError> {
         let zone = self.job.zone;
         let (exit, dir, lead, piece) = (end.exit, end.out(), end.lead, &end.piece);
         let sec = self.job.section(end.at);
+        // the section read twice for each of the lead's two cutters, and past an arc for the half of
+        // it and its inner circle
+        let mut reads = 4;
+        if matches!(piece, Piece::Arc { .. }) {
+            reads += 2 * AXIS_READS + 1;
+        }
+        crossing::charge(asks, reads * sec.outer.len() as u64, sec.stop)?;
         let mut c = sec.lead_cutter(&m, exit, dir, lead, boxed, false)?;
         // a corner cut on its locus takes nothing of the run's far side
         let on_locus = self.located.contains_key(&m.corner);
@@ -630,7 +656,7 @@ impl<'j, 'a> Router<'j, 'a> {
         // (PF3571)
         let solid = matches!(self.job.profile, Profile::Region(r) if r.holes().is_empty());
         let far = if !on_locus && !by_sides && solid {
-            sec.short_of_far_end(&mut c, &m, (exit, dir, lead), piece)
+            sec.short_of_far_end(&mut c, &m, (exit, dir, lead), piece, asks)?
         } else {
             FarEnd::Whole
         };
@@ -650,6 +676,8 @@ impl<'j, 'a> Router<'j, 'a> {
             whole = clipped(&whole, a, b, lift);
         }
         let mut undefined = sec.mitre_misses_inner_circle(&m, exit, piece);
+        // (a stop as the section was read leaves its reaches short)
+        sec.halted()?;
         // kept to its own piece's side of the joint where the run goes on: the
         // mitre trims its own piece's sweep only (sweep-review-1: the 60 degree
         // sector, the box's face at one end of the run of the two radii reaching
