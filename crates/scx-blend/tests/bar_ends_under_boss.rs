@@ -12,7 +12,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, KeepError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Entity, Located, Locus};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -527,8 +527,10 @@ fn a_boss_all_inside_what_an_upright_round_takes_is_no_pillar() {
 }
 
 /// `made` is refused for a round that is not told: it names the top of [`small`], moved by `map`, as the boss's
-/// face, and the edges of `b` through `picks` as those that may be in the way, no more and no fewer.
+/// face, and the edges of `b` through `picks` as those that may be in the way, no more and no fewer, in what it
+/// says and in the places it shows.
 fn among(what: &str, b: &Brep, made: Result<Brep, InsertError>, map: &Affine, picks: &[[f64; 3]]) {
+    let on = made.as_ref().err().map(Located::loci);
     let (face, support, edges) = match made {
         Err(InsertError::Kept {
             face,
@@ -545,6 +547,10 @@ fn among(what: &str, b: &Brep, made: Result<Brep, InsertError>, map: &Affine, pi
     let mut want = edges_at(b, picks);
     want.sort();
     assert_eq!(edges, want, "{what}");
+    // and so do the places it gives to be shown
+    let shown = [face, support].map(Entity::Face).into_iter();
+    let shown = shown.chain(want.into_iter().map(Entity::Edge));
+    assert_eq!(on, Some(shown.map(Locus::Entity).collect()), "{what}");
 }
 
 /// Both front uprights are rounded beside the top edge, and the boss stands in what one of them takes: at the
@@ -572,6 +578,68 @@ fn where_either_upright_may_be_in_the_way_both_are_named() {
                         let made = asked(&b, picked, (bevel, false), proofs);
                         among(&what, &b, made, map, &[sizes[1].0, sizes[2].0]);
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The wider foot carries an L far from the boss, and its inner upright edge is rounded with the two edges beside
+/// it, one of them hollow. The round that wraps round the hollow one rounds an arc of a body in between, which the
+/// part asked does not have: the refusal names the edges that were picked and not that arc, whichever end the boss
+/// is at, in either order, each edge in an ask of its own or the equal ones in one. Without the boss all is built.
+#[test]
+fn only_picked_edges_are_named_where_a_round_wraps_round_another() {
+    let [top, left] = TOP_AND_UPRIGHT;
+    let right = ([40.0, 0.0, 10.0], 5.0);
+    let bent = [[10.0, 29.0, 6.0], [10.0, 26.0, 10.0], [17.0, 26.0, 6.0]];
+    let l = union(
+        &block([4.0, 26.0, -1.0], [20.0, 6.0, 7.0]),
+        &block([4.0, 26.0, -1.0], [6.0, 6.0, 15.0]),
+    );
+    let single: Vec<(Vec<[f64; 3]>, f64)> = [left, top, right]
+        .into_iter()
+        .chain(bent.map(|p| (p, 1.0)))
+        .map(|(p, r)| (vec![p], r))
+        .collect();
+    let grouped = vec![
+        (vec![left.0, right.0], 5.0),
+        (vec![top.0], 2.0),
+        (bent.to_vec(), 1.0),
+    ];
+    let ask = |b: &Brep, picks: &[(Vec<[f64; 3]>, f64)], proofs: Proofs| {
+        let asks: Vec<BlendAsk> = picks
+            .iter()
+            .map(|(ps, r)| BlendAsk {
+                edges: edges_at(b, ps),
+                size: Size::Radius(mm(*r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        blend(
+            b,
+            &asks,
+            &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+        )
+    };
+    let bare = union(&small(true, &[]), &l);
+    let still = Affine::rotation(p3([0.0; 3]), Vec3::Z, 0.0).unwrap();
+    for picks in [&single, &grouped] {
+        let back: Vec<_> = picks.iter().rev().cloned().collect();
+        for picks in [picks, &back] {
+            let made = ask(&bare, picks, Proofs::Sample).unwrap();
+            sound("bare", &made.done.body);
+            // the arc is there: a made face is of an edge that the part does not have
+            assert!(made.made.iter().any(|m| bare.edge(m.edge()).is_none()));
+            for x in [0.2, 39.1] {
+                let b = union(&small(true, &[x]), &l);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("boss at {x}, {proofs:?}, {} asks", picks.len());
+                    let made = ask(&b, picks, proofs).map(|d| d.done.body);
+                    let others = [left.0, right.0, bent[0], bent[1], bent[2]];
+                    among(&what, &b, made, &still, &others);
                 }
             }
         }

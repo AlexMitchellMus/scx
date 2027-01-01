@@ -14,8 +14,9 @@
 //! * against the face of another blend, that blend is in the way;
 //! * against any other face of `R` below the support, the faces do not tell whose stock it is: the part is blended
 //!   once more by the support's own blends alone, and the piece may have nothing in common with that body.
-//!   What they have in common says that some other blend takes it, not which: every other picked edge is named
-//!   ([`KeepError::OneOfRounds`]). Where there is no such body, or the two are not compared, nothing is known of
+//!   What they have in common says that some other blend takes it, not which: every picked edge that was left
+//!   out is named ([`KeepError::OneOfRounds`]). They are read off the asks and not off the made faces: a round
+//!   wrapped round another keeps the arc it rounds, an edge of a body between that the caller never had. Where there is no such body, or the two are not compared, nothing is known of
 //!   any of them, and the refusal carries what failed ([`KeepError::RoundsNotTold`]);
 //! * against neither, it is the boss's.
 
@@ -30,13 +31,13 @@ const TILT: f64 = 1e-12;
 
 /// The faces a call's blends made, by whether they are of the blends on a boss's own support.
 pub(super) struct Near {
-    /// The edges of the blends that roll on the boss's support.
+    /// The picked edges whose blends roll on the boss's support.
     edges: BTreeSet<EdgeId>,
     /// The faces of those, and of the corners at their ends.
     own: BTreeSet<FaceId>,
     /// The faces of all other blends and corners.
     pub(super) others: BTreeSet<FaceId>,
-    /// The edges of all other blends.
+    /// All other picked edges.
     rest: BTreeSet<EdgeId>,
 }
 
@@ -50,30 +51,41 @@ pub(super) struct Met {
 }
 
 impl Near {
-    /// Reads the faces `made` on `body` and its `corners`: a blend is the support's own where it `rolls` on it.
+    /// Reads the edges the `asks` pick on `body`, the faces `made` of them and its `corners`: a blend is the
+    /// support's own where its edge `rolls` on it.
     ///
     /// # Errors
     ///
     /// A spent budget and a stop.
     pub(super) fn of(
         body: &Brep,
+        asks: &[BlendAsk],
         (made, corners): (&[MadeFace], &[crate::MadeCorner]),
-        rolls: impl Fn(&MadeFace) -> bool,
+        rolls: impl Fn(EdgeId) -> bool,
         walk: &mut Walk<'_>,
     ) -> Result<Self, InsertError> {
         let (mut own, mut others) = (BTreeSet::new(), BTreeSet::new());
-        let (mut edges, mut ends) = (BTreeSet::new(), BTreeSet::new());
-        let mut rest = BTreeSet::new();
+        let (mut edges, mut rest) = (BTreeSet::new(), BTreeSet::new());
+        let read = |e: EdgeId, walk: &mut Walk<'_>| {
+            walk.steps(1 + body.edge(e).map_or(0, |e| e.fins().count()))
+        };
+        for ask in asks {
+            walk.step()?;
+            for &e in &ask.edges {
+                read(e, walk)?;
+                let of = if rolls(e) { &mut edges } else { &mut rest };
+                of.insert(e);
+            }
+        }
+        let mut ends = BTreeSet::new();
         for m in made {
+            read(m.edge, walk)?;
             let edge = body.edge(m.edge);
-            walk.steps(1 + edge.map_or(0, |e| e.fins().count()))?;
-            if rolls(m) {
+            if rolls(m.edge) {
                 own.insert(m.face);
-                edges.insert(m.edge);
                 ends.extend(edge.into_iter().flat_map(scx_brep::Edge::ends));
             } else {
                 others.insert(m.face);
-                rest.insert(m.edge);
             }
         }
         for c in corners {
@@ -85,10 +97,9 @@ impl Near {
             };
             of.extend(c.faces.iter().copied());
         }
-        // a face or an edge that both name is the support's own, whichever is listed first
-        walk.steps(others.len() + rest.len())?;
+        // a face that both name is the support's own, whichever is listed first
+        walk.steps(others.len())?;
         others.retain(|f| !own.contains(f));
-        rest.retain(|e| !edges.contains(e));
         Ok(Self {
             edges,
             own,
@@ -186,7 +197,7 @@ impl Near {
         })
     }
 
-    /// `asks` with the edges of the support's own blends alone.
+    /// `asks` with the picked edges of the support's own blends alone, and the place of each in `asks`.
     ///
     /// # Errors
     ///
@@ -195,9 +206,9 @@ impl Near {
         &self,
         asks: &[BlendAsk],
         walk: &mut Walk<'_>,
-    ) -> Result<Vec<BlendAsk>, InsertError> {
-        let mut own = Vec::new();
-        for ask in asks {
+    ) -> Result<(Vec<BlendAsk>, Vec<usize>), InsertError> {
+        let (mut own, mut places) = (Vec::new(), Vec::new());
+        for (place, ask) in asks.iter().enumerate() {
             walk.steps(1 + ask.edges.len())?;
             let edges: Vec<EdgeId> = (ask.edges.iter().copied())
                 .filter(|e| self.edges.contains(e))
@@ -205,11 +216,13 @@ impl Near {
             if !edges.is_empty() {
                 own.push(BlendAsk {
                     edges,
-                    ..ask.clone()
+                    size: ask.size.clone(),
+                    section: ask.section,
                 });
+                places.push(place);
             }
         }
-        Ok(own)
+        Ok((own, places))
     }
 }
 
