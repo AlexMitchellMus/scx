@@ -14,9 +14,9 @@ use crate::sc::b3::{
 };
 use scx_blend::{BlendAsk, BlendOptions, blend_with};
 use scx_boolean::{BooleanOp, Tool, boolean, split};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_check::Undecided;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Finding, Undecided};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::vector3d::Vec3;
@@ -290,7 +290,8 @@ fn every_corner_either_order_and_the_flat_as_a_net() {
 
 /// A pad whose side leaves the corner at (2, 75) along the second round, which is at the plane of the top
 /// there, a little aslant: the side cuts the place where the two meet lengthwise. On either side of it, and
-/// either way aslant, the pad is joined with its own volume and no finding, or the pair is refused.
+/// either way aslant, the pad is joined with its own volume, or the pair is refused. The second pad touches
+/// the block at that corner alone: the one finding allowed is that point, with its warning.
 #[test]
 fn a_pad_whose_side_runs_along_the_contact() {
     let b = rounded(Proofs::Sample, 5.0, 2.0);
@@ -316,7 +317,22 @@ fn a_pad_whose_side_runs_along_the_contact() {
             };
             let found =
                 with_cx(|cx| scx_check::check(&made.body, cx, scx_check::Scope::Full)).unwrap();
-            assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+            match &found.list[..] {
+                [] => {}
+                // by hand: its floor is z = 20 over y >= 75 and x <= 2 + slant (y - 75); the first round is
+                // under 20 past y = 75, the second by 2 - sqrt(4 - (2 - x)^2) where x < 2. So the two
+                // solids share the corner alone, and the result says so
+                [Finding::VertexNotManifold { vertex, pieces: 2 }] if k == 1 => {
+                    let at = made.body.vertex(*vertex).unwrap().point();
+                    assert!(at.distance(p3(2.0, 75.0, 20.0)) < 1e-5, "{what}: {at:?}");
+                    let said = |w: &Warning| {
+                        w.entity == Entity::Vertex(*vertex)
+                            && matches!(w.kind, WarningKind::Pinched { .. })
+                    };
+                    assert!(made.report.warnings.iter().any(said), "{what}");
+                }
+                list => panic!("{what}: {list:?}"),
+            }
             near(vol(&made.body), own + vol(&pad), &what);
         }
     }
