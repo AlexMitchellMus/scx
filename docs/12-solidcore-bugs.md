@@ -11371,3 +11371,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, run): 181.25 and 77.793166. The wedge under the slot's floor is left, 2.25 and 0.478. The same with the post from 2.6, with one 0.4 high from 2, and with one that stands 2 over the block's top.
 - scx: 183.5 and 78.271284, proved and sampled, Full clean. Until #3597 it gave solidcore's body.
 - Row: PF13794. Evidence: scx-blend `tests/slot_with_post.rs`.
+
+### `slot-with-two-lengths-or-a-step-ends-the-blend-at-its-walls`
+
+- Input: a block 60 x 30 x 20 with a slot 2 wide and 1 deep across an edge. (a) Both pieces of the edge get a chamfer of 2.5 along the top and 1.5 down the front, or 1.5 and 2.5. (b) A chamfer of 2.5, or a round of 2.5, where the slot goes down farther in front: 10 as far as 2.6 behind the edge, with a round nose of radius 0.6 that stands out of that step, its top level with the slot's floor and its middle 2.0 or 2.05 behind the edge; 10 as far as 0.5 or 1.0; or 1.5 as far as 0.3.
+- Truth: (a) 112.5 less what the slot has taken of it, 2.5 x (2 - 2/3) and 1.5 x (2 - 0.4): 109.166667 and 110.1. (b) By the chamfer 181.25 and what it takes of the floor: 181.251814 for the nose at 2.0, 182.25 as far as 0.5, 181.5 as far as 1.0.
+- solidcore (b30d8bc706, run): 108.75 for both of (a). 181.25 for the noses and for 1.5 deep as far as 0.3, and 77.793166 for every round: the blend ends on the walls. At 10 deep as far as 0.5 and 1.0 it refuses the chamfer (`RunsIntoMaterial`).
+- scx: the truth, proved and sampled, Full clean. Until #4684 and #4685 it gave the walls' answer or refused.
+- Row: PF13960, PF13961. Evidence: scx-blend `tests/slot_steps.rs`.
