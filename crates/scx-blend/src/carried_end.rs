@@ -563,16 +563,7 @@ pub(crate) fn restated(
             bound: acc.length(),
             ..c
         };
-        let basis = match rests.map_or(r.basis, |b| r.basis.join(b)) {
-            Basis::Certified(c) => Basis::Certified(more(c)),
-            Basis::Unproven(c) => Basis::Unproven(more(c)),
-            b @ (Basis::Measured
-            | Basis::Stated
-            | Basis::Sampled { .. }
-            | Basis::Deferred { .. }
-            | Basis::Decided { .. }
-            | Basis::Several(_)) => b,
-        };
+        let basis = rests.map_or(r.basis, |b| r.basis.join(b)).map_cert(more);
         changed.push((e.id(), Arc::new(Recorded { acc, basis })));
     }
     if changed.is_empty() {

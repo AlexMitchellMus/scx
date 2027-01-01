@@ -43288,16 +43288,7 @@ impl Insert<'_> {
                 bound: grow(c.bound),
                 ..c
             };
-            let basis = match r.basis {
-                Basis::Certified(c) => Basis::Certified(with(c)),
-                Basis::Unproven(c) => Basis::Unproven(with(c)),
-                b @ (Basis::Measured
-                | Basis::Stated
-                | Basis::Sampled { .. }
-                | Basis::Deferred { .. }
-                | Basis::Decided { .. }
-                | Basis::Several(_)) => b,
-            };
+            let basis = r.basis.map_cert(with);
             let acc = Accuracy::new(grow(r.acc.length())).ok_or_else(bad)?;
             Ok::<_, InsertError>(Arc::new(Recorded { acc, basis }))
         };

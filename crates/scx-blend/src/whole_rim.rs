@@ -1428,11 +1428,10 @@ fn rim_record(within: f64, owes: Option<Basis>) -> Option<Arc<Recorded>> {
             method: Method::Interval,
             reads: Reads::NONE,
         }),
-        Some(Basis::Certified(c) | Basis::Unproven(c)) => Basis::Unproven(Cert {
+        Some(had) => had.unproven().map_cert(|c| Cert {
             bound: acc.length(),
             ..c
         }),
-        Some(owed) => owed,
     };
     Some(Arc::new(Recorded { acc, basis }))
 }

@@ -825,17 +825,7 @@ impl Bounds {
         } else if self.grow == 1.0 && !certified {
             Arc::clone(rec)
         } else {
-            let basis = match rec.basis {
-                Basis::Certified(c) => Basis::Unproven(c),
-                b @ (Basis::Unproven(_)
-                | Basis::Measured
-                | Basis::Stated
-                | Basis::Sampled { .. }
-                | Basis::Deferred { .. }
-                | Basis::Decided { .. }
-                | Basis::Several(_)) => b,
-            };
-            rebound(rec, basis, |b| b * self.grow, entity)?
+            rebound(rec, rec.basis.unproven(), |b| b * self.grow, entity)?
         };
         Ok(Image {
             allowed: self.reach(Some(&scaled)),
@@ -998,16 +988,7 @@ fn rebound(
         bound: to(c.bound),
         ..c
     };
-    let basis = match basis {
-        Basis::Certified(c) => Basis::Certified(cert(c)),
-        Basis::Unproven(c) => Basis::Unproven(cert(c)),
-        b @ (Basis::Measured
-        | Basis::Stated
-        | Basis::Sampled { .. }
-        | Basis::Deferred { .. }
-        | Basis::Decided { .. }
-        | Basis::Several(_)) => b,
-    };
+    let basis = basis.map_cert(cert);
     let acc = Accuracy::new(to(rec.acc.length())).ok_or(TransformError::Overflow { entity })?;
     Ok(Arc::new(Recorded { acc, basis }))
 }
