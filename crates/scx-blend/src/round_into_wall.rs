@@ -6206,7 +6206,7 @@ fn all_into_walls(
         fronts::Fronts::new()
     } else {
         let mut budget = cx.budget();
-        let read = fronts::stopping(body, asks, &each, &mut budget, cx);
+        let read = fronts::stopping(body, (asks, opts), &each, &mut budget, cx);
         cx.scratch.note_charged(budget.uncounted());
         read?
     };

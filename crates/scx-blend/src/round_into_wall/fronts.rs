@@ -4,8 +4,8 @@
 //!
 //! The route into the walls holds the blend at every wall it plans. Where an edge ends on a wall that stands back
 //! again behind its front, and the blend fits on the front there, that end alone is cut on the front's plane, across
-//! a piece that steps in and short of a recess. [`stopping`] finds those ends, and [`held`] what the column gives
-//! back beside them: nothing that stands ahead of the front.
+//! a piece that steps in and short of a recess; only a rib that hangs on the front holds it. [`stopping`] finds those
+//! ends, and [`held`] what the column gives back beside them: nothing that stands ahead of the front but such a rib.
 
 use std::collections::BTreeMap;
 
@@ -18,9 +18,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionOp, Segment};
 
 use super::{GivenBack, Pick, REACH, WallColumn, faces_of, on_face, seen, way_seen};
-use crate::BlendAsk;
 use crate::insert::{InsertError, ends_on_front};
 use crate::opening::pay;
+use crate::{BlendAsk, BlendOptions, EndStyle};
 
 /// An end of a picked edge that stops on the plane of the wall it ends on, where the feet behind that wall leave
 /// its line within the blend.
@@ -33,7 +33,7 @@ pub(super) struct Front {
     /// Square to the foot on the face, to the side the edge is on.
     ahead: Vec3,
     /// How far ahead of the front's line the feet there stand within the blend, and a part of the way from there to
-    /// what stands at the edge's other end; 0 where none stands ahead. `None` where the two are not apart.
+    /// what stands at the edge's other end; 0 where none stands ahead, or a rib does. `None` where the two are not apart.
     pub(super) strip: Option<f64>,
 }
 
@@ -48,6 +48,8 @@ struct Walk {
     face: FaceId,
     /// Whether the foot follows the edge in the face's loop.
     on: bool,
+    /// Whether a rib on the front holds the blend: what stands ahead is given back.
+    rib: bool,
     from: Point3,
     ahead: Vec3,
     into: Vec3,
@@ -73,7 +75,7 @@ fn places(body: &Brep, g: EdgeId) -> Option<Vec<Point3>> {
     })
 }
 
-/// The ends of the picks `each` that stop on their front's plane ([`Front`]).
+/// The ends of the picks `each` that stop on their front's plane ([`Front`]), none of those asked to run on.
 ///
 /// # Errors
 ///
@@ -82,7 +84,7 @@ fn places(body: &Brep, g: EdgeId) -> Option<Vec<Point3>> {
 // bend and the band, two points on the face, and the feet of the loop
 pub(super) fn stopping(
     body: &Brep,
-    asks: &[BlendAsk],
+    (asks, opts): (&[BlendAsk], &BlendOptions),
     each: &[Pick],
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -109,6 +111,9 @@ pub(super) fn stopping(
                 let Some(v) = crate::behind_front::end_of(body, [foot, p.edge]) else {
                     continue;
                 };
+                if opts.style_at(p.edge, v) == EndStyle::RunOn {
+                    continue;
+                }
                 let Some((g, _, _)) = crate::carry_on::straight(body, foot, tol) else {
                     continue;
                 };
@@ -129,7 +134,7 @@ pub(super) fn stopping(
                     continue;
                 }
                 let at = ((p.edge, v), (face, foot));
-                let Some((into, back)) = ends_on_front(body, at, ask, &mut flats, budget, cx)?
+                let Some((into, back, rib)) = ends_on_front(body, at, ask, &mut flats, budget, cx)?
                 else {
                     continue;
                 };
@@ -147,6 +152,7 @@ pub(super) fn stopping(
                     end: v,
                     face,
                     on,
+                    rib,
                     from,
                     ahead,
                     into,
@@ -205,7 +211,7 @@ fn strip(
             for &(by, _) in &places {
                 if here {
                     forward = forward.max(by);
-                    leaves |= by.abs() > tol;
+                    leaves |= by < -tol || (by > tol && !walk.rib);
                 } else {
                     clear = clear.min(by);
                 }
@@ -226,7 +232,7 @@ fn strip(
     if !leaves {
         return Ok(None);
     }
-    if forward <= tol {
+    if walk.rib || forward <= tol {
         return Ok(Some(Some(0.0)));
     }
     let room = clear - forward;

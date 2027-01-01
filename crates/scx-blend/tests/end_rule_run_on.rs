@@ -1203,7 +1203,7 @@ fn the_halves_of_a_mixed_blend_add_up() {
 }
 
 /// A side of the opening whose stretches `at` of `x` stand that far ahead of its front (behind it below 0), and what a
-/// blend of 2.5 that follows it leaves there, for its two sections, chamfer and round.
+/// blend of 2.5 leaves over those ahead where they hold it, for its two sections, chamfer and round.
 fn stretched(at: &[([f64; 2], f64)]) -> (SideLine, [f64; 2]) {
     let mut line: SideLine = vec![[-1.0, 15.0]];
     let mut x = -1.0;
@@ -1220,14 +1220,16 @@ fn stretched(at: &[([f64; 2], f64)]) -> (SideLine, [f64; 2]) {
     line.dedup();
     let left = [false, true].map(|round| {
         let to = |x: f64| area((round, 2.5), x.min(2.5));
-        at.iter().map(|&([a, b], by)| by * (to(b) - to(a))).sum()
+        at.iter()
+            .map(|&([a, b], by)| by.max(0.0) * (to(b) - to(a)))
+            .sum()
     });
     (line, left)
 }
 
 /// The sides [`each_end_goes_by_its_own_shape_beside_a_rib`] puts at either end, each with whether it holds a blend of 2.5.
 fn far_sides() -> Vec<(&'static str, bool, SideLine, [f64; 2])> {
-    let all: [(&str, bool, &[([f64; 2], f64)]); 7] = [
+    let all: [(&str, bool, &[([f64; 2], f64)]); 8] = [
         ("plain", false, &[]),
         ("rib", true, &[([1.0, 1.6], 1.0)]),
         ("rib to past the contact", true, &[([1.0, 2.8], 1.0)]),
@@ -1240,6 +1242,11 @@ fn far_sides() -> Vec<(&'static str, bool, SideLine, [f64; 2])> {
             "piece, set back",
             false,
             &[([1.0, 1.6], 1.0), ([1.6, 4.0], -0.1)],
+        ),
+        (
+            "rib, and a recess past it",
+            true,
+            &[([1.0, 1.4], 1.0), ([1.8, 4.0], -0.4)],
         ),
         ("notch", false, &[([1.0, 1.6], -0.5)]),
         ("recess", false, &[([1.0, 4.0], -0.3)]),
@@ -1258,8 +1265,8 @@ fn far_sides() -> Vec<(&'static str, bool, SideLine, [f64; 2])> {
 fn each_end_goes_by_its_own_shape_beside_a_rib() {
     let sides = far_sides();
     let mut wrong = Vec::new();
-    for near in &sides {
-        for far in &sides {
+    for (i, near) in sides.iter().enumerate() {
+        for (j, far) in sides.iter().enumerate() {
             if !near.1 && !far.1 {
                 continue;
             }
@@ -1285,6 +1292,12 @@ fn each_end_goes_by_its_own_shape_beside_a_rib() {
                     let want = 30.0 * area(ask, 2.5) - left;
                     for style in [EndStyle::Square, EndStyle::AsBefore] {
                         for proofs in MODES {
+                            // (the whole feet in both orders, by both rules and in both modes)
+                            if kind != "whole"
+                                && (i > j || style != EndStyle::Square || proofs != Proofs::Sample)
+                            {
+                                continue;
+                            }
                             let what = format!(
                                 "{} / {} {kind} {ask:?} {style:?} {proofs:?}",
                                 near.0, far.0

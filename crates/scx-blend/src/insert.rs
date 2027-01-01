@@ -22660,9 +22660,10 @@ fn hung_at(
 }
 
 /// How the blend `ask` of `edge` lies on `face` where, at the edge's end `v` on the foot `foot`, it stops on that
-/// wall's plane by its own shape: the direction in from the edge, and how deep. It stops there where its contact is on
-/// the face beside that end ([`crate::behind_front::contact_reaches_foot`]) and no rib hangs on the wall
-/// ([`hung_at`]). `None` where it does not, or its band is not a constant one on a straight edge.
+/// wall's plane by its own shape: the direction in from the edge, how deep, and whether a rib hangs on the wall there
+/// that holds it ([`hung_at`]). It stops there where its contact is on the face beside that end
+/// ([`crate::behind_front::contact_reaches_foot`]). `None` where it does not, or its band is not a constant one on a
+/// straight edge.
 ///
 /// # Errors
 ///
@@ -22674,7 +22675,7 @@ pub(crate) fn ends_on_front(
     flats: &mut crate::flat::Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<(Vec3, f64)>, InsertError> {
+) -> Result<Option<(Vec3, f64, bool)>, InsertError> {
     let size = ask.size.scale().mm();
     let Some(ends) = body.edge(edge).map(|e| e.ends()) else {
         return Ok(None);
@@ -22699,7 +22700,7 @@ pub(crate) fn ends_on_front(
     }
     let next = ends.map(|x| (x == v).then_some(foot));
     let hung = hung_at(body, (edge, face, next), ask, flats, budget, cx)?;
-    Ok(hung.is_none().then_some((into, back)))
+    Ok(Some((into, back, hung.is_some())))
 }
 
 /// [`into_material`] for a rail that is on its face: the band between it and the edge may hold a
