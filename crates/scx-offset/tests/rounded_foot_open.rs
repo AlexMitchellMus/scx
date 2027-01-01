@@ -488,10 +488,17 @@ fn a_bore_with_a_rounded_mouth_leaves_no_ring() {
 }
 
 /// Bored, and open at the smooth foot and at the sharp top: the top is cut down to a ring along its edge
-/// and one round the bore.
+/// and one round the bore, and the bore's tube stands on its own inside the box's. An upright box, which
+/// the Boolean cuts, comes out alike.
 #[test]
-fn a_bored_part_open_at_both_ends_is_not_cut() {
-    let (part, r, wall) = (Part { lean: 2.0, ..PART }, 4.0, 0.5);
+fn a_bored_part_open_at_both_ends_is_two_solids() {
+    for (lean, by_boolean) in [(0.0, true), (2.0, false)] {
+        open_at_both_ends(Part { lean, ..PART }, by_boolean);
+    }
+}
+
+fn open_at_both_ends(part: Part, by_boolean: bool) {
+    let (r, wall) = (4.0, 0.5);
     let body = bored(&part.build(), r);
     let foot = face_at(&body, [20.0, 0.0, 0.0]);
     let top = face_at(&body, [20.0, 0.0, HIGH]);
@@ -505,7 +512,8 @@ fn a_bored_part_open_at_both_ends_is_not_cut() {
         let made = shell(&body, &open, mm(-wall), Join::Extend, &mut cx)
             .unwrap()
             .body;
-        assert!(!cut.0.load(Ordering::Relaxed));
+        assert_eq!(cut.0.load(Ordering::Relaxed), by_boolean);
+        assert_eq!(made.regions().filter(|r| r.is_solid()).count(), 2);
         let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
         assert!(
             report.is_clean() && report.class == Class::Solid,
@@ -513,7 +521,8 @@ fn a_bored_part_open_at_both_ends_is_not_cut() {
         );
         let got = vol(&made);
         assert!((got - want).abs() < 1e-4, "{got} for {want}");
-        let rim = face_at(&made, [HALF[0] + 0.4, 0.0, HIGH]);
+        let edge = HALF[0] + HIGH * tan(part.lean * (PI / 180.0));
+        let rim = face_at(&made, [edge - 0.25, 0.0, HIGH]);
         let ring = face_at(&made, [r + 0.25, 0.0, HIGH]);
         assert_ne!(rim, ring);
         assert!(rim == top || ring == top);
