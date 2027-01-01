@@ -182713,6 +182713,12 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Left.** 1.1e-5 deeper with unlike distances the volume and the corner are right, but the full check finds the strip's two long sides on
   each other. From 1.1e-5 to 2e-5 some sets are refused. Rounds of the top, the upright and the floor are refused by name up to 2e-5; solidcore
   refuses them at 4, 4.000011 and 4.00002 too. With spline faces the corner of the upright and the floor is refused.
+- **The turn at the exact depth.** Rounds of 4 on the slot's two top edges and its back, 2 on both uprights, 3 on the floor, slot 6 wide, with
+  `TurnChoice::Auto`: a slot 3.999998 deep loses 187.369098500 mm³ and its two back corners are mitred; one 4 deep loses 184.735636204 and they
+  are swept, two tori. The difference is the back corners' alone, 2(1 - π/4)·64(5/3 - π/2) = 2.633465730: a mitre takes a square where the swept
+  turn takes a quarter disc. It was so before this change. What the change adds is 1.37547975 at each front corner. With `Mitre` asked for, the
+  4 deep slot loses 187.369101933. So the deep slot's volume carried on is a check only where the same turns are made; that the turn goes by the
+  depth stays open on the issue.
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
