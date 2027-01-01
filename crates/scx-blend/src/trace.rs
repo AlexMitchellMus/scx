@@ -8081,11 +8081,20 @@ fn run<R: Reach>(
     // How each closes is read once here for all that is decided on it
     let mut closes = [unroll::Closes::default(); 2];
     for (f, slot) in reading.faces.iter().zip(&mut closes) {
-        if let Some(face) = body.face(*f) {
+        // a round the plan reads as a quadric stands for it, which has no cut to cross
+        if let Some(face) = body.face(*f)
+            && (matches!(face.surface(), Surface::Nurbs(_)) || rims.analytic(*f).is_none())
+        {
             *slot = unroll::Closes::paid(face.surface(), tol, budget, stop)?;
         }
     }
-    let crossed_at = seam_crossed(body, e, reading.faces).map(|f| (f, lapped_along(body, e, f)));
+    let crossed_at = seam_crossed(body, e, reading.faces)
+        .filter(|&f| {
+            body.face(f)
+                .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+                || rims.analytic(f).is_none()
+        })
+        .map(|f| (f, lapped_along(body, e, f)));
     let seam_cut = crossed_at
         .or_else(|| {
             seam_at_joint(body, e, (reading.faces, &closes), joins, asked.scale().mm())
@@ -8251,7 +8260,7 @@ fn run<R: Reach>(
                 // rounded up: the sum is widened by its own rounding
                 *g = Some((gap + copy) * (1.0 + f64::EPSILON));
             }
-        } else if let Surface::Nurbs(n) = s
+        } else if let Some(n) = s.exact_net()
             && let Some((axis, l)) = seam_cut
                 .filter(|c| c.0 == *face_id)
                 .and_then(|c| c.1)
@@ -14902,7 +14911,8 @@ fn normal_turn(jet: &SurfaceJet<Vec3, 2>, duv: [f64; 2]) -> f64 {
 pub(crate) fn seam_of_edge(body: &Brep, e: EdgeId) -> Option<(FaceId, EdgeId)> {
     let faces: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
     let pair = <[FaceId; 2]>::try_from(faces).ok()?;
-    let face = seam_crossed(body, &e.into(), pair)?;
+    // an earlier blend's face is left to the size its failure names: this names a cause only
+    let face = seam_crossed(body, &e.into(), pair).filter(|&f| laps_cut(body, &e.into(), f))?;
     body.face(face)?.loops().find_map(|lp| {
         lp.uses().find_map(|u| {
             let x = u.record().edge;
@@ -14976,7 +14986,7 @@ fn runs_to_end(n: &NurbsSurface<3>, axis: ParamAxis, ends: &[Point3], far: f64) 
 
 fn seam_crossed(body: &Brep, e: &LinkEdge<'_>, faces: [FaceId; 2]) -> Option<FaceId> {
     faces.into_iter().find(|&f| {
-        laps_cut(body, e, f)
+        laps_own_cut(body, e, f)
             && body.face(f).is_some_and(|face| {
                 let d = face.surface().domain();
                 d.u.period().is_none() && d.v.period().is_none()
@@ -15214,7 +15224,7 @@ fn lapped_along(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<ParamAxis> {
         return None;
     };
     let face = body.face(f)?;
-    let Surface::Nurbs(n) = face.surface() else {
+    let Some(n) = face.surface().exact_net() else {
         return None;
     };
     let ends = face
@@ -15382,6 +15392,15 @@ fn between_run_ons(body: &Brep, x: EdgeId, pair: [EdgeId; 2], v: VertexId, size:
 /// Whether the closed edge `e` runs once round the NURBS face `f` across its own cut (an edge
 /// its loop holds twice), as [`seam_crossed`] reads it, whether or not the net has its period.
 fn laps_cut(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|face| matches!(face.surface(), Surface::Nurbs(_)))
+        && laps_own_cut(body, e, f)
+}
+
+/// [`laps_cut`] of a NURBS face, or of an earlier blend's, whose points are its net's
+/// ([`Surface::exact_net`]): a chamfer once round a hole's mouth closes on that net as a NURBS
+/// face does, its cut where the edge it was made on began.
+fn laps_own_cut(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> bool {
     // a pair does not close on itself
     let LinkEdge::One(e) = *e else {
         return false;
@@ -15389,7 +15408,7 @@ fn laps_cut(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> bool {
     body.edge(e)
         .is_some_and(|edge| edge.start().id() == edge.end().id())
         && body.face(f).is_some_and(|face| {
-            matches!(face.surface(), Surface::Nurbs(_))
+            face.surface().exact_net().is_some()
                 && face.loops().any(|lp| {
                     let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
                     lp.uses().any(|u| u.record().edge == e)
@@ -15511,7 +15530,7 @@ impl<'a> Tracer<'a> {
         // a cell across an unrolled support's seam is its two halves, each named on the
         // face: inside (or outside) where both are
         if let Some((axis, l)) = self.unrolled.get(j).copied().flatten()
-            && let Surface::Nurbs(n) = face.surface()
+            && let Some(n) = face.surface().exact_net()
             && let Some(halves) = seam_halves(c, axis, l, n.domain())
         {
             let sides = halves.map(|h| {
