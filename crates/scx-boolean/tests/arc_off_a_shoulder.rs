@@ -11,14 +11,15 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope, Undecided, check};
 use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::Segment;
 
-use crate::sc::{clean, frame, near, p, prism, quad, volume};
+use crate::sc::{clean, frame, near, p, prism, quad, solids, volume};
 
 const OPS: [BooleanOp; 3] = [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Union];
 
@@ -160,6 +161,51 @@ fn shoulders_a_hair_apart_in_height_are_still_one() {
                     let off = (volume(&got) - want).abs();
                     assert!(off <= 50.0 * lift.abs() + 1e-7, "{what}: off by {off:e}");
                     clean(&got, 1, &what);
+                }
+            }
+        }
+    }
+}
+
+/// Each bar less the other, the second one lifted or lowered as above: one solid without a finding, off the
+/// integral by less than the lift over 10 square millimetres. Clean where the tool's shoulder is the lower one.
+/// Where it is the higher one the thin wedge between it and the arc ends on an edge at which the Full check may leave one
+/// pair of tangent faces undecided: that is owed to the check, and nothing else may be open.
+#[test]
+fn a_cut_between_shoulders_a_hair_apart_has_no_finding() {
+    for d in [2e-5, 1e-3, 7.6e-3] {
+        let a = bar(&upright(), d, 0.0, false);
+        let own = 40.0 * over(|z| 10.0 + w(d, z), 0.0, 12.0);
+        let other = 40.0 * over(|z| 10.0 + w(d, z), 0.1, 12.1);
+        for lift in [-5e-6, -1e-7, 1e-7, 5e-6] {
+            let at = frame([0.0, 0.0, lift], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let b = bar(&at, d, 0.1, true);
+            let strip = |z: f64| (10.0 + w(d, z)) * (10.0 + w(d, z - lift));
+            let mut at = [0.1 + lift, 2.0, 2.0 + lift, 5.0, 5.0 + lift, 12.0];
+            at.sort_by(f64::total_cmp);
+            let common = quad(strip, &at, 400);
+            // how far the tool's shoulder stands over the other's
+            for (x, y, whole, over_it) in [(&a, &b, own, lift), (&b, &a, other, -lift)] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("d {d:e}, tool {over_it:e} higher, {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let got = run(x, y, BooleanOp::Subtract, &settings)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let off = (volume(&got) - (whole - common)).abs();
+                    assert!(off <= 10.0 * lift.abs() + 1e-7, "{what}: off by {off:e}");
+                    if over_it < 0.0 {
+                        clean(&got, 1, &what);
+                        continue;
+                    }
+                    let doc = Document::default();
+                    let found = check(&got, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+                    assert_eq!(found.class, Class::Solid, "{what}: {found:?}");
+                    assert!(found.list.is_empty(), "{what}: {found:?}");
+                    assert!(
+                        matches!(found.undecided[..], [] | [Undecided::FacesTangent { .. }]),
+                        "{what}: {found:?}"
+                    );
+                    assert_eq!(solids(&got), 1, "{what}");
                 }
             }
         }
