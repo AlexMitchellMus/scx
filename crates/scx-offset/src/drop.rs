@@ -1889,9 +1889,9 @@ mod tests {
         })
     }
 
-    /// The offset and the cut run on what the deletion leaves: whatever the deletion took, each phase
-    /// of them is come to on a grant larger by that much, not only the whole told at the end. Where
-    /// they run short the deletion's work is in no report, once.
+    /// The offset and the cut run on what the deletion leaves: whatever the deletion took, the cut is
+    /// come to, and is made, on a grant larger by that much. Where they run short the deletion's work
+    /// is in no report, once.
     #[test]
     fn the_deletion_is_off_the_grant_of_the_offset_and_of_the_cut() {
         let b = one_piece_gone_and_one_end_cut();
@@ -1928,17 +1928,19 @@ mod tests {
         };
         let (alone, names, lost) = run(0, None);
         let alone = alone.unwrap();
-        assert_eq!(lost, 0);
-        let cut = (names.iter())
-            .position(|n| *n == "offset: the cut at a moved end")
-            .unwrap();
-        assert!(cut + 1 < names.len(), "{names:?}");
-        // the least grant on which the phase of this number is come to
-        let least = |deleted: u64, phase: usize| {
+        assert_eq!((names, lost), (vec!["offset: the cut at a moved end"], 0));
+        // the least grant on which the cut is come to, or is made
+        let least = |deleted: u64, made: bool| {
             let (mut short, mut enough) = (0, alone + deleted);
             while short + 1 < enough {
                 let mid = short.midpoint(enough);
-                if run(deleted, Some(mid)).1.len() > phase {
+                let (done, names, _) = run(deleted, Some(mid));
+                let there = if made {
+                    done.is_ok()
+                } else {
+                    !names.is_empty()
+                };
+                if there {
                     enough = mid;
                 } else {
                     short = mid;
@@ -1946,17 +1948,18 @@ mod tests {
             }
             enough
         };
-        let free: Vec<u64> = (cut..names.len()).map(|i| least(0, i)).collect();
+        let free = [least(0, false), least(0, true)];
+        assert!(free[0] < free[1], "{free:?}");
+        assert_eq!(free[1], alone);
         for deleted in [took, 1000] {
             assert_eq!(run(deleted, None).0, Ok(alone + deleted));
-            assert_eq!(run(deleted, Some(alone + deleted)).0, Ok(alone + deleted));
-            for (i, &free) in (cut..names.len()).zip(&free) {
-                let name = names[i];
-                assert_eq!(least(deleted, i), free + deleted, "{deleted} before {name}");
-                let (made, _, lost) = run(deleted, Some(free + deleted - 1));
-                assert_eq!(made, Err(ErrorKind::Exhausted), "{deleted} before {name}");
+            for (made, free) in [false, true].into_iter().zip(free) {
+                let case = format!("{deleted} before the cut, made: {made}");
+                assert_eq!(least(deleted, made), free + deleted, "{case}");
+                let (short, _, lost) = run(deleted, Some(free + deleted - 1));
+                assert_eq!(short, Err(ErrorKind::Exhausted), "{case}");
                 let (_, _, other) = run(0, Some(free - 1));
-                assert_eq!(lost, other + deleted, "{deleted} before {name}");
+                assert_eq!(lost, other + deleted, "{case}");
             }
         }
     }
