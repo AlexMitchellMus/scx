@@ -8,7 +8,7 @@ use core::convert::Infallible;
 
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError, ParamShift};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
@@ -26,6 +26,7 @@ use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box};
 use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
 use crate::paying::READ_PER_UNIT;
+use crate::pcurve::last_digits_past;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, FaceSide, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
@@ -1263,11 +1264,28 @@ pub(crate) fn face_accuracy(t: &Tables, rec: &FaceRecord) -> Option<Accuracy> {
                 .and_then(|g| g.accuracy.as_deref())
                 .map(|r| r.acc);
             match (held, u.bound.as_deref()) {
-                (Some(e), Some(b)) => e < b.acc,
+                (Some(e), Some(b)) => past_its_edge(e, b),
                 _ => true,
             }
         })
         .fold(None, |acc, u| worse(acc, u.bound.as_deref()))
+}
+
+/// Whether the gap a use's record bounds may be past its edge's record `held`: by the bound proved of it,
+/// which its accuracy may be wider than, but for the last digits the two are rounded by.
+fn past_its_edge(held: Accuracy, of_use: &Recorded) -> bool {
+    let acc = of_use.acc.length().mm();
+    let bound = match of_use.basis {
+        Basis::Certified(c) => c.bound.mm().min(acc),
+        Basis::Unproven(_)
+        | Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_) => acc,
+    };
+    bound > last_digits_past(held.length().mm())
 }
 
 /// How far to grow a box for `acc` under `resolution`, rounded up.
