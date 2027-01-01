@@ -701,6 +701,14 @@ impl Record for NurbsSurface<3> {
             return Ok(net);
         };
         let (budget, stop) = r.work();
+        // (the proof takes a copy, so that the net is there where it is refused)
+        stop.check()
+            .map_err(NurbsSurfaceError::Stopped)
+            .map_err(fail)?;
+        budget
+            .charge(net.points().points().len() as u64)
+            .map_err(NurbsSurfaceError::Exhausted)
+            .map_err(fail)?;
         let proved = (net.clone()).with_proved_canal_within(spine, map, radius, budget, stop);
         match proved {
             Err(CanalError::Surface(
