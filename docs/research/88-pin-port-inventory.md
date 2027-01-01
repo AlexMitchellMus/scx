@@ -182383,6 +182383,9 @@ So a tight limit has to be higher, up to 8.5 times, for work that was always don
   one new sphere; the run that moves keeps the vertex. Where one step of an operation ends so, all its ends on balls are
   read so (`ball_fans`), since each edge keeps one face at both ends. Such a body was refused whole before.
 - **One pole:** a circle through a pole that is not about the centre: the faces beside the step get fitted pcurves where no exact ones exist.
+- **Work:** a vertex may have any number of collapsed edges. `part_poles` parts their fins, and `hand_over_poles` then rewrites each face's loops
+  once, whatever the number. Both are charged, and ask the stop, before they read; so are the reads of a step's end vertex (`at_vertex`, `at_corner`, `ring_of`),
+  which were free.
 - Open: the step between two nets, so a spline copy of a cut ball and an ellipsoid are refused as before, off the poles too;
   four pieces of a cone at its apex; pieces that touch only along the line between the poles (the walls between them would
   be one edge with four faces).

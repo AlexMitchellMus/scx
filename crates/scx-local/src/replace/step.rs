@@ -110,7 +110,7 @@
 //!   sphere's great circle) or the cone of normal lines (cone, sphere's small circle) between
 //!   them (the pin's ruled wall between the two offset arcs, exact). Where such steps mitre at
 //!   a sphere's pole, its collapsed edge goes with the first face and a new one stays at the
-//!   old pole for the others ([`split_pole`]). Each end is a corner (the
+//!   old pole for the others ([`part_poles`]). Each end is a corner (the
 //!   ruling step up the notch's side, between the same faces) or a mitre (a ruling step from
 //!   one of its faces, or another such arc, and the edge between their other faces, with at
 //!   most one face's own edge, a seam, which goes to the new vertex unless it is the shared
@@ -232,7 +232,7 @@ pub(super) struct Ring {
     interval: Extent1d,
     /// The second face's own edges at the vertex (its seam), which go to the new vertex.
     seconds: Vec<EdgeId>,
-    /// The poles there that both faces use ([`split_pole`]).
+    /// The poles there that both faces use ([`part_poles`]).
     poles: Vec<EdgeId>,
     /// The wall between the rails, before its sense is set from the loops.
     wall: RingWall,
@@ -313,7 +313,7 @@ pub(super) struct End {
     /// A four-edge end's fourth edge, where it now ends at the new vertex; on a ball, every
     /// other edge that goes there ([`Work::ball_fan`]).
     pub(super) lowered: Vec<EdgeId>,
-    /// At a mitre or a corner on a sphere's pole, its collapsed edges ([`split_pole`]), and the
+    /// At a mitre or a corner on a sphere's pole, its collapsed edges ([`part_poles`]), and the
     /// faces whose uses of them stay at the vertex.
     pub(super) poles: Vec<EdgeId>,
     pub(super) kept: Vec<FaceId>,
@@ -547,14 +547,6 @@ enum ArcEnd {
         h: FaceId,
         own: Option<EdgeId>,
     },
-}
-
-/// A step's end at a cone's apex ([`Work::at_apex`]).
-struct Apex {
-    /// The cone's axis, through the apex.
-    line: (Point3, Vec3),
-    /// The apex's collapsed edges.
-    poles: Vec<EdgeId>,
 }
 
 /// An arc step's end between pieces of one ball ([`Work::ball_fan`]).
@@ -1259,17 +1251,28 @@ impl Work<'_, '_> {
     /// from one of `faces` to a face that is not a plane, the other between that face and
     /// the other of `faces`. `None` where `v` is no mitre.
     fn mitre_shared(
-        &self,
+        &mut self,
         e: EdgeId,
         v: VertexId,
         faces: [FaceId; 2],
     ) -> Result<Option<FaceId>, LocalError> {
+        let Star { rest, own, .. } = self.at_vertex(e, v)?;
+        self.mitre_among(e, faces, &rest, &own)
+    }
+
+    /// [`Self::mitre_shared`] at a vertex whose other edges are `others`, and the faces' own `own`.
+    fn mitre_among(
+        &self,
+        e: EdgeId,
+        faces: [FaceId; 2],
+        others: &[EdgeId],
+        own: &[EdgeId],
+    ) -> Result<Option<FaceId>, LocalError> {
         let body = self.body;
-        let (others, own) = self.at_vertex(e, v)?;
         if own.len() > 1 {
             return Ok(None);
         }
-        let [x, y] = others[..] else {
+        let &[x, y] = others else {
             return Ok(None);
         };
         let faces_of = |x: EdgeId| -> Option<[FaceId; 2]> {
@@ -1437,7 +1440,7 @@ impl Work<'_, '_> {
     /// rails and wall `made`, where the edge's other edges at the vertex allow it (module
     /// docs); `None` where `made` is `None` or they do not.
     fn ring_of(
-        &self,
+        &mut self,
         e: EdgeId,
         [f0, f1]: [FaceId; 2],
         v: VertexId,
@@ -1452,11 +1455,14 @@ impl Work<'_, '_> {
         // new vertex. A pole the circle runs through may be both faces': it is parted.
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let (mut seconds, mut poles) = (Vec::new(), Vec::new());
+        let mut met = BTreeSet::from([e]);
         for x in vx.edges() {
+            self.pay(1)?;
             let id = x.id();
-            if id == e || seconds.contains(&id) || poles.contains(&id) {
+            if !met.insert(id) {
                 continue;
             }
+            self.pay(x.fins().len())?;
             let fs: BTreeSet<FaceId> = x.fins().map(|f| f.face).collect();
             if fs == BTreeSet::from([f1]) {
                 seconds.push(id);
@@ -2026,10 +2032,15 @@ impl Work<'_, '_> {
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         // A face's own edge here (a cylinder's seam) is passed over at a mitre only: it
         // stays with the vertex on the shared face, else it goes to the new vertex.
-        let (others, own) = self.at_vertex(e, v)?;
-        let own = match own[..] {
+        let Star {
+            rest: others,
+            own: seams,
+            poles,
+            ..
+        } = self.at_vertex(e, v)?;
+        let own = match seams[..] {
             [] => None,
-            [o] if self.mitre_shared(e, v, faces)? == Some(faces[0]) => Some(o),
+            [o] if self.mitre_among(e, faces, &others, &seams)? == Some(faces[0]) => Some(o),
             _ => return Ok(None),
         };
         if own.is_none()
@@ -2038,7 +2049,7 @@ impl Work<'_, '_> {
             return self.four_edge_end(v, [x, y, z], faces, planes, wall, at);
         }
         if let [x] = others[..] {
-            return self.corner_end(v, x, faces, planes, wall, at);
+            return self.corner_end(v, x, poles, faces, planes, wall, at);
         }
         let [x, y] = others[..] else {
             return Ok(None);
@@ -2072,7 +2083,7 @@ impl Work<'_, '_> {
         }
         // A mitre: the side is the other step's wall, whose edge is the first face's here.
         // Two plane walls only.
-        if self.mitre_shared(e, v, faces)? == Some(g0) {
+        if self.mitre_among(e, faces, &others, &seams)? == Some(g0) {
             let Wall::Plane(wall) = wall else {
                 return Ok(None);
             };
@@ -2097,9 +2108,10 @@ impl Work<'_, '_> {
             };
             // Walls in one plane (a run-on mitre, [`Self::runs_on`]) meet along the normal
             // line through the old vertex: each wall is ruled along the normal there.
-            let (axis, poles) = match self.at_apex(e, v, faces)? {
-                Some(Apex { line, poles }) => (Some(line), poles),
-                None => (None, Vec::new()),
+            let axis = self.at_apex(v, faces)?;
+            let poles = match axis {
+                Some(_) => poles.into_iter().collect(),
+                None => Vec::new(),
             };
             let line = match &across {
                 _ if axis.is_some() => axis,
@@ -2166,7 +2178,7 @@ impl Work<'_, '_> {
     /// Whether an end of the edge `e` (ends `ends`, faces `faces`) is a corner (module docs):
     /// its vertex joins `e` and only one other edge, between the same two faces.
     fn at_corner(
-        &self,
+        &mut self,
         e: EdgeId,
         ends: [VertexId; 2],
         faces: [FaceId; 2],
@@ -2174,15 +2186,19 @@ impl Work<'_, '_> {
         let body = self.body;
         for v in ends {
             let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-            // (an apex's collapsed edges are no step's)
-            let others: Vec<EdgeId> = vx
-                .edges()
-                .filter(|x| !matches!(x.geometry().shape, EdgeShape::Collapsed))
-                .map(scx_brep::Edge::id)
-                .filter(|&x| x != e)
-                .collect();
-            if let [x] = others[..]
-                && let Some(edge) = body.edge(x)
+            let (mut other, mut more) = (None, false);
+            for x in vx.edges() {
+                self.pay(1)?;
+                // (an apex's collapsed edges are no step's)
+                if x.id() != e && !matches!(x.geometry().shape, EdgeShape::Collapsed) {
+                    more = other.replace(x).is_some();
+                    if more {
+                        break;
+                    }
+                }
+            }
+            if let Some(edge) = other
+                && !more
             {
                 let fs: BTreeSet<FaceId> = edge.fins().map(|f| f.face).collect();
                 if fs == BTreeSet::from(faces) {
@@ -2193,23 +2209,20 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
-    /// The edges at `v` other than `e`: those between two faces, and each face's own edges
-    /// there (all its fins on one face, a cylinder's seam); poles (collapsed edges) left out. No
-    /// more than [`star`] reads: four of the first, or two of the second, are no end of a step.
-    fn at_vertex(&self, e: EdgeId, v: VertexId) -> Result<(Vec<EdgeId>, Vec<EdgeId>), LocalError> {
-        let Star { rest, own, .. } = star(self.body, e, v, false, |_| Ok(()))?;
-        Ok((rest, own))
+    /// The edges at `v` other than `e` ([`star`]), paid as they are read. Four between two faces, or
+    /// two of the faces' own, are no end of a step.
+    fn at_vertex(&mut self, e: EdgeId, v: VertexId) -> Result<Star, LocalError> {
+        star(self.body, e, v, false, |n| self.pay(n))
     }
 
-    /// The line up a step's end at the apex `v` of the cone whose pieces `faces` are, and the
-    /// apex's collapsed edges: the cone's axis, which every wall through a ruling runs along and
-    /// the new apexes stand on. `None` where `v` is no apex of theirs.
+    /// The line up a step's end at the apex `v` of the cone whose pieces `faces` are: the cone's
+    /// axis, which every wall through a ruling runs along and the new apexes stand on. `None` where
+    /// `v` is no apex of theirs.
     fn at_apex(
         &self,
-        e: EdgeId,
         v: VertexId,
         faces: [FaceId; 2],
-    ) -> Result<Option<Apex>, LocalError> {
+    ) -> Result<Option<(Point3, Vec3)>, LocalError> {
         let at = (self.body.vertex(v)).ok_or_else(|| absent(v.into()))?;
         let apex = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
             Some(Surface::Cone(c)) if c.pole().point.distance(at.point()) <= self.tol => {
@@ -2217,12 +2230,7 @@ impl Work<'_, '_> {
             }
             _ => None,
         };
-        let (Some(line), Some(_)) = (apex(faces[0]), apex(faces[1])) else {
-            return Ok(None);
-        };
-        let Star { poles, .. } = star(self.body, e, v, false, |_| Ok(()))?;
-        let poles = poles.into_iter().collect();
-        Ok(Some(Apex { line, poles }))
+        Ok(apex(faces[0]).filter(|_| apex(faces[1]).is_some()))
     }
 
     /// The step across `x` another step's end may meet (module docs): a straight step with a
@@ -3238,6 +3246,7 @@ impl Work<'_, '_> {
         &self,
         v: VertexId,
         x: EdgeId,
+        poles: BTreeSet<EdgeId>,
         faces: [FaceId; 2],
         planes: [(Point3, Vec3); 2],
         wall: Wall,
@@ -3253,9 +3262,8 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let old = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-        let apex = self.at_apex(x, v, faces)?;
-        let (line, poles) = match apex {
-            Some(Apex { line, poles }) => (Some(line), poles),
+        let (line, poles) = match self.at_apex(v, faces)? {
+            Some(axis) => (Some(axis), poles.into_iter().collect()),
             None => (self.up_line(&across, Wall::Plane(w), at, old), Vec::new()),
         };
         let Some(line) = line else {
@@ -3778,11 +3786,17 @@ impl Work<'_, '_> {
 }
 
 /// Writes the steps into `draft` (module docs), the edges' and end vertices' new places
-/// already written; the walls made.
-pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, LocalError> {
+/// already written; the walls made. `pay` is told what parting the poles reads and writes, before
+/// it does.
+pub(super) fn build(
+    draft: &mut Draft,
+    steps: &[Step],
+    mut pay: impl FnMut(usize) -> Result<(), LocalError>,
+) -> Result<Vec<FaceId>, LocalError> {
     // Each mitre's or corner's new vertex, with the mitre, and the edge up the end: both
     // walls' there.
     let mut mitres: Mitres = BTreeMap::new();
+    let mut parted = Parted::new();
     for s in steps {
         let Kind::Open(ends, _) = &s.kind else {
             continue;
@@ -3802,71 +3816,96 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
             for &m in &x.lowered {
                 rewire(draft, x.v, w, Some(m))?;
             }
-            for &p in &x.poles {
-                split_pole(draft, p, [x.v, w], &x.kept, s.edge)?;
-            }
+            let ends = [x.v, w];
+            part_poles(
+                draft,
+                &x.poles,
+                ends,
+                &x.kept,
+                s.edge,
+                &mut parted,
+                &mut pay,
+            )?;
             let up = draft.add_edge(EdgeGeom::new(segment(x.high, x.low, s.edge)?, [x.v, w]))?;
             draft.derive(up, Origin::Vertex(x.v)).map_err(lineage)?;
             mitres.insert(x.v, (w, up));
         }
     }
+    hand_over_poles(draft, &parted, &mut pay)?;
     let mut walls = Vec::new();
     for s in steps {
-        walls.push(build_one(draft, s, &mitres)?);
+        walls.push(build_one(draft, s, &mitres, &mut pay)?);
     }
     Ok(walls)
 }
 
-/// At a mitre's or a corner's vertex that is a pole (a sphere's meridians meeting there, PF2018
-/// for spheres), its collapsed edge `old`: it stays at the vertex (moved with the first face)
-/// for the faces `keep`, and the other faces' uses and fins go to a new collapsed edge at the
-/// new vertex `w`, their pole staying put. Where none of `keep` has a use of it (a patch's own pole on a
-/// flat opening) the edge itself goes to `w`.
-fn split_pole(
+/// The collapsed edges some faces' uses leave, each with the new one they go to, by face
+/// ([`part_poles`]).
+type Parted = BTreeMap<FaceId, BTreeMap<EdgeId, EdgeId>>;
+
+/// At a mitre's or a corner's vertex `v` that is a pole (a sphere's meridians meeting there, PF2018
+/// for spheres), its collapsed edges `poles`: each stays at the vertex (moved with the first face)
+/// for the faces `keep`, and the other faces' fins go to a new collapsed edge at the new vertex `w`,
+/// their pole staying put. Those faces' uses are noted in `parted`, for [`hand_over_poles`]. Where
+/// none of `keep` has a use of it (a patch's own pole on a flat opening) the edge itself goes to `w`.
+/// `pay` is told 1 before each edge, and its fins before they are read.
+fn part_poles(
     draft: &mut Draft,
-    old: EdgeId,
+    poles: &[EdgeId],
     [v, w]: [VertexId; 2],
     keep: &[FaceId],
     edge: EdgeId,
+    parted: &mut Parted,
+    pay: &mut impl FnMut(usize) -> Result<(), LocalError>,
 ) -> Result<(), LocalError> {
-    let (kept, others): (Vec<FaceId>, Vec<FaceId>) = draft
-        .edge(old)
-        .ok_or_else(|| absent(old.into()))?
-        .fins()
-        .map(|f| f.face)
-        .partition(|f| keep.contains(f));
-    if others.is_empty() {
-        return Ok(());
+    let keep: BTreeSet<FaceId> = keep.iter().copied().collect();
+    for &old in poles {
+        pay(1)?;
+        let fins = draft.edge(old).ok_or_else(|| absent(old.into()))?.fins();
+        pay(fins.len())?;
+        let (stay, go): (Vec<Fin>, Vec<Fin>) = fins.partition(|f| keep.contains(&f.face));
+        if go.is_empty() {
+            continue;
+        }
+        if stay.is_empty() {
+            rewire(draft, v, w, Some(old))?;
+            continue;
+        }
+        let pole = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [w, w]))?;
+        draft
+            .derive(pole, Origin::Edge(old))
+            .map_err(|_| absent(edge.into()))?;
+        for f in &go {
+            parted.entry(f.face).or_default().insert(old, pole);
+        }
+        for (e, fins) in [(old, stay), (pole, go)] {
+            draft.adjacency_mut(e).ok_or_else(|| absent(e.into()))?.fins = fins;
+        }
     }
-    if kept.is_empty() {
-        return rewire(draft, v, w, Some(old));
-    }
-    let pole = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [w, w]))?;
-    draft
-        .derive(pole, Origin::Edge(old))
-        .map_err(|_| absent(edge.into()))?;
-    let mut moved = Vec::new();
-    draft
-        .adjacency_mut(old)
-        .ok_or_else(|| absent(old.into()))?
-        .fins
-        .retain(|f| {
-            let goes = others.contains(&f.face);
-            if goes {
-                moved.push(*f);
-            }
-            !goes
-        });
-    draft
-        .adjacency_mut(pole)
-        .ok_or_else(|| absent(pole.into()))?
-        .fins
-        .extend(moved);
-    for &f in &others {
+    Ok(())
+}
+
+/// Writes the uses `parted` names, each face's loops once however many of its collapsed edges part.
+/// `pay` is told a face's loops and uses before its record is copied, and the uses again as they
+/// are looked at, a few at a time.
+fn hand_over_poles(
+    draft: &mut Draft,
+    parted: &Parted,
+    pay: &mut impl FnMut(usize) -> Result<(), LocalError>,
+) -> Result<(), LocalError> {
+    const AT_ONCE: usize = 64;
+    for (&f, to) in parted {
+        let loops = &(draft.face(f).ok_or_else(|| absent(f.into()))?.record()).loops;
+        pay(loops.len())?;
+        let uses = loops.iter().map(|l| l.uses.len()).sum();
+        pay(uses)?;
         let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
-        for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
-            if u.edge == old {
-                u.edge = pole;
+        for some in (rec.loops.iter_mut()).flat_map(|l| l.uses.chunks_mut(AT_ONCE)) {
+            pay(some.len())?;
+            for u in some {
+                if let Some(&pole) = to.get(&u.edge) {
+                    u.edge = pole;
+                }
             }
         }
     }
@@ -3876,10 +3915,15 @@ fn split_pole(
 /// Each mitre end's vertex, with the new vertex and the edge up the end there.
 type Mitres = BTreeMap<VertexId, (VertexId, EdgeId)>;
 
-fn build_one(draft: &mut Draft, s: &Step, mitres: &Mitres) -> Result<FaceId, LocalError> {
+fn build_one(
+    draft: &mut Draft,
+    s: &Step,
+    mitres: &Mitres,
+    pay: &mut impl FnMut(usize) -> Result<(), LocalError>,
+) -> Result<FaceId, LocalError> {
     match &s.kind {
         Kind::Open(ends, rails) => build_open(draft, s, ends, rails.as_ref(), mitres),
-        Kind::Ring(r) => build_ring(draft, s, r),
+        Kind::Ring(r) => build_ring(draft, s, r, pay),
     }
 }
 
@@ -3934,7 +3978,12 @@ fn hand_over_fin(draft: &mut Draft, s: &Step, low: EdgeId, s1: Sense) -> Result<
 
 /// Writes a ring (module docs): the new vertex with the second face's own edges there,
 /// the second rail in place of the second face's use of the edge, and the wall.
-fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalError> {
+fn build_ring(
+    draft: &mut Draft,
+    s: &Step,
+    r: &Ring,
+    pay: &mut impl FnMut(usize) -> Result<(), LocalError>,
+) -> Result<FaceId, LocalError> {
     let lineage = |_| absent(s.edge.into());
     let (high, low) = (r.high(), r.low());
     let w = draft.add_vertex(VertexRecord::new(low))?;
@@ -3942,9 +3991,10 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
     for &x in &r.seconds {
         rewire(draft, r.v, w, Some(x))?;
     }
-    for &p in &r.poles {
-        split_pole(draft, p, [r.v, w], &s.faces[..1], s.edge)?;
-    }
+    let mut parted = Parted::new();
+    let keep = &s.faces[..1];
+    part_poles(draft, &r.poles, [r.v, w], keep, s.edge, &mut parted, pay)?;
+    hand_over_poles(draft, &parted, pay)?;
     let rail = draft.add_edge(EdgeGeom::new(
         EdgeShape::Curve {
             curve: r.rails[1].clone(),
@@ -4573,6 +4623,230 @@ mod tests {
         stop.set();
         let stopped = steps(&mut Budget::unlimited(), &stop);
         assert_eq!(stopped, Err(LocalError::Stopped));
+    }
+
+    /// `body` cut by the plane through `at` square to `n` and its seams taken out, so its two pieces
+    /// meet along the cut alone, with `many` collapsed edges in each piece's loop at `at`, the same
+    /// for both, in place of those that were there.
+    fn cut_at_its_tip(body: &Brep, at: Point3, n: Vec3, many: usize) -> (Brep, Vec<EdgeId>) {
+        let doc = scx_brep::Document::default();
+        let mut cx = scx_brep::op::PlainCx::new();
+        let beside = Vec3::new(1.0, 2.0, 0.0);
+        let cut = Surface::Plane(Plane::new(Frame::new(at, n, beside).unwrap()));
+        let curved = |f: &scx_brep::Face<'_>| !matches!(f.surface(), Surface::Plane(_));
+        let faces: Vec<FaceId> = (body.faces().filter(curved))
+            .map(scx_brep::Face::id)
+            .collect();
+        let tools = [scx_boolean::Tool::Surface(&cut)];
+        let body = scx_boolean::split_faces(body, &faces, &tools, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        let cuts: BTreeSet<EdgeId> = (body.edges())
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => [0.3, 0.6].into_iter().all(|s| {
+                    let p = curve.point(interval.min() + s * interval.length());
+                    (p - at).dot(n).abs() < 1e-9
+                }),
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let mut draft = body.edit();
+        draft.heal(&cuts, &doc).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+
+        let tip = (body.vertices().find(|v| v.point().distance(at) < 1e-9))
+            .unwrap()
+            .id();
+        let old: BTreeSet<EdgeId> = (body.vertex(tip).unwrap().edges())
+            .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+            .map(scx_brep::Edge::id)
+            .collect();
+        let mut draft = body.edit();
+        let poles: Vec<EdgeId> = (0..many)
+            .map(|_| {
+                let shape = EdgeShape::Collapsed;
+                draft.add_edge(EdgeGeom::new(shape, [tip; 2])).unwrap()
+            })
+            .collect();
+        let mut turned = false;
+        for f in body.faces().filter(curved) {
+            let edit = |f: &mut FaceRecord| {
+                for l in &mut f.loops {
+                    // (a healed seam may leave the tip two uses: the first takes all parts but one)
+                    let met = l.uses.iter().filter(|u| old.contains(&u.edge)).count();
+                    let (mut uses, mut done) = (Vec::new(), 0);
+                    for u in &l.uses {
+                        if !old.contains(&u.edge) {
+                            uses.push(u.clone());
+                            continue;
+                        }
+                        // the pole's line in equal parts, in the loop's order
+                        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                            panic!("a line along the pole")
+                        };
+                        let parts = if done == 0 { many + 1 - met } else { 1 };
+                        let at =
+                            |i: usize| interval.min() + interval.length() * i as f64 / parts as f64;
+                        for k in 0..parts {
+                            let i = if u.sense == Sense::Forward {
+                                k
+                            } else {
+                                parts - 1 - k
+                            };
+                            let geom = UseGeom::Pcurve {
+                                curve: curve.clone(),
+                                interval: Extent1d::new(at(i), at(i + 1)).unwrap(),
+                            };
+                            let pole = poles[if turned { many - 1 - done } else { done }];
+                            uses.push(EdgeUse::new(pole, u.sense, geom));
+                            done += 1;
+                        }
+                    }
+                    assert!(done == many || done == 0, "{done} of {many}");
+                    l.uses = uses;
+                }
+            };
+            draft.edit_face(f.id(), edit).unwrap();
+            turned = true;
+        }
+        for e in old {
+            draft.remove_edge(e).unwrap();
+        }
+        (draft.finish(&doc).unwrap().0, poles)
+    }
+
+    /// Half a cone at its apex, and a ball cut by a circle through one pole, each with `n` collapsed
+    /// edges both pieces use there: one piece moved, its steps found and written. Each edge is read
+    /// once and each loop rewritten once, so four times the edges are four times the work. A grant
+    /// one unit short or any shorter runs out, and a stop is heard wherever it comes, between two
+    /// runs of one loop's uses too.
+    #[test]
+    fn a_pole_of_many_edges_parts_in_one_pass() {
+        let doc = scx_brep::Document::default();
+        let mut cx = scx_brep::op::PlainCx::new();
+        let mm = Length::from_mm;
+        let cone = scx_make::cone(&Frame::WORLD, [mm(6.0), mm(0.0)], mm(8.0), &mut cx.cx(&doc));
+        let ball = scx_make::sphere(&Frame::WORLD, mm(10.0), &mut cx.cx(&doc));
+        let ball = ball.unwrap().body;
+        let top = Point3::new(0.0, 0.0, 10.0);
+        // (across the seam the circle is two arcs, away from it one closed edge: a ring)
+        let [arcs, ring] = [1.0, -1.0].map(|x| Vec3::new(x, 0.0, 1.0));
+        let parts = [
+            (cone.unwrap().body, Point3::new(0.0, 0.0, 8.0), Vec3::Y, 2),
+            (ball.clone(), top, arcs, 2),
+            (ball, top, ring, 1),
+        ];
+        for ((whole, at, n, steps), side) in parts.iter().flat_map(|p| [0, 1].map(|i| (p, i))) {
+            let found = [64_usize, 256, 1024].map(|many| {
+                let (body, poles) = cut_at_its_tip(whole, *at, *n, many);
+                let pieces: Vec<_> = (body.faces())
+                    .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+                    .collect();
+                assert_eq!(pieces.len(), 2);
+                let (moved, still) = (pieces[side], pieces[1 - side]);
+                let grown = match moved.surface() {
+                    Surface::Cone(c) => {
+                        let r = mm(c.radius().mm() + 0.625);
+                        let c = Cone::new(*c.frame(), r, c.half_angle(), c.sense());
+                        Surface::Cone(c.unwrap())
+                    }
+                    Surface::Sphere(s) => {
+                        Surface::Sphere(Sphere::new(*s.frame(), mm(10.5), s.sense()).unwrap())
+                    }
+                    _ => panic!("a cone or a ball"),
+                };
+                let cuts: BTreeSet<EdgeId> = (moved.uses().map(|u| u.edge().id()))
+                    .filter(|e| still.uses().any(|u| u.edge().id() == *e))
+                    .collect();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let new = BTreeMap::from([(moved.id(), grown)]);
+                let none = (body.faces().map(scx_brep::Face::id))
+                    .find(|f| *f != moved.id() && *f != still.id())
+                    .unwrap_or_else(|| still.id());
+                let at = crate::replace::reach_extent_tests::beside_open(
+                    &body,
+                    new,
+                    none,
+                    &mut budget,
+                    &stop,
+                )
+                .steps(&cuts)
+                .unwrap();
+                assert_eq!(at.len(), *steps, "{many}");
+                let rings = at.iter().filter(|s| matches!(s.kind, Kind::Ring(_)));
+                assert_eq!(rings.count(), usize::from(*steps == 1));
+                let read = budget.charged();
+
+                let write = |grant: usize, halt: usize, end: LocalError| {
+                    let (mut draft, mut paid, mut asked) = (body.edit(), 0, 0);
+                    let done = build(&mut draft, &at, |k| {
+                        (paid, asked) = (paid + k, asked + 1);
+                        if paid > grant || asked > halt {
+                            Err(end.clone())
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    (done.map(|_| draft), paid, asked)
+                };
+                let all = usize::MAX;
+                let (draft, paid, asked) = write(all, all, LocalError::Stopped);
+                let draft = draft.unwrap();
+                // one piece keeps the poles, the other has as many new ones, each with one fin and both
+                // ends at the new vertex
+                let on = |f: FaceId| -> BTreeSet<EdgeId> {
+                    let uses = (draft.face(f).unwrap().record().loops.iter()).flat_map(|l| &l.uses);
+                    uses.map(|u| u.edge)
+                        .filter(|e| {
+                            let shape = &draft.edge(*e).unwrap().geometry().shape;
+                            matches!(shape, EdgeShape::Collapsed)
+                                && (body.edge(*e).is_none() || poles.contains(e))
+                        })
+                        .collect()
+                };
+                let has = [moved.id(), still.id()].map(|f| (f, on(f)));
+                let known: BTreeSet<EdgeId> = poles.iter().copied().collect();
+                assert_eq!(has.iter().filter(|(_, on)| *on == known).count(), 1);
+                assert!(has[0].1.is_disjoint(&has[1].1));
+                let mut ends = BTreeSet::new();
+                for (f, on) in &has {
+                    assert_eq!(on.len(), many);
+                    for e in on {
+                        let e = draft.edge(*e).unwrap();
+                        let fins: Vec<FaceId> = e.fins().map(|x| x.face).collect();
+                        assert_eq!(fins, [*f], "{many} on {:?}", moved.surface());
+                        let [v, w] = e.geometry().ends;
+                        assert_eq!(v, w);
+                        ends.insert(v);
+                    }
+                }
+                assert_eq!(ends.len(), 2);
+
+                // (each ask for the fewest edges; the last is inside the second loop's uses)
+                let apart = if many == 64 { 1 } else { 97 };
+                for halt in (0..asked).step_by(apart).chain([asked - 1]) {
+                    let stopped = write(all, halt, LocalError::Stopped);
+                    assert_eq!(stopped.0.map(|_| ()), Err(LocalError::Stopped), "{halt}");
+                }
+                assert!(write(paid, all, LocalError::Stopped).0.is_ok());
+                for grant in (0..paid).step_by(97).chain([paid - 1]) {
+                    let mut budget = Budget::new(grant as u64);
+                    let pay = |k| crate::merge::pay(&mut budget, &stop, k);
+                    let short = build(&mut body.edit(), &at, pay).unwrap_err();
+                    assert_eq!(short.kind(), scx_num::error::ErrorKind::Exhausted);
+                }
+                // (past the last edge: the loop's uses in runs of 64)
+                assert!(asked > 2 * many + many / 64, "{asked}");
+                [read, paid as u64]
+            });
+            for i in [0, 1] {
+                let [a, b, c] = found.map(|x| x[i]);
+                // a straight line in the number of edges: 192 more, then four times as many more
+                assert_eq!(c - b, 4 * (b - a), "{found:?}");
+                assert!(b - a <= 192 * 30, "{found:?}");
+            }
+        }
     }
 
     /// A circle of 12 and two ellipses, each run both ways, about `o` in a frame turned `turn` in

@@ -353,6 +353,61 @@ fn a_cap_cut_through_one_pole_moves() {
     }
 }
 
+/// The two halves of a ball moved in one call, one by 0.5 and the other by 1, listed in either order.
+#[test]
+fn both_halves_of_a_ball_move_by_their_own_distance() {
+    for n in [[1.0, 1.0, 0.0], [0.0, 1.0, 0.0]] {
+        let b = joined(&cut(&ball(), Point3::ORIGIN, &[n]), Point3::ORIGIN, &[n]);
+        let &[f, g] = &curved(&b)[..] else {
+            panic!("two halves")
+        };
+        let want = 0.5 * (ball_of(10.5) + ball_of(11.0));
+        for asks in [
+            [(f, 0.5), (g, 1.0)],
+            [(g, 1.0), (f, 0.5)],
+            [(f, 1.0), (g, 0.5)],
+            [(g, 0.5), (f, 1.0)],
+        ] {
+            let asks = asks.map(|(f, d)| (f, mm(d)));
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = run(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx));
+                let got = got.unwrap_or_else(|e| panic!("{n:?} {asks:?}: {e}")).body;
+                let v = volume(&got);
+                assert!((v - want).abs() <= 1e-8 * want, "{n:?} {asks:?}: {v}");
+                let check = run(Proofs::Prove, |cx| {
+                    scx_check::check(&got, cx, Scope::Full).unwrap()
+                });
+                assert_eq!(check.class, Class::Solid, "{n:?} {asks:?}");
+                assert!(check.list.is_empty() && check.undecided.is_empty());
+            }
+        }
+    }
+}
+
+/// A ball cut by two planes through its axis, 0.000002 radians apart to a right angle: one of the
+/// narrow pieces moved out by 0.5, one of the wide ones in by it.
+#[test]
+fn a_narrow_piece_of_a_ball_moves() {
+    for turn in [2e-6, 1e-4, 1e-2, 0.5, 0.5 * PI] {
+        let (sin, cos) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+        let cuts = [[0.0, 1.0, 0.0], [-sin, cos, 0.0]];
+        let b = joined(&cut(&ball(), Point3::ORIGIN, &cuts), Point3::ORIGIN, &cuts);
+        let mut pieces: Vec<(f64, FaceId)> =
+            (curved(&b).into_iter().map(|f| (area(&b, f), f))).collect();
+        pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let &[(_, narrow), _, _, (_, wide)] = &pieces[..] else {
+            panic!("four pieces at {turn}")
+        };
+        for (f, part, d) in [
+            (narrow, turn / (2.0 * PI), 0.5),
+            (wide, 0.5 - turn / (2.0 * PI), -0.5),
+        ] {
+            let want = ball_of(10.0) + part * (ball_of(10.0 + d) - ball_of(10.0));
+            builds(&b, &[f], d, want, &format!("a piece of {part} turns"));
+        }
+    }
+}
+
 /// Half a cone (radius 6, 8 high), cut through its apex across the seam or along it: its side moved
 /// by `d` is half the cone of radius `6 + d / 0.8` and height `8 + d / 0.6` on the same foot.
 #[test]
@@ -370,6 +425,56 @@ fn half_a_cone_moves_with_its_apex() {
             let want = PI / 6.0 * (6.0 * 6.0 * 8.0 + r * r * h);
             builds(&b, half, d, want, &format!("half a cone {n:?}"));
         }
+    }
+}
+
+/// The same cone, its halves meeting at the apex in sixteen collapsed edges, each in both loops: all
+/// of them part with the halves.
+#[test]
+fn half_a_cone_moves_with_many_edges_at_its_apex() {
+    let doc = Document::default();
+    let n = [0.0, 1.0, 0.0];
+    let cone = run(Proofs::Prove, |cx| {
+        scx_make::cone(&Frame::WORLD, [mm(6.0), mm(0.0)], mm(8.0), cx)
+    })
+    .unwrap()
+    .body;
+    let b = joined(&cut(&cone, Point3::ORIGIN, &[n]), Point3::ORIGIN, &[n]);
+    let pole = |e: &scx_brep::Edge<'_>| matches!(e.shape(), EdgeShape::Collapsed);
+    let old: Vec<_> = b.edges().filter(pole).collect();
+    let [old] = old[..] else {
+        panic!("one pole for both halves")
+    };
+    let mut draft = b.edit();
+    let many: Vec<EdgeId> = core::iter::once(old.id())
+        .chain((1..16).map(|_| draft.add_edge(old.geometry().clone()).unwrap()))
+        .collect();
+    for f in curved(&b) {
+        let face = b.face(f).unwrap();
+        let rings: Vec<Vec<_>> = (face.loops())
+            .map(|l| {
+                let uses = l.uses().flat_map(|u| {
+                    let (e, sense) = (u.edge().id(), u.sense());
+                    let all = if e == old.id() { &many[..] } else { &[] };
+                    let one = (e != old.id()).then_some(e);
+                    one.into_iter()
+                        .chain(all.iter().copied())
+                        .map(move |e| (e, sense))
+                });
+                uses.collect()
+            })
+            .collect();
+        let loops = draft.exact_loops(face.surface(), &rings, &doc).unwrap();
+        draft.edit_face(f, |f| f.loops = loops).unwrap();
+    }
+    let b = draft.finish(&doc).unwrap().0;
+    for (half, d) in [n, n.map(|x| -x)]
+        .iter()
+        .flat_map(|n| MOVES.map(|d| (behind(&b, Point3::ORIGIN, *n), d)))
+    {
+        let (r, h) = (6.0 + d / 0.8, 8.0 + d / 0.6);
+        let want = PI / 6.0 * (6.0 * 6.0 * 8.0 + r * r * h);
+        builds(&b, &half, d, want, "half a cone, sixteen poles");
     }
 }
 
