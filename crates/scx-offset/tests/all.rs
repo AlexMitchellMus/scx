@@ -342,6 +342,7 @@ mod shell_open_nurbs_face;
 mod shell_open_round;
 mod shell_open_smooth;
 mod shell_opened_at_law_round;
+mod shell_over_an_edge;
 mod shell_overlapping_mouths;
 mod shell_past_opening;
 mod shell_periodic_seam;

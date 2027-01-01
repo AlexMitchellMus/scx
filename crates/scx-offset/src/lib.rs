@@ -88,6 +88,7 @@ mod spline_rim;
 mod spline_seams;
 mod standing;
 mod stations;
+mod straddle;
 mod strip;
 mod surface;
 mod sweep;
