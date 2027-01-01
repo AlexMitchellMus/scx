@@ -965,3 +965,41 @@ fn a_side_of_many_lines_is_named_at_a_cost_that_grows_with_them() {
     assert!(a < b && b < c, "{a} {b} {c}");
     assert!(c - b <= 4 * (b - a) + 64, "{a} {b} {c}");
 }
+
+/// On a path of 100 m an end begins to shrink 0.00006 mm before a joint, just far enough from it not
+/// to begin there. The piece before the joint names the shrinking wall too, for the hair of it that
+/// is over that piece; where the end begins at the joint it does not.
+#[test]
+fn a_cut_a_hair_before_a_joint_is_named_by_both_pieces() {
+    let loops = vec![holed().swap_remove(0)];
+    let (half, hair) = (50_000.0, 6.0e-5);
+    let to = [0.0, half, 2.0 * half].map(|x| p3(x, 0.0));
+    let path = path(vec![PathPiece::Polyline(to.to_vec())]);
+    for past in [hair, 0.0] {
+        let taper = SweepEnd::Taper {
+            length: Length::from_mm(half + past),
+        };
+        let plain = PathFrame::Shaped(Shape::PLAIN);
+        let made = run(|cx| {
+            let budget = &mut Budget::unlimited();
+            sweep_point_path_ended(
+                &region(&loops),
+                &start(&path),
+                &path,
+                &plain,
+                [SweepEnd::Square, taper],
+                cx,
+                budget,
+            )
+        })
+        .unwrap();
+        assert_eq!(made.body.faces().count(), 9, "eight walls and a cap");
+        let walls = &made.faces.faces.walls;
+        for (before, after) in walls[0][0].iter().zip(&walls[1][0]) {
+            let (before, after) = (before.faces(), after.faces());
+            assert_eq!(after.len(), 1, "{after:?}");
+            assert_eq!(before.len(), if past > 0.0 { 2 } else { 1 }, "{before:?}");
+            assert_eq!(before.last() == after.last(), past > 0.0);
+        }
+    }
+}

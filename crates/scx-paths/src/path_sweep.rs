@@ -1425,7 +1425,10 @@ fn swept(
         owed: Owed::PathSkin,
     });
     paid(numbers.len(), budget, cx.stop)?;
-    let faces = parts.record(&given, &walk.taken(&numbers), basis, &mut |n| {
+    let pieces = walk.taken(&numbers);
+    // a shrinking end that does not begin at a joint begins more than the resolution from it
+    let least = 0.5 * zone / walk.total;
+    let faces = parts.record(&given, (&pieces, least), basis, &mut |n| {
         paid(n, budget, cx.stop)
     })?;
     // a step's work is added up once it is done, so what the last took past the grant is asked here

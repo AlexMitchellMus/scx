@@ -19,11 +19,6 @@ use scx_planar::{Segment, SourceMap};
 
 use super::{PAID_AT_ONCE, PathSweepCause, Pay};
 
-/// The part of the path's length a wall and a piece of the path must share for the piece to name
-/// the wall, where neither holds the other's middle. Both end at joints whose fractions are the
-/// same sums, so this only passes over rounding.
-const SHARED: f64 = 1.0e-9;
-
 /// Which of the caller's segments each segment of the profile skinned was made of.
 pub(super) struct Given {
     loops: Vec<GivenLoop>,
@@ -219,11 +214,13 @@ impl Parts {
     }
 
     /// The record of them: `pieces` the fractions of the path each of its pieces takes, a piece
-    /// that takes several stretches with them in the order it runs through them.
+    /// that takes several stretches with them in the order it runs through them. `least` is the part
+    /// of the path a wall and a piece share at least where neither holds the other's middle: half the
+    /// resolution, so that no wall is named for rounding and one that is cut a hair from a joint is.
     pub(super) fn record(
         mut self,
         given: &Given,
-        pieces: &[Vec<[f64; 2]>],
+        (pieces, least): (&[Vec<[f64; 2]>], f64),
         basis: Option<Basis>,
         pay: Pay<'_>,
     ) -> Result<SweepFaces, PathSweepCause> {
@@ -239,7 +236,7 @@ impl Parts {
             let along = a.over[0].total_cmp(&b.over[0]);
             along.then_with(|| place(a).cmp(&place(b)))
         });
-        let along = Along::new(&self.walls);
+        let along = Along::new(&self.walls, least);
         let mut walls = Vec::with_capacity(pieces.len());
         for piece in pieces {
             pay(1 + segments)?;
@@ -284,10 +281,12 @@ struct Along<'a> {
     walls: &'a [Part],
     /// How far along the path each wall and those before it reach.
     reach: Vec<f64>,
+    /// The least part of the path a wall and a stretch share ([`Parts::record`]).
+    least: f64,
 }
 
 impl<'a> Along<'a> {
-    fn new(walls: &'a [Part]) -> Self {
+    fn new(walls: &'a [Part], least: f64) -> Self {
         let mut far = f64::NEG_INFINITY;
         let reach = walls.iter().map(|p| {
             far = far.max(p.over[1]);
@@ -296,6 +295,7 @@ impl<'a> Along<'a> {
         Self {
             reach: reach.collect(),
             walls,
+            least,
         }
     }
 
@@ -312,7 +312,7 @@ impl<'a> Along<'a> {
             pay(1 + near.len())?;
             for p in near {
                 let over = p.over.map(|u| u - round);
-                if shares(stretch, over) {
+                if shares(stretch, over, self.least) {
                     met.push((over[0], p));
                 }
             }
@@ -376,10 +376,10 @@ fn wall_of(faces: Vec<FaceId>) -> Wall {
 }
 
 /// Whether the stretch of the path between the fractions `piece` has a part of the wall `over`: they
-/// share more than [`SHARED`], or some of it and one holds the other's middle, as a piece shorter
+/// share more than `least`, or some of it and one holds the other's middle, as a piece shorter
 /// than that does. Two that only touch share nothing. Where one is so short that its two ends are
 /// one number, it has a part of the other where it stands inside it or where it begins.
-fn shares(piece: [f64; 2], over: [f64; 2]) -> bool {
+fn shares(piece: [f64; 2], over: [f64; 2], least: f64) -> bool {
     let middle = |[a, b]: [f64; 2]| 0.5 * (a + b);
     let holds = |[a, b]: [f64; 2], x: f64| a <= x && x <= b;
     let stands = |[a, b]: [f64; 2], x: f64| a <= x && (x < b || (x == b && x >= 1.0));
@@ -390,7 +390,7 @@ fn shares(piece: [f64; 2], over: [f64; 2]) -> bool {
         return stands(piece, over[0]);
     }
     let shared = piece[1].min(over[1]) - piece[0].max(over[0]);
-    shared > 0.0 && (shared > SHARED || holds(over, middle(piece)) || holds(piece, middle(over)))
+    shared > 0.0 && (shared > least || holds(over, middle(piece)) || holds(piece, middle(over)))
 }
 
 #[cfg(test)]
@@ -403,6 +403,9 @@ mod tests {
 
     use super::super::paid;
     use super::*;
+
+    /// Half the resolution on a path of 5 m.
+    const LEAST: f64 = 1.0e-9;
 
     /// Walls of one segment over the fractions `at`, numbered from 0 on.
     fn walls(at: &[[f64; 2]]) -> Vec<Part> {
@@ -417,7 +420,9 @@ mod tests {
 
     /// The numbers of the walls a stretch names.
     fn named(walls: &[Part], stretch: [f64; 2]) -> Vec<u32> {
-        let over = Along::new(walls).over(stretch, &mut |_| Ok(())).unwrap();
+        let over = Along::new(walls, LEAST)
+            .over(stretch, &mut |_| Ok(()))
+            .unwrap();
         over.iter().map(|p| p.face.raw()).collect()
     }
 
@@ -438,7 +443,10 @@ mod tests {
             assert_eq!(!held.is_empty(), yes, "{over:?}");
         }
         // a piece shorter than the rounding passed over is on the wall about it
-        assert!(shares([0.5, 0.5 + 1.0e-12], [0.25, 0.75]));
+        assert!(shares([0.5, 0.5 + 1.0e-12], [0.25, 0.75], LEAST));
+        // one over it by more than the least, and by less
+        assert!(shares(piece, [0.5 - 2.0 * LEAST, 0.75], LEAST));
+        assert!(!shares(piece, [0.5 - 0.5 * LEAST, 0.75], LEAST));
     }
 
     /// A stretch comes first to the wall over the start of a closed path, and names one that runs
@@ -492,7 +500,7 @@ mod tests {
             ..Parts::default()
         };
         let pieces: Vec<Vec<[f64; 2]>> = at.iter().map(|&s| vec![s]).collect();
-        parts.record(&given, &pieces, None, pay)
+        parts.record(&given, (&pieces, LEAST), None, pay)
     }
 
     /// What `step` cost whole and how often it asked. On every smaller grant of `grants` it is
