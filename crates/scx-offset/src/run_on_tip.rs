@@ -17,9 +17,14 @@
 //! whether its normal is bounded, so that a wall built where the part was drawn and was refused once the part
 //! was turned.
 //!
-//! All are places to stop at and prove nothing: the offset is asked again whether it is defined over what
-//! is left, and the join is made of that and gated as any other. Where it isn't built, the wall may need
-//! the run-on past the point, and it is refused as it was with the whole of it.
+//! **Which run-ons.** Only one that goes past a point at which every leg of its end row comes to nothing
+//! ([`past_tip`]), read from the net before anything is asked of it. There the net has no normal, so its
+//! offset is refused over any box that holds the point, and nothing that could be built is cut. A run-on that ends
+//! at the point or before it, or of which only some lines come together, goes on as it is.
+//!
+//! The places to stop at prove nothing: the offset is asked whether it is defined over what is left, and the
+//! join is made of that and gated as any other. Where it isn't built, the wall may need the run-on past the
+//! point, and the refusal names the normal lost there.
 
 use std::sync::Arc;
 
@@ -28,6 +33,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Surface, SurfaceError, ruled_short_of_crossing};
@@ -39,6 +45,86 @@ use crate::surface::{clamped, implicit};
 /// How much of the way from the net's own side to where its run-on is cut, just short of its tip, the offset
 /// leaves free.
 const CLEAR_OF_TIP: f64 = 0.01;
+
+/// How far, of a leg's length, rounding may leave it from nothing at a tip; and how near, of the run-on's
+/// length, a tip at the end of a box is read as that end, where a net may close as at a cone's apex.
+const NOTHING: f64 = 1e-9;
+
+/// Where `grown`, the net `own` continued Ruled, goes past a tip strictly inside the box `over`: the part of
+/// `over` beyond `own`'s side that holds it. Every leg between neighbours of the end row is linear in how far
+/// it has gone, and at a tip they all come to nothing at once. `None` where no side has one.
+///
+/// perf: on every face that goes on Ruled: a unit for each control point of `grown`, paid before its rows are
+/// read, the stop asked before each side.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn past_tip(
+    grown: &Surface,
+    own: &NurbsSurface<3>,
+    over: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, OffsetSurfaceError> {
+    let Surface::Nurbs(grown) = grown else {
+        return Ok(None);
+    };
+    pay(grown.points().points().len(), budget, stop)?;
+    let (d, to) = (own.domain(), grown.domain());
+    let [lo, hi] = [over.min(), over.max()];
+    let sides = [
+        (ParamAxis::U, d.x_min(), to.x_min(), lo.x),
+        (ParamAxis::U, d.x_max(), to.x_max(), hi.x),
+        (ParamAxis::V, d.y_min(), to.y_min(), lo.y),
+        (ParamAxis::V, d.y_max(), to.y_max(), hi.y),
+    ];
+    for (axis, side, end, box_end) in sides {
+        stop.check()
+            .map_err(|_| surface_error(SurfaceError::Stopped))?;
+        if end == side {
+            continue;
+        }
+        let Some(share) = tip_at(grown, axis, side, end) else {
+            continue;
+        };
+        if share + NOTHING < (box_end - side) / (end - side) {
+            let [a, b] = [side.min(box_end), side.max(box_end)];
+            return Ok(match axis {
+                ParamAxis::U => Extent2d::from_bounds(a, lo.y, b, hi.y),
+                ParamAxis::V => Extent2d::from_bounds(lo.x, a, hi.x, b),
+            });
+        }
+    }
+    Ok(None)
+}
+
+/// The share of the way from the row of `grown` at `side` to the one at `end` at which all its legs come to
+/// nothing together, each turned right round past it.
+fn tip_at(grown: &NurbsSurface<3>, axis: ParamAxis, side: f64, end: f64) -> Option<f64> {
+    let legs = |at: f64| -> Option<(Vec<Vec3>, f64)> {
+        let row = grown.iso(axis, at).ok()?;
+        let p: Vec<Point3> = (row.points().iter())
+            .map(|&[x, y, z]| Point3::new(x, y, z))
+            .collect();
+        let far = p
+            .iter()
+            .map(|p| (*p - Point3::ORIGIN).length())
+            .fold(0.0, f64::max);
+        let legs = p.iter().zip(p.iter().skip(1)).map(|(p, q)| *q - *p);
+        Some((legs.collect(), far))
+    };
+    let ((from, near), (to, far)) = (legs(side)?, legs(end)?);
+    // what the rounding of coordinates this far out leaves of a difference
+    let round = 16.0 * f64::EPSILON * near.max(far);
+    let long = from.iter().map(|a| a.length()).fold(0.0, f64::max);
+    let (a, b) = (from.iter().zip(&to)).find(|(a, _)| a.length() == long)?;
+    let share = a.dot(*a) / (a.dot(*a) - a.dot(*b));
+    // the longest turns right round, and there is no leg that hasn't come to nothing with it
+    let gone = (from.iter().zip(&to))
+        .all(|(a, b)| (*a + (*b - *a) * share).length() <= NOTHING * long + round);
+    (long > round && a.dot(*b) < 0.0 && gone).then_some(share)
+}
 
 /// `grown`, the net `own` continued Ruled, short of where its lines come together, and of the box `over` of
 /// it what lies short of where those of its offset by `along` do. `None` where the net itself loses nothing
@@ -263,6 +349,45 @@ mod tests {
         }
     }
 
+    /// A run-on is cut only for a tip strictly inside its box: one short of it, one that ends at it, where the net
+    /// closes, and one whose lines don't all come together there are asked as they are. Far off too.
+    #[test]
+    fn only_a_run_on_past_its_tip_is_cut() {
+        let past = |own: &NurbsSurface<3>, to: f64| {
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            let s = Surface::from(own.clone());
+            let (grown, _, _) =
+                scx_surface::extend_ruled_by_margin(&s, own.domain(), 30.0, budget, &stop);
+            let Surface::Nurbs(net) = &grown else {
+                panic!("a net");
+            };
+            assert!(net.domain().y_max() > 2.1);
+            let d = own.domain();
+            let over = Extent2d::from_bounds(d.x_min(), d.y_min(), d.x_max(), to).unwrap();
+            past_tip(&grown, own, over, budget, &stop).unwrap()
+        };
+        let own = cone();
+        for to in [1.5, 1.999, 2.0] {
+            assert_eq!(past(&own, to), None, "{to}");
+        }
+        for to in [2.001, 2.1] {
+            let cell = past(&own, to).unwrap();
+            assert_eq!((cell.y_min(), cell.y_max()), (1.0, to));
+        }
+        let moved = |by: f64, lift: f64| {
+            let mut at = own.points().points().to_vec();
+            for p in &mut at {
+                p[0] += by;
+            }
+            at[5][2] += lift;
+            let net = Net::new(3, 2, at).unwrap();
+            let [u, v] = [ParamAxis::U, ParamAxis::V].map(|a| own.knot_vector(a).clone());
+            NurbsSurface::new(u, v, net, own.weights().cloned()).unwrap()
+        };
+        assert!(past(&moved(1e6, 0.0), 2.1).is_some());
+        assert_eq!(past(&moved(0.0, 0.1), 2.1), None);
+    }
+
     /// Every grant short of what the two places cost is spent, and a stop is heard; neither is taken for a net
     /// without a place to stop.
     #[test]
@@ -274,6 +399,8 @@ mod tests {
             scx_surface::extend_ruled_by_margin(&s, own.domain(), 20.0, all, &stop);
         let over = clamped(to, &grown.domain()).unwrap();
         let ask = |budget: &mut Budget, stop: &Stop| {
+            let past = past_tip(&grown, &own, over, budget, stop)?;
+            assert!(past.is_some());
             short_of_tip(&grown, &own, Length::from_mm(-1.0), over, budget, stop)
         };
         let mut paid = Budget::unlimited();

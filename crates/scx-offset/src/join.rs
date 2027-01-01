@@ -1788,7 +1788,7 @@ enum RunOn {
 }
 
 /// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one). Where a face's run-on was cut
-/// back for them ([`crate::run_on_tip`]) and they are refused, the refusal is the one the whole run-on had.
+/// back for them ([`crate::run_on_tip`]) and they are refused, the refusal names what the whole run-on lacks.
 fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
