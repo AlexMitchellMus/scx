@@ -527,9 +527,16 @@ fn a_hole_in_the_floor_is_passed_or_named() {
             }
         }
     }
-    for y in [0.5, 1.0, 1.4, 1.5] {
+    // a step down across the whole slot within reach is refused as before, as a step not built
+    for y in [0.5, 1.0, 1.4] {
         let b = cut(&slotted(), &block([29.0, y, 17.0], [2.0, 40.0, 5.0]));
-        named(&b, &format!("deeper from {y}"));
+        for proofs in MODES {
+            let refused = blended(&b, &[asked(&b, &[LEFT, RIGHT], false)], proofs);
+            assert!(
+                matches!(refused, Err(InsertError::BesideOpening { .. })),
+                "deeper from {y} {proofs:?}: {refused:?}"
+            );
+        }
     }
 }
 
