@@ -22,10 +22,6 @@ use scx_num::cert::Proofs;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
-fn proved<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
-    under(Proofs::Prove, f)
-}
-
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
