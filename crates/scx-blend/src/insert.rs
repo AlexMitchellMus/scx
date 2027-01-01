@@ -1280,6 +1280,10 @@ pub struct FitSite {
     /// The point: of that face's boundary the rail reaches, or where the bands touch; `None`
     /// where the fit is a search of radii that names no point (bands rolled by a ball).
     pub at: Option<Point3>,
+    /// A larger size of the edge's ask that was built too, in mm: the radius of the rounded corner beside
+    /// it that a smaller ball is stuck in, from which on the two rounds trim each other (#4170). `None`
+    /// where there is none, or none was shown to build.
+    pub from: Option<f64>,
 }
 
 /// Why [`blend`] gives no body.
@@ -3224,6 +3228,31 @@ impl fmt::Display for InsertError {
             ),
             Self::TooLarge {
                 fits,
+                site:
+                    Some(FitSite {
+                        face,
+                        from: Some(from),
+                        ..
+                    }),
+                ..
+            } => {
+                write!(
+                    f,
+                    "the size asked along the edge is too large for the face {face}: a ball of it is stuck \
+                     in the rounded corner beside it; "
+                )?;
+                if *fits > 0.0 {
+                    write!(f, "{fits} mm builds, and it builds again at")?;
+                } else {
+                    write!(
+                        f,
+                        "no smaller size shown to build is named, and it builds at"
+                    )?;
+                }
+                write!(f, " {from} mm, that corner's own radius (row PF13459)")
+            }
+            Self::TooLarge {
+                fits,
                 site: Some(FitSite { face, .. }),
                 ..
             } if *fits > 0.0 => write!(
@@ -5115,12 +5144,25 @@ fn sized_refusal(
     if began.halted(&refused, cx) {
         return of_operation(refused, cx);
     }
-    let named = match opts.named_fit {
-        crate::NamedFit::Built => cx.metered(&mut left, |cx| {
-            fit_named_if_built(body, asks, opts, cut, refused, cx)
-        }),
-        crate::NamedFit::Estimated => refused,
+    if opts.named_fit == crate::NamedFit::Estimated {
+        return halts(without_from(refused), cx);
+    }
+    let tried = cx.metered(&mut left, |cx| {
+        from_named_if_built(body, asks, opts, cut, refused, cx)
+    });
+    let refused = match tried {
+        Ok(refused) => refused,
+        Err(halted) => return halts(halted, cx),
     };
+    if cx.stop.check().is_err() {
+        return InsertError::Stopped;
+    }
+    // what the first size left, the work of a build that failed included, which no report carries
+    let mut left = cx.budget();
+    left.record(worked(cx).saturating_sub(began.work));
+    let named = cx.metered(&mut left, |cx| {
+        fit_named_if_built(body, asks, opts, cut, refused, cx)
+    });
     halts(named, cx)
 }
 
@@ -5626,6 +5668,62 @@ fn fit_named_if_built(
         size = met;
     }
     unnamed(refused)
+}
+
+/// `refused` without the larger size it tells ([`FitSite::from`]).
+fn without_from(mut refused: InsertError) -> InsertError {
+    if let InsertError::TooLarge { site: Some(s), .. } = &mut refused {
+        s.from = None;
+    }
+    refused
+}
+
+/// `refused` with the larger size it tells ([`FitSite::from`]) only where every ask, all of one radius under
+/// it, is built at it (#4170): on a wall of one thickness no round of the corner's radius builds either.
+///
+/// # Errors
+///
+/// The operation's end, where the build ran into it.
+// perf: one blend more on that refusal alone
+fn from_named_if_built(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cut: &CutEdges,
+    refused: InsertError,
+    cx: &mut Cx<'_>,
+) -> Result<InsertError, InsertError> {
+    let InsertError::TooLarge {
+        site: Some(FitSite {
+            from: Some(from), ..
+        }),
+        ..
+    } = refused
+    else {
+        return Ok(refused);
+    };
+    let under = |a: &BlendAsk| matches!(a.size, crate::Size::Radius(r) if r.mm() < from);
+    let one = asks.first().is_some_and(under)
+        && asks
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if a.size == b.size));
+    if !one {
+        return Ok(without_from(refused));
+    }
+    let each: Vec<BlendAsk> = asks
+        .iter()
+        .map(|a| BlendAsk {
+            size: crate::Size::Radius(Length::from_mm(from)),
+            ..a.clone()
+        })
+        .collect();
+    let began = Began::now(cx);
+    match blend_given_after(body, &each, opts, cut, cx) {
+        Ok(_) if began.spent(cx) => Err(of_operation(refused, cx)),
+        Ok(_) => Ok(refused),
+        Err(e) if began.halted(&e, cx) => Err(of_operation(e, cx)),
+        Err(_) => Ok(without_from(refused)),
+    }
 }
 
 /// The two readings of the size [`InsertError::TooLarge`] names for asks of no one size
@@ -13123,6 +13221,7 @@ fn rolled_ends_unbuilt(
         let site = FitSite {
             face: u.face,
             at: None,
+            from: None,
         };
         least.offer(
             u.edge,
@@ -14254,6 +14353,7 @@ fn bands_meetings(
                         site: FitSite {
                             face: *fa,
                             at: None,
+                            from: None,
                         },
                     });
                 }
@@ -14980,6 +15080,7 @@ fn chamfer_bands_meet(
                         let site = FitSite {
                             face: shared,
                             at: Some(touch.at),
+                            from: None,
                         };
                         found.push(Meeting {
                             fits,
@@ -17118,6 +17219,9 @@ fn blend_metered(
     let tolerance = cx.doc.resolution().approx();
     let plan = checked_plan(body, asks, opts, earlier, tolerance, cx, budget)?;
     plan_owes(&plan, cx);
+    // a round stuck between its wall and the side beyond a rounded corner before the chain's end (#4170),
+    // told from the faces there before anything is built: no ball rolls on there, whatever the options
+    crate::round_room::refused(body, &plan, asks, budget, cx.stop)?;
     *angle = crate::outline::angle_past(body, &plan, asks, opts, budget, cx.stop)?;
     let past = angle.is_some().then(|| BlendOptions {
         edge_overflow: crate::EdgeOverflow::RollPast,
@@ -23156,6 +23260,7 @@ fn past_side_size(
             let site = FitSite {
                 face: past.face,
                 at: Some(past.far),
+                from: None,
             };
             least = Some((fits, past.edge, site));
         }
@@ -52163,7 +52268,15 @@ mod fit_named {
         let pair = RimPair {
             edges,
             size: scx_num::units::Length::from_mm(0.5),
-            first: (0.05, edges[0], super::FitSite { face, at: None }),
+            first: (
+                0.05,
+                edges[0],
+                super::FitSite {
+                    face,
+                    at: None,
+                    from: None,
+                },
+            ),
         };
         // real ones, of a Boolean stopped and of one with nothing to spend
         let joined = |cx: &mut scx_brep::op::Cx<'_>| {
