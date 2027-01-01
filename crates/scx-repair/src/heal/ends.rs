@@ -47,6 +47,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -290,16 +291,8 @@ fn diameter(curve: &Curve, n: &NurbsCurve<3>) -> Option<Bracket> {
             }
         }
     }
-    let mut lo3 = [f64::INFINITY; 3];
-    let mut hi3 = [f64::NEG_INFINITY; 3];
-    for c in n.points() {
-        for ((l, h), &x) in lo3.iter_mut().zip(hi3.iter_mut()).zip(c) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    }
-    let [a, b] = [lo3, hi3].map(|[x, y, z]| Point3::new(x, y, z));
-    let upper = distance(a, b)?.upper();
+    let held = Extent3d::hull(n.points().iter().map(|&p| Point3::from(p)))?;
+    let upper = distance(held.min(), held.max())?.upper();
     Bracket::new(lower, upper.max(lower))
 }
 

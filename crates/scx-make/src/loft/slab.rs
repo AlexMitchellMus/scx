@@ -83,6 +83,7 @@ use std::sync::Arc;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1206,14 +1207,11 @@ fn points(s: &NurbsSurface<3>) -> impl Iterator<Item = Point3> + '_ {
 
 /// The least and greatest corners of the box of `points`.
 fn corners(points: &[[f64; 3]]) -> (Point3, Point3) {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for q in points {
-        for ((l, h), &x) in lo.iter_mut().zip(&mut hi).zip(q) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    }
-    (Point3::from_array(lo), Point3::from_array(hi))
+    let none = (
+        Point3::from([f64::INFINITY; 3]),
+        Point3::from([f64::NEG_INFINITY; 3]),
+    );
+    Extent3d::hull(points.iter().map(|&p| Point3::from(p))).map_or(none, |b| (b.min(), b.max()))
 }
 
 #[cfg(test)]

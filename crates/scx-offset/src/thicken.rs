@@ -88,6 +88,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, BoundSite, Debts, DecisionSite, Mark, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Foot;
 use scx_num::units::{Accuracy, Length};
@@ -4969,19 +4970,7 @@ fn mid_point(shape: &EdgeShape) -> Option<Point3> {
 
 /// The diagonal of the box round `pts`.
 fn diagonal(pts: &[Point3]) -> f64 {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in pts {
-        for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip([p.x, p.y, p.z]) {
-            *l = l.min(c);
-            *h = h.max(c);
-        }
-    }
-    lo.iter()
-        .zip(&hi)
-        .map(|(l, h)| (h - l) * (h - l))
-        .sum::<f64>()
-        .sqrt()
+    Extent3d::hull(pts.iter().copied()).map_or(f64::INFINITY, |b| b.size().length())
 }
 
 /// The farther point of a parted end ([`Layer::apart`]) as written.

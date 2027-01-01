@@ -105,6 +105,7 @@ use scx_forms::fill::basis::{TensorBasis, Term};
 use scx_forms::fill::linkage::{Jet, MAX_CONTINUITY};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::ordered_solve::{Normal, SolveError};
@@ -1286,15 +1287,9 @@ fn asked(a: &MatchedAcross) -> usize {
 /// The diagonal of the box of the sides' control points (the pin's loop size, which carries
 /// a jump over the fill: [`turn`]).
 fn loop_size(work: &[Side]) -> f64 {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for h in work.iter().flat_map(|s| s.work.points()) {
-        for ((l, u), x) in lo.iter_mut().zip(hi.iter_mut()).zip([h[0], h[1], h[2]]) {
-            let x = x / h[3];
-            *l = l.min(x);
-            *u = u.max(x);
-        }
-    }
-    let d = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
+    let points = (work.iter().flat_map(|s| s.work.points()))
+        .map(|h| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+    let d = Extent3d::hull(points).map_or(0.0, |b| b.size().length());
     if d.is_finite() { d } else { 0.0 }
 }
 

@@ -102,6 +102,7 @@ use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Hull3d;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 use scx_num::units::{Accuracy, Length};
@@ -3034,23 +3035,13 @@ impl Network {
     /// The network's size: the diagonal of the box of its curves' points at 17 samples each
     /// (the pin's `size`, which `CURVATURE_TOL` is a share of for flat faces).
     fn size(&self) -> Result<f64, PatchError> {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
+        let mut hull = Hull3d::EMPTY;
         for s in self.us.iter().chain(&self.vs) {
             for i in 0..=SIZE_SAMPLES {
-                let p = s.point(i as f64 / SIZE_SAMPLES as f64)?.to_array();
-                for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-                    *l = l.min(x);
-                    *h = h.max(x);
-                }
+                hull.add(s.point(i as f64 / SIZE_SAMPLES as f64)?);
             }
         }
-        Ok(lo
-            .iter()
-            .zip(&hi)
-            .map(|(l, h)| (h - l) * (h - l))
-            .sum::<f64>()
-            .sqrt())
+        Ok(hull.finish().map_or(f64::INFINITY, |b| b.size().length()))
     }
 
     /// Each curve's bound on the exact surface, between its crossings: u-curves first.

@@ -110,6 +110,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{
     ApproximateError, Definition, OffsetError, ProceduralError, RevolvedError, ScrewedError,
@@ -1658,10 +1659,11 @@ fn continued(s: &Surface, face: FaceId) -> Result<(Surface, Extent2d), LocalErro
         _ => MARGIN * e.length(),
     };
     let (w, h) = (margin(dom.u, u), margin(dom.v, v));
-    let to = Extent2d::from_bounds(u.min() - w, v.min() - h, u.max() + w, v.max() + h);
+    let own = Extent2d::from_intervals(u, v);
+    let to = own.expanded_vec(Vec2::new(w, h));
     let (base, over) = match to.and_then(|to| extend(s, to).ok().map(|x| (x.surface, to))) {
         Some(x) => x,
-        None => (s.clone(), Extent2d::from_intervals(u, v)),
+        None => (s.clone(), own),
     };
     Ok((base, over))
 }

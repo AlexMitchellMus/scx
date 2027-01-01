@@ -52,6 +52,7 @@ use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -402,16 +403,7 @@ fn vec3(p: Point3) -> Vec3 {
 }
 
 fn extent(body: &Brep) -> f64 {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in body.vertices() {
-        let p = v.point().to_array();
-        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
-            *l = l.min(x);
-            *h = h.max(x);
-        }
-    }
-    let d = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
-    if d.is_finite() { d.length() } else { 0.0 }
+    Extent3d::hull(body.vertices().map(scx_brep::Vertex::point)).map_or(0.0, |b| b.size().length())
 }
 
 /// The planar face of `body` at `at`, read as a rim.

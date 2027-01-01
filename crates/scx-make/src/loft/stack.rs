@@ -42,8 +42,10 @@ use scx_brep::{Entity, RegionId};
 use scx_curve::bounded_radius_tol;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector};
 use scx_nurbs_surface::skin::{Across, Skinned, skin_hermite};
@@ -227,14 +229,8 @@ fn area(polygon: &[Flat]) -> f64 {
 
 /// The width and height of a polygon's box.
 fn extent(polygon: &[Flat]) -> Flat {
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for p in polygon {
-        for ((l, h), x) in lo.iter_mut().zip(&mut hi).zip(p) {
-            *l = l.min(*x);
-            *h = h.max(*x);
-        }
-    }
-    [hi[0] - lo[0], hi[1] - lo[1]]
+    Extent2d::hull(polygon.iter().map(|&p| Point2::from(p)))
+        .map_or([f64::NEG_INFINITY; 2], |b| b.size().to_array())
 }
 
 /// The distance on a contour that counts: [`MARGIN`] of its box's diagonal.

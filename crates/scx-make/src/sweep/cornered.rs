@@ -153,6 +153,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Exhausted, Stop as Halt, Stopped};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -1215,14 +1216,9 @@ fn apart_on_own_axes(a: &Box8, b: &Box8, zone: f64) -> bool {
 
 /// The box of `points`: its span on `x`, `y` and `z`.
 fn bounds(points: &[Point3]) -> [[f64; 2]; 3] {
-    let mut b = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
-    for p in points {
-        for (span, v) in b.iter_mut().zip([p.x, p.y, p.z]) {
-            span[0] = span[0].min(v);
-            span[1] = span[1].max(v);
-        }
-    }
-    b
+    Extent3d::hull(points.iter().copied()).map_or([[f64::INFINITY, f64::NEG_INFINITY]; 3], |b| {
+        [b.x_interval(), b.y_interval(), b.z_interval()].map(|x| [x.min(), x.max()])
+    })
 }
 
 /// Whether the closed path of lines with corners at `at`, arriving and leaving each on the
