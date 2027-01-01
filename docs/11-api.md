@@ -253,7 +253,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-base`](api/scx-base.md) | base | solidcorex base layer: shared non-numeric helpers used across the workspace: the shared error kinds and chain formatter (`error`), the one fixed hash and seeded random generator (`hash`), and disjoint sets of indices or keys (`union_find`). | 23 |
 | [`scx-cadir-model`](api/scx-cadir-model.md) | 0 | scx's neutral CAD model: plain data types and their JSON form, with no kernel and no dependencies. | 82 |
 | [`scx-fmath`](api/scx-fmath.md) | base | solidcorex's own elementary functions, correctly rounded, with the same bits on every platform (`fmath`), and the error-free transformations they stand on (`eft`). | 40 |
-| [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1120 |
+| [`scx-num`](api/scx-num.md) | 0 | Layer 0 of solidcorex: plain numbers. | 1121 |
 | [`scx-algo`](api/scx-algo.md) | 1 | solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor). | 706 |
 | [`scx-field`](api/scx-field.md) | 1 | Field graph v1 and scalar extensions v2. | 71 |
 | [`scx-nurbs`](api/scx-nurbs.md) | 1 | solidcorex layer 1: NURBS as plain data over `scx-num`. | 414 |
