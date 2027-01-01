@@ -16,13 +16,20 @@
 //! the constraints leave unmet over `sqrt(damping)` ([`shortest_solution`]). Both are the same
 //! minimiser. No Gram matrix is formed: its rounding, some `2^-53` of the squares of `A`, can be
 //! larger than the damping. A positive damping leaves no column of either matrix dependent, so
-//! constraints that overlap or repeat still give the least change that meets them best. Where
-//! repeated constraints ask for different values the answer has fewer right digits: a last bit in
-//! one of them moves it along what they hardly feel. What they predict is right to some digits
-//! less than a double has where the coefficients are far larger than the root of the damping
-//! (measured for equal constraints: to 1e-8 with coefficients of 1e6 and a damping of 1e-10), and
-//! can be lost where they are of very different sizes. An answer not shown to be as good as no
-//! change is refused.
+//! constraints that overlap or repeat still give the least change that meets them best, where they
+//! agree.
+//!
+//! **Where the same constraint is given several times with targets that disagree, doubles do not
+//! determine the unknowns, only what the constraints leave unmet.** The exact minimiser is one
+//! point, but a last bit in a coefficient, or another order of the constraints, moves the computed
+//! one along what they hardly feel: with two coefficients of 514 and a damping of 1e-10 an unknown
+//! can be off by more than its own size. The constraints are met as well there as at the minimiser,
+//! but for rounding.
+//!
+//! What the constraints predict is right to some digits less than a double has where the
+//! coefficients are far larger than the root of the damping (measured for equal constraints: to
+//! 1e-8 with coefficients of 1e6 and a damping of 1e-10), and can be lost where they are of very
+//! different sizes. An answer not shown to be as good as no change is refused.
 //!
 //! | Rust | solidcore (`geom::regularized_fit`) |
 //! |---|---|
