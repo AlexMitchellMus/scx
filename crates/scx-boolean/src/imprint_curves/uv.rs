@@ -2873,6 +2873,89 @@ mod tests {
         }
     }
 
+    /// Of two places on either side of a touch that is not among them the nearer stays (#2399),
+    /// whichever curve is first and whichever way the two run. `y = 0.43 x^2` is 3.5e-11 off the
+    /// line at -9e-6 and 2.8e-11 at 8e-6.
+    #[test]
+    fn of_two_places_beside_a_touch_the_nearer_stays() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let (line, bent) = (
+            parabola(0.0, 0.0, 0.5, false),
+            parabola(0.43, 0.0, 0.5, false),
+        );
+        for way in [1.0, -1.0] {
+            let turned = |c: &(Curve2, Extent1d)| {
+                let c = if way < 0.0 {
+                    back(&c.0, c.1)
+                } else {
+                    c.0.clone()
+                };
+                (c, span(-0.5, 0.5))
+            };
+            let (a, b) = (turned(&line), turned(&bent));
+            let mut found = [-9e-6_f64, 8e-6].map(|x| (way * x, way * x));
+            found.sort_by(|p, q| p.0.total_cmp(&q.0));
+            for c in [[&a, &b], [&b, &a]] {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let (c, t) = (c.map(|c| &c.0), c.map(|c| c.1));
+                let told = once_met(c, t, &plane, &found, 1e-5, &mut budget, &stop).unwrap();
+                assert_eq!(told, [(way * 8e-6, way * 8e-6)], "{way}");
+            }
+        }
+    }
+
+    /// The look for places beside a touch is paid before each step by the places it is held
+    /// against: `n` of them cost `n` a step. A stop at any payment ends it there, and so does a
+    /// grant one short.
+    #[test]
+    fn places_beside_a_touch_are_paid_before_they_are_read() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let (line, bent) = (
+            parabola(0.0, 0.0, 0.5, false),
+            parabola(1e-3, 0.0, 0.5, false),
+        );
+        let (c, t) = ([&line.0, &bent.0], [line.1, bent.1]);
+        for n in [2_u32, 16, 64] {
+            let found: Vec<(f64, f64)> = (0..n)
+                .map(|i| 1.1e-5 * f64::from(i))
+                .map(|x| (x, x))
+                .collect();
+            let look = |stop_at: usize| {
+                let (stop, mut paid) = (Stop::new(), Vec::new());
+                let mut rated: Vec<_> = found.iter().map(|m| (*m, 1e-3 * m.0 * m.0)).collect();
+                let told = beside_a_meet(c, t, &plane, &mut rated, 1e-5, &mut |w| {
+                    if paid.len() == stop_at {
+                        stop.set();
+                    }
+                    stop.check()?;
+                    paid.push(w);
+                    Ok(())
+                });
+                (told, paid)
+            };
+            let (told, all) = look(usize::MAX);
+            told.unwrap();
+            assert!(all.len() + 1 >= found.len(), "{n}: {all:?}");
+            assert!(all.iter().all(|w| *w <= found.len()), "{n}: {all:?}");
+            for k in [0, all.len() / 2, all.len() - 1] {
+                let (told, paid) = look(k);
+                assert!(matches!(told, Err(BooleanError::Cancelled)), "{n} {k}");
+                assert_eq!(paid, all[..k]);
+            }
+            let (mut whole, stop) = (Budget::unlimited(), Stop::new());
+            let free = once_met(c, t, &plane, &found, 1e-5, &mut whole, &stop).unwrap();
+            assert_eq!(free, [(0.0, 0.0)], "{n}");
+            let need = whole.used();
+            let once = |grant| once_met(c, t, &plane, &found, 1e-5, &mut Budget::new(grant), &stop);
+            assert_eq!(once(need).unwrap(), free);
+            let short = once(need - 1);
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{n}: {short:?}"
+            );
+        }
+    }
+
     /// Row `PF8924`: `y = 0.1 (x - 12e-6) (x - 15e-6)` starts 1.8e-11 over the line and dips under
     /// it by 2e-13 past the end's merge ball, within two of it: the farther crossing is met.
     #[test]
@@ -4284,14 +4367,14 @@ mod tests {
                     assert!(paid.iter().all(|p| *p == 1), "{axis:?} {near}: {paid:?}");
                 }
             }
-            // a grant for the line and all but one of the patches ends it before the read
+            // a grant for the two places, the line and all but one of the patches ends it before the read
             let surface = Surface::Nurbs(Arc::new(crowded(254, axis)));
             let [a, b] = across(axis, FAR.next_up());
-            let (mut budget, stop) = (Budget::new(255), Stop::new());
+            let (mut budget, stop) = (Budget::new(257), Stop::new());
             let (t, found) = ([span(0.0, 1.0); 2], r.map(|t| (t, t)));
             let cut = once_met([&a, &b], t, &surface, &found, 1e-5, &mut budget, &stop);
             assert!(matches!(cut, Err(BooleanError::Exhausted { .. })));
-            assert_eq!(budget.used(), 256);
+            assert_eq!(budget.used(), 258);
         }
     }
 
