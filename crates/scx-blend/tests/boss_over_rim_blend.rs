@@ -843,7 +843,7 @@ fn a_bore_s_rim_on_nets_is_blended_into_a_boss_wherever_its_seam_lies() {
 /// t2's review 1439J: a boss whose wall is a net over a cylinder's own points, upright (`low` as `high`)
 /// or leaning, the middle weights of its lower row halved. How large the weights are changes nothing:
 /// all by 1e-14, the leaning wall was taken for an upright one and gave a body of 212 faces that the full
-/// check passed.
+/// check passed. Issue 4710: from 1e-10 on already.
 #[test]
 fn a_leaning_boss_is_read_alike_whatever_its_weights_size() {
     use scx_nurbs::KnotVector;
@@ -883,27 +883,37 @@ fn a_leaning_boss_is_read_alike_whatever_its_weights_size() {
     };
     let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
     let (want, _) = truth(2.0, 7.0, 5.0, true);
+    let blended = |body: &Brep, size: (f64, bool), proofs: Proofs| {
+        let rim = edge_at(body, [0.0, 12.0, 24.0]);
+        both_blended((body, [rim; 2]), Asked::First, size, WallFoot::Stop, proofs)
+    };
     for k in [1.0, 1e-14] {
-        let made = |low: f64| {
-            let body = union(&bar, &boss(k, low));
-            let rim = edge_at(&body, [0.0, 12.0, 24.0]);
-            let foot = WallFoot::Stop;
-            both_blended(
-                (&body, [rim; 2]),
-                Asked::First,
-                (5.0, true),
-                foot,
-                Proofs::Prove,
-            )
-        };
-        let upright = made(high).unwrap();
-        assert!(
-            (vol(&upright) - want).abs() < 2e-3,
-            "{k}: {}",
-            vol(&upright)
-        );
-        let leaning = made(0.5 * high);
-        let refused = matches!(leaning, Err(InsertError::IntoMaterial { .. }));
-        assert!(refused, "{k}: {:?}", leaning.map(|b| b.faces().count()));
+        let body = union(&bar, &boss(k, high));
+        let upright = vol(&blended(&body, (5.0, true), Proofs::Prove).unwrap());
+        assert!((upright - want).abs() < 2e-3, "{k}: {upright}");
+    }
+    // issue 4710: each size gives one answer at every factor, and only a blend that stays clear of the
+    // boss is built: the ring a chamfer of 2 takes off the bar's rim
+    let ring = PI * (12.0 * 4.0 - 8.0 / 3.0);
+    for k in [1.0, 1e-6, 1e-10, 1e-12, 1e-14] {
+        let body = union(&bar, &boss(k, 0.5 * high));
+        let whole = vol(&body);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let clear = blended(&body, (2.0, true), proofs).unwrap();
+            let off = vol(&clear) - (whole - ring);
+            assert!(off.abs() < 2e-3, "{k} {proofs:?}: {off}");
+            assert_eq!(clear.faces().count(), 6, "{k} {proofs:?}");
+            for size in [(4.0, true), (5.0, true), (5.0, false)] {
+                let leaning = blended(&body, size, proofs);
+                // (a round's refusal names the size that fits)
+                let refused = match leaning {
+                    Err(InsertError::IntoMaterial { .. }) => size.1,
+                    Err(InsertError::TooLarge { fits, .. }) => !size.1 && (fits - 3.0).abs() < 0.02,
+                    _ => false,
+                };
+                let what = leaning.map(|b| b.faces().count());
+                assert!(refused, "{k} {size:?} {proofs:?}: {what:?}");
+            }
+        }
     }
 }
