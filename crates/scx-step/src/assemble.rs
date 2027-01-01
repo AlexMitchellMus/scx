@@ -824,7 +824,9 @@ impl<'a> Assembler<'a> {
     }
 
     /// This assembly by the rules of 0.8.0: an edge with a wide gap ([`wide`]) refuses the body, one
-    /// over the gap of its curve is the whole curve ([`Self::over_the_gap`]), and a void outside
+    /// over the gap of its curve is the whole curve ([`Self::over_the_gap`]), a piece of a closed curve
+    /// that takes next to nothing of its range has no length ([`Self::is_rounding`]), two vertices by the
+    /// closing point are taken to it ([`Self::short_across`]), and a void outside
     /// its solid or in another void stays ([`Self::idle_voids`]).
     #[must_use]
     pub(crate) const fn by_rules_of_0_8(mut self) -> Self {
@@ -1022,12 +1024,13 @@ impl<'a> Assembler<'a> {
 
     /// Whether `curve` from `lo` to `hi` is only a rounding: next to nothing of its range, and proved no
     /// longer than the zone. The range alone does not tell: a side of any length may take as little of it.
+    /// 0.8.0 asked the range alone, and where the length says no an edge was read since.
     ///
     /// # Errors
     ///
     /// As [`Self::no_longer`].
     fn is_rounding(
-        &self,
+        &mut self,
         curve: &Curve,
         [lo, hi]: [f64; 2],
         budget: &mut Budget,
@@ -1042,8 +1045,95 @@ impl<'a> Assembler<'a> {
         if hi - lo > 1e-9 * whole.length() {
             return Ok(false);
         }
+        if self.rules == Rules::Of0_8 {
+            return Ok(true);
+        }
         let zone = self.resolution().zone().mm();
-        Self::no_longer(curve, [lo, hi], zone, budget, stop)
+        let short = Self::no_longer(curve, [lo, hi], zone, budget, stop)?;
+        self.read_since_0_8 |= !short;
+        Ok(short)
+    }
+
+    /// The rule of 0.8.0 for two vertices near the closing point of `curve`: whether the pieces of the
+    /// edge on either side of that point, from `t0` to the end and from the start to `t1`, are each
+    /// proved at most twice the allowance long, one that takes next to nothing of the range taken as so.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Pending`] where a length is left open, as 0.8.0 refused the edge `id`;
+    /// [`BuildError::Geometry`] where it cannot be read; [`BuildError::Exhausted`] and
+    /// [`BuildError::Cancelled`].
+    fn short_across(
+        &self,
+        curve: &Curve,
+        whole: Extent1d,
+        [t0, t1]: [f64; 2],
+        id: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let limit = 2.0 * self.allowance();
+        let mut all = true;
+        for (lo, hi) in [(t0, whole.max()), (whole.min(), t1)] {
+            let Some(piece) = Extent1d::new(lo, hi).filter(|_| hi - lo > 1e-9 * whole.length())
+            else {
+                continue;
+            };
+            match curve.length_at_most_paid(piece, limit, SEAM_PIECE_PIECES, budget, stop) {
+                Ok(Some(short)) => all &= short,
+                Ok(None) => {
+                    return Err(BuildError::Pending {
+                        entity: id,
+                        waits: Waits::BSplineCurve,
+                    });
+                }
+                Err(CurveError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+                Err(CurveError::Stopped) => return Err(BuildError::Cancelled),
+                Err(e) => {
+                    return Err(BuildError::Geometry {
+                        entity: id,
+                        cause: GeomCause::Curve(e),
+                    });
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// The rule of 0.8.0 for [`Self::knot_at`]: of every knot that takes next to nothing of the range
+    /// from `t0` and whose point is the vertex `p` within the allowance, the nearest.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::no_longer`].
+    fn knot_at_0_8(
+        &self,
+        curve: &Curve,
+        knots: &[f64],
+        t0: f64,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>> {
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return Ok(None);
+        };
+        let eps = 1e-9 * whole.length();
+        let from = knots.partition_point(|&k| t0 - k > eps);
+        let to = knots.partition_point(|&k| k - t0 <= eps);
+        let near = knots.get(from..to).unwrap_or_default();
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        (budget.charge(near.len() as u64)).map_err(BuildError::Exhausted)?;
+        let mut best: Option<f64> = None;
+        for (i, &k) in near.iter().enumerate() {
+            crate::geom::poll(i, stop).map_err(|_| BuildError::Cancelled)?;
+            if best.is_none_or(|b| (k - t0).abs() < (b - t0).abs())
+                && (curve.point(k) - p).length() <= self.allowance()
+            {
+                best = Some(k);
+            }
+        }
+        Ok(best)
     }
 
     /// Whether `curve` from `lo` to `hi` is proved no longer than `limit`, each piece of it charged
@@ -1082,7 +1172,7 @@ impl<'a> Assembler<'a> {
     ///
     /// As [`Self::no_longer`].
     fn knot_at(
-        &self,
+        &mut self,
         curve: &Curve,
         t0: f64,
         p: Point3,
@@ -1092,6 +1182,9 @@ impl<'a> Assembler<'a> {
         let Curve::Nurbs(n) = curve else {
             return Ok(None);
         };
+        if self.rules == Rules::Of0_8 {
+            return self.knot_at_0_8(curve, n.knots(), t0, p, budget, stop);
+        }
         let knots = n.knots();
         let (before, from) = knots.split_at(knots.partition_point(|&k| k < t0));
         let (below, above) = (before.last().copied(), from.first().copied());
@@ -1105,10 +1198,12 @@ impl<'a> Assembler<'a> {
             next.reverse();
         }
         for k in next.into_iter().flatten() {
-            if self.is_rounding(curve, [k.min(t0), k.max(t0)], budget, stop)?
-                && (curve.point(k) - p).length() <= self.allowance()
-            {
-                return Ok(Some(k));
+            if self.is_rounding(curve, [k.min(t0), k.max(t0)], budget, stop)? {
+                if (curve.point(k) - p).length() <= self.allowance() {
+                    return Ok(Some(k));
+                }
+                // 0.8.0 looked on.
+                self.read_since_0_8 = true;
             }
         }
         Ok(None)
@@ -1357,7 +1452,8 @@ impl<'a> Assembler<'a> {
             // A piece of a closed curve with no period (a loft's section spline) through
             // its closing point: a vertex there stands at both ends of the domain, and the
             // piece runs forward from `t0` to the end or from the start to `t1`.
-            let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= self.allowance();
+            let near = self.allowance();
+            let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= near;
             let start_at_end = self.is_rounding(&curve, [t0, whole.max()], budget, stop)?;
             let end_at_start = self.is_rounding(&curve, [whole.min(), t1], budget, stop)?;
             let (start_near, end_near) =
@@ -1372,10 +1468,28 @@ impl<'a> Assembler<'a> {
             // check refuses the two as one (`VerticesWithinCoincidence`); here no gap is made (truth
             // over pin, PF94 #25024's `cylinder_rim_two_edges_at_spline_seam`). Decided from the
             // vertices alone.
-            let beside = (start_near || end_near)
-                && !start_at_end
+            let (at_start, at_end) = match self.rules {
+                // Where one of the two stands at the closing point, the other stays where it is.
+                Rules::Current => (!end_at_start, !start_at_end),
+                Rules::Of0_8 => {
+                    let short = start_near
+                        && end_near
+                        && self.short_across(&curve, whole, [t0, t1], id, budget, stop)?;
+                    (!short, !short)
+                }
+            };
+            let beside = !start_at_end
                 && !end_at_start
-                && (s.1 - t.1).length() <= 2.0 * self.allowance();
+                && match self.rules {
+                    Rules::Current => {
+                        (start_near || end_near) && (s.1 - t.1).length() <= 2.0 * self.allowance()
+                    }
+                    Rules::Of0_8 => start_near && end_near && at_start,
+                };
+            // Where one alone is near, 0.8.0 took it to the closing point; where both are, it may have,
+            // or refused the edge.
+            self.read_since_0_8 |=
+                beside || (start_near && end_near && start_at_end != end_at_start);
             if beside && let Curve::Nurbs(n) = &curve {
                 let r = restarted(n, t0, self.allowance()).ok_or(BuildError::Pending {
                     entity: id,
@@ -1384,11 +1498,10 @@ impl<'a> Assembler<'a> {
                 t1 += whole.length();
                 curve = Curve::Nurbs(Arc::new(r));
             } else {
-                // Where one of the two stands at the closing point, the other stays where it is.
-                if start_at_end || (start_near && !end_at_start) {
+                if start_at_end || (start_near && at_start) {
                     t0 = whole.min();
                 }
-                if end_at_start || (end_near && !start_at_end) {
+                if end_at_start || (end_near && at_end) {
                     t1 = whole.max();
                 }
             }

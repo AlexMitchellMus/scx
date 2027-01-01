@@ -582,7 +582,7 @@ fn a_closed_edge_asks_only_the_knots_next_to_its_vertex() {
 #[test]
 fn the_knot_of_a_vertex_is_the_nearest_of_all() {
     let doc = scx_brep::Document::default();
-    let asm = nothing_yet(&doc, ZONE);
+    let mut asm = nothing_yet(&doc, ZONE);
     let go = Stop::new();
     let mut moved = 0;
     for part in [2e-6, 9e-6, 1.5e-5, 3e-5] {
@@ -623,7 +623,7 @@ fn the_knot_of_a_vertex_is_the_nearest_of_all() {
 fn a_length_over_many_knots_is_paid_for() {
     use super::BuildError;
     let doc = scx_brep::Document::default();
-    let asm = nothing_yet(&doc, 0.01);
+    let mut asm = nothing_yet(&doc, 0.01);
     let (go, stop) = (Stop::new(), Stop::new());
     stop.set();
     for n in [256, 1024] {
@@ -636,7 +636,7 @@ fn a_length_over_many_knots_is_paid_for() {
             };
             let ends = feet.map(|t| curve.point(t));
             let what = format!("{n}, {back}");
-            let ask = |allowed: u64, stop: &Stop| {
+            let mut ask = |allowed: u64, stop: &Stop| {
                 let mut budget = Budget::new(allowed);
                 let got = asm.over_the_gap(&curve, feet, ends, &mut budget, stop);
                 (got, budget.used())

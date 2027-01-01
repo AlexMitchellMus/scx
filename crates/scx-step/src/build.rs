@@ -2314,7 +2314,9 @@ impl Reading<'_> {
             self.chained_slivers(&faces, zone, budget, stop)?;
         }
         self.no_length(body);
-        self.rounds(&edges, budget, stop)?;
+        if !body.source.is_as_in_0_8() {
+            self.rounds(&edges, budget, stop)?;
+        }
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
@@ -2531,12 +2533,16 @@ impl Reading<'_> {
             budget.charge(1).map_err(BuildError::Exhausted)?;
             match round {
                 Some(Round::Short) => {
+                    self.asm.read_since_0_8();
                     self.joins.short.insert(edge);
                     if (pa - pz).length() <= near {
                         ones.push([v1, v2]);
                     }
                 }
-                Some(Round::Unproved) => self.asm.keep_apart(edge, [v1, v2]),
+                Some(Round::Unproved) => {
+                    self.asm.read_since_0_8();
+                    self.asm.keep_apart(edge, [v1, v2]);
+                }
                 Some(Round::Whole) | None => continue,
             }
             beside.entry(v1).or_default().insert(v2);
@@ -2547,7 +2553,7 @@ impl Reading<'_> {
         // are one is then each face's.
         for [a, z] in ones {
             stop.check().map_err(|_| BuildError::Cancelled)?;
-            (budget.charge(1 + self.joins.root.len() as u64)).map_err(BuildError::Exhausted)?;
+            budget.charge(1).map_err(BuildError::Exhausted)?;
             let only = |v: u64| beside.get(&v).map_or(0, BTreeSet::len) == 1;
             if only(a) && only(z) && self.asm.kept_from(a) == 0 && self.asm.kept_from(z) == 0 {
                 self.joins.join(a, z);
