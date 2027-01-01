@@ -825,3 +825,159 @@ fn a_line_that_touches_a_bent_wall_between_close_knots_is_one_touch() {
         );
     }
 }
+
+/// Past `y = 2` the wall goes off the line by a part of the tolerance and is that far off at y = 6, from where
+/// it leaves steeply through the line, or away from it.
+const fn off_past_the_side(off: f64, steep: f64) -> [[f64; 2]; 12] {
+    [
+        [5.0, -1.0],
+        [5.0, 1.0],
+        [5.0, 3.0],
+        [5.0 - off, 5.0],
+        [5.0 - off, 7.0],
+        [5.0 + steep, 9.0],
+        [5.0 + steep, 14.0],
+        [-6.0, 14.0],
+        [-6.0, 0.0],
+        [-6.0, -6.0],
+        [4.0, -5.0],
+        [5.0, -3.0],
+    ]
+}
+
+/// The wall keeps within the tolerance of the line for two whole spans past the flat side: the stretch
+/// goes on over both, up to y = 6, as the strip does that the wall shares with a plane through the line.
+/// Where the wall is farther off than the tolerance at y = 6 the second span is not in it, but the first is:
+/// it is half as far off at its end. The stretch ends at y = 4, wherever the wall's seam is.
+#[test]
+fn a_line_on_a_flat_side_goes_on_lying_where_the_wall_keeps_within_the_tolerance() {
+    static ALL: [([[f64; 2]; 12], f64); 6] = [
+        (off_past_the_side(3e-7, 2.0), 6.0),
+        (off_past_the_side(3e-7, -2.0), 6.0),
+        (off_past_the_side(9e-7, 2.0), 6.0),
+        (off_past_the_side(-9e-7, -2.0), 6.0),
+        (off_past_the_side(1.1e-6, 2.0), 4.0),
+        (off_past_the_side(-1.1e-6, -2.0), 4.0),
+    ];
+    for (k, (poles, end)) in ALL.iter().enumerate() {
+        for (name, wall, u) in cut_anywhere(poles) {
+            // where the stretch ends at the flat side, the way through at y = 6 is a run of its own
+            let lies = |found: &Result<Vec<CurveSurfaceHit>, SurfaceError>, lo: f64, hi: f64| {
+                let Ok(hits) = found else {
+                    return false;
+                };
+                let (runs, points): (Vec<_>, Vec<_>) =
+                    (hits.iter()).partition(|h| matches!(h, CurveSurfaceHit::Overlap { .. }));
+                let runs = runs.into_iter().copied().collect();
+                is_run(&Ok(runs), lo, hi) && points.len() == usize::from(*end < 6.0)
+            };
+            let up = wall.hits(u, [5.0, -10.0, 4.0], [0.0, 1.0, 0.0], 18.0);
+            assert!(lies(&up, 8.0, 10.0 + end), "{k} {name}: {up:?}");
+            let down = wall.hits(u, [5.0, 8.0, 4.0], [0.0, -1.0, 0.0], 18.0);
+            assert!(lies(&down, 8.0 - end, 10.0), "{k} {name}: {down:?}");
+        }
+    }
+}
+
+/// A line that starts on the span past the flat side, at y = 3, where the wall is bent already: it lies
+/// on the wall up to y = 6 all the same, as a longer line does, and from its other end too. The flat side
+/// is out of its reach.
+#[test]
+fn a_line_that_starts_past_a_flat_side_lies_on_the_wall_as_a_longer_one_does() {
+    static ALL: [[[f64; 2]; 12]; 4] = [
+        off_past_the_side(3e-7, 2.0),
+        off_past_the_side(3e-7, -2.0),
+        off_past_the_side(9e-7, 2.0),
+        off_past_the_side(-9e-7, -2.0),
+    ];
+    for (k, poles) in ALL.iter().enumerate() {
+        for (name, wall, u) in cut_anywhere(poles) {
+            let up = wall.hits(u, [5.0, 3.0, 4.0], [0.0, 1.0, 0.0], 5.0);
+            assert!(is_run(&up, 0.0, 3.0), "{k} {name}: {up:?}");
+            let down = wall.hits(u, [5.0, 8.0, 4.0], [0.0, -1.0, 0.0], 5.0);
+            assert!(is_run(&down, 2.0, 5.0), "{k} {name}: {down:?}");
+        }
+    }
+}
+
+/// A line 4e-7 inside a flat side whose wall bends in by 9e-7 past it goes through the wall between y = 2 and
+/// 4, and is within the tolerance of it from y = 1 to 6. It is one run, wherever the wall is cut: the
+/// search had one on either side of a stretch with no crossing and no turn.
+#[test]
+fn a_line_that_goes_through_the_wall_inside_the_tolerance_is_one_run() {
+    static ALL: [[[f64; 2]; 12]; 2] = [off_past_the_side(9e-7, 2.0), off_past_the_side(9e-7, -2.0)];
+    for (k, poles) in ALL.iter().enumerate() {
+        for (name, wall, u) in cut_anywhere(poles) {
+            let up = wall.hits(u, [5.0 - 4e-7, 1.0, 4.0], [0.0, 1.0, 0.0], 5.0);
+            assert!(is_run(&up, 0.0, 5.0), "{k} {name}: {up:?}");
+            let down = wall.hits(u, [5.0 - 4e-7, 6.0, 4.0], [0.0, -1.0, 0.0], 5.0);
+            assert!(is_run(&down, 0.0, 5.0), "{k} {name}: {down:?}");
+        }
+    }
+}
+
+/// The wall is off the line by more than the tolerance at y = 6, so the strip beside the flat side ends at the
+/// knot y = 4, and from y = 3 on the wall only bends away: a line that starts there has no turn on it, and lies on
+/// the wall to the knot as a longer one does.
+#[test]
+fn a_line_that_starts_where_the_wall_bends_away_lies_on_it_to_the_strips_knot() {
+    static ALL: [[[f64; 2]; 12]; 4] = [
+        off_past_the_side(1.1e-6, 2.0),
+        off_past_the_side(1.1e-6, -2.0),
+        off_past_the_side(-1.1e-6, 2.0),
+        off_past_the_side(-1.1e-6, -2.0),
+    ];
+    for (k, poles) in ALL.iter().enumerate() {
+        for (name, wall, u) in cut_anywhere(poles) {
+            let up = wall.hits(u, [5.0, 3.0, 4.0], [0.0, 1.0, 0.0], 2.9);
+            assert!(is_run(&up, 0.0, 1.0), "{k} {name}: {up:?}");
+            let down = wall.hits(u, [5.0, 5.9, 4.0], [0.0, -1.0, 0.0], 2.9);
+            assert!(is_run(&down, 1.9, 2.9), "{k} {name}: {down:?}");
+        }
+    }
+}
+
+/// The spans read past the flat side are paid for: one unit short is the budget's own answer, a set stop
+/// the stop's.
+#[test]
+fn a_stretch_past_a_flat_side_is_paid_for_and_stops() {
+    static POLES: [[f64; 2]; 12] = off_past_the_side(9e-7, 2.0);
+    let wall = Wall {
+        poles: &POLES,
+        turn: 0,
+        bulge: 0.0,
+        turned: false,
+    };
+    // over the flat side, and from past it on
+    for (from, lo, hi) in [(-10.0, 8.0, 16.0), (3.0, 0.0, 3.0)] {
+        let line: Curve = Line::new(Point3::new(5.0, from, 4.0), Vec3::Y)
+            .unwrap()
+            .into();
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            intersect_curve(
+                &line,
+                &Extent1d::new(0.0, 8.0 - from).unwrap(),
+                &wall.surface(),
+                &Extent2d::from_bounds(0.0, 0.0, 12.0, 1.0).unwrap(),
+                Resolution::new(Length::from_mm(TOL)).unwrap(),
+                budget,
+                stop,
+            )
+        };
+        let mut all = Budget::unlimited();
+        assert!(is_run(&ask(&mut all, &Stop::new()), lo, hi));
+        let cost = all.used();
+        assert!(is_run(&ask(&mut Budget::new(cost), &Stop::new()), lo, hi));
+        for short in 1..=40 {
+            let got = ask(&mut Budget::new(cost - short), &Stop::new());
+            assert!(
+                matches!(got, Err(SurfaceError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = ask(&mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(SurfaceError::Stopped)), "{got:?}");
+    }
+}

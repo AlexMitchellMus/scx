@@ -2886,7 +2886,12 @@ impl<'a> Search<'a> {
 
     /// Charges one step: the units of [`Self::step_cost`].
     fn tick(&self, budget: &mut Budget) -> Result<(), Halt> {
-        budget.charge(self.step_cost).map_err(Halt::Exhausted)?;
+        self.pay(self.step_cost, budget)
+    }
+
+    /// Charges `units` before the work they stand for, and asks the stop.
+    fn pay(&self, units: u64, budget: &mut Budget) -> Result<(), Halt> {
+        budget.charge(units).map_err(Halt::Exhausted)?;
         self.stop.check().map_err(|_| Halt::Stopped)
     }
 
@@ -6017,6 +6022,7 @@ impl<'a> Search<'a> {
                 }
             }
         }
+        self.join_along(&mut runs, budget)?;
         let (lo_end, hi_end) = if self.closed {
             (self.range.lo, self.range.hi)
         } else {
@@ -6152,12 +6158,23 @@ impl<'a> Search<'a> {
             // starts to bend away, as at a crease. The run's crossings are that one contact, as
             // they are a touch's: just past such an end the line stands off by the rounding alone,
             // whose sign says nothing.
-            let along =
-                if !whole && (s_lo.is_none() || s_hi.is_none()) && run.iter().any(|s| s.turning) {
-                    self.lies_along(run, [s_lo.is_none(), s_hi.is_none()], budget)?
-                } else {
-                    None
-                };
+            // A line's end on the span beside such a piece, where the surface already bends away, makes a
+            // run with no turn: the line lies along it there all the same (row PF13385).
+            // perf: not for the run about a place where the line only ends on the surface.
+            let starts = || {
+                (self.c.as_line()).is_some_and(|l| {
+                    (hi - lo) * l.direction().length() > 2.0 * flat::NEAR_TOLS * self.tol
+                }) && !self.closed
+                    && (reaches(run, true) || reaches(run, false))
+            };
+            let along = if !whole
+                && (s_lo.is_none() || s_hi.is_none())
+                && (run.iter().any(|s| s.turning) || starts())
+            {
+                self.lies_along(run, [s_lo.is_none(), s_hi.is_none()], budget)?
+            } else {
+                None
+            };
             let (s_lo, s_hi) = along.map_or((s_lo, s_hi), |[from, to]| {
                 (s_lo.or(Some(Some(from))), s_hi.or(Some(Some(to))))
             });
