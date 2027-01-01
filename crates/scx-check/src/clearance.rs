@@ -631,7 +631,7 @@ fn twins(
 
 /// The places of the arc `c` over `i` straight out from a line or a circle, either way, that lie inside it: where it
 /// stands farthest from the other, or nearest. Places to ask at, which prove nothing themselves.
-fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> [Option<Point3>; 2] {
+pub(crate) fn outmost(c: &Curve, i: &Extent1d, other: &Curve) -> [Option<Point3>; 2] {
     let Curve::Circle(arc) = c else {
         return [None; 2];
     };

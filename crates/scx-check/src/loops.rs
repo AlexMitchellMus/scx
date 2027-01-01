@@ -144,7 +144,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap};
 
-use crate::clearance::{Extent, Limit, Off, Place, Sought, seek};
+use crate::clearance::{Extent, Limit, Off, Place, Sought, outmost, seek};
 use crate::cross::off_curve;
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
@@ -2742,6 +2742,38 @@ fn as_circle(
     }
 }
 
+/// Why two lines or arcs of a flat that do not meet are not told to be two, `None` where they are. Their
+/// nearest places are at an end of one, or where an arc stands straight out from the other ([`outmost`]): each
+/// of those against the whole of the other edge, with the rounding along the way the two are parted. So two
+/// corners exactly a resolution apart are two, which no cutting into pieces tells.
+fn nearest_open(
+    pair: [(&Bound<'_>, &Curve, Extent1d); 2],
+    limit: Limit<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Why>, CheckError> {
+    let [one, two] = pair;
+    for ((c, plain, i), (other, against, j)) in [(one, two), (two, one)] {
+        let ends = [Some(c.curve.point(c.lo)), Some(c.curve.point(c.hi))];
+        for p in ends
+            .into_iter()
+            .chain(outmost(plain, &i, against))
+            .flatten()
+        {
+            let off = off_curve(p, other.curve).unwrap_or(Off {
+                lo: 0.0,
+                across: None,
+            });
+            match seek(p, other.curve, &j, off, limit, budget, stop)? {
+                Sought::Off => {}
+                Sought::At(_) => return Ok(Some(Why::Enclosure)),
+                Sought::Open(why) => return Ok(Some(why)),
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// A tangent dip passes the crossing test. The sample of [`crate::nest_loops`] can
 /// lie on the far side of the hole (#4365). On a plane, ask whether the two
 /// trimmed edges stay a resolution apart. A failed separation proof alone cannot
@@ -2808,11 +2840,21 @@ fn loop_contact(
         Ok(None) => {}
         Err(_) => return Ok(open(Why::Exhausted)),
     }
-    let two = Length::from_mm(two);
+    // Two lines or arcs: no crossing first, then their nearest places one by one.
+    let plain = |c: &Curve| match c {
+        Curve::Circle(_) => Some(c.clone()),
+        _ => c.as_line().map(Curve::Line),
+    };
+    let told = plain(a.curve).zip(plain(b.curve));
+    let apart = Length::from_mm(if told.is_some() { 0.5 * two } else { two });
     match a
         .curve
-        .proved_apart_within(x, b.curve, y, two, budget, stop)
+        .proved_apart_within(x, b.curve, y, apart, budget, stop)
     {
+        Ok(true) if let Some((c, d)) = told => {
+            let why = nearest_open([(a, &c, x), (b, &d, y)], limit, budget, stop)?;
+            Ok(why.and_then(open))
+        }
         Ok(true) => Ok(None),
         Err(CurveError::Stopped) => Err(CheckError::Cancelled),
         Err(CurveError::Exhausted(_)) => Ok(open(Why::Exhausted)),
