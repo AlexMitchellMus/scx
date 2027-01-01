@@ -6,11 +6,11 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use scx_blend::{BlendAsk, EdgeLaw, Size};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, Entity, FaceId, Origin};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
@@ -21,8 +21,8 @@ use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc_b12::{
-    all_faces, block, counts, edge_at, extrude_in, extrude_xy, face_at, frame, mm, plane, polygon,
-    shelled, sound, vol, with_cx,
+    all_faces, at, block, counts, cylinder, edge_at, extrude_in, extrude_xy, face_at, fillet,
+    frame, mm, plane, polygon, shelled, solid_shells, sound, sphere, torus, union, vol, with_cx,
 };
 
 const PEAK: [f64; 3] = [3.0, 3.5, 3.0];
@@ -391,5 +391,335 @@ fn spline_copies_of_the_rounds_pieces_are_shelled_the_same() {
         assert_eq!(copied, 2);
         let copy = draft.finish(&Document::default()).unwrap().0;
         is("copy", &shelled(&copy, &[OPEN], 1.5).unwrap(), want);
+    }
+}
+
+/// `a` with `b`, apart from it, as one body of two solids.
+fn beside(a: &Brep, b: &Brep) -> Brep {
+    let mut draft = a.edit();
+    draft.append(b).unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// Every face of `b` moved in by the wall.
+fn inset(b: &Brep) -> Result<Brep, OffsetError> {
+    let asks: Vec<_> = all_faces(b).into_iter().map(|f| (f, mm(-1.5))).collect();
+    with_cx(|cx| scx_offset::offset_faces(b, &asks, Join::Extend, cx)).map(|d| d.body)
+}
+
+/// A block whose round has a dip at its middle, turned so that the ball of the dip looks along +y,
+/// its highest place at `(150, 30 + g, 0)` within the ball's face.
+fn dip_looking_up(radii: [f64; 3], g: f64) -> Brep {
+    let doc = Document::default();
+    let c = radii[1];
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(-1.0, 0.0, 1.0).cross(Vec3::Y),
+        core::f64::consts::FRAC_PI_2,
+    )
+    .unwrap();
+    let mut draft = part(15.0, radii).edit();
+    draft.transform(&turn, &doc).unwrap();
+    let centre = turn.apply(Point3::new(c, 15.0, 20.0 - c));
+    let to = Point3::new(150.0, 30.0 + g - c, 0.0);
+    draft
+        .transform(&Affine::translation(to - centre), &doc)
+        .unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// `made` is refused by name: no body, and no fault of ours told as one.
+fn refused(case: &str, made: Result<Brep, OffsetError>) {
+    match made {
+        Ok(b) => panic!("{case}: built, {:.9}", vol(&b)),
+        Err(e) => assert!(
+            matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+            "{case}: {e:?}"
+        ),
+    }
+}
+
+/// The hollow's cut lies across the whole body: another round's ball that goes past the end, far from it or
+/// on the same solid, is not cut. Short of the end, or touching its plane, both are made.
+#[test]
+fn a_ball_past_the_end_elsewhere_is_not_cut() {
+    let a = part(28.55, PEAK);
+    for radii in [[9.0, 3.0, 9.0], [6.0, 3.0, 6.0]] {
+        for g in [-0.01, 0.0, 5e-6, 0.002, 0.005, 0.015, 0.035] {
+            let b = dip_looking_up(radii, g);
+            let want = vol(&inset(&a).unwrap()) + vol(&inset(&b).unwrap());
+            for (how, both) in [("first", beside(&a, &b)), ("last", beside(&b, &a))] {
+                let case = format!("{radii:?} {g} {how}");
+                if g > 0.0 {
+                    refused(&case, inset(&both));
+                } else {
+                    is(&case, &inset(&both).unwrap(), want);
+                }
+            }
+        }
+    }
+}
+
+/// The same two joined by a bar. With the change of slope at 15 no end is cut, so the volume wanted is that
+/// one's, and what the change at 28.55 takes off the block alone.
+#[test]
+fn a_ball_past_the_end_of_the_same_solid_is_not_cut() {
+    let joined = |at: f64, g: f64| {
+        let bar = block([40.0, 12.0, 2.0], [110.0, 6.0, 6.0]);
+        let b = union(
+            &union(&part(at, PEAK), &bar),
+            &dip_looking_up([9.0, 3.0, 9.0], g),
+        );
+        assert_eq!(solid_shells(&b), 1);
+        inset(&b)
+    };
+    let less = vol(&inset(&part(28.55, PEAK)).unwrap()) - vol(&inset(&part(15.0, PEAK)).unwrap());
+    for g in [-0.01, 0.0, 0.002, 0.005, 0.015, 0.035] {
+        let (case, far, near) = (format!("joined {g}"), joined(15.0, g), joined(28.55, g));
+        let want = vol(&far.unwrap()) + less;
+        if g > 0.0 {
+            refused(&case, near);
+        } else {
+            is(&case, &near.unwrap(), want);
+        }
+    }
+}
+
+/// Every other kind of face past the end, its highest place inside it, on an edge or at a tip.
+#[test]
+fn no_kind_of_face_past_the_end_is_cut() {
+    let doc = Document::default();
+    // the part with its z axis turned to y
+    let up = |b: &Brep, to: [f64; 3]| {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::X, -core::f64::consts::FRAC_PI_2);
+        let mut draft = b.edit();
+        draft.transform(&turn.unwrap(), &doc).unwrap();
+        let by = Affine::translation(Vec3::new(to[0], to[1], to[2]));
+        draft.transform(&by, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    let net = |b: &Brep| {
+        let mut draft = b.clone().into_draft();
+        for f in b
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        {
+            let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        }
+        draft.finish(&doc).unwrap().0
+    };
+    let cone = with_cx(|cx| {
+        scx_make::cone(&at([0.0; 3]), [mm(6.0), mm(0.0)], mm(20.0), cx)
+            .unwrap()
+            .body
+    });
+    let a = part(28.55, PEAK);
+    let alone = vol(&inset(&a).unwrap());
+    for g in [-0.01, 0.0, 5e-6, 0.005] {
+        let y = 30.0 + g;
+        let low = [150.0, y - 20.0, 0.0];
+        let ball = sphere([150.0, y - 6.0, 0.0], 6.0);
+        let lying = cylinder([150.0, y - 6.0, 0.0], [0.0, 0.0, 1.0], 6.0, 20.0);
+        let (cube, can) = (block(low, [20.0; 3]), |r| {
+            cylinder(low, [0.0, 1.0, 0.0], r, 20.0)
+        });
+        for (what, b) in [
+            ("net ball", net(&ball)),
+            ("net cylinder", net(&lying)),
+            ("ball", ball),
+            (
+                "ball, its pole up",
+                up(&sphere([0.0; 3], 6.0), [150.0, y - 6.0, 0.0]),
+            ),
+            ("cylinder", lying),
+            ("cylinder up", can(6.0)),
+            ("ring", torus([150.0, y - 13.0, 0.0], 10.0, 3.0)),
+            (
+                "ring, its axis up",
+                up(&torus([0.0; 3], 10.0, 3.0), [150.0, y - 3.0, 0.0]),
+            ),
+            ("rounded block", fillet(&cube, &[[160.0, y, 20.0]], 4.0)),
+            ("rounded can", fillet(&can(8.0), &[[158.0, y, 0.0]], 3.0)),
+            ("block", cube),
+            ("cone, its tip up", up(&cone, low)),
+        ] {
+            let want = alone + vol(&inset(&b).unwrap());
+            for (how, both) in [("first", beside(&a, &b)), ("last", beside(&b, &a))] {
+                let case = format!("{what} {g} {how}");
+                if g > 0.0 {
+                    refused(&case, inset(&both));
+                } else {
+                    is(&case, &inset(&both).unwrap(), want);
+                }
+            }
+        }
+    }
+}
+
+/// A part by where its round changes its slope.
+type Made<'a> = &'a dyn Fn(f64) -> Brep;
+
+/// A face left open is not moved, so the hollow reaches it: where it looks along the end's normal past the
+/// moved end, the hollow there is not cut.
+#[test]
+fn an_opening_past_the_moved_end_is_not_cut() {
+    let split = |at: f64| {
+        let b = part(at, PEAK);
+        let end = face_at(&b, [30.0, 30.0, 10.0]);
+        let cut = plane([25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        with_cx(|cx| split_faces(&b, &[end], &[Tool::Surface(&cut)], cx))
+            .unwrap()
+            .body
+    };
+    // a second prong beside the first, as long as `y`
+    let prongs = |at: f64, y: f64| {
+        let plan = [
+            [0.0, 0.0],
+            [80.0, 0.0],
+            [80.0, y],
+            [60.0, y],
+            [60.0, 10.0],
+            [50.0, 10.0],
+            [50.0, 30.0],
+            [0.0, 30.0],
+        ];
+        let b = extrude_xy(polygon(&plan), 0.0, 20.0);
+        rounded(&b, [0.0, 20.0], at, PEAK)
+    };
+    let rows: [(&str, Made<'_>, Vec<[f64; 3]>, bool); 7] = [
+        ("half the end", &split, vec![[40.0, 30.0, 10.0]], false),
+        (
+            "a prong as long",
+            &|at| prongs(at, 30.0),
+            vec![[70.0, 30.0, 10.0]],
+            false,
+        ),
+        (
+            "a prong past the moved end",
+            &|at| prongs(at, 28.55),
+            vec![[70.0, 28.55, 10.0]],
+            false,
+        ),
+        (
+            "a prong short of it",
+            &|at| prongs(at, 28.45),
+            vec![[70.0, 28.45, 10.0]],
+            true,
+        ),
+        ("the floor", &|at| part(at, PEAK), vec![OPEN], true),
+        (
+            "a side",
+            &|at| part(at, PEAK),
+            vec![[50.0, 15.0, 10.0]],
+            true,
+        ),
+        ("none", &|at| part(at, PEAK), Vec::new(), true),
+    ];
+    for (case, make, open, built) in rows {
+        let far = shelled(&make(15.0), &open, 1.5).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let near = shelled(&make(28.55), &open, 1.5);
+        if built {
+            let want = vol(&far) + 6_473.610_725_1 - 6_473.735_440_0;
+            is(case, &near.unwrap(), want);
+        } else {
+            refused(case, near);
+        }
+    }
+}
+
+/// Both sides of the resolution about the moved end, on both sides of it. Just past it, from 1.00001e-5 to
+/// 1.01e-5, two of the four laws give the Boolean a strip it loses: an error, and no other body.
+#[test]
+fn both_sides_of_the_resolution_are_right() {
+    for (radii, on, slope, lost) in [
+        (PEAK, 6_473.614_960_3, -0.0825, true),
+        (DIP, 6_473.066_562_5, 0.2339, false),
+        ([3.0, 3.0, 3.5], 6_478.195_353_8, 0.3955, false),
+        ([3.0, 3.0, 2.5], 6_479.140_343_5, -0.2271, true),
+    ] {
+        for off in [
+            -2e-5,
+            -1.000_01e-5,
+            -1e-5,
+            -0.999_99e-5,
+            -5e-6,
+            -1e-10,
+            1e-10,
+            5e-6,
+            0.999_99e-5,
+            1e-5,
+            1.000_01e-5,
+            1.0001e-5,
+            1.001e-5,
+            1.01e-5,
+            1.1e-5,
+            1.2e-5,
+            1.5e-5,
+            2e-5,
+            3e-5,
+        ] {
+            let case = format!("{radii:?} off by {off:e}");
+            match shelled(&part(28.5 + off, radii), &[OPEN], 1.5) {
+                Ok(b) => is(&case, &b, on + slope * off),
+                Err(e) => assert!(lost && off > 1e-5 && off < 1.1e-5, "{case}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// Sets the stop at the phase of this number, and keeps the names of those come to.
+struct StopAt<'a>(&'a Stop, usize, Mutex<Vec<&'static str>>);
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if let Event::Phase(name) = event {
+            let mut seen = self.2.lock().unwrap();
+            if seen.len() == self.1 {
+                self.0.set();
+            }
+            seen.push(name);
+        }
+    }
+}
+
+/// What a shell tells is what it was charged and what it needs, a unit less is a spent budget, and a stop
+/// in the middle, at each phase it tells, is a stop.
+#[test]
+fn the_look_and_the_cut_are_on_the_balance() {
+    let doc = Document::default();
+    for (at, cut) in [(15.0, false), (28.4, false), (28.55, true), (29.1, false)] {
+        let b = part(at, PEAK);
+        let open = face_at(&b, OPEN);
+        let run = |limit: Option<u64>, stop: &Stop, trace: &dyn Trace| {
+            let set = Settings::new();
+            let set = limit.map_or(set, |l| set.with_budget(l));
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &set, &mut scratch, stop, trace);
+            let made = shell(&b, &[open], mm(-1.5), Join::Extend, &mut cx);
+            let made = made.map(|d| d.report.work).map_err(|e| e.kind());
+            (made, scratch.charged(), scratch.unreported())
+        };
+        let go = Stop::new();
+        let all = StopAt(&go, usize::MAX, Mutex::default());
+        let (told, charged, lost) = run(None, &go, &all);
+        let told = told.unwrap();
+        assert_eq!((charged, lost), (told, 0), "{at}");
+        assert_eq!(run(Some(told), &go, &NoTrace).0, Ok(told), "{at}");
+        for short in [1, 2, 8, told / 2] {
+            let made = run(Some(told - short), &go, &NoTrace).0;
+            assert_eq!(made, Err(ErrorKind::Exhausted), "{at}: {short} short");
+        }
+        let phases = all.2.into_inner().unwrap();
+        assert_eq!(
+            phases.contains(&"offset: the cut at a moved end"),
+            cut,
+            "{at}"
+        );
+        for (i, name) in phases.iter().enumerate() {
+            let stop = Stop::new();
+            let made = run(None, &stop, &StopAt(&stop, i, Mutex::default())).0;
+            assert_eq!(made, Err(ErrorKind::Cancelled), "{at}: at {name}");
+        }
     }
 }

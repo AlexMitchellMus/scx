@@ -26,15 +26,16 @@
 //!
 //! One of the three is chosen before the offset; none is tried after another.
 //!
-//! The cut takes all that lies past `e'`, so it is made only where the end is the farthest the
-//! body goes along its normal. Elsewhere, and where the round's sides are not two planes moved by the
+//! The cut takes all that lies past `e'`, of the whole body: it is made only where that is proved to
+//! be no part of the hollow, for every face of the body ([`farthest`]). Elsewhere, and where the round's sides are not two planes moved by the
 //! same wall, nothing is said here and the shell goes on as without this.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Origin};
+use scx_brep::op::{Cx, Done, Event};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Origin, UvSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
@@ -48,7 +49,7 @@ use crate::between::read;
 use crate::error::OffsetError;
 use crate::extinct::{Halfspace, plane_of};
 use crate::join::Offset;
-use crate::shell::{operands_as, solid_boolean};
+use crate::shell::{on_the_rest, operands_as, solid_boolean};
 
 /// How near the pieces of a round, their ball and its sides are asked to touch, in resolutions: the
 /// law's own cones do to rounding, and the figure scaled about the ball is theirs only where they do.
@@ -129,6 +130,8 @@ pub(crate) fn ends(
         open.extend(piece.iter().flat_map(|p| p.next.keys().copied()));
         pieces.insert(f, piece);
     }
+    // the ends where the cut would take more: read once, however many rounds run to them
+    let mut kept = BTreeSet::new();
     for (&f, piece) in &pieces {
         let Some(end) = piece.as_ref().and_then(|p| p.end) else {
             continue;
@@ -144,9 +147,11 @@ pub(crate) fn ends(
             Past::Short => {}
             Past::Gone(gone) => found.gone.extend(gone),
             Past::Across => {
-                if found.cut.iter().all(|e| !e.faces.contains(&end))
-                    && farthest(body, plane, &pieces, budget, stop)?
-                {
+                read(budget, found.cut.len(), stop)?;
+                if kept.contains(&end) || found.cut.iter().any(|e| e.faces.contains(&end)) {
+                    continue;
+                }
+                if farthest(body, (plane, moved, d), &asked, budget, stop)? {
                     read(budget, asks.len(), stop)?;
                     let with = |&(f, by): &(FaceId, Length)| {
                         let on = by.mm() == d
@@ -157,6 +162,8 @@ pub(crate) fn ends(
                         faces: asks.iter().filter_map(with).collect(),
                         plane: moved,
                     });
+                } else {
+                    kept.insert(end);
                 }
             }
         }
@@ -424,46 +431,125 @@ fn ball(body: &Brep, a: FaceId, b: FaceId, tol: f64) -> Option<Ball> {
     ((r - s).abs() <= tol && r > tol).then_some(Ball { centre, radius: r })
 }
 
-/// Whether nothing of `body` goes past `end`, the plane of one of its faces, by more than the
-/// resolution.
+/// Whether the cut at `moved`, the plane `end` of a face of `body` moved in by `d`, takes nothing that
+/// belongs to the hollow, wherever on the body: every face is asked, beside the round or far from it.
 ///
-/// A face of rulings goes farthest along a direction on its boundary, so the edges tell it for
-/// planes, cylinders and cones. They do for a corner ball between two pieces of a round: it goes
-/// from one plane's normal to the other's, and the end's is not between them. Any other face is
-/// asked itself, by its box.
+/// Go from a place of the hollow past `moved` along the end's normal: the way leaves the body through
+/// a face that looks that way, at most the wall farther on where nothing of the body goes past
+/// `end`. A face moved by the wall leaves no hollow so near it, so such a place needs a face that
+/// is not moved by it. So the cut is safe where
+///
+/// - no face goes past `end`. A face of rulings goes farthest on its boundary, so its edges and
+///   vertices tell it, a cone's tip among them. A ball does there or at its point along the normal,
+///   where that lies in the face. Any other face is asked by the box about it;
+/// - a face not asked at `d` (one left open) is a plane that does not look along the normal, or ends short of `moved`.
+///
+/// What cannot be told is no: the cut is not made then.
 fn farthest(
     body: &Brep,
-    end: Halfspace,
-    pieces: &Pieces,
+    (end, moved, d): (Halfspace, Halfspace, f64),
+    asked: &BTreeMap<FaceId, f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
-    let zone = body.resolution().zone().mm();
-    let short =
-        |b: Option<Extent3d>| b.is_some_and(|b| b.span_along(end.origin, end.outward)[1] <= zone);
+    let tol = TOUCH * body.resolution().zone().mm();
+    let n = end.outward;
+    let short = |b: Option<Extent3d>, of: Halfspace| {
+        b.is_some_and(|b| b.span_along(of.origin, n)[1] <= tol)
+    };
+    // what lies on the end's own plane is not past it, whatever the curves drawn there round to
+    let mut on_end = BTreeSet::new();
     for f in body.faces() {
         read(budget, 1, stop)?;
-        let ruled = matches!(
-            f.surface(),
-            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
-        );
-        let by_edges = ruled || pieces.get(&f.id()).is_some_and(Option::is_some);
-        if !by_edges && !short(f.bounding_box()) {
+        let plane = plane_of(body, f.id());
+        if plane.is_some_and(|p| same_plane(end, p, body)) {
+            on_end.insert(f.id());
+        }
+        let still = asked.get(&f.id()) != Some(&d);
+        if still && plane.is_none_or(|p| p.outward.dot(n) > 64.0 * f64::EPSILON) {
+            read(budget, boxed(f), stop)?;
+            if !short(f.surface_box(), moved) {
+                return Ok(false);
+            }
+        }
+        let clear = match f.surface() {
+            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => true,
+            Surface::Sphere(s) => {
+                let top = s.frame().origin() + n * s.radius().mm();
+                (top - end.origin).dot(n) <= tol || off_face(body, f, top, budget, stop)?
+            }
+            _ => {
+                read(budget, boxed(f), stop)?;
+                short(f.surface_box(), end)
+            }
+        };
+        if !clear {
             return Ok(false);
         }
     }
+    let mut held = BTreeSet::new();
     for e in body.edges() {
-        read(budget, 1, stop)?;
-        if matches!(e.shape(), EdgeShape::Collapsed) || short(e.bounding_box()) {
+        read(budget, 1 + e.fins().count(), stop)?;
+        if e.fins().any(|u| on_end.contains(&u.face)) {
+            held.extend([e.start().id(), e.end().id()]);
             continue;
         }
-        match reach(body, &[e.id()], end.outward, end.origin, budget, stop)? {
-            Some([_, hi]) if hi <= zone => {}
+        match e.shape() {
+            // it is its vertex
+            EdgeShape::Collapsed => continue,
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            } => read(budget, c.knots().len(), stop)?,
+            EdgeShape::Curve { .. } => {}
+        }
+        if short(e.curve_box(), end) {
+            continue;
+        }
+        match reach(body, &[e.id()], n, end.origin, budget, stop)? {
+            Some([_, hi]) if hi <= tol => {}
             _ => return Ok(false),
+        }
+    }
+    for v in body.vertices() {
+        read(budget, 1, stop)?;
+        if !held.contains(&v.id()) && (v.point() - end.origin).dot(n) > tol {
+            return Ok(false);
         }
     }
     Ok(true)
 }
+
+/// What the box about the face `f` is read from: its uses, and the poles of a net.
+fn boxed(f: Face<'_>) -> usize {
+    let poles = match f.surface() {
+        Surface::Nurbs(net) => net.points().points().len(),
+        _ => 0,
+    };
+    f.uses().count().saturating_add(poles)
+}
+
+/// Whether the place `p` of the surface of `f` is proved to lie outside the face.
+fn off_face(
+    body: &Brep,
+    f: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    if let Err(e) = f.read_region_within(budget, stop) {
+        return OffsetError::of_spent(e.kind()).map_or(Ok(false), Err);
+    }
+    // the look for the side goes over the uses once
+    read(budget, f.uses().count(), stop)?;
+    match scx_bodyq::face_uv(body, f.id(), p, budget, stop) {
+        Ok(at) => Ok(at.side == Some(UvSide::Outside)),
+        Err(e) => OffsetError::of_spent(e.kind()).map_or(Ok(false), Err),
+    }
+}
+
+/// The phase in which the hollow is cut at a moved end.
+const CUT: &str = "offset: the cut at a moved end";
 
 /// The hollow `made`, offset with the `ends` in place, cut at each one's moved plane: the face the
 /// cut leaves is the end's own, moved.
@@ -478,30 +564,40 @@ pub(crate) fn cut(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     for end in ends {
-        let (frame, size) = (made.body.bounding_box())
-            .and_then(|b| room_past(end.plane, b))
-            .ok_or(OffsetError::NoSolid)?;
-        let block = scx_make::block(&frame, size, cx)
-            .map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or(OffsetError::NoSolid))?;
-        let step = solid_boolean(&made.body, &block.body, BooleanOp::Subtract, cx)
-            .map_err(OffsetError::Boolean)?;
-        if step.body.faces().len() == 0 {
-            return Err(OffsetError::NoSolid);
-        }
-        let own: Vec<Origin> = (end.faces.iter())
-            .filter(|&&f| made.body.face(f).is_some())
-            .map(|&f| Origin::Face(f))
-            .collect();
-        let changes = operands_as(step.changes, |x| {
-            if x == Entity::Face(block.faces.bottom) && !own.is_empty() {
-                own.clone()
-            } else {
-                vec![Origin::Free]
-            }
-        });
-        made = made.then(Done::new(step.body, changes, step.report.kind()));
+        cx.trace.event(Event::Phase(CUT));
+        // for the balance alone: the report itself goes on whole, with the cut's (`cut_at`)
+        let report = &made.report;
+        let spent = report.work;
+        made = on_the_rest(spent, cx, |cx| cut_at(made, end, cx))
+            .inspect_err(|_| cx.scratch.note_unreported(spent))?;
     }
     Ok(made)
+}
+
+/// [`cut`] at one end.
+fn cut_at(made: Done<Offset>, end: &End, cx: &mut Cx<'_>) -> Result<Done<Offset>, OffsetError> {
+    let (frame, size) = (made.body.bounding_box())
+        .and_then(|b| room_past(end.plane, b))
+        .ok_or(OffsetError::NoSolid)?;
+    let block = scx_make::block(&frame, size, cx)
+        .map_err(|e| OffsetError::of_spent(e.kind()).unwrap_or(OffsetError::NoSolid))?;
+    let step = solid_boolean(&made.body, &block.body, BooleanOp::Subtract, cx)
+        .map_err(OffsetError::Boolean)?;
+    if step.body.faces().len() == 0 {
+        return Err(OffsetError::NoSolid);
+    }
+    let own: Vec<Origin> = (end.faces.iter())
+        .filter(|&&f| made.body.face(f).is_some())
+        .map(|&f| Origin::Face(f))
+        .collect();
+    let changes = operands_as(step.changes, |x| {
+        if x == Entity::Face(block.faces.bottom) && !own.is_empty() {
+            own.clone()
+        } else {
+            vec![Origin::Free]
+        }
+    });
+    Ok(made.then(Done::new(step.body, changes, step.report.kind())))
 }
 
 /// The block on `plane`, on its outer side, over all of `b`.

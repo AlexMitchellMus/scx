@@ -708,7 +708,8 @@ pub(crate) struct Dropped {
     /// The ends whose moved plane comes to a corner of a round's radius law: left in place by the
     /// offset of the cavity's source, which is cut there after (`crate::law_end`).
     pub(crate) ends: Vec<End>,
-    /// What it took to read those ends: told with what is made of this.
+    /// What it took to read those ends: its caller's to tell, whether anything drops or not
+    /// (`crate::shell::after_reading`).
     pub(crate) read: u64,
 }
 
@@ -842,8 +843,7 @@ pub(crate) fn offset_dropped(
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let (deleted, mut other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
-    other.report.extend(Report::empty(dropped.read));
+    let (deleted, other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
     let changes = deleted.then(other.changes, &other.body, |o| o);
     Ok(Done::new(other.body, changes, other.report))
 }
@@ -1041,7 +1041,6 @@ pub(crate) fn hollow_dropped(
         opened: &on_each_other,
         ..outer
     };
-    let read = read + dropped.read;
     by_boolean(outer, &other, thickness.mm(), Report::empty(read), cx)
         .inspect_err(|_| cx.scratch.note_unreported(read))
 }

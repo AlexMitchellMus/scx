@@ -181810,8 +181810,14 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
   - **anywhere else**, touching exactly included: the offset leaves the end in place, where the pieces lie as in the
     body, and the hollow is cut at the moved plane. A piece is so never taken off unless it is proved wholly past.
 - One of the three is chosen before the offset; none is tried after another. The solid offset inward of every face takes the same way.
+- **The cut lies across the whole body**, so it is made only where no face goes past the end, near the round or far from it,
+  on the same solid or another: planes, cylinders and cones are asked by their edges and vertices (a cone's tip), a ball also at its
+  place along the end's normal where that lies in the face, any other face by its box. A face left open is not moved,
+  so one that looks along the normal must end short of the moved end.
+- What the look costs is on the balance of the shell whether anything drops or not, and each cut runs on what is left.
 - **Not covered**, and refused as before: a corner's curve that comes to the moved end where the body goes on past that
-  end elsewhere (the cut would take the rest too; a piece wholly past is taken off there); rounds between
+  end elsewhere, or is open past the moved end (the cut would take the rest too; a piece wholly past is taken off there);
+  a shell open at the round's other end; rounds between
   curved walls, whose pieces are no cones; a side wall split into two faces along the round; outward shells. An end
   wall split through the round's own end is refused with the change anywhere, as before.
 - **The pin** drops the last piece whole wherever the change lies past the inner wall: 6.2e-4 mm3 too much wall at 28.55 in the
