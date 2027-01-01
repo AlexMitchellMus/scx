@@ -1559,6 +1559,9 @@ struct OnEnds {
     middles: [Point3; 2],
     /// Its parameter on each section laid in between them.
     on: Vec<f64>,
+    /// Past which turn the sections between these don't say which way they go: [`HALF_ROUND`], and no limit
+    /// where [`Along::winding`] has decided it.
+    most: f64,
 }
 
 /// The sections laid in on a span, each with its share of the way.
@@ -2363,6 +2366,7 @@ impl Along<'_> {
     /// So if the sections are turned about the rail as their middles are, both are first turned to where the
     /// one between is; and then that is moved so that its place between the two the rail is at is where
     /// those two are.
+    #[allow(clippy::too_many_arguments)] // what stands there and the two sections
     fn laid_at(
         &self,
         span: usize,
@@ -2371,6 +2375,7 @@ impl Along<'_> {
         rows: [&[Point3]; 2],
         u: f64,
         share: f64,
+        most: f64,
     ) -> Result<(NurbsCurve<3>, f64), LoftError> {
         let bad = LoftError::Defect(LoftDefect::Matching);
         let (Some((_, [foot_a, rail_a, middle_a])), Some((_, [foot_b, rail_b, middle_b]))) = (
@@ -2417,7 +2422,7 @@ impl Along<'_> {
                 off += (p - q).length_squared();
             }
             if turn.abs() > CORNER && turned_off < off {
-                if turn.abs() > HALF_ROUND {
+                if turn.abs() > most {
                     return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
                 }
                 by = turn;
@@ -2474,6 +2479,7 @@ impl Along<'_> {
         let [(a, m), (b, n)] = [one(span, at[0])?, one(span + 1, at[1])?];
         Ok(OnEnds {
             rail: at,
+            most: HALF_ROUND,
             on: Vec::new(),
             feet: [a, b],
             middles: [m, n],
@@ -2563,6 +2569,7 @@ impl Along<'_> {
             && let Some(winding) =
                 self.winding(span, walls, &here.stretches, normals, &ends, budget, stop)?
         {
+            ends.most = f64::INFINITY;
             let ways = normals.map(Some);
             let mut run = if let Some(last) = &winding.last {
                 let first = self.curves.curve(span);
@@ -2724,7 +2731,9 @@ impl Along<'_> {
         };
         // Past it the sections alone could as well have gone the other way round, and where the circles start
         // then decided which: some came out at half the pipe's size.
-        if whole.abs() > HALF_ROUND {
+        // The angle is read off the circles as they are written, so just at the limit it has room for what that
+        // is off: the resolution, round the pipe.
+        if (whole.abs() - HALF_ROUND) * radius > self.res {
             return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
         }
         // Seen along a leg the tube is narrowest halfway, `cos(w / 2)` of its radius for a rail that winds by
@@ -2927,7 +2936,8 @@ impl Along<'_> {
             ) else {
                 return Err(bad);
             };
-            let (curve, by) = self.laid_at(span, post, [&first, &last], [a, b], on, share)?;
+            let (curve, by) =
+                self.laid_at(span, post, [&first, &last], [a, b], on, share, ends.most)?;
             let (at, normal) = (post.at, post.normal);
             out.push((
                 share,

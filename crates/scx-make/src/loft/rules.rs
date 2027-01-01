@@ -158,7 +158,9 @@ pub struct LoftRules {
     /// and where those don't wind with the rail this changes nothing.
     ///
     /// A rail that winds by more than 135 degrees in all is refused
-    /// ([`LoftRefusal::TurnUndecided`](super::LoftRefusal::TurnUndecided)).
+    /// ([`LoftRefusal::TurnUndecided`](super::LoftRefusal::TurnUndecided)). That is a careful choice, the
+    /// one made for other lofts that turn with a rail, and doesn't say that a wider one can't be built.
+    ///
     /// A leg too short for its winding, whose wall would cross itself halfway, is refused
     /// ([`LoftRefusal::TurnsWithin`](super::LoftRefusal::TurnsWithin)). So is one that comes near to that.
     /// How near is measured, not proved, on pipes of radius 5 at tolerances from 0.0003 to 0.1. At the

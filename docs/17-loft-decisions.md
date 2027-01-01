@@ -66,7 +66,9 @@ mitre. An outline's points are paired by its own rules, and where they don't win
 keeps the former construction.
 
 A rail that winds evenly by more than 135° in all is refused, as it was where both circles start alike:
-the sections could have turned the other way as well. With the second start turned, some of those were
+the sections could have turned the other way as well. The limit is a careful choice, the same as for
+other lofts that turn with a rail. It isn't measured, and it doesn't say that a wider one can't be
+built. Exactly 135° is built, to within the resolution round the pipe. With the second start turned, some of those were
 built before, and the ones we saw were far off.
 
 **A leg too short for its winding.** Seen along a leg of length L on which the rail winds by w,

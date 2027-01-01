@@ -2179,6 +2179,89 @@ fn a_winding_pipe_does_not_depend_on_how_its_circles_are_written() {
     }
 }
 
+/// At 135 degrees round in all a pipe is built and just past it refused, however its circles are written. The
+/// second one's start alone decided that, by the last digit of the angle.
+#[test]
+fn a_pipe_wound_to_its_limit_does_not_depend_on_how_its_circles_are_written() {
+    let new = LoftRules::for_new_loft();
+    let undecided = MakeError::from(LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 }));
+    for (way, grown) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 5e-6)] {
+        for (winds, builds) in [
+            (67.0, true),
+            (67.4995, true),
+            (67.5, true),
+            (67.5005, false),
+            (68.0, false),
+        ] {
+            let winds = way * winds;
+            let (first, rail, right) = wound([30.0; 2], 60.0, -winds, [winds; 2], 0.0);
+            let centre = first[1].plane.unwrap().0;
+            // the second circle larger by less than the resolution, the rail's end on it
+            let larger = |p: &[f64; 3]| {
+                let p = Point3::from_array(*p);
+                (centre + (p - centre) * (1.0 + grown / 5.0)).to_array()
+            };
+            let mut points = rail.points().to_vec();
+            points[2] = larger(&points[2]);
+            let rail = chords(&points);
+            for (seam, k) in [
+                (0.0, [1.0, 1.0]),
+                (0.6131, [1.0, 1.0]),
+                (1.3, [1.0, 1.0]),
+                (PI, [1.0, 1.0]),
+                (0.0, [1.0, 1.5]),
+                (1.3, [1.5, 4.0]),
+            ] {
+                let (second, ..) = wound([30.0; 2], 60.0, -winds, [winds; 2], seam);
+                let mut second = repaced(&second[1], k[1]);
+                let c = &second.curve;
+                second.curve = NurbsCurve::new(
+                    c.knot_vector().clone(),
+                    c.points().iter().map(larger).collect(),
+                    c.weights().map(<[f64]>::to_vec),
+                )
+                .unwrap();
+                let mut sections = [repaced(&first[0], k[0]), second];
+                let mut rail = rail.clone();
+                for turned in [false, true] {
+                    let what = format!("{winds}, {grown}, seam {seam}, {k:?}, turned {turned}");
+                    match wound_loft(&sections, &rail, new) {
+                        Ok(body) => {
+                            assert!(builds, "{what}");
+                            near(volume(&body), right, 2e-4, &what);
+                        }
+                        Err(e) => assert_eq!((builds, &e), (false, &undecided), "{what}"),
+                    }
+                    sections.reverse();
+                    rail = rail.reversed();
+                }
+            }
+            for seam in [0.0, 1.3] {
+                let (x, y) = (
+                    -30.0 * fmath::sin(PI / 3.0),
+                    30.0 + 30.0 * fmath::cos(PI / 3.0),
+                );
+                let sections = [
+                    standing(0.0, 0.0, 0.0, ring(0.0)),
+                    standing(x, y, PI / 3.0, ring(seam)),
+                ];
+                let rails = core::slice::from_ref(&rail);
+                let (doc, mut cx) = (fine(), PlainCx::new());
+                let (how, fit) = (Loft::new(new), RailFit::Scale);
+                let made = loft_rails(&sections, &how, rails, fit, accuracy(TOL), &mut cx.cx(&doc));
+                let what = format!("outlines, {winds}, {grown}, seam {seam}");
+                match made {
+                    Ok(made) => {
+                        assert!(builds, "{what}");
+                        near(volume(&made.body), right, 2e-4, &what);
+                    }
+                    Err(e) => assert_eq!((builds, &e), (false, &undecided), "{what}"),
+                }
+            }
+        }
+    }
+}
+
 /// Halfway along a leg `L` long the tube that winds by `w` is `r cos(w / 2)` wide, and its wall crosses
 /// itself there where `L cos(w / 2)` is not more than `r tan(bend / 2)`. At 120 degrees with 60 round on
 /// each leg that is a leg of 10.
