@@ -3184,25 +3184,34 @@ fn with_slots(
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     let mut left = None;
     for (i, s) in crossed.iter().filter_map(|i| Some((*i, slots.get(*i)?))) {
-        let (mut read, mut made, mut failed) = (Some(s), false, false);
+        let (mut read, mut made, mut failed, mut in_the_way) = (Some(s), false, false, false);
         while let Some(r) = read {
             let tried = cx.scratch.owed_mark();
             let got = match r.plan(body) {
                 Some(plan) => match filled_round(body, &plan, meter, cx)? {
                     Columns::Made(columns) => {
                         // what stands in the blend's way leaves each piece to its wall
-                        let mut cut = false;
-                        for b in columns.iter().filter_map(|c| c.stands.as_ref()) {
-                            cut |= r.cuts(b, meter, cx)?;
+                        let mut columns = columns;
+                        let mut posts = Vec::new();
+                        for b in columns.iter_mut().filter_map(|c| c.stands.take()) {
+                            let Some(b) = r.posts(b, meter, cx)? else {
+                                return Ok(Start::Break(Err((
+                                    s.edge,
+                                    s.wall,
+                                    BesideWhy::NotBuilt,
+                                ))));
+                            };
+                            posts.extend(b);
                         }
-                        if cut {
+                        for b in &posts {
+                            in_the_way |= r.cuts(b, meter, cx)?;
+                        }
+                        if in_the_way {
                             drop(cx.scratch.take_owed(tried));
                             break;
                         }
-                        for mut c in columns {
-                            standing.extend(c.stands.take().map(|b| (i, b)));
-                            run_on.push((plan.clone(), c));
-                        }
+                        standing.extend(posts.into_iter().map(|b| (i, b)));
+                        run_on.extend(columns.into_iter().map(|c| (plan.clone(), c)));
                         made = true;
                         break;
                     }
@@ -3215,7 +3224,8 @@ fn with_slots(
             failed |= matches!(got, Columns::Failed) && core::ptr::eq(r, s);
             read = r.other();
         }
-        if !made && failed {
+        // the walls leave what the blend reaches of a floor that begins farther in
+        if !made && (failed || s.has_step() && !in_the_way) {
             return Ok(Start::Break(Err((s.edge, s.wall, BesideWhy::NotBuilt))));
         }
         if !made && s.over {
