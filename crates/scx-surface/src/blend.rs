@@ -58,6 +58,7 @@ use crate::{SpindleView, StandIn, Surface};
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
 pub use exact::{ExactRound, SectionMotion, SpindleRound, Still, linear, sections_exact};
+pub use hold_line::{HoldLine, HoldLineError, HoldLineEval};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
@@ -82,6 +83,7 @@ mod breaks;
 mod close;
 mod corrected;
 mod exact;
+mod hold_line;
 mod law;
 mod lead;
 mod narrow;
@@ -895,39 +897,6 @@ impl fmt::Display for Section {
     }
 }
 
-/// Mode B sharp cliff-edge hold-line metadata on a [`Blend`] definition (Q5 Option B).
-///
-/// Constrains a rolling-ball blend to stay tangent to one kept support surface
-/// (`Blend::supports()[kept_support]`) while its opposite boundary rolls along a sharp cliff
-/// curve (`cliff_curve` over `cliff_span`), clamping the effective radius down to
-/// `min_effective_r`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HoldLine {
-    /// Index (`0` or `1`) of the kept tangent support in [`Blend::supports`].
-    pub kept_support: usize,
-    /// The 3D sharp cliff edge curve holding the opposite boundary of the blend.
-    pub cliff_curve: scx_curve::Curve,
-    /// Parameter span `[t0, t1]` along `cliff_curve`.
-    pub cliff_span: [f64; 2],
-    /// Minimum effective rolling-ball radius encountered along the hold-line span.
-    pub min_effective_r: Length,
-}
-
-/// Exact on-demand station evaluation of a [`HoldLine`] blend at cliff curve parameter `t`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HoldLineEval {
-    /// Parameter `(u, v)` of the tangent contact foot on the kept support surface.
-    pub kept_uv: Point2,
-    /// 3D tangent contact foot on the kept support surface.
-    pub kept_point: Point3,
-    /// 3D hold-line contact point on the cliff curve at `t`.
-    pub cliff_point: Point3,
-    /// 3D rolling-ball center equidistant from `kept_point` and `cliff_point`.
-    pub center: Point3,
-    /// Effective rolling-ball radius at `t`.
-    pub effective_r: f64,
-}
-
 /// The blend definition (module docs): immutable data with no cache (R15).
 #[derive(Debug, Clone)]
 pub struct Blend {
@@ -949,7 +918,7 @@ pub struct Blend {
     /// march whose step turns back across one goes on on the whole supports
     /// ([`Blend::turned_back`], row PF2589).
     uncut: Option<Arc<Uncut>>,
-    /// Mode B sharp cliff-edge hold-line metadata ([`Blend::with_hold_line`]).
+    /// The edge one side of the round is held on ([`Blend::with_hold_line`]).
     hold_line: Option<Arc<HoldLine>>,
 }
 
@@ -1482,78 +1451,6 @@ impl Blend {
         cache.put(self, s);
         Ok(s)
     }
-
-    /// Attach Mode B sharp cliff-edge hold-line metadata ([`HoldLine`], Q5 Option B) to this
-    /// blend definition.
-    #[must_use]
-    pub fn with_hold_line(mut self, mut hold_line: HoldLine) -> Self {
-        hold_line.kept_support = hold_line.kept_support.min(1);
-        self.hold_line = Some(Arc::new(hold_line));
-        self
-    }
-
-    /// The Mode B sharp cliff-edge hold-line metadata, where this blend is an Edge-Face
-    /// hold-line blend.
-    #[must_use]
-    pub fn hold_line(&self) -> Option<&HoldLine> {
-        self.hold_line.as_deref()
-    }
-
-    /// Evaluate the exact rolling-ball hold-line station at cliff parameter `t` on demand.
-    ///
-    /// Reads the cliff contact point `P = cliff_curve(t)` and the kept-support contact foot
-    /// `K = S(rail(t))` with ball-side unit normal `m`, then solves the exact rolling-ball
-    /// sphere tangent to `S` at `K` and passing through `P`:
-    /// `r_eff = |P - K|^2 / (2 (P - K) . m)`, `C = K + r_eff m`.
-    ///
-    /// Returns `None` if this blend has no [`HoldLine`] metadata, `t` is non-finite, the kept
-    /// support has a degenerate normal, or `P` does not lie on the ball side of `K`.
-    #[must_use]
-    pub fn hold_line_station(&self, t: f64) -> Option<HoldLineEval> {
-        if !t.is_finite() {
-            return None;
-        }
-        let hl = self.hold_line.as_deref()?;
-        let kept = self.supports.get(hl.kept_support)?;
-        let cliff_point = hl.cliff_curve.point(t);
-        if !cliff_point.is_finite() {
-            return None;
-        }
-        let kept_uv = kept.rail().point(t);
-        if !kept_uv.is_finite() {
-            return None;
-        }
-        let kept_surface = kept.surface();
-        let kept_point = kept_surface.point(kept_uv);
-        if !kept_point.is_finite() {
-            return None;
-        }
-        let jet = kept_surface.jet::<1>(kept_uv, [scx_nurbs::Approach::Above; 2]);
-        let su = jet.get(1, 0)?;
-        let sv = jet.get(0, 1)?;
-        let n_unit = su.cross(sv).normalized()?;
-        let m = n_unit.as_vec() * kept.side().sign();
-        let d = cliff_point - kept_point;
-        let denom = 2.0 * d.dot(m);
-        if !denom.is_finite() || denom <= 1.0e-12 {
-            return None;
-        }
-        let effective_r = d.dot(d) / denom;
-        if !effective_r.is_finite() || effective_r <= 0.0 {
-            return None;
-        }
-        let center = kept_point + m * effective_r;
-        if !center.is_finite() {
-            return None;
-        }
-        Some(HoldLineEval {
-            kept_uv,
-            kept_point,
-            cliff_point,
-            center,
-            effective_r,
-        })
-    }
 }
 
 /// The feet and the centre of a ball at a spine parameter as Newton leaves them: a
@@ -1756,6 +1653,8 @@ pub enum BlendError {
         /// Why.
         cause: JoinError,
     },
+    /// The edge a round is to be held on does not fit the blend ([`Blend::with_hold_line`]).
+    HoldLine(HoldLineError),
 }
 
 impl BlendError {
@@ -1769,6 +1668,7 @@ impl BlendError {
             | Self::BallsFold { .. }
             | Self::FoldUndecided { .. }
             | Self::Spine { .. } => ErrorKind::Refused,
+            Self::HoldLine(e) => e.kind(),
             Self::RollingBallLaw => ErrorKind::Unsupported,
         }
     }
@@ -1784,6 +1684,7 @@ impl BlendError {
             Self::BallsFold { .. } => "blend_balls_fold",
             Self::FoldUndecided { .. } => "blend_fold_undecided",
             Self::Spine { .. } => "blend_spine",
+            Self::HoldLine(e) => e.name(),
         }
     }
 }
@@ -1821,6 +1722,7 @@ impl fmt::Display for BlendError {
                  radius is {radius}"
             ),
             Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause}"),
+            Self::HoldLine(e) => write!(f, "the round is not held on that edge: {e}"),
             Self::RollingBallLaw => write!(
                 f,
                 "a varying law's rolling-ball round (the envelope of the balls) takes a \
@@ -2022,6 +1924,12 @@ pub enum StationError {
         /// no foot is on or near a crease.
         support: Option<usize>,
     },
+    /// The blend is held on an edge ([`Blend::with_hold_line`]): its ball touches one support, and
+    /// its stations are [`Blend::hold_line_station`]'s.
+    HeldOnEdge {
+        /// The spine parameter.
+        t: f64,
+    },
 }
 
 impl StationError {
@@ -2029,7 +1937,7 @@ impl StationError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::ParamNotFinite { .. } => ErrorKind::Refused,
+            Self::ParamNotFinite { .. } | Self::HeldOnEdge { .. } => ErrorKind::Refused,
             Self::Exhausted { .. } => ErrorKind::Exhausted,
             Self::NoFoot { .. }
             | Self::NoSection { .. }
@@ -2050,6 +1958,7 @@ impl StationError {
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
             Self::SideOffPiece { .. } => "station_side_off_piece",
+            Self::HeldOnEdge { .. } => "station_held_on_edge",
         }
     }
 }
@@ -2058,6 +1967,10 @@ impl fmt::Display for StationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ParamNotFinite { t } => write!(f, "the spine parameter {t} is not finite"),
+            Self::HeldOnEdge { t } => write!(
+                f,
+                "the round is held on an edge, so no ball touches both supports at t = {t}"
+            ),
             Self::NoFoot { t, support } => {
                 write!(f, "support {support} has no normal at its foot at t = {t}")
             }

@@ -1113,6 +1113,13 @@ impl Document {
   stored after its vertex table from format version 15 (PF2820), so a saved and reloaded body
   keeps the volume bound its mass report and certificate read. A record of version 14 or older
   has no list and reads with none.
+- A blend face whose round is held on an edge (`HoldLine`) is written as the record kind
+  `blend_hold_line` (format version 41): the blend, which support is kept, the edge's curve, its run
+  and the least radius along it, then the net with its run and tolerance, the placing, and the part
+  of the section the face is over. Reading asks of it all that building it does, and pays for that from the reader's
+  budget: the ball at each station has its centre in the plane square to the edge, and the net is
+  measured against those balls. An older header with that kind in it is refused. A held blend that is
+  not a face's has no record.
 
 **C9. Session or no session.**
 

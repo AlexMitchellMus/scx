@@ -1130,7 +1130,7 @@ fn put_surface<S: Sink>(surface: &Surface, w: &mut S) -> Result<(), WriteError> 
             n.put(w)
         }
         Surface::Procedural(p) => match p.definition() {
-            Definition::Blend(b) if b.base().blend().hold_line().is_some() => {
+            Definition::Blend(b) if !b.base().blend().two_sided() => {
                 w.tag(SurfaceKind::BlendHoldLine);
                 w.line();
                 crate::blend::put_hold_line(w, b)

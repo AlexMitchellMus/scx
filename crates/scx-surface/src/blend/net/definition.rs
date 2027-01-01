@@ -58,7 +58,7 @@ impl BlendNet {
     #[must_use]
     pub fn definition_jet(&self, u: f64, v: f64, side: Approach) -> Option<DefinitionJet> {
         let blend = self.blend();
-        if blend.hold_line().is_some() {
+        if !blend.two_sided() {
             return None;
         }
         let t = self.leader().t(u);

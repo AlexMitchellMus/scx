@@ -195,7 +195,7 @@ const SAMPLED_SAFETY: f64 = 2.0;
 const MAX_STALLED_HALVINGS: u32 = 4;
 /// The sampled parameters per span along `u` (fractions of the span) and along `v`.
 const SAMPLE_U: [f64; 3] = [0.25, 0.5, 0.75];
-const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+pub(super) const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
 /// The least `cos(theta / 2)` of a circular section of angle `theta` held as one rational
 /// quadratic arc: below it (past about 113°) the section is two arcs ([`Layout::TwoArcs`]).
@@ -455,6 +455,12 @@ pub enum NetError {
     Exhausted(Exhausted),
     /// The caller's stop flag was set.
     Stopped,
+    /// The net does not stand for the round held on an edge it is given for
+    /// ([`BlendNet::from_hold_line`]).
+    HoldLine(super::HoldLineError),
+    /// The blend is held on an edge ([`Blend::with_hold_line`]): no net is fitted to it, and its
+    /// own is not edited.
+    HeldOnEdge,
     /// A span of the pin's sampled fit under [`scx_num::Proofs::Defer`] whose estimate,
     /// still over its allowance, fell by less than half in each of the pin's
     /// `MAX_STALLED_HALVINGS` halvings in a row (`sampled_span_error`'s refinement,
@@ -492,7 +498,9 @@ impl NetError {
             | Self::Parts(_)
             | Self::Ends { .. }
             | Self::Span { .. }
+            | Self::HeldOnEdge
             | Self::Stalled { .. } => ErrorKind::Refused,
+            Self::HoldLine(e) => e.kind(),
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -522,6 +530,8 @@ impl NetError {
             Self::EnclosuresApart { .. } => "blend_net_enclosures_apart",
             Self::Exhausted(e) => e.name(),
             Self::Stopped => "stopped",
+            Self::HoldLine(e) => e.name(),
+            Self::HeldOnEdge => "blend_net_held_on_edge",
             Self::Stalled { .. } => "blend_net_stalled",
         }
     }
@@ -539,6 +549,10 @@ impl fmt::Display for NetError {
                 "a {order} section holds its contact only with fit exact, not {}",
                 fit.name()
             ),
+            Self::HoldLine(e) => write!(f, "the net is not that round's: {e}"),
+            Self::HeldOnEdge => {
+                f.write_str("the round is held on an edge, so no net is fitted to it")
+            }
             Self::Joint { t } => {
                 write!(f, "the net across the rail joint at t = {t} is not proved")
             }
@@ -4673,7 +4687,7 @@ impl Blend {
         how: How,
         paid: bool,
     ) -> Result<BlendNet, NetError> {
-        check(along, tolerance, fit)?;
+        check(self, along, tolerance, fit)?;
         // a round of the revolution class has its exact net (ruled 12-06, "exact rational
         // rounds, amended"), decided from the definition and the run before anything is
         // built; the sampled fit and the other fits keep the Hermite net
@@ -4849,7 +4863,7 @@ impl Blend {
         let Some(at) = JointsAt::of(along, joints)? else {
             return self.nurbs(along, stations, tolerance, fit, budget, stop, how, paid);
         };
-        check(along, tolerance, fit)?;
+        check(self, along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
         {
@@ -5284,7 +5298,23 @@ fn crossing_rate(blend: &Blend, j: &NetJoint, along: Extent1d) -> Option<Vec3<Iv
     [d.x, d.y, d.z].iter().all(|c| c.is_finite()).then_some(d)
 }
 
-fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
+/// What every fit of a blend to its two supports asks first: that it has two, and
+/// [`run_holds`].
+fn check(blend: &Blend, along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
+    two_sided(blend)?;
+    run_holds(along, tolerance, fit)
+}
+
+/// Refuses a round held on an edge, whose net is made elsewhere ([`BlendNet::from_hold_line`]).
+const fn two_sided(blend: &Blend) -> Result<(), NetError> {
+    if blend.two_sided() {
+        Ok(())
+    } else {
+        Err(NetError::HeldOnEdge)
+    }
+}
+
+fn run_holds(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
     let ok = fit.valid(tolerance)
         && along.min().is_finite()
         && along.max().is_finite()
@@ -6741,7 +6771,7 @@ impl BlendNet {
             return Err(NetError::Parts(PartsCause::Spans));
         };
         let along = Extent1d::new(t0, t1).ok_or(NetError::Refused)?;
-        check(along, tolerance, fit)?;
+        check(&blend, along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = blend.section()
             && fit != NetFit::Exact
         {
@@ -6998,40 +7028,34 @@ impl BlendNet {
         Ok(out)
     }
 
-    /// Construct a [`BlendNet`] for a Mode B sharp cliff-edge hold-line blend
-    /// ([`Blend::with_hold_line`], Q5 Option B).
-    ///
-    /// Wraps a lofted or swept rational NURBS surface `net` with first-class `Blend` hold-line
-    /// metadata so `Definition::Blend` surfaces carry their kept tangent support, cliff curve,
-    /// parameter span, and minimum effective radius through `scx-record`, transforms, and
-    /// downstream operations. Marks the net as sampled and owing [`Owed::Tier3SpatialPlan`].
+    /// The net of a round held on an edge ([`Blend::with_hold_line`]), `net` made elsewhere: along
+    /// the edge's parameter over `along` by 0 to 1 across, the first support's side at 0. Each span
+    /// is [`Undecided::Sampled`] with the largest distance from the round found at samples, so
+    /// [`Self::bound`] has none to give.
     ///
     /// # Errors
     ///
-    /// Returns [`NetError::Refused`] if `blend` has no [`super::HoldLine`], `tolerance` is not
-    /// finite and positive, or `along` has zero/non-finite width.
+    /// [`NetError::Refused`] for a tolerance or run that is not finite and above zero;
+    /// [`NetError::HoldLine`] for a blend held on no edge, a net of another form, and one farther
+    /// from the round than `tolerance` at a sample; [`NetError::Net`] where the net has no point
+    /// there; [`NetError::Stopped`] and [`NetError::Exhausted`].
     pub fn from_hold_line(
         blend: Blend,
         along: Extent1d,
         tolerance: f64,
         net: NurbsSurface<3>,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, NetError> {
-        if blend.hold_line().is_none()
-            || !tolerance.is_finite()
-            || tolerance <= 0.0
-            || !(along.min().is_finite() && along.max().is_finite() && along.min() < along.max())
-        {
-            return Err(NetError::Refused);
-        }
-        let span = SpanBound::new(
-            along.min(),
-            along.max(),
-            SpanProof::Unproven {
-                sampled: 0.0,
-                why: Undecided::Sampled,
-            },
-        )
-        .ok_or(NetError::Refused)?;
+        run_holds(along, tolerance, NetFit::Exact)?;
+        let why = Undecided::Sampled;
+        let spans = blend
+            .held_net_off(along, tolerance, &net, budget, stop)?
+            .into_iter()
+            .map(|([a, b], sampled)| {
+                SpanBound::new(a, b, SpanProof::Unproven { sampled, why }).ok_or(NetError::Refused)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let layout = blend.layout();
         Ok(Self {
             blend,
@@ -7039,12 +7063,12 @@ impl BlendNet {
             tolerance,
             fit: NetFit::Exact,
             layout,
-            spans: vec![span],
+            spans,
             joints: Vec::new(),
             how: How::Sampled,
             leader: Leader::Spine,
             net,
-            owed: Some(Owed::Tier3SpatialPlan),
+            owed: None,
             foot: Foot(None),
             coarse: None,
             reserve: None,
@@ -7159,7 +7183,8 @@ impl BlendNet {
             reserve: None,
             ..self.clone()
         };
-        if !(reserve >= 0.0) || !reserve.is_finite() {
+        // (a round held on an edge has no span to merge, and its record holds no reserve)
+        if !(reserve >= 0.0) || !reserve.is_finite() || !self.blend.two_sided() {
             return Ok(out);
         }
         out.coarse = match self.slack(reserve, spend)? {
@@ -7647,6 +7672,7 @@ impl BlendNet {
 
     /// [`Self::closed`] before it is coarsened.
     fn closed_fine(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
+        two_sided(&self.blend)?;
         if self.leader != Leader::Spine && !closes.is_empty() {
             // a revolution net's stations are one section turned, so its supports never
             // close: no tangent close meets its run
@@ -7832,9 +7858,7 @@ impl BlendNet {
         stop: &Stop,
         paid: bool,
     ) -> Result<Self, NetError> {
-        if self.blend.hold_line().is_some() {
-            return Err(NetError::Refused);
-        }
+        two_sided(&self.blend)?;
         let net = self.edited_fine(along, budget, stop, paid)?;
         match self.reserve {
             Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
@@ -7946,7 +7970,7 @@ impl BlendNet {
             );
             return made.map(|made| self.in_place_of_self(made));
         }
-        check(along, self.tolerance, self.fit)?;
+        check(&self.blend, along, self.tolerance, self.fit)?;
         let open = self.open(along).unwrap_or(along);
         let (t0, t1) = (along.min(), along.max());
         let blend = &self.blend;
