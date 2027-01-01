@@ -660,3 +660,35 @@ fn neither_the_order_nor_the_sign_of_a_zero_picks_among_ways_as_narrow() {
         }
     }
 }
+
+/// A strip 2 long is told from a line once it is higher than four times the rounding, `8.527e-14`.
+/// It goes with the size of the set.
+#[test]
+fn a_strip_no_higher_than_four_roundings_is_a_line() {
+    for size in [1.0, 1e9] {
+        for (h, line) in [(5e-14, true), (7e-14, true), (9e-14, false)] {
+            let strip = [(-1.0, 0.0), (1.0, 0.0), (-1.0, h), (1.0, h)]
+                .map(|(x, y)| p(x * size, y * size, 0.0));
+            for facing in [Facing::Any, Facing::About(UnitVec3::X)] {
+                let w = least_width(
+                    &strip,
+                    UnitVec3::Y,
+                    facing,
+                    1e-16 * size,
+                    &mut Budget::new(1 << 20),
+                    &Stop::new(),
+                );
+                if line {
+                    assert_eq!(w, Err(NoWidth::OnOneLine), "{size} {h} {facing:?}");
+                } else {
+                    // all the points are in one plane, which the planes may lie on
+                    let w = w.unwrap();
+                    assert!(
+                        w.at_least == 0.0 && w.width < 1e-13 * size,
+                        "{size} {h} {facing:?}: {w:?}"
+                    );
+                }
+            }
+        }
+    }
+}
