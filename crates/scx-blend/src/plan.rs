@@ -5280,6 +5280,7 @@ fn plan_body(
                         body,
                         &t,
                         off.opening.then_some(off.face),
+                        asks,
                         &bridges,
                         neighbours,
                         budget,
@@ -10664,8 +10665,11 @@ fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool 
 /// Row `PF2602`: whether every rail of a lone edge's run leaves onto a face holding the
 /// vertex at that end (an end face, which cuts the round there), plane or not (row PF5487: a
 /// screw blade's helicoid flanks), or across an inner loop on the plane where the
-/// middle was in a hole. A leave not settled is the plan's [`Overflow::Unsettled`]
-/// as on any run.
+/// middle was in a hole. A rail that leaves past the edge's end at a corner of the blend is cut there
+/// by the round it meets, and says nothing of this one (row PF13352: a narrow arc past an inward
+/// kink, its rail's circle run on behind the kink to the end face again). One that leaves through a corner
+/// of an end face is cut by that face, whichever face beside it was read ([`through_end_corner`]). A leave
+/// not settled is the plan's [`Overflow::Unsettled`] as on any run.
 ///
 /// # Errors
 ///
@@ -10674,6 +10678,7 @@ fn lone_on_end_faces(
     body: &Brep,
     t: &Trace,
     opening: Option<FaceId>,
+    asks: &[BlendAsk],
     bridges: &[crate::tight::Bridge],
     neighbours: bool,
     budget: &mut Budget,
@@ -10682,21 +10687,95 @@ fn lone_on_end_faces(
     let [run] = t.runs() else {
         return Ok(false);
     };
-    let Some(ev) = run.along(body).ok().and_then(|e| e.ends(body).ok()) else {
+    let Some((ev, [t0, t1])) = run.along(body).ok().and_then(|e| {
+        let (_, over) = e.curve(body).ok()?;
+        Some((e.ends(body).ok()?, over))
+    }) else {
         return Ok(false);
     };
     let bridged = ev.map(|v| bridges.iter().any(|b| b.vertices.contains(&v)) || open_at(body, v));
     let got = crate::leave::leaves_read(body, run, neighbours, bridged, budget, stop)?;
-    Ok(got.read.iter().all(|l| {
-        ev.get(l.end())
-            .is_some_and(|&v| face_holds(body, l.onto(), v))
-            || opening.is_some_and(|wall| {
-                run.faces().get(l.rail()) == Some(&wall)
-                    && body
-                        .edge(l.edge())
-                        .is_some_and(|e| e.uses_on(|f| f.id() == wall).any(|u| u.lp().index() > 0))
-            })
-    }))
+    for l in &got.read {
+        let Some(&v) = ev.get(l.end()) else {
+            return Ok(false);
+        };
+        let through = opening.is_some_and(|wall| {
+            run.faces().get(l.rail()) == Some(&wall)
+                && body
+                    .edge(l.edge())
+                    .is_some_and(|e| e.uses_on(|f| f.id() == wall).any(|u| u.lp().index() > 0))
+        });
+        if through
+            || face_holds(body, l.onto(), v)
+            || through_end_corner(body, run, l, v, budget, stop)?
+        {
+            continue;
+        }
+        let [lo, hi] = l.t();
+        let past = if l.end() == 0 { hi < t0 } else { lo > t1 };
+        if !(past && asked_beside(body, asks, run.lead(), v, budget, stop)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether leave `l` of `run` goes through a vertex ([`Leave::vertex`]) of a face, other than the two the
+/// round stands on, that holds `v`, the run's end there: an end face (row PF13352: the arc's round exactly as large as the arc leaves
+/// room for, its rail out through the corner of the slanted cut and the wall above the arc). Each edge at the
+/// vertex is paid before its faces are asked.
+fn through_end_corner(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Some(at) = l.vertex().and_then(|w| body.vertex(w)) else {
+        return Ok(false);
+    };
+    for e in at.edges() {
+        crate::flat::pay(1, budget, stop)?;
+        for fin in e.fins() {
+            let Some(f) = body.face(fin.face) else {
+                continue;
+            };
+            if run.faces().contains(&fin.face) {
+                continue;
+            }
+            crate::flat::pay(f.uses().count() as u64, budget, stop)?;
+            if face_holds(body, fin.face, v) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether an edge asked in `asks` other than `e` ends at `v`, one of `e`'s ends. Each edge there is
+/// paid against every asked one before it is looked for.
+fn asked_beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    e: EdgeId,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    for o in body.vertex(v).iter().flat_map(|v| v.edges()) {
+        crate::flat::pay(1, budget, stop)?;
+        if o.id() == e {
+            continue;
+        }
+        for a in asks {
+            crate::flat::pay(1 + a.edges.len() as u64, budget, stop)?;
+            if a.edges.contains(&o.id()) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Row `PF2602`: whether edge `e` ends at a vertex where another edge asked in `asks` ends (a

@@ -4294,6 +4294,8 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             let mut waited = false;
             let stations = if n > 1 {
                 starts(tv, ask.joins, ask.neighbours)
+            } else if ask.cornered {
+                corner_starts(tv)
             } else {
                 lone_starts(tv)
             };
@@ -5601,8 +5603,8 @@ fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
 /// partway along a lone edge (the #851 plate's arc round past r 8.70, its top foot past the
 /// back edge at the arc's middle) is traced from where it is on and leaves there
 /// ([`crate::Overflow::Leaves`]), not refused as off its face all across. A round off its face
-/// at both quarters stays off ([`crate::Overflow::Off`]); the ends themselves are not tried,
-/// as at an open end of a longer chain (`starts`). Only a lone edge ending at a corner of the
+/// at both quarters, and at a corner of the blend nearer its ends too ([`corner_starts`]), stays off ([`crate::Overflow::Off`]); the
+/// ends themselves are not tried, as at an open end of a longer chain (`starts`). Only a lone edge ending at a corner of the
 /// blend ([`Chain::is_cornered`]), or whose middle's foot is behind a curved end face at one
 /// of its ends (row PF5487, [`off_past_an_end`]), or a chamfer off over a smooth edge between
 /// (row PF12016, a plate's edge over the round at a boss's foot), starts so: a lone edge whose two ends run
@@ -5613,6 +5615,17 @@ fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
 fn lone_starts([ta, tb]: [f64; 2]) -> Vec<f64> {
     let q = 0.25 * (tb - ta);
     vec![ta + q, tb - q]
+}
+
+/// [`lone_starts`], then an eighth and a sixteenth of the edge in from each end (row PF13352): where a face
+/// closes in along the edge, the larger the round the nearer that end its foot is still on the face.
+fn corner_starts([ta, tb]: [f64; 2]) -> Vec<f64> {
+    let mut at = lone_starts([ta, tb]);
+    for part in [0.125, 0.0625] {
+        let q = part * (tb - ta);
+        at.extend([ta + q, tb - q]);
+    }
+    at
 }
 
 /// The stations a closed edge alone is tried from where its middle's foot is off a face past a sharp
