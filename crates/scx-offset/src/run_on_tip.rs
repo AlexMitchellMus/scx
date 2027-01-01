@@ -29,7 +29,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, coons};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Surface, SurfaceError, ruled_short_of_crossing};
 
 use crate::error::OffsetSurfaceError;
@@ -121,23 +121,9 @@ fn offset_short_of_tip(
     let Ok(offset) = implicit(base, along, over) else {
         return Ok(None);
     };
-    let places = |axis, held: Extent1d, over: Extent1d| -> Option<Vec<f64>> {
-        let inner = coons::greville(own.knot_vector(axis)).ok()?;
-        let inner = inner
-            .into_iter()
-            .filter(|&t| held.min() < t && t < held.max());
-        let mut at = vec![over.min(), held.min()];
-        at.extend(inner);
-        at.extend([held.max(), over.max()]);
-        at.dedup();
-        Some(at)
-    };
-    let (Some(us), Some(vs)) = (
-        places(ParamAxis::U, held.x_interval(), over.x_interval()),
-        places(ParamAxis::V, held.y_interval(), over.y_interval()),
-    ) else {
-        return Ok(None);
-    };
+    let places = |axis, held, over| places(own.knot_vector(axis), held, over);
+    let us = places(ParamAxis::U, held.x_interval(), over.x_interval());
+    let vs = places(ParamAxis::V, held.y_interval(), over.y_interval());
     let mut points = Vec::new();
     for &u in &us {
         pay(vs.len(), budget, stop)?;
@@ -147,6 +133,33 @@ fn offset_short_of_tip(
         );
     }
     Ok(stops_at(us, vs, points, held))
+}
+
+/// Where a net of the knots `kv` is read along one of its directions: at the ends of `over` and of the part
+/// `held` of it that is the net's own, and between those at each control point's own place, the mean of its
+/// knots, on whatever parameters the net has. Places nearer each other than rounding sets them count once: a
+/// leg between two such points has no direction.
+fn places(kv: &KnotVector, held: Extent1d, over: Extent1d) -> Vec<f64> {
+    let near = 1e-9 * (held.max() - held.min());
+    let (knots, degree) = (kv.knots(), kv.degree());
+    let inside = knots.get(1..knots.len().saturating_sub(1)).unwrap_or(&[]);
+    let mut at = vec![over.min()];
+    if held.min() > over.min() {
+        at.push(held.min());
+    }
+    let mut last = held.min();
+    for own in inside.windows(degree) {
+        let t = own.iter().sum::<f64>() / degree as f64;
+        if t > last + near && t < held.max() - near {
+            at.push(t);
+            last = t;
+        }
+    }
+    at.push(held.max());
+    if over.max() > held.max() {
+        at.push(over.max());
+    }
+    at
 }
 
 /// Where the net of lines through `points`, over the places `us` and `vs`, stops short of where the
@@ -171,7 +184,15 @@ mod tests {
     /// A quarter of a cone's side, of radius 10 at the height 0 and 5 at the height 10, where `v` is 0
     /// and 1: its tip is at `v = 2`.
     fn cone() -> NurbsSurface<3> {
-        let knots = |degree, at: Vec<f64>| KnotVector::new(degree, at).unwrap();
+        cone_from(0.0, 1.0)
+    }
+
+    /// The same, both parameters from `from` and `long`.
+    fn cone_from(from: f64, long: f64) -> NurbsSurface<3> {
+        let knots = |degree, at: Vec<f64>| {
+            let at = at.into_iter().map(|t| from + long * t).collect();
+            KnotVector::new(degree, at).unwrap()
+        };
         let ring = |[x, y]: [f64; 2]| [[x, y, 0.0], [0.5 * x, 0.5 * y, 10.0]];
         let points = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let w = 0.5_f64.sqrt();
@@ -187,14 +208,18 @@ mod tests {
     /// Where the net's `v` ends and how far of it is left for the offset by `along`, the cone continued
     /// Ruled by `margin`.
     fn stops(margin: f64, along: f64) -> Option<[f64; 2]> {
-        let own = cone();
+        stops_of(&cone(), margin, along)
+    }
+
+    /// [`stops`] of the cone `own`.
+    fn stops_of(own: &NurbsSurface<3>, margin: f64, along: f64) -> Option<[f64; 2]> {
         let s = Surface::from(own.clone());
         let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
         let (grown, to, _) =
             scx_surface::extend_ruled_by_margin(&s, own.domain(), margin, budget, &stop);
         let over = clamped(to, &grown.domain()).unwrap();
         let along = Length::from_mm(along);
-        let (net, left) = short_of_tip(&grown, &own, along, over, budget, &stop).unwrap()?;
+        let (net, left) = short_of_tip(&grown, own, along, over, budget, &stop).unwrap()?;
         let Surface::Nurbs(net) = net else {
             return None;
         };
@@ -219,6 +244,23 @@ mod tests {
         near(stops(20.0, -1.0), [1.999, 1.820_293]);
         near(stops(20.0, 1.0), [1.999, 1.989_01]);
         assert_eq!(stops(5.0, -1.0), None);
+    }
+
+    /// The places don't depend on the parameters the net is written with. (Only a net on 0 to 1 was cut, so of
+    /// a loft's equal sides the first was and the second, on 1 to 2, was not.)
+    #[test]
+    fn a_run_on_stops_at_the_same_places_on_other_parameters() {
+        for along in [-1.0, 1.0] {
+            let plain = stops(20.0, along).unwrap();
+            for (from, long) in [(1.0, 1.0), (-3.0, 0.1), (100.0, 40.0)] {
+                let own = cone_from(from, long);
+                let got = stops_of(&own, 20.0, along).unwrap();
+                for (a, b) in got.iter().zip(plain) {
+                    let back = (a - from) / long;
+                    assert!((back - b).abs() < 1e-9, "{from} {long} {along}: {back} {b}");
+                }
+            }
+        }
     }
 
     /// Every grant short of what the two places cost is spent, and a stop is heard; neither is taken for a net
