@@ -19,12 +19,16 @@
 //! into the edge farther on. Who builds a body with such a face has to prove that, or record it as
 //! owed; no operation builds one yet.
 //!
-//! The section is the shorter arc of the ball from `K` to `P`.
+//! The section is the shorter great arc of the ball from `K` to `P`. Where the radius is the same
+//! all along, that is where the ball touches the surface it sweeps. **Where the radius varies it is
+//! not**: the balls' envelope touches each along another circle, so beside it the sections lie a
+//! little inside or outside neighbouring balls, and a net made of them is no rolling ball's surface.
+//! Who needs that one can't take this type for it.
 //!
 //! Such a blend is no blend of two tangent supports ([`Blend::two_sided`]): what solves, fits,
 //! offsets or recognises those refuses it, or has no answer for it. Its net is made elsewhere and
-//! measured against the stations at samples ([`BlendNet::from_hold_line`]); nothing is proved of
-//! it.
+//! measured against those arcs at samples on each of its spans ([`BlendNet::from_hold_line`]), and
+//! the stations are asked at 65 places; nothing is proved of either between them.
 //!
 //! [`BlendNet::from_hold_line`]: super::BlendNet::from_hold_line
 
@@ -49,9 +53,11 @@ use super::{Blend, BlendError, NetError, Section, Size, Support};
 mod tests;
 
 /// How far apart, in millimetres, two places of a hold line that should be one may be: the centre
-/// and the plane square to the edge, the edge and the other support's rail, the stated least
-/// radius and the one read.
+/// and the plane square to the edge, the edge and the other support's rail.
 const WITHIN: f64 = 1e-5;
+
+/// How far apart, as a part of it, the stated least radius and the one read may be: rounding.
+const ROUNDING: f64 = 1e-12;
 
 /// How many parts of the edge's run [`Blend::least_hold_radius`] reads, at their ends.
 const PARTS: u32 = 64;
@@ -73,7 +79,8 @@ pub struct HoldLine {
     /// The edge's run on `cliff_curve`, the lower parameter first.
     pub cliff_span: [f64; 2],
     /// The least of the radii read at 65 stations evenly along `cliff_span`
-    /// ([`Blend::least_hold_radius`]). Between them the ball may be smaller.
+    /// ([`Blend::least_hold_radius`]), to rounding: above zero. Between them the ball may be
+    /// smaller.
     pub min_effective_r: Length,
 }
 
@@ -445,7 +452,8 @@ impl Blend {
             .map_err(BlendError::HoldLine)?
             .mm();
         let stated = hold_line.min_effective_r.mm();
-        if !is_within((stated - read).abs(), WITHIN) {
+        // (a radius read is finite and above zero, and so is one this near it)
+        if !is_within((stated - read).abs(), ROUNDING * read) {
             return Err(BlendError::HoldLine(HoldLineError::LeastRadius {
                 stated,
                 read,
@@ -586,7 +594,7 @@ impl Blend {
                     }));
                 }
                 let arc = HeldArc::of(&s).ok_or_else(|| refused(HoldLineError::NoArc { t }))?;
-                most = most.max(row_off(&arc, h.kept_support, net, t, tolerance)?);
+                most = most.max(row_off(&arc, h.kept_support, net, t, tolerance, stop)?);
             }
             out.push(([a, b], most));
         }
@@ -608,12 +616,14 @@ fn row_off(
     net: &NurbsSurface<3>,
     t: f64,
     tolerance: f64,
+    stop: &Stop,
 ) -> Result<f64, NetError> {
     let [near, far] = arc.ends;
     let [first, last] = if kept == 0 { [near, far] } else { [far, near] };
     let mut most = 0.0_f64;
     let mut before = f64::NEG_INFINITY;
     for (a, b) in pieces(net.knots(ParamAxis::V)) {
+        stop.check()?;
         for part in SAMPLE_V {
             // the end of the piece before
             if part == 0.0 && a != 0.0 {

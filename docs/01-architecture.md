@@ -1118,9 +1118,13 @@ impl Document {
 - A blend face whose round is held on an edge (`HoldLine`) is written as the record kind
   `blend_hold_line` (format version 41): the blend, which support is kept, the edge's curve, its run
   and the least radius along it, then the net with its run and tolerance, the placing, and the part
-  of the section the face is over. Reading asks of it all that building it does, and pays for that from the reader's
-  budget: the ball at each station has its centre in the plane square to the edge, and the net is
-  measured against those balls. An older header with that kind in it is refused. A held blend that is
+  of the section the face is over. Reading asks of it all that building it does, and pays for that
+  from the reader's budget: the ball at each of 65 stations has its centre in the plane square to
+  the edge, the least radius is the least of theirs, and samples on each span of the net lie within
+  its tolerance of the sections there. A section is the ball's great arc between its two contacts;
+  where the radius varies along the edge that is not the envelope of the rolling balls. Nothing is
+  proved between the samples, and nothing is said of the clearance from the faces that meet at the
+  edge. An older header with that kind in it is refused. A held blend that is
   not a face's has no record.
 
 **C9. Session or no session.**
