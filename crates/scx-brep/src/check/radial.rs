@@ -121,10 +121,13 @@ fn edge_order(
     fins: &[Fin],
     purse: &mut Purse<'_>,
 ) -> Result<Option<Owed>, FinishCause> {
-    // Each fin's use is looked for among all of its face's.
+    // Each fin's use is looked for among all of its face's, whose loops are paid for before the uses in
+    // them are counted: many fins may name one face.
+    let faces = || fins.iter().filter_map(|fin| t.faces.get(fin.face));
+    purse.count::<FinishCause>(|| faces().map(|f| f.loops.len()).sum())?;
     purse.record::<FinishCause>(|| {
-        let faces = fins.iter().filter_map(|fin| t.faces.get(fin.face));
-        faces.flat_map(|f| &f.loops).map(|l| 1 + l.uses.len()).sum()
+        let loops = faces().flat_map(|f| &f.loops);
+        loops.map(|l| 1 + l.uses.len()).sum()
     })?;
     let uses = uses_of(t, id, fins);
     let look = &mut |faces: usize| purse.units::<FinishCause>(|| faces);
