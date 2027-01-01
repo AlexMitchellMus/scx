@@ -424,7 +424,10 @@ fn held(
     // certificate (`through`).
     // perf: only for sections not already on one knot vector: their lengths, and each knot's
     // removal tried once.
-    let Unified { mut curves, moved } = unify_column(&curves)?;
+    let Unified {
+        mut curves,
+        mut moved,
+    } = unify_column(&curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -628,6 +631,14 @@ fn held(
         }
         if let Some(found) = &rows {
             compatible = found.curves(&compatible)?;
+            // The last circle drawn again as the first brought there: the rail is at one place on both.
+            if let Some(paired) = found.paired()
+                && let (Some(c), [first, .., last]) = (curves.last_mut(), per.as_mut_slice())
+            {
+                *c = paired.curve.clone();
+                last.u = first.u;
+                moved += paired.off;
+            }
             for (k, laid) in found.laid() {
                 let c = compatible
                     .curve(*k)
@@ -739,7 +750,9 @@ fn held(
     };
     let guides = Railed::of(
         Parts {
-            winding: rows.as_ref().and_then(|r| r.laid().first()?.1.winding),
+            winding: rows
+                .as_ref()
+                .and_then(|r| Some(r.laid().first()?.1.winding.as_ref()?.legs)),
             drawn: planes.iter().map(Option::is_some).collect(),
             corners,
             turned: (rows.is_some() || turns && !closed).then(|| shares.clone()),

@@ -153,8 +153,16 @@ pub struct LoftRules {
     /// the intermediate stations follow them too. Otherwise the plane of a
     /// station can meet the rail too far along it and shift the whole section.
     ///
-    /// A leg too short for its winding, whose wall would cross itself halfway or come within its fit
-    /// of that, is refused ([`LoftRefusal::TurnsWithin`](super::LoftRefusal::TurnsWithin)).
+    /// It doesn't matter where the two circles start, which way they run or what weights they have:
+    /// curves are paired by how far round from the rail they are. An outline keeps the pairs it has,
+    /// and where those don't wind with the rail this changes nothing.
+    ///
+    /// A rail that winds by more than 135 degrees in all is refused
+    /// ([`LoftRefusal::TurnUndecided`](super::LoftRefusal::TurnUndecided)).
+    /// A leg too short for its winding, whose wall would cross itself halfway, is refused
+    /// ([`LoftRefusal::TurnsWithin`](super::LoftRefusal::TurnsWithin)). So is one that comes near to that.
+    /// How near is measured, not proved, on pipes of radius 5 at tolerances from 0.0003 to 0.1. At the
+    /// coarse ones it turns away a few that would be right.
     ///
     /// This changes nothing about finding a corner. It leaves open sections,
     /// other rails, lofts without a mitre and [the earlier spacing](Self::weighted_spacing)

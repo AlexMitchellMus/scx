@@ -2064,6 +2064,121 @@ fn a_short_leg_before_or_after_a_wide_bend_follows_its_chords() {
     }
 }
 
+/// `section` gone along at another pace: each of its quarters is the same arc, with its weights times 1, `k`
+/// and `k` squared, and those the other way.
+fn repaced(section: &CurveSection, k: f64) -> CurveSection {
+    let by = [1.0, k, k * k, k, 1.0, k, k * k, k, 1.0];
+    let c = &section.curve;
+    let weights = c.weights().unwrap().iter().zip(by).map(|(w, by)| w * by);
+    let knots = c.knot_vector().clone();
+    CurveSection {
+        curve: NurbsCurve::new(knots, c.points().to_vec(), Some(weights.collect())).unwrap(),
+        plane: section.plane,
+    }
+}
+
+/// How far the wall of the pipe [`wound`] goes round `long` and `bend` is from round at its mitre, and the
+/// least it is from a leg's axis anywhere. In the plane halfway between the legs, where a row of the wall is,
+/// it is a whole 5 from both axes.
+fn at_mitre(body: &scx_brep::Brep, long: f64, bend: f64) -> (f64, f64) {
+    let (s, c) = fmath::sin_cos(bend * PI / 180.0);
+    let slope = fmath::tan(bend * PI / 360.0);
+    let (mut off, mut least, mut count) = (0.0_f64, f64::INFINITY, 0);
+    for face in body.faces() {
+        let Surface::Nurbs(net) = face.surface() else {
+            continue;
+        };
+        let mut rows = net.knots(ParamAxis::V).to_vec();
+        rows.dedup();
+        let between: Vec<f64> = rows.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+        rows.extend(between);
+        let knots = net.knots(ParamAxis::U);
+        let (from, to) = (knots[0], knots[knots.len() - 1]);
+        for v in rows {
+            for i in 0..=64 {
+                let u = from + (to - from) * f64::from(i) / 64.0;
+                let [x, y, z] = net.point([u, v], [Approach::Below; 2]).unwrap();
+                let past = y - long - x * slope;
+                let second = fmath::hypot(x * c + (y - long) * s, z);
+                let out = if past <= 0.0 {
+                    fmath::hypot(x, z)
+                } else {
+                    second
+                };
+                least = least.min(out);
+                if past.abs() < 1e-7 {
+                    count += 1;
+                    off = off.max((out - 5.0).abs());
+                }
+            }
+        }
+    }
+    assert!(count > 64, "no row at the mitre");
+    (off, least)
+}
+
+/// A circle is the same one wherever it starts, whichever way it is drawn and however fast its parameter
+/// runs, so the pipe is too: with the second one's start turned alone the wall was 3.68 from the axis at the
+/// mitre, and 1,115.848 in all, where 5 and 1,251.784 are right. Each leg is narrowest halfway, `5 cos(w / 2)`.
+#[test]
+fn a_winding_pipe_does_not_depend_on_how_its_circles_are_written() {
+    let new = LoftRules::for_new_loft();
+    let by_hand = 500.0 * PI * (2.0 + fmath::cos(67.0 * PI / 180.0)) / 3.0;
+    for (long, bend, start, winds) in [(10.0, 60.0, -67.0, 67.0), (10.24, 120.0, -60.0, 60.0)] {
+        let (first, rail, right) = wound([long; 2], bend, start, [winds; 2], 0.0);
+        if bend < 90.0 {
+            near(right, by_hand, 1e-12, "by hand");
+        }
+        let narrow = 5.0 * fmath::cos(winds * PI / 360.0);
+        for (seam, k) in [
+            (0.0, [1.0, 1.0]),
+            (0.6131, [1.0, 1.0]),
+            (1.3, [1.0, 1.0]),
+            (PI, [1.0, 1.0]),
+            (0.0, [1.0, 1.5]),
+            (1.3, [1.5, 1.0]),
+        ] {
+            let (second, ..) = wound([long; 2], bend, start, [winds; 2], seam);
+            let mut sections = [repaced(&first[0], k[0]), repaced(&second[1], k[1])];
+            let mut rail = rail.clone();
+            for turned in [false, true] {
+                let what = format!("bend {bend}, seam {seam}, weights {k:?}, turned {turned}");
+                let body = wound_loft(&sections, &rail, new).expect(&what);
+                near(volume(&body), right, 2e-4, &what);
+                let (off, least) = at_mitre(&body, long, bend);
+                assert!(off < 1e-6, "{what}: {off} from round at the mitre");
+                assert!(least > narrow - TOL, "{what}: {least} from the axis");
+                sections.reverse();
+                rail = rail.reversed();
+            }
+        }
+    }
+    // Winding by 160 degrees in all, it isn't said which way: with the start turned such a
+    // pipe came out far too small.
+    for seam in [0.0, 1.3, 0.5 * PI, 5.0] {
+        let (first, rail, _) = wound([30.0; 2], 105.0, -10.0, [80.0; 2], 0.0);
+        let (second, ..) = wound([30.0; 2], 105.0, -10.0, [80.0; 2], seam);
+        let [first, second] = [first[0].clone(), second[1].clone()];
+        let undecided = LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 });
+        let made = wound_loft(&[first, second], &rail, new).map(|_| ());
+        assert_eq!(made, Err(MakeError::from(undecided)), "seam {seam}");
+    }
+    let rail = winding_rail(false);
+    for seam in [0.0, 0.6131, 1.3] {
+        let sections = [
+            standing(0.0, 0.0, 0.0, ring(0.0)),
+            standing(-8.660254, 15.0, PI / 3.0, ring(seam)),
+        ];
+        let (how, rails) = (Loft::new(new), core::slice::from_ref(&rail));
+        let cx = &mut PlainCx::new();
+        let doc = fine();
+        let cx = &mut cx.cx(&doc);
+        let body = loft_rails(&sections, &how, rails, RailFit::Scale, accuracy(TOL), cx);
+        let what = format!("outlines, seam {seam}");
+        near(volume(&body.unwrap().body), by_hand, 1e-5, &what);
+    }
+}
+
 /// Halfway along a leg `L` long the tube that winds by `w` is `r cos(w / 2)` wide, and its wall crosses
 /// itself there where `L cos(w / 2)` is not more than `r tan(bend / 2)`. At 120 degrees with 60 round on
 /// each leg that is a leg of 10.

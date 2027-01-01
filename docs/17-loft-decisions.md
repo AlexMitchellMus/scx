@@ -57,6 +57,18 @@ a single scaling rail winding between two equal circles on two straight legs. A 
 without it keeps the former construction. With `weighted_spacing` there is no intermediate
 mitre to change. Row 4 at 35.13° then keeps its 1,568.691.
 
+**How the circles are written.** Equal parameters on the two circles are equal angles from the rail
+only where both start alike and have like weights. So a loft of curves takes the first circle, brought
+onto the last one with the rail on the rail, in place of the last one as drawn. It is the same circle
+to about the resolution, and what it is off goes into the loft's stated error. Without that, turning
+the second circle's start alone by 1.3 in row 4 gave 1,115.848, with 3.68 for the radius of 5 at the
+mitre. An outline's points are paired by its own rules, and where they don't wind with the rail it
+keeps the former construction.
+
+A rail that winds evenly by more than 135° in all is refused, as it was where both circles start alike:
+the sections could have turned the other way as well. With the second start turned, some of those were
+built before, and the ones we saw were far off.
+
 **A leg too short for its winding.** Seen along a leg of length L on which the rail winds by w,
 the tube is narrowest halfway, r cos(w / 2). About that waist the wall goes on along the leg by
 L − r tan(bend / 2) / cos(w / 2) where it goes on least. From nought down it crosses itself: at
