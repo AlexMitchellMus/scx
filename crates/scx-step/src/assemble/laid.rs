@@ -13,7 +13,8 @@
 //! far the line ends from them. A corner that only laid edges end at is on no rim, and goes with them. The gap as the file has it is reported as a raise, as before.
 //!
 //! A line that moves could come to lie past a neighbour of it, or turn about at a pole. It is laid only
-//! where it has the room ([`room`]). A corner that anything but a laid edge names, a point bound among
+//! where it has the room ([`room`]), also beside the others that are to be laid: all are found first, and
+//! only then is any moved. A corner that anything but a laid edge names, a point bound among
 //! them, stays.
 //!
 //! Left as it is, with its gap recorded along it as before: an edge whose faces are not all on one
@@ -25,7 +26,7 @@
 //! (its `docs/booleans.md`, "Seams and poles"). Laid at the import, every operation reads it so.
 
 use core::f64::consts::TAU;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, EdgeShape, VertexId};
 use scx_curve::{Curve, Line};
@@ -66,6 +67,19 @@ struct Laid {
     across_u: bool,
 }
 
+/// A seam that has the room to be laid, by all that is drawn.
+struct Proposal {
+    id: EdgeId,
+    entity: u64,
+    ends: [VertexId; 2],
+    /// The faces of its two uses.
+    faces: Vec<usize>,
+    surface: Surface,
+    laid: Laid,
+    /// How far off its surface it is drawn.
+    gap: f64,
+}
+
 /// What is read of the body before the first seam is moved, once and only where one is to be.
 #[derive(Default)]
 struct Before {
@@ -94,14 +108,99 @@ impl Assembler<'_> {
         // a pass over the edges, before any of them is moved
         work.charge(self.edges.len())?;
         self.drawn = self.size();
-        let mut laid: BTreeMap<EdgeId, Surface> = BTreeMap::new();
+        let mut proposed = Vec::new();
         let mut before = Before::default();
         for (&id, faces) in on.iter().filter(|(_, faces)| faces.len() == 2) {
-            if let Some(surface) = self.lay(id, faces, (&on, &mut before), work)? {
-                laid.insert(id, surface);
+            proposed.extend(self.propose(id, faces, (&on, &mut before), work)?);
+        }
+        let held = self.held_by_each_other(&proposed, work)?;
+        let mut laid: BTreeMap<EdgeId, Surface> = BTreeMap::new();
+        for (k, p) in proposed.into_iter().enumerate() {
+            work.charge(1)?;
+            if !held.contains(&k) {
+                laid.insert(p.id, p.surface.clone());
+                self.install(p);
             }
         }
         self.lay_corners(&laid, work)
+    }
+
+    /// The places in `proposed` of those that stay as drawn for another of them: both of each two that
+    /// share a corner and lie on one surface, or bound one face, and are not proved to go apart
+    /// ([`room::compatible`]). Each two are compared as proposed, whatever a third does, so the order of
+    /// the list does not matter: one that stays was cleared as drawn by each that is laid.
+    ///
+    /// perf: each two at a corner are paid for before they are looked at.
+    fn held_by_each_other(
+        &self,
+        proposed: &[Proposal],
+        work: &mut Work<'_>,
+    ) -> Result<BTreeSet<usize>> {
+        let zone = self.doc.resolution().zone().mm();
+        let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+        let mut held = BTreeSet::new();
+        for (k, p) in proposed.iter().enumerate() {
+            work.charge(1)?;
+            // the ones before it that end where it does, each once
+            let mut before = BTreeSet::new();
+            for v in p.ends {
+                let there = at.entry(v).or_default();
+                work.charge(1 + there.len())?;
+                before.extend(there.iter().copied().filter(|&other| other != k));
+                if there.last() != Some(&k) {
+                    there.push(k);
+                }
+            }
+            for other in before {
+                let Some(q) = proposed.get(other) else {
+                    continue;
+                };
+                let poles = match (&p.surface, &q.surface) {
+                    // compared pole by pole
+                    (Surface::Nurbs(n), Surface::Nurbs(_)) => n.points().points().len(),
+                    _ => 0,
+                };
+                work.charge(1 + poles)?;
+                let beside = p.faces.iter().any(|f| q.faces.contains(f))
+                    || one_surface(&p.surface, &q.surface);
+                if beside && !room::compatible(q, p, zone, work)? {
+                    held.extend([other, k]);
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// Puts a seam on its line, and reports the gap it had.
+    fn install(&mut self, p: Proposal) {
+        let (id, entity, gap) = (p.id, p.entity, p.gap);
+        let allowance = self.allowance();
+        if gap > allowance {
+            self.raised.push(Raise {
+                entity,
+                gap: GapKind::EdgeToFace,
+                before: allowance,
+                after: gap,
+            });
+            if let Some(size) = self.size().filter(|&size| gap * MAX_ACCURACY_RATIO > size) {
+                self.kept_on_one.push(BuildError::GapPastBody {
+                    entity,
+                    gap,
+                    size,
+                    blocked: None,
+                });
+            }
+        }
+        if let Some(edge) = self.edges.by_id_mut(id) {
+            edge.curve = p.laid.curve.clone();
+            edge.interval = p.laid.over;
+        }
+        if let Some(g) = self.draft.edge_mut(id) {
+            g.shape = EdgeShape::Curve {
+                curve: p.laid.curve,
+                interval: p.laid.over,
+            };
+        }
     }
 
     /// Puts each corner that only edges `laid` on one surface end at on that surface with them, where
@@ -193,19 +292,20 @@ impl Assembler<'_> {
         Ok(self.reach().0)
     }
 
-    /// Lays edge `id` of `faces` on their one surface, which it gives; `None` where it stays. `on` has
-    /// the uses of every edge.
-    fn lay(
-        &mut self,
+    /// The line of their one surface that edge `id` of `faces` is to be laid on; `None` where it stays.
+    /// `on` has the uses of every edge. Nothing is moved yet.
+    fn propose(
+        &self,
         id: EdgeId,
         faces: &[usize],
         (on, before): (&BTreeMap<EdgeId, Vec<usize>>, &mut Before),
         work: &mut Work<'_>,
-    ) -> Result<Option<Surface>> {
+    ) -> Result<Option<Proposal>> {
         let Some(edge) = self.edges.by_id(id) else {
             return Ok(None);
         };
-        let (entity, curve, interval) = (edge.entity, edge.curve.clone(), edge.interval);
+        let (entity, ends) = (edge.entity, edge.ends);
+        let (curve, interval) = (edge.curve.clone(), edge.interval);
         // two faces of one spline are compared pole by pole
         if let Some(Surface::Nurbs(n)) = faces
             .first()
@@ -274,34 +374,15 @@ impl Assembler<'_> {
         if !room.takes((id, faces), &surface, &laid, [within, zone], work)? {
             return Ok(None);
         }
-        let allowance = self.allowance();
-        if gap > allowance {
-            self.raised.push(Raise {
-                entity,
-                gap: GapKind::EdgeToFace,
-                before: allowance,
-                after: gap,
-            });
-            if let Some(size) = self.size().filter(|&size| gap * MAX_ACCURACY_RATIO > size) {
-                self.kept_on_one.push(BuildError::GapPastBody {
-                    entity,
-                    gap,
-                    size,
-                    blocked: None,
-                });
-            }
-        }
-        if let Some(edge) = self.edges.by_id_mut(id) {
-            edge.curve = laid.curve.clone();
-            edge.interval = laid.over;
-        }
-        if let Some(g) = self.draft.edge_mut(id) {
-            g.shape = EdgeShape::Curve {
-                curve: laid.curve,
-                interval: laid.over,
-            };
-        }
-        Ok(Some(surface))
+        Ok(Some(Proposal {
+            id,
+            entity,
+            ends,
+            faces: faces.to_vec(),
+            surface,
+            laid,
+            gap,
+        }))
     }
 }
 
@@ -473,6 +554,17 @@ mod tests {
         edges: &[(&Curve, [f64; 2])],
         same_sense: bool,
     ) -> Assembler<'a> {
+        seamed_at(doc, surface, edges, same_sense, None)
+    }
+
+    /// [`seamed`], with every end within 0.1 of `corner` at a vertex there, which may lie off them all.
+    fn seamed_at<'a>(
+        doc: &'a Document,
+        surface: &Surface,
+        edges: &[(&Curve, [f64; 2])],
+        same_sense: bool,
+        corner: Option<Point3>,
+    ) -> Assembler<'a> {
         let shell = ShellSpec {
             entity: 1,
             role: crate::ShellRole::Outer,
@@ -490,6 +582,7 @@ mod tests {
         for (&(curve, over), entity) in edges.iter().zip(12..) {
             let ends = over.map(|t| {
                 let p = curve.point(t);
+                let p = corner.filter(|c| c.distance(p) < 0.1).unwrap_or(p);
                 let had = asm.vertices.iter().find(|v| v.2.distance(p) < 1e-9);
                 let key = had.map_or(100 + asm.vertices.len() as u64, |v| v.0);
                 asm.add_vertex(key, p).unwrap()
@@ -872,6 +965,113 @@ mod tests {
                         assert_eq!(was, laid, "{shear} {name} {turned:?} {seam_first}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Two lines over [`flat`] that go opposite ways from a corner at the origin, which is off both. The feet
+    /// of their starts are `2 x` apart, past each other. `turned`: drawn to the corner.
+    fn opposite(x: f64, turned: [bool; 2]) -> [Curve; 2] {
+        [(1.0, turned[0]), (-1.0, turned[1])].map(|(s, turned)| {
+            let mut ends = vec![
+                [-s * x, s * 0.0005, 0.02],
+                [s * (1.0 - x), -s * 0.0005, 0.02 + (x + 5e-7) / 0.02],
+            ];
+            if turned {
+                ends.reverse();
+            }
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots, ends, None).unwrap()))
+        })
+    }
+
+    /// The square from -2 to 2 at height 0, as a spline.
+    fn flat() -> Surface {
+        let knots = || KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+        let net = vec![
+            [-2.0, -2.0, 0.0],
+            [-2.0, 2.0, 0.0],
+            [2.0, -2.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ];
+        let net = Net::new(2, 2, net).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// Each of the two new lines clears the other as drawn, and the two would run on each other for 20
+    /// resolutions, or four: both stay as drawn. From one foot both are laid. Whichever is listed first,
+    /// drawn to the corner or from it, on one face or on two of one surface.
+    #[test]
+    fn two_seams_that_would_be_laid_on_each_other_both_stay() {
+        let doc = Document::default();
+        for (x, laid) in [(1e-4, 0), (2e-5, 0), (0.0, 2)] {
+            for turned in [[false, false], [true, false], [false, true], [true, true]] {
+                let [a, b] = opposite(x, turned);
+                for two in [[&a, &b], [&b, &a]] {
+                    for split in [false, true] {
+                        let both = two.map(|c| (c, [0.0, 1.0]));
+                        let mut asm = seamed_at(&doc, &flat(), &both, true, Some(Point3::ORIGIN));
+                        let shared = |v| asm.edges.iter().all(|e| e.ends.contains(&v));
+                        assert!(asm.edges.first().unwrap().ends.into_iter().any(shared));
+                        if split {
+                            let second = asm.edges[1].id;
+                            let all = core::mem::take(&mut asm.faces[0].loops[0]);
+                            let (uses, left) = all.into_iter().partition(|u| u.0 == second);
+                            asm.faces[0].loops[0] = left;
+                            asm.add_face(FaceSpec {
+                                entity: 91,
+                                shell: 0,
+                                surface: flat(),
+                                natural: true,
+                                bounds: vec![BoundSpec {
+                                    uses,
+                                    outer: true,
+                                    pcurves: Vec::new(),
+                                }],
+                                points: Vec::new(),
+                            });
+                        }
+                        let was: Vec<Curve> = asm.edges.iter().map(|e| e.curve.clone()).collect();
+                        asm.lay_seams(&mut Budget::new(1 << 24), &Stop::new())
+                            .unwrap();
+                        let name = format!("{x} {turned:?} {split}");
+                        assert_eq!(asm.raised.len(), laid, "{name}");
+                        let moved = asm.edges.iter().zip(&was).filter(|(e, c)| e.curve != **c);
+                        assert_eq!(moved.count(), laid, "{name}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The comparison of two proposed lines is paid for and hears the stop, like the rest.
+    #[test]
+    fn comparing_two_proposed_seams_is_paid_for_and_hears_the_stop() {
+        let doc = Document::default();
+        for (x, laid) in [(1e-4, 0), (0.0, 2)] {
+            let [a, b] = opposite(x, [false, false]);
+            let lay = |units: u64, look: Option<usize>| {
+                let both = [(&a, [0.0, 1.0]), (&b, [0.0, 1.0])];
+                let mut asm = seamed_at(&doc, &flat(), &both, true, Some(Point3::ORIGIN));
+                let (mut budget, stop) = (Budget::new(units), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                work.looks.1 = look;
+                let done = asm.lay_all(&mut work).map_err(|e| e.kind());
+                let looks = work.looks.0;
+                (done, budget.used(), looks, asm.raised.len())
+            };
+            let (done, needs, looks, raised) = lay(1 << 24, None);
+            assert_eq!((done, raised), (Ok(()), laid));
+            assert_eq!(lay(needs, None).0, Ok(()));
+            // the comparison and what follows it are the last of the work
+            for less in 1..=needs.min(40) {
+                let short = lay(needs - less, None);
+                assert_eq!(short.0, Err(ErrorKind::Exhausted), "{less}");
+            }
+            for k in 1..=looks {
+                assert_eq!(lay(1 << 24, Some(k)).0, Err(ErrorKind::Cancelled), "{k}");
             }
         }
     }

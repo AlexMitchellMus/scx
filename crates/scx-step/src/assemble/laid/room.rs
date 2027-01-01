@@ -19,10 +19,11 @@
 //! - the wall is wider there than twice what the line may move to either side, or is at its pole
 //!   ([`narrow`]).
 //!
-//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. Two
-//! laid from one corner both start from its foot, each moved along one parameter of the wall only, and
-//! run along the other. At one fixed value of the same parameter they start at one point and go apart;
-//! at two values they do not meet; and one along each parameter meet at most once.
+//! Every edge is read as the file draws it, not as laid, so the order of the seams changes nothing. That
+//! says nothing of two that are both to be laid. Two that share no corner were farther apart than either
+//! moves twice, and stay apart. Two that share one may start at different places: the corner can lie off
+//! both, and each starts at the foot of its own end. Their new lines are compared with each other before
+//! any is laid ([`compatible`]), and both stay as drawn where they are not proved to go apart.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use core::ops::ControlFlow;
@@ -42,7 +43,7 @@ use scx_surface::Surface;
 
 use super::super::seam::Work;
 use super::super::{Assembler, Result, box_over};
-use super::Laid;
+use super::{Laid, Proposal};
 
 /// The cosine of the least angle at which a neighbour may leave the corner of a seam, and of the least
 /// between it and the seam run on backwards for the two to count as crossing ways.
@@ -334,6 +335,66 @@ impl Room {
         }
         Ok(true)
     }
+}
+
+/// Whether the lines proposed for two seams that share a corner are proved to leave each other there and
+/// meet nowhere else: at each shared corner their first runs are [`parted`], from where each line
+/// starts, and all the rest of one is farther than the zone from all the rest of the other.
+///
+/// The two are taken in an order of their own places, so it does not matter which is given first.
+///
+/// perf: two runs for each shared corner, and pieces of the two lines where they are near.
+pub(super) fn compatible(
+    a: &Proposal,
+    b: &Proposal,
+    zone: f64,
+    work: &mut Work<'_>,
+) -> Result<bool> {
+    work.charge(1)?;
+    let places = |p: &Proposal| {
+        // one zero, whatever its sign
+        let of = |t: f64| {
+            let q = p.laid.curve.point(t);
+            [q.x, q.y, q.z].map(|x| x + 0.0)
+        };
+        [of(p.laid.over.min()), of(p.laid.over.max())]
+    };
+    let [x, y] = [places(a), places(b)];
+    let order = (x.iter().flatten().zip(y.iter().flatten()))
+        .map(|(p, q)| p.total_cmp(q))
+        .find(|o| o.is_ne());
+    let [a, b] = if order == Some(core::cmp::Ordering::Greater) {
+        [b, a]
+    } else {
+        [a, b]
+    };
+    let [one, two]: [Piece<'_>; 2] = [a, b].map(|p| (&p.laid.curve, p.laid.over));
+    let mut but = Vec::new();
+    for (k, v) in a.ends.into_iter().enumerate() {
+        for (l, w) in b.ends.into_iter().enumerate() {
+            if v != w {
+                continue;
+            }
+            // at a pole there is no way to tell the two apart
+            let Some(n) =
+                (a.laid.ends.get(k)).and_then(|&p| a.surface.normal(p, [Approach::Above; 2]))
+            else {
+                return Ok(false);
+            };
+            let (Some(s), Some(t)) = (run(one, k == 0, n, work)?, run(two, l == 0, n, work)?)
+            else {
+                return Ok(false);
+            };
+            let from =
+                |c: Piece<'_>, first: bool| c.0.point(if first { c.1.min() } else { c.1.max() });
+            let off = from(two, l == 0) - from(one, k == 0);
+            if !parted(&s, &t, off - *n * off.dot(*n), zone) {
+                return Ok(false);
+            }
+            but.push((s.over, t.over));
+        }
+    }
+    Room::apart(one, two, zone, &but, work)
 }
 
 /// What reading a piece of `curve` costs.
