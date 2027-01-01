@@ -226,6 +226,7 @@ mod sc_repin_c41_booleans;
 mod sc_repin_c42_booleans;
 mod sc_repin_c44_booleans;
 mod sc_repin_c45_booleans;
+mod sc_repin_c46_booleans;
 mod sc_sheet_cuts;
 mod sc_smlib_ops_boolean;
 mod scaled_trace;
