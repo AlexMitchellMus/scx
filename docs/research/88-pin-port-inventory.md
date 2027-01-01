@@ -180248,11 +180248,12 @@ was refused (`SharedWhy::NoneRunsOn`). The module docs of `crates/scx-offset/src
   among others: `uneven_bend.rs`. The wall may go on in a neighbour with no crease between (a floor in two halves).
   Such bends are found on the sheet before any layer is made: a straight rim runs on where its far end is nearer to the line than the resolution.
   One that leans further is the ordinary thicken's, as before.
-- **Still refused:** a ring of walls with one such bend; a wall that ends, or has a hole, nearer to the bend than the strip its solid needs; to the inside,
+- **A ring** of walls with one such bend (#4352): its two walls are one side, which is made without the strips beside the bend, so its two ends don't meet there.
+- **Still refused:** a wall that ends, or has a hole, nearer to the bend than the strip its solid needs; to the inside,
   a lower wall whose top falls or rises from the bend, where the bend is under a right angle and the wall isn't the same to both sides, or where a
   foot of the two walls is slanted too (`Corner`).
-- **solidcore** (pin ad0b97bd24) builds two walls of different heights to one side with the same volumes, the slanted foot included, and also the ring and the
-  slanted top with a slanted foot, which are refused here. Half to each side it loses most of the higher wall (docs/12, `uneven-bend-thickened-to-both-sides-loses-a-wall`).
+- **solidcore** (pin ad0b97bd24) builds two walls of different heights to one side with the same volumes, the slanted foot included, the ring, and also the
+  slanted top with a slanted foot, which is refused here. Half to each side it loses most of the higher wall (docs/12, `uneven-bend-thickened-to-both-sides-loses-a-wall`).
 - **solidcore** sews such walls two by two in the order given, so which make a bend, and the side, go by that order.
 - **Table**, volumes from the section by hand (areas of four-sided figures, less what they share), full check, exact and sampled proofs: the issue's walls in 24 orders and
   with each of the 16 choices of faces turned; 57 drawn fans of four and six walls, walls 0.05, 0.5 and 3, sizes 1/100, 1 and 100, 1,848 tries. None wrong, none refused.

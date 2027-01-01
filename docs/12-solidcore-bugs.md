@@ -4437,6 +4437,7 @@ A ring slid by just the width of its hole is another (row PF7805): a ring of rad
 - Input: walls 20 x 10 and 15 x 6, upright on one line at a right angle, sewn at 1e-5, thickened by 1 with `symmetric`.
 - Truth: 290 mm^3. The walls are 200 and 90, and what they share inside the bend is as much as the corner outside it adds.
 - solidcore (pin ad0b97bd24, `solidcore_ops::offset::thicken`, every fix on, with and without certifying): `Ok`, 87.000000 mm^3, less than the lower wall alone. With the lower wall's foot rising by 3 it is 64.525 of 267.508333. Two walls 10 high are right, 350. To one side it is right: 284 and 296, and 261.533333 and 273.533333 with the slanted foot.
+- A ring of four walls round a square of 20, 6 high, the top of one rising to 10 at one end, is 354 half to each side, for 519.991667. To one side it is right.
 - Why: not traced.
 - scx: 290 and 267.508333. Tests: `crates/scx-offset/tests/thicken_walls_on_a_line.rs`, `uneven_bends.rs` (row PF12895).
 

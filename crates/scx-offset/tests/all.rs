@@ -431,6 +431,7 @@ mod turned_back_wall;
 mod turned_hollow;
 mod twisted_joins;
 mod uneven_bends;
+mod uneven_rings;
 mod used_up;
 mod wall_on_a_slope;
 mod wall_over_a_rim_round;
