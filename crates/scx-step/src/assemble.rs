@@ -4138,7 +4138,7 @@ fn one_surface(a: &Surface, b: &Surface) -> bool {
 }
 
 /// A box certified to hold `curve` over `interval`. `None` for one that is not finite.
-fn box_over(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
+pub(crate) fn box_over(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
     let (a, b) = (interval.min(), interval.max());
     if a >= b {
         return Extent3d::from_point(curve.point(a));

@@ -11224,3 +11224,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #4048): `Draft::Other`. Weights are compared by their ratio.
 - Evidence: `crates/scx-bodyq/src/walls.rs` `a_wall_bowed_by_its_weights_is_not_straight` (level rows too), `crates/scx-bodyq/tests/walls.rs` `a_wall_that_bulges_by_its_weights_is_other_whatever_factor_they_share`.
 - Row: PF13410.
+
+### `step-ball-with-a-face-on-each-seam-edge-is-dropped`
+
+**A ball bounded by its seam alone, the seam written as two edges and a face on one or both of them, is left out of the sheet.**
+- Input: an open shell, uncertainty 0.01 mm. A ball of radius 5 whose seam, the half circle y > 0 in z = 0, is two edges; a half disc of radius 5 on the first and half a ring out to 7 on the second.
+- Truth: three faces, 100 pi, 12.5 pi and 12 pi mm2.
+- solidcore (ad0b97bd24, run): the half disc and the half ring alone, 39.27 and 37.70 mm2, no failure told; with the half disc only, the half disc alone. The same for the ball as a revolution and as a rational spline.
+- scx (PF13398): refused, `step_waits_non_manifold`; more than two faces round one line are not built yet.
+- Evidence: `crates/scx-step/tests/tp_step.rs` `a_ball_with_a_flat_on_each_edge_of_its_seam_is_not_left_out`.
+- Row: PF13398.

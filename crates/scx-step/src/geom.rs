@@ -454,7 +454,7 @@ pub(crate) fn knots_joined(s: &geom::Surface, accuracy: Accuracy) -> Option<Knot
 /// domain, as the pin reads them (`assembly::spline_surface`), so its boundary is its end lines
 /// and a closed one's are one. Breaks join exactly only ([`nurbs_joined`]).
 /// A side that is one point to rounding is marked so ([`marked`]).
-fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
+pub(crate) fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
     Ok(marked(nurbs_joined(b, None)?.0))
 }
 

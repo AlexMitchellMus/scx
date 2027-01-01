@@ -2113,6 +2113,9 @@ struct Joins {
     /// The closed `EDGE_CURVE`s at the ends of walls left out ([`Reading::hairpins`]): left
     /// out of every loop, except an outer bound of nothing else, which stays whole.
     cut: BTreeSet<u64>,
+    /// Whether the faces joined to each loop asked about leave no border, by the loop's place in
+    /// the body's ([`slivers::FileFaces`]).
+    closed: BTreeMap<usize, bool>,
     /// What was joined, in the body's order.
     notes: Vec<Note>,
 }
