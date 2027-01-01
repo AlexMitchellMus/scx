@@ -962,6 +962,35 @@ pub struct JointEnd {
     pub sign: f64,
 }
 
+/// Why a sampled march's step has no joint at a knot line ([`Blend::rail_joint_sampled`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointRefused {
+    /// What was not read.
+    pub cause: RailError,
+    /// Where the piece past the line has no station at the step's start: a parameter to step to on
+    /// the near piece and ask again from. That piece is read there run on over the line by its own
+    /// polynomial, which a narrow piece's bears only for a short way. `None` where anything else
+    /// was not read, or that parameter is not strictly inside the step.
+    pub nearer: Option<f64>,
+}
+
+impl From<RailError> for JointRefused {
+    fn from(cause: RailError) -> Self {
+        Self {
+            cause,
+            nearer: None,
+        }
+    }
+}
+
+/// Half the way from `from` to where its rate predicts the crossing of `line`, whatever the length
+/// of the step to `t1` that failed; `None` where that is not strictly inside the step.
+fn nearer_to(line: KnotLine, from: &RailKnot, t1: f64) -> Option<f64> {
+    let i = line.index();
+    let t = from.t() + 0.5 * (line.knot - at4(from.x(), i)) / at4(from.velocity(), i);
+    ((t - from.t()) * (t1 - t) > 0.0).then_some(t)
+}
+
 /// A rail crossing a [`KnotLine`] as two blends joined at one station (the pin's sided
 /// station at a `C0` knot, research 80 `BL45c` decision 3): the near blend, whose crossed
 /// support is the piece the march comes from, and the far blend, on the piece it goes on
@@ -1094,6 +1123,10 @@ impl Blend {
     /// NURBS surface or a knot the split refuses. The piece keeps the supports before the
     /// first cut and the lines cut ([`Blend::turned_back`]).
     pub(super) fn piece(&self, line: KnotLine, below: bool) -> Option<Self> {
+        #[cfg(test)]
+        if line.knot.to_bits() == tests::COUNTED.to_bits() {
+            tests::CUTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
         let mut supports = self.supports().clone();
         let s = supports.get_mut(line.support)?;
         let Surface::Nurbs(n) = s.surface() else {
@@ -1199,23 +1232,6 @@ impl Blend {
             .flatten()
             .filter(|&k| sliver(k))
             .min_by(|a, b| (a - pt.mid()).abs().total_cmp(&(b - pt.mid()).abs()))
-    }
-
-    /// Where a sampled march from `from` steps when the piece of `line`'s support past it has no
-    /// station at `from` ([`Blend::rail_joint_sampled`] reads that piece there, run on over the
-    /// line by its own polynomial, which a narrow piece's bears only for a short way): half the way
-    /// to the line, as the crossed unknown's rate there says. `None` where that piece has one, or
-    /// `from` is no longer short of the line.
-    #[must_use]
-    pub fn nearer_to(&self, line: KnotLine, from: &RailKnot, t1: f64) -> Option<f64> {
-        let i = line.index();
-        let (x, v) = (at4(from.x(), i), at4(from.velocity(), i));
-        let far = self.piece(line, x >= line.knot)?;
-        if far.station_from(from.t(), from.ahead(0.0)).is_ok() {
-            return None;
-        }
-        let t = from.t() + 0.5 * (line.knot - x) / v;
-        ((t - from.t()) * (t1 - t) > 0.0).then_some(t)
     }
 
     /// Whether a span of the net between the station at `t`, its feet near `at`, and the run's
@@ -1549,7 +1565,8 @@ impl Blend {
     /// [`RailError::KnotLine`] over `[from, t1]` where a piece is not cut, the far piece's
     /// foot at `from` is already past the line (no bracket; the pin's Defect), a station is
     /// not solved, or the secant does not reach the line in the pin's 60 rounds (the pin's
-    /// Defect).
+    /// Defect). Where it is the far piece's station at `from` that is not solved, with the
+    /// shorter step to ask again after ([`JointRefused::nearer`]).
     pub fn rail_joint_sampled(
         &self,
         line: KnotLine,
@@ -1558,7 +1575,7 @@ impl Blend {
         t1: f64,
         seen: Option<[f64; 4]>,
         tol: f64,
-    ) -> Result<Option<RailJoint>, RailError> {
+    ) -> Result<Option<RailJoint>, JointRefused> {
         let t0 = from.t();
         let refuse = || RailError::KnotLine {
             t: [t0.min(t1), t0.max(t1)],
@@ -1607,11 +1624,22 @@ impl Blend {
             let g = side * (at4(station_x(&st), i) - k);
             Ok((st, g))
         };
-        let (_, g1) = solve(t1)?;
+        // why the far piece has no station at `from`, with the shorter step to ask again after
+        let unread = |cause| JointRefused {
+            cause,
+            nearer: nearer_to(line, from, t1),
+        };
+        let g1 = match solve(t1) {
+            Ok((_, g1)) => g1,
+            Err(cause) => {
+                solve(t0).map_err(unread)?;
+                return Err(cause.into());
+            }
+        };
         if !(g1 > 0.0) {
             return Ok(None);
         }
-        let (s0, g0) = solve(t0)?;
+        let (s0, g0) = solve(t0).map_err(unread)?;
         let reach = 1.0e-12 * (1.0 + k.abs());
         // t2 1218zzCA: the secant's residual is in the support's parameter units, which a
         // support's parametrisation scales however it likes (u knots `h` apart read a foot
@@ -1722,7 +1750,7 @@ impl Blend {
                     let (mn, _) = fold(&near, &sn0).ok_or_else(refuse)?;
                     let (mf, _) = fold(&far, &s0).ok_or_else(refuse)?;
                     if !jumps_within([mn, mf], tol) {
-                        return Err(refuse());
+                        return Err(refuse().into());
                     }
                     (
                         t0,

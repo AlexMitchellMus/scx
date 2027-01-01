@@ -15,10 +15,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, NoItems, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, FaceId, Origin};
 use scx_check::{Class, Scope, Undecided};
 use scx_num::budget::Stop;
 use scx_num::fmath::{atan2, cos, sin};
@@ -59,20 +59,25 @@ fn blended(
     size: Size,
     section: Section,
     proofs: Proofs,
-) -> Result<Brep, InsertError> {
+) -> Result<Done<NoItems>, InsertError> {
     let ask = BlendAsk {
         edges,
         size,
         section,
     };
     under(proofs, |cx| {
-        blend_with(body, &[ask], &BlendOptions::default(), cx).map(|b| b.done.body)
+        blend_with(body, &[ask], &BlendOptions::default(), cx).map(|b| b.done)
     })
 }
 
 /// The chamfered bar, all of it made under `proofs`, the hole's seam at `hole` degrees from the bar's
-/// axis and the bar's at `bar` from +y, and a point on the chamfer's outer and on its inner edge.
-fn chamfered(m: Mouth, [hole, bar]: [f64; 2], proofs: Proofs) -> (Brep, [[f64; 3]; 2]) {
+/// axis and the bar's at `bar` from +y, the chamfer's faces, and a point on its outer and on its
+/// inner edge.
+fn chamfered(
+    m: Mouth,
+    [hole, bar]: [f64; 2],
+    proofs: Proofs,
+) -> (Brep, Vec<FaceId>, [[f64; 3]; 2]) {
     let (h, b) = (hole.to_radians(), bar.to_radians());
     let along = frame([-30.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, cos(b), sin(b)]);
     let down = frame([0.0, m.y, 0.0], [0.0, 0.0, 1.0], [cos(h), sin(h), 0.0]);
@@ -95,13 +100,30 @@ fn chamfered(m: Mouth, [hole, bar]: [f64; 2], proofs: Proofs) -> (Brep, [[f64; 3
     mouth.sort_unstable();
     mouth.dedup();
     let size = Size::Chamfer(Chamfer::Equal(mm(m.chamfer)));
-    let body = blended(&body, mouth, size, Section::Chord, proofs).unwrap();
+    let done = blended(&body, mouth.clone(), size, Section::Chord, proofs).unwrap();
+    let chamfer = made_along(&done, &mouth);
+    assert!(!chamfer.is_empty());
     let t = atan2(z, y) + m.chamfer / BAR;
     let outer = [0.0, BAR * cos(t), BAR * sin(t)];
-    (body, [outer, [0.0, y, z - m.chamfer]])
+    (done.body, chamfer, [outer, [0.0, y, z - m.chamfer]])
 }
 
-fn rounded(body: &Brep, at: [f64; 3], m: Mouth, proofs: Proofs) -> Result<Brep, InsertError> {
+/// The faces of `done` made along one of `edges` of the body it was made from.
+fn made_along(done: &Done<NoItems>, edges: &[EdgeId]) -> Vec<FaceId> {
+    let faces = done.body.faces().map(scx_brep::Face::id);
+    let along = |f: &FaceId| {
+        let origins = done.changes.faces.origins(*f);
+        origins.is_some_and(|o| edges.iter().any(|e| o.contains(Origin::Edge(*e))))
+    };
+    faces.filter(along).collect()
+}
+
+fn rounded(
+    body: &Brep,
+    at: [f64; 3],
+    m: Mouth,
+    proofs: Proofs,
+) -> Result<Done<NoItems>, InsertError> {
     let size = Size::Radius(mm(m.round));
     blended(body, vec![edge_at(body, at)], size, Section::Circle, proofs)
 }
@@ -109,23 +131,32 @@ fn rounded(body: &Brep, at: [f64; 3], m: Mouth, proofs: Proofs) -> Result<Brep, 
 fn rounds(m: Mouth, want: [f64; 2], seams: &[[f64; 2]]) {
     for &seam in seams {
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let (body, at) = chamfered(m, seam, proofs);
+            let (body, chamfer, at) = chamfered(m, seam, proofs);
             for (p, want) in at.into_iter().zip(want) {
                 let tag = format!("seams {seam:?}, {proofs:?}, {want}");
-                let got = rounded(&body, p, m, proofs).unwrap_or_else(|e| panic!("{tag}: {e}"));
+                let done = rounded(&body, p, m, proofs).unwrap_or_else(|e| panic!("{tag}: {e}"));
+                let round = made_along(&done, &[edge_at(&body, p)]);
+                let left: Vec<FaceId> = (chamfer.iter())
+                    .flat_map(|f| done.changes.faces.kept(*f))
+                    .collect();
+                assert!(!round.is_empty() && !left.is_empty(), "{tag}");
+                let got = done.body;
                 let v = vol(&got);
                 assert!((v - want).abs() < 1e-9 * want, "{tag}: {v}");
                 let report = under(proofs, |cx| {
                     scx_check::check(&got, cx, Scope::Full).unwrap()
                 });
                 // proved routes only: whether the chamfer and the round meet off their shared
-                // edge is left open at some seams, as it was where these were built before
+                // edge is left open at some seams, as it was where these were built before. No
+                // other pair may be
+                let theirs = |a: &FaceId, b: &FaceId| left.contains(a) && round.contains(b);
                 let open = usize::from(matches!(proofs, Proofs::Prove));
                 assert!(
                     report.list.is_empty()
                         && report.undecided.len() <= open
                         && (report.undecided.iter())
-                            .all(|u| matches!(u, Undecided::SsiRefused { .. }))
+                            .all(|u| matches!(u, Undecided::SsiRefused { a, b, .. }
+                                if theirs(a, b) || theirs(b, a)))
                         && report.class == Class::Solid,
                     "{tag}: {report:?}"
                 );
