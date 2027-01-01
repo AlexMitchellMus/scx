@@ -1864,7 +1864,7 @@ mod tests {
             let size = [50.0, 30.0, 20.0].map(Length::from_mm);
             let b = scx_make::block(&at([0.0; 3]), size, cx).unwrap().body;
             let along = |e: &scx_brep::Edge<'_>| {
-                let ends = [e.start(), e.end()].map(|v| v.point());
+                let ends = [e.start(), e.end()].map(scx_brep::Vertex::point);
                 ends.iter().all(|p| p.x == 0.0 && p.z == 20.0)
             };
             let e = b.edges().find(along).unwrap();
