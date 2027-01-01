@@ -660,9 +660,10 @@ mod tests {
             })
         };
         let stations: Vec<f64> = (0..64_u8).map(|i| f64::from(i) / 63.0).collect();
-        let samples = stations.iter().map(|&v| {
-            let form = patch(|r, c| 1.0 + 0.3 * r * c - 0.2 * r, v);
-            let support: Jet = patch(|r, c| 0.5 * r + 0.1 * r * r + 0.4 * c * (3.0 - c), v);
+        let side = |r: f64, c: f64| 0.5 * r + 0.1 * r * r + 0.4 * c * (3.0 - c);
+        let sample = |form: fn(f64, f64) -> f64, v: f64| {
+            let form = patch(form, v);
+            let support: Jet = patch(side, v);
             let [_, su, sv, ..] = partials(&support);
             let station = Station {
                 across: [1.0, 0.0],
@@ -678,7 +679,7 @@ mod tests {
                 support,
             };
             (station, target, form, form)
-        });
+        };
         let response: Vec<Vec<[f64; 6]>> = stations
             .iter()
             .map(|&v| {
@@ -689,13 +690,25 @@ mod tests {
                 cubic(v).iter().map(influence).collect()
             })
             .collect();
-        let moves = step(samples, &response, None, 0, 1e-6, 60.0).unwrap();
+        let samples = |form| stations.iter().map(move |&v| sample(form, v));
+        let moves = step(
+            samples(|r, c| 1.0 + 0.3 * r * c - 0.2 * r),
+            &response,
+            None,
+            0,
+            1e-6,
+            60.0,
+        )
+        .unwrap();
         // The edge drops straight onto the controls of the support's side.
         let exact = [-1.0, -0.2, -0.2, -1.0].map(|z| Vec3::new(0.0, 0.0, z));
         assert_eq!(moves.len(), exact.len());
         for (got, want) in moves.iter().zip(exact) {
             assert!((*got - want).length() < 1e-9, "{got:?} is not {want:?}");
         }
+        // A patch that meets the side already stays as it is.
+        let moves = step(samples(side), &response, None, 0, 1e-6, 60.0).unwrap();
+        assert_eq!(moves, vec![Vec3::ZERO; 4]);
     }
 
     #[test]

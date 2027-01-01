@@ -179,6 +179,10 @@ pub fn damped_least_squares(
     if result.iter().any(|v| !v.is_finite()) {
         return Err(RegularizedError::NotFinite);
     }
+    // No change is as good as itself, whatever the targets are.
+    if result.iter().all(|x| *x == 0.0) {
+        return Ok(result);
+    }
     // perf: one more product of `A` and `x`, little beside the factors, and a second with its
     // rounding carried along only where the first does not settle it
     let as_good = |with| as_good_as_no_change(coefficients, rhs, damping, &result, with);
@@ -594,6 +598,28 @@ mod tests {
                 let x = x.expect("a fit");
                 let off = x[0] / target / unit[0] - 1.0;
                 assert!(off.abs() < 1e-14, "{count} {target}: {x:?}");
+            }
+        }
+    }
+
+    /// Conditions that are met already ask for no change, in either space and at any size of the
+    /// coefficients, none at all included; so do conditions without a coefficient, whatever their
+    /// targets.
+    #[test]
+    fn conditions_met_already_give_no_change() {
+        for v in [0.0, 1e-100, 1e-5, 1.0, 1e4] {
+            for unknowns in [1, 2, 3] {
+                // (the last unknown of three is in no condition)
+                let row: Vec<f64> = [v, 0.7 * v, 0.0].into_iter().take(unknowns).collect();
+                for count in [1, 2, 4] {
+                    let rows = vec![row.clone(); count];
+                    let targets: &[f64] = if v == 0.0 { &[0.0, 1.0] } else { &[0.0] };
+                    for &target in targets {
+                        let x = damped_least_squares(&rows, &vec![target; count], unknowns, 1e-10);
+                        let what = format!("{v} {unknowns} {count} {target}: {x:?}");
+                        assert!(x.is_ok_and(|x| x == vec![0.0; unknowns]), "{what}");
+                    }
+                }
             }
         }
     }
