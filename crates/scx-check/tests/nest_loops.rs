@@ -19,7 +19,7 @@ use scx_brep::{
     RegionId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_check::{CheckError, Finding, Findings, Scope, Undecided, Why, check};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -492,6 +492,95 @@ fn two_spline_rims_are_as_clear_as_two_circles() {
         for splines in [false, true] {
             let found = full(&annulus(big, gap, splines));
             assert!(found.is_clean(), "{big} {gap} {splines}: {found:?}");
+        }
+    }
+}
+
+/// One rim round another, `curves` the outer and the inner, each whole from 0 to a turn or as the spline it is;
+/// `turned` gives the inner one the lower edge id.
+fn ring_of(curves: [Curve; 2], splines: bool, turned: bool) -> Brep {
+    let curves = curves.map(|c| {
+        if splines {
+            let n = c.nurbs_over(Extent1d::new(0., TAU).unwrap()).unwrap();
+            let d = n.domain();
+            (Curve::Nurbs(n.into()), [d.min(), d.max()])
+        } else {
+            (c, [0., TAU])
+        }
+    });
+    let at = curves.each_ref().map(|(c, [lo, _])| c.point(*lo));
+    let mut s = Sheet::new(&at.map(|p| [p.x, p.y]));
+    let mut uses = [None; 2];
+    for i in if turned { [1, 0] } else { [0, 1] } {
+        let (c, [lo, hi]) = curves[i].clone();
+        uses[i] = Some(s.edge(c, lo, hi, i, i));
+    }
+    let [a, b] = uses.map(Option::unwrap);
+    s.on(&[vec![(a, Sense::Forward)], vec![(b, Sense::Reversed)]])
+}
+
+fn ellipse(x: f64, long: f64, wide: f64) -> Curve {
+    let f = Frame::new(Point3::new(x, 0., 0.), Vec3::Z, Vec3::new(0.8, 0.6, 0.)).unwrap();
+    let [a, b] = [long, wide].map(Length::from_mm);
+    Curve::Ellipse(Ellipse::new(f, a, b, Sense::Forward).unwrap())
+}
+
+/// The rim of a round wall that leans 7e-6 rad, or 5e-4, beside a true circle: an ellipse a hair off round, clear of
+/// the circle it stands off, and open where it does not.
+#[test]
+fn a_leaning_rim_beside_a_circle_is_read_as_round() {
+    for lean in [7e-6_f64, 5e-4] {
+        for (off, gap, clear) in [
+            (0., 1.001e-5, true),
+            (0., 0.99e-5, false),
+            (7e-5, 2e-5, true),
+            (7e-5, 0.99e-5, false),
+            (0., 1e-3, true),
+        ] {
+            let c = Circle::new(Frame::WORLD, Length::from_mm(3.), Sense::Forward).unwrap();
+            let long = 3. - gap - off;
+            let inner = ellipse(off, long, long * scx_num::fmath::cos(lean));
+            for splines in [false, true] {
+                for turned in [false, true] {
+                    let found = full(&ring_of([Curve::Circle(c), inner.clone()], splines, turned));
+                    let tag = format!("{lean} {off} {gap} {splines} {turned}");
+                    assert_eq!(found.is_clean(), clear, "{tag}: {found:?}");
+                    assert!(!found.ran_short(), "{tag}");
+                }
+            }
+        }
+    }
+}
+
+/// Two pointed holes tip to tip, `gap` between the tips, turned by `turn` and moved by `shift`.
+fn tip_to_tip(gap: f64, turn: f64, shift: f64, swap: bool) -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos(turn);
+    let at = |x: f64, y: f64| [shift + x * c - y * s, shift + x * s + y * c];
+    let mut pts = vec![at(-10., -10.), at(10., -10.), at(10., 10.), at(-10., 10.)];
+    let h = 0.5 * gap;
+    pts.extend([at(-h, 0.), at(-5., 2.), at(-7., 0.), at(-5., -2.)]);
+    pts.extend([at(h, 0.), at(5., -2.), at(7., 0.), at(5., 2.)]);
+    let mut s = Sheet::new(&pts);
+    let outer = s.ring(&[0, 1, 2, 3]);
+    let [a, b] = if swap { [8, 4] } else { [4, 8] };
+    let holes = [a, b].map(|i| s.ring(&[i, i + 1, i + 2, i + 3]));
+    let [a, b] = holes;
+    s.on(&[outer, a, b])
+}
+
+/// Two corners exactly a resolution apart are two, whichever way the gap between them runs.
+#[test]
+fn two_tips_exactly_the_resolution_apart_are_two() {
+    for (gap, clear) in [(0.999e-5, false), (1e-5, true), (1.001e-5, true)] {
+        for shift in [0., 100., 3000.] {
+            for turn in [0., 0.3, 0.6131, 0.785, 2.] {
+                for swap in [false, true] {
+                    let found = full(&tip_to_tip(gap, turn, shift, swap));
+                    let tag = format!("{gap} {shift} {turn} {swap}");
+                    assert_eq!(found.is_clean(), clear, "{tag}: {found:?}");
+                    assert!(!found.ran_short(), "{tag}");
+                }
+            }
         }
     }
 }

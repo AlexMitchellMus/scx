@@ -2728,17 +2728,32 @@ fn two_in_flat(limit: Limit<'_>, up: Vec3, budget: &mut Budget) -> f64 {
 }
 
 /// The circle `a` runs along with its range of angles, and how far the two are apart at most: an arc as it is,
-/// a rational quadratic by its proof, paid for. `None` for any other curve.
+/// a nearly round ellipse (a round wall's section a little off square) by its semi-axes, a rational quadratic by its
+/// proof, paid for. `None` for any other curve.
 fn as_circle(
     a: &Bound<'_>,
     over: Extent1d,
     zone: f64,
     budget: &mut Budget,
 ) -> Result<Option<(Circle, Extent1d, f64)>, CurveError> {
+    // Past a sixteenth of the zone the deviation would decide the answer.
+    let most = zone / 16.0;
     match a.curve {
         Curve::Circle(c) => Ok(Some((*c, over, 0.0))),
-        // Past a sixteenth of the zone the deviation would decide the answer.
-        c => c.as_arc_by(over, zone / 16.0, &mut |units| Ok(budget.charge(units)?)),
+        Curve::Ellipse(e) => {
+            budget.charge(1)?;
+            // At one parameter the two differ by `(a - m) cos t` along x and `(b - m) sin t` along y: no more than
+            // the larger of the two differences, on axes that are unit and square to `FRAME`.
+            let (long, wide) = (e.semi_x().mm(), e.semi_y().mm());
+            let mid = long.midpoint(wide);
+            let off = round_up((long - mid).abs().max((wide - mid).abs()));
+            let off = round_up(off * (1.0 + 2.0 * FRAME));
+            Ok((off <= most)
+                .then(|| Circle::new(*e.frame(), Length::from_mm(mid), e.sense()).ok())
+                .flatten()
+                .map(|c| (c, over, off)))
+        }
+        c => c.as_arc_by(over, most, &mut |units| Ok(budget.charge(units)?)),
     }
 }
 
