@@ -2000,7 +2000,13 @@ fn order2_fill_at(
                 };
                 planar_fill(&sides, tolerance, &mut convex, work)?
             }
-            None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
+            None => {
+                if sides.len() >= 3 && sides.iter().all(|s| s.section.len() >= 3) {
+                    star_fill_g2(&sides, vertex, tolerance, work)?
+                } else {
+                    mvs_fill_g2(&sides, vertex, tolerance, work)?
+                }
+            }
         },
         // asked for by the caller: its refusal is the corner's, never the planar fill instead
         Order2Fill::MinimumVariation => {
@@ -2019,6 +2025,7 @@ fn order2_fill_at(
     };
     // Both `star_fill_g2` and `mvs_fill_g2` prove face clearance before returning `Ok`.
     if opts.order2_fill == Order2Fill::Planar
+        && fill.topology == FillTopology::SetbackAndInterior
         && !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)?
     {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));

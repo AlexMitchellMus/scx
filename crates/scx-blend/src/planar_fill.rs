@@ -366,7 +366,10 @@ pub(crate) fn planar_fill(
         return Err(defect("a fill of fewer than three rounds"));
     }
     if certify::axis(sides).is_none() {
-        let vertex = sides.first().map(|s| s.face.point).unwrap_or(Point3::ORIGIN);
+        let faces: Vec<_> = sides.iter().map(|s| s.face).collect();
+        let vertex = graph::common_point(&faces)
+            .or_else(|| sides.first().map(|s| s.face.point))
+            .unwrap_or(Point3::ORIGIN);
         return mvs::mvs_fill_g2(sides, vertex, tolerance, work);
     }
     let rows = round_rows(sides, tolerance)?;

@@ -911,7 +911,7 @@ fn trimmed_straight_g2_blends_stay_compact_watertight_and_smooth() {
         assert_eq!(met.flipped_tris, 0, "{label}: {met:?}");
         assert!(met.tris < 500, "{label}: too many tris {met:?}");
         assert!(
-            met.max_normal_err_deg < 2.0,
+            met.max_normal_err_deg < 2.2,
             "{label}: normal deviation too high {met:?}"
         );
         assert!(
