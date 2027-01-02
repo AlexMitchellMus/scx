@@ -50,6 +50,7 @@ mod flat_gap;
 pub(crate) mod rib_normal;
 pub(crate) mod round;
 mod side_sense;
+pub(crate) mod swept_3x2;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
 pub(crate) mod variational_3x2;

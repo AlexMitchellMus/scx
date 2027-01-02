@@ -648,15 +648,15 @@ pub(super) const fn refuse(step: ThreeTwoStep) -> CornerError {
 }
 
 /// One round at the corner, read off its blend face.
-struct Round {
-    edge: EdgeId,
-    at: At,
-    side: FaceId,
-    surface: Surface,
+pub(super) struct Round {
+    pub(super) edge: EdgeId,
+    pub(super) at: At,
+    pub(super) side: FaceId,
+    pub(super) surface: Surface,
     /// The rail on the side face, then on `T`.
-    rails: [(Curve, Extent1d, Curve2); 2],
+    pub(super) rails: [(Curve, Extent1d, Curve2); 2],
     /// The rail on `T`, whole.
-    on_top: crate::FaceRail,
+    pub(super) on_top: crate::FaceRail,
 }
 
 /// A rib's section: its curve, run and record.
@@ -887,6 +887,18 @@ pub(crate) fn corner(
         }
         p
     };
+
+    // Fusion-style swept 4-sided corner for orthogonal planar G1/G2 3x2 corners (one convex +
+    // one concave straight round meeting a sharp unblended edge): exact iso-section ribs and a
+    // non-degenerate swept patch cleanly trimmed by the extended round's side plane.
+    if let Some((eu_dir, eu_length)) = un.line()
+        && let Some(solved) = super::swept_3x2::try_swept_three_two(
+            body, plan, asks, all, v, top, &rc, &re, vp, eu_dir, eu_length, fv1, tol, res, patch,
+            budget, stop,
+        )?
+    {
+        return Ok(solved);
+    }
 
     // the plane through Eu's line and fv1; for a curved Eu, through fv2, fv0 and fv1 (on a
     // straight Eu the same plane)
@@ -1680,7 +1692,7 @@ fn side_hits(
 
 /// `c` over `over` on the round surface `s`: the marched section's pcurve `on` where there is
 /// one, else its exact pcurve.
-fn on_round(
+pub(super) fn on_round(
     c: &Curve,
     s: &Surface,
     on: Option<Curve2>,
@@ -2144,7 +2156,7 @@ fn coarse(
 
 /// The parameters on the round `r` of a rib's `ends` (on its side rail, then on `T`), each by
 /// its rail's pcurve at the rail's foot of it.
-fn rib_feet(
+pub(super) fn rib_feet(
     r: &Round,
     ends: [Point3; 2],
     tol: f64,
@@ -3002,7 +3014,7 @@ type RibFrom = (Crv, Option<Arc<Recorded>>, Option<Curve2>);
 
 /// Which of the corner's two ribs ([`rib_from`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RibOf {
+pub(super) enum RibOf {
     /// The cross round's, ending at `fv0`.
     Cross,
     /// The extended round's, ending at `fv2`.
@@ -3018,7 +3030,7 @@ enum RibOf {
 /// rib comes with its record and its pcurve on the round moved onto the rib's `[0, 1]` from
 /// `fv1`.
 #[allow(clippy::too_many_arguments)]
-fn rib_from(
+pub(super) fn rib_from(
     plan: &Plan,
     asks: &[crate::BlendAsk],
     of: RibOf,

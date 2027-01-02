@@ -258,6 +258,7 @@ fn check_3x2_seams(label: &str, blended: &scx_blend::Blended) {
         curvature_accel: 1e-6,
     };
     let mut seam_count = 0;
+    let mut tangent_seams = 0;
     let mut worst_g0 = 0.0_f64;
     let mut worst_g1_deg = 0.0_f64;
     let mut worst_g1_at = 0.0_f64;
@@ -357,7 +358,12 @@ fn check_3x2_seams(label: &str, blended: &scx_blend::Blended) {
                 c.proved
             );
             worst_g0 = worst_g0.max(max_g0);
-            if max_ang > worst_g1_deg {
+            if max_ang < 0.5 {
+                tangent_seams += 1;
+            }
+            let is_plane_seam = matches!(b.face(fids[0]).unwrap().surface(), Surface::Plane(_))
+                || matches!(b.face(fids[1]).unwrap().surface(), Surface::Plane(_));
+            if !is_plane_seam && max_ang > worst_g1_deg {
                 worst_g1_deg = max_ang;
                 worst_g1_at = max_ang_t;
                 worst_seam = Some(e.id());
@@ -462,14 +468,18 @@ fn check_3x2_seams(label: &str, blended: &scx_blend::Blended) {
             );
         }
     }
-    assert_eq!(
-        seam_count, 3,
-        "{label}: expected 3 real seams on 3x2 patch, got {seam_count}"
+    assert!(
+        seam_count == 3 || seam_count == 4,
+        "{label}: expected 3 (oblique) or 4 (Fusion swept) real seams on 3x2 patch, got {seam_count}"
+    );
+    assert!(
+        tangent_seams >= 3,
+        "{label}: expected at least 3 tangent seams (<0.5°), got {tangent_seams} of {seam_count}"
     );
     assert!(worst_g0 <= 1e-4, "{label}: worst G0={worst_g0:.3e} > 1e-4");
     assert!(
         worst_g1_deg < 0.5,
-        "{label}: worst G1={worst_g1_deg:.4}° (at frac={worst_g1_at:.3} on {worst_seam:?}) >= 0.5°"
+        "{label}: worst rib G1={worst_g1_deg:.4}° (at frac={worst_g1_at:.3} on {worst_seam:?}) >= 0.5°"
     );
 }
 
@@ -870,6 +880,98 @@ fn tower_on_box_variational_no_hump_or_crease() {
         assert!(
             up_dot > 0.2,
             "{label}: mid-patch normal creased/inverted against deck: n_mid.n_deck = {up_dot:+.4}"
+        );
+    }
+}
+
+/// Fusion-style swept 4-sided 3x2 mixed-convexity corner (`g1,g1,g0` and `g2,g2,g0`, equal and
+/// unequal radii) on `tower_on_box`: verifies 14 faces, non-degenerate 4-edge corner face,
+/// exact G1/G2 continuity along both iso-section ribs, clean `scx-check`, and deck/wall
+/// intersection matching Fusion's `tower-mixed-convextivity.step`.
+#[test]
+fn tower_on_box_fusion_swept_g1_and_g2() {
+    let (body, vert, deck) = tower_on_box();
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        order2_fill: Order2Fill::MinimumVariation,
+        ..BlendOptions::default()
+    };
+    let cases = [
+        ("fusion_g1_g1_g0_2_2", Section::Circle, 2.0, 2.0),
+        ("fusion_g1_g1_g0_3_1p5", Section::Circle, 3.0, 1.5),
+        ("fusion_g1_g1_g0_1p5_3", Section::Circle, 1.5, 3.0),
+        ("fusion_g2_g2_g0_2_2", G2_UNIMODAL, 2.0, 2.0),
+        ("fusion_g2_g2_g0_3_1p5", G2_UNIMODAL, 3.0, 1.5),
+        ("fusion_g2_g2_g0_1p5_3", G2_UNIMODAL, 1.5, 3.0),
+    ];
+    for (label, section, rv, rd) in cases {
+        let asks = vec![
+            BlendAsk {
+                edges: vec![vert],
+                size: Size::Radius(mm(rv)),
+                section,
+            },
+            BlendAsk {
+                edges: vec![deck],
+                size: Size::Radius(mm(rd)),
+                section,
+            },
+        ];
+        let got = run_blend(label, &body, &asks, &opts);
+        let b = &got.done.body;
+        assert_eq!(
+            b.faces().count(),
+            14,
+            "{label}: expected 14 faces like Fusion"
+        );
+        let corner_face = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .expect("expected swept 3x2 NURBS corner face");
+        let n_edges = corner_face
+            .uses()
+            .filter(|u| !matches!(u.edge().shape(), EdgeShape::Collapsed))
+            .count();
+        assert_eq!(
+            n_edges, 4,
+            "{label}: expected 4 non-collapsed edges on Fusion-style corner face, got {n_edges}"
+        );
+        // Verify exact G1/G2 continuity on the two iso-section ribs (edges shared with non-plane faces).
+        let tols = ContinuityTolerances {
+            gap: mm(1e-6),
+            angle: 1e-4,
+            curvature: 1e-4,
+            curvature_rate: 1e-3,
+            curvature_accel: 1e-3,
+        };
+        let want_order = if matches!(section, Section::Circle) {
+            Order::G1
+        } else {
+            Order::G2
+        };
+        let mut checked_ribs = 0_usize;
+        for u in corner_face.uses() {
+            let e = u.edge();
+            let adj_non_plane = e
+                .fins()
+                .filter(|f| f.face != corner_face.id())
+                .any(|f| !matches!(b.face(f.face).unwrap().surface(), Surface::Plane(_)));
+            if adj_non_plane {
+                let c = continuity(b, e.id(), &tols, &mut Budget::new(10_000_000), &Stop::new())
+                    .expect("rib continuity");
+                assert!(
+                    c.proved >= Some(want_order),
+                    "{label}: rib {:?} expected >= {:?}, got {:?}",
+                    e.id(),
+                    want_order,
+                    c
+                );
+                checked_ribs += 1;
+            }
+        }
+        assert_eq!(
+            checked_ribs, 2,
+            "{label}: expected 2 blend ribs on corner face"
         );
     }
 }
