@@ -184,7 +184,9 @@ pub(super) fn try_swept_three_two(
         return Ok(None);
     };
 
-    // Verify `C_ext` lies parallel to `rc.side` and `C_cross` lies parallel to `re.side`.
+    // Verify `C_ext` lies parallel to `rc.side` (required by `Swept3x2.swept_u0_in_cross_plane`)
+    // and every control point of `C_cross` stays strictly on the `fv1` side of `re.side`
+    // (`h_cross(u) > tol`, required by `Swept3x2.swept_deck_plane_eq`).
     let scale_ref = w_ext.max(w_cross).max(h_ext);
     for &pt in c_ext.points() {
         let p = Point3::new(pt[0], pt[1], pt[2]);
@@ -194,7 +196,7 @@ pub(super) fn try_swept_three_two(
     }
     for &pt in c_cross.points() {
         let p = Point3::new(pt[0], pt[1], pt[2]);
-        if ((p - p_ext1).dot(n_re) - h_ext).abs() > ORTHO_TOL * scale_ref {
+        if (p - p_ext1).dot(n_re) <= tol {
             return Ok(None);
         }
     }
@@ -204,9 +206,10 @@ pub(super) fn try_swept_three_two(
         return Ok(None);
     };
 
-    // Verify `beta(v) = (fv1 - C_ext(v)) · n_re` is monotone and solve `v_star(u)` at `u = 0`.
+    // Solve `s(0) * beta(v_star_0) = h_cross(0)` (`Swept3x2.swept_deck_plane_eq`).
     let s0 = 1.0 + w_cross / w_ext;
-    let Some(v_star_0) = solve_v_star(&c_ext, fv1, n_re, h_ext / s0) else {
+    let h_cross_0 = (p_cross0 - p_ext1).dot(n_re);
+    let Some(v_star_0) = solve_v_star(&c_ext, fv1, n_re, h_cross_0 / s0) else {
         return Ok(None);
     };
     if !(v_star_0 > 1.0e-6 && v_star_0 < 1.0 - 1.0e-6) {
@@ -216,10 +219,10 @@ pub(super) fn try_swept_three_two(
     let Some(p_eu_raw) = eval_surface(&swept_nurbs, 0.0, v_star_0) else {
         return Ok(None);
     };
-    // Project `p_eu` onto the exact intersection line of `rc.side` and `re.side` (`Eu`).
-    let p_eu = project_to_plane(project_to_plane(p_eu_raw, &re_plane), &rc_plane);
-    let eu_s = (p_eu - vp).dot(eu_dir);
-    if !(eu_s > tol && eu_s < eu_length - tol) {
+    // Project `p_eu` onto the exact unblended edge line `Eu` (exact for any dihedral angle).
+    let eu_s = (p_eu_raw - vp).dot(eu_dir);
+    let p_eu = vp + eu_dir * eu_s;
+    if !(eu_s > tol && eu_s < eu_length - tol) || (p_eu - p_eu_raw).length() > tol {
         return Ok(None);
     }
 
@@ -539,6 +542,9 @@ fn build_swept_surface(
         let pi = Point3::new(pts_u[i][0], pts_u[i][1], pts_u[i][2]);
         let wi = w_u.map_or(1.0, |w| w[i]);
         let delta_i = (fv1 - pi).dot(n_t);
+        if delta_i < -1.0e-6 * w_ext {
+            return None;
+        }
         let s_i = 1.0 + delta_i / w_ext;
         for j in 0..nv {
             let qj = Point3::new(pts_v[j][0], pts_v[j][1], pts_v[j][2]);

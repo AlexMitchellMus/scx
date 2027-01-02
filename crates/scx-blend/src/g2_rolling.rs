@@ -1476,12 +1476,8 @@ fn solve_star(rounds: &[RoundGeom]) -> Result<Vec<Vec<[f64; 4]>>, FillError> {
         let m_mat = Matrix::from_row_major(n_erows + k, k, m_flat)
             .map_err(|_| defect("g2 rolling star ls"))?;
         let rhs_refs: Vec<&[f64]> = rhs_all_ch.iter().map(Vec::as_slice).collect();
-        let ts = least_squares_multi(&m_mat, &rhs_refs, 1e-12).ok_or_else(|| {
-            eprintln!(
-                "g2_rolling solve_star: least_squares_multi failed (n_erows={n_erows}, k={k}, max_entry={max_entry:.3e})"
-            );
-            FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap)
-        })?;
+        let ts = least_squares_multi(&m_mat, &rhs_refs, 1e-12)
+            .ok_or(FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap))?;
         let mut out = Vec::with_capacity(n_ch);
         for (orig, t) in origins.iter().zip(&ts) {
             let mut x = orig.clone();
